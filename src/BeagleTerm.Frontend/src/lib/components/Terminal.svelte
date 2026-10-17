@@ -3,7 +3,6 @@
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
-  import { perfSpan } from '$lib/perf/perf';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -23,7 +22,7 @@
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
-  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
 
   // Connection doctor state
@@ -553,10 +552,10 @@
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
-  ): void {
-    if (!target) return;
+  ): string | null {
+    if (!target) return null;
     const ctx = getContextFor(target);
-    desktopStore.createPtyExecutionOn(target, command, {
+    return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
       host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
@@ -598,51 +597,26 @@
   }
 
   /**
-   * Route a non-slash command to PTY if the backend determines it is a native
-   * executable or TUI command. Returns true if routed to PTY, false if the
-   * caller should fall through to PowerShell execution.
+   * How a command the backend routed to a PTY (`sm:exec:routed`) is opened: as an inline terminal
+   * on the tab it was typed into. The routing itself is the backend's (single-source-of-truth
+   * rule), decided inside the `sm:exec` request — it used to be a separate `pty:resolveCommand`
+   * round trip awaited before every submit, which cost a PowerShell command a trip that decided
+   * nothing.
    */
-  async function routeViaPtyDetection(command: string, target: ExecutionTarget | null): Promise<boolean> {
-    // No tab to run it in: nothing to route, and the caller has nowhere to send it either.
-    if (!target) return false;
-    const ctx = getContextFor(target);
-    // Pass the session manager id: routing is a Get-Command lookup, and it must run in the
-    // runspace the command will actually execute in, or the user's own aliases and functions
-    // are invisible to it.
-    const endResolve = perfSpan('fe.cmd.resolve');
-    const outcome = await ptyStore.resolveCommand(
-      command,
-      ctx.process?.sessionId ?? undefined,
-      ctx.sessionManagerId
-    );
-    endResolve();
-
-    // resolveCommand waits behind a running command (up to 30s). Everything below acts on the
-    // tab the command was typed into — never on whichever is in front now. If that tab closed
-    // in the meantime the command is dropped, visibly, rather than run somewhere else.
-    if (!desktopStore.resolveExecutionTarget(target)) {
-      desktopStore.reportDroppedCommand(command);
-      return true;
-    }
-
-    // Resolution failed outright. Report it and stop: falling through to
-    // PowerShell would hang on the same broken bridge, and launching a PTY
-    // would render an empty terminal with no explanation at all.
-    if (outcome.failure) {
-      desktopStore.addSystemError(command, `Could not run "${command}": ${outcome.failure}`, target);
-      return true;
-    }
-
-    if (outcome.recommendPty) {
-      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside
-      // the PowerShell runspace; a PTY execs the binary directly with no shell to expand it,
-      // so spawning the typed token would fail with "could not start terminal process".
-      // The label keeps the user's own text — they typed `cdsp`, not the expansion.
-      const [executable, ...args] = parseCommandLine(outcome.resolvedCommand ?? command);
-      createInlinePtyExecution(command, { command: executable, args }, target);
-      return true;
-    }
-    return false;
+  function ptyRouteFor(command: string, target: ExecutionTarget): PtyRouteHandler {
+    return (resolvedCommand) => {
+      // The route can be decided behind a running command (up to 30s). Everything below acts on
+      // the tab the command was typed into — never on whichever is in front now. If that tab
+      // closed in the meantime the command is dropped, visibly (createPtyExecutionOn reports it),
+      // rather than run somewhere else.
+      //
+      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside the
+      // PowerShell runspace; a PTY execs the binary directly with no shell to expand it, so
+      // spawning the typed token would fail with "could not start terminal process". The label
+      // keeps the user's own text — they typed `cdsp`, not the expansion.
+      const [executable, ...args] = parseCommandLine(resolvedCommand ?? command);
+      return createInlinePtyExecution(command, { command: executable, args }, target);
+    };
   }
 
   /**
@@ -717,11 +691,10 @@
    * 2. AI commands (/summarize, /explain, etc.)
    * 3. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
    * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
-   * 5. Backend PTY detection (resolveCommand) for native executables
-   * 6. Falls through to PowerShell execution (handled by caller)
+   * 5. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
+   *    (`routePty`, with {@link ptyRouteFor} spawning a command that needs a terminal)
    *
    * `target` is the tab the command was typed into, captured by the caller at the keypress.
-   * Steps 1-4 run synchronously inside that keypress; step 5 awaits, so it carries the target.
    */
   async function handleCommandExecute(
     command: string,
@@ -749,7 +722,8 @@
       return true;
     }
 
-    return routeViaPtyDetection(command, target);
+    void target;
+    return false;
   }
 
   // Props using Svelte 5 $props rune
@@ -839,6 +813,7 @@
 
   // Export the execute handler via context so CommandInput can use it
   setContext('terminal-execute-handler', handleCommandExecute);
+  setContext('terminal-pty-route', ptyRouteFor);
 
   let outputContainer: HTMLDivElement;
   let commandInputRef: { focus: () => void } | undefined;

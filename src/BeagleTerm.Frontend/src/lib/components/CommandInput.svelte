@@ -2,7 +2,7 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
@@ -64,6 +64,11 @@
   const executeHandler = getContext<
     ((command: string, target: ExecutionTarget | null) => Promise<boolean>) | undefined
   >('terminal-execute-handler');
+  // How a command the backend routes to a PTY is opened. Present (inside a Terminal), it makes the
+  // submit ask the backend to route in the same request; absent, the command runs in PowerShell.
+  const ptyRouteFor = getContext<
+    ((command: string, target: ExecutionTarget) => PtyRouteHandler) | undefined
+  >('terminal-pty-route');
 
   const overlayManager = getOverlayManager();
 
@@ -74,12 +79,11 @@
    */
   async function handleExecute(command: string) {
     // WHERE this command runs is decided now, at the keypress, and carried through the await
-    // below. The handler's PTY routing can wait up to 30s behind a running command; reading the
-    // active tab after it sent the command to whatever the user had switched to in the meantime
-    // — possibly a different host.
+    // below and into the PTY route. The backend's routing can wait up to 30s behind a running
+    // command; reading the active tab after it sent the command to whatever the user had switched
+    // to in the meantime — possibly a different host.
     const target = desktopStore.captureExecutionTarget();
-    // The keypress is when the user submitted, and what fe.cmd.* measure from: the routing below
-    // can await a backend round trip before the command is sent.
+    // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
     // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
@@ -100,7 +104,9 @@
 
     // Normal execution, on the captured tab. executeOn drops the command with a notice if that
     // tab closed while the handler was out; it never reroutes it.
-    if (target) desktopStore.executeOn(target, command, bashMode, submittedAt);
+    if (target) {
+      desktopStore.executeOn(target, command, bashMode, submittedAt, ptyRouteFor?.(command, target));
+    }
   }
 
   let inputElement: HTMLTextAreaElement;
