@@ -149,11 +149,69 @@ if ($Runner -eq 'dotnet') {
     # the fixture setup refuses a stale payload, so nothing that deploys can go stale silently.
     # BEAGLE_TEST_FULL_BUILD=1 restores the old behaviour.
     $buildArgs = if ($env:BEAGLE_TEST_FULL_BUILD -eq '1') { @() } else { @('-p:SkipSessionServer=true', '-p:SkipFrontend=true') }
+
+    # Skip restore + build when no input changed since the last run that got as far as running
+    # tests. A rerun after reading a failure, or a second filter against the same tree, is the
+    # common case in the edit loop, and `dotnet test` otherwise pays restore and an incremental
+    # build across six projects (~8-15s) to discover there is nothing to do. The stamp holds the
+    # newest input mtime seen BEFORE that build, so an edit made while it ran still rebuilds next
+    # time; git checkouts and stash pops write fresh mtimes, so they rebuild too. Anything outside
+    # the scanned roots that a build reads (a NuGet cache change, an SDK update) is not seen —
+    # BEAGLE_TEST_FORCE_BUILD=1 is the escape.
+    $buildStamp = Join-Path $resultsDir 'last-build.json'
+    $buildKey = ($buildArgs -join ' ')
+    $newestInput = $null
+    try {
+        $skipDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        # wwwroot is the frontend build's output; with SkipFrontend no unit test build reads it.
+        foreach ($d in 'bin', 'obj', 'node_modules', '.git', 'BeagleTerm.Frontend', 'wwwroot', 'TestResults') { [void]$skipDirs.Add($d) }
+        $max = [datetime]::MinValue
+        $stack = [Collections.Generic.Stack[string]]::new()
+        foreach ($root in 'src', 'tests/BeagleTerm.Tests', 'third_party') {
+            $p = Join-Path $repo $root
+            if (Test-Path $p) { $stack.Push($p) }
+        }
+        foreach ($f in @(Get-ChildItem -Path (Join-Path $repo '*') -File -Include '*.props', '*.targets', '*.sln', 'global.json', 'NuGet.config' -ErrorAction SilentlyContinue)) {
+            if ($f.LastWriteTimeUtc -gt $max) { $max = $f.LastWriteTimeUtc }
+        }
+        while ($stack.Count -gt 0) {
+            $dir = $stack.Pop()
+            foreach ($f in [IO.Directory]::EnumerateFiles($dir)) {
+                $t = [IO.File]::GetLastWriteTimeUtc($f)
+                if ($t -gt $max) { $max = $t }
+            }
+            foreach ($s in [IO.Directory]::EnumerateDirectories($dir)) {
+                if (-not $skipDirs.Contains([IO.Path]::GetFileName($s))) { $stack.Push($s) }
+            }
+        }
+        # Ticks, not an ISO string: ConvertFrom-Json turns an ISO string back into a DateTime,
+        # which then never compares equal to the string.
+        $newestInput = [string]$max.Ticks
+    } catch {
+        Write-Host "run-tests: could not scan build inputs ($($_.Exception.Message)) - building" -ForegroundColor DarkGray
+    }
+    $noBuild = $false
+    if ($newestInput -and $env:BEAGLE_TEST_FORCE_BUILD -ne '1' -and (Test-Path $buildStamp)) {
+        try {
+            $stamp = Get-Content $buildStamp -Raw | ConvertFrom-Json
+            $noBuild = ([string]$stamp.newestInput -eq $newestInput) -and ($stamp.buildKey -eq $buildKey)
+        } catch { }
+    }
+    if ($noBuild) {
+        Write-Host "run-tests: no input changed since the last build - --no-build (BEAGLE_TEST_FORCE_BUILD=1 to override)" -ForegroundColor DarkGray
+        $buildArgs = @('--no-build', '--no-restore')
+    }
+
+    # Parallelism override for measurement: xunit.runner.json pins maxParallelThreads (0.5x).
+    # BEAGLE_TEST_THREADS takes the same forms ("6", "0.75x") and wins through runsettings.
+    $runSettings = @()
+    if ($env:BEAGLE_TEST_THREADS) { $runSettings = @('--', "xUnit.MaxParallelThreads=$($env:BEAGLE_TEST_THREADS)") }
+
     $allArgs = @($RunnerArgs) + $buildArgs + @(
         '--logger', "trx;LogFileName=$trx",
         '--results-directory', $runsDir,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
-    )
+    ) + $runSettings
 
     # Hang guard, second layer: our own deadline, set BELOW tman's max-time so that this script is
     # the one that stops the run and therefore still gets to record it. tman kills only its direct
@@ -173,6 +231,12 @@ if ($Runner -eq 'dotnet') {
         Write-Host "run-tests: no result after $watchdog - killing the runner's process tree" -ForegroundColor Red
         try { $proc.Kill($true) } catch { }
         $exit = 124
+    }
+    # A TRX means the build succeeded and tests ran (pass or fail) — the outputs match the inputs
+    # scanned above. No TRX (build error, killed) leaves the old stamp, so the next run builds.
+    if ($newestInput -and -not $noBuild -and (Test-Path $trx)) {
+        [ordered]@{ newestInput = $newestInput; buildKey = $buildKey; at = (Get-Date).ToString('o') } |
+            ConvertTo-Json -Compress | Set-Content -Path $buildStamp
     }
 } else {
     $json = Join-Path $runsDir "$runId.vitest.json"
