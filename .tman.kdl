@@ -14,7 +14,7 @@
 // port 5280 and locking Debug DLLs.
 //
 // Everyday:
-//   tman gate                  # THE per-change gate: fast unit tier (~45s)
+//   tman gate                  # THE per-change gate: fast unit tier (~4000 tests, ~55-65s of test phase + build)
 //   tman build                 # supervised solution build
 //   tman check                 # svelte-check on the frontend
 //   tman dev                   # backend + frontend singletons (see note below)
@@ -55,7 +55,7 @@ alias "build" {
     max-time "12m"
 }
 
-// THE per-change gate (AGENTS.md): ~45s, ~2056 tests. Excludes Live/SSH/Integration
+// THE per-change gate (AGENTS.md): ~4000 tests, ~55-65s of test phase + build. Excludes Live/SSH/Integration
 // infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
 // .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
 // The namespace exclusions are for the SDK/infra-backed suites that live there. A pure-logic
@@ -92,6 +92,24 @@ alias "testf" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
     max-time "20m"  // above the run-tests watchdog; see "gate"
+}
+
+// The edit-run loop: the unit tests that mention what changed (uncommitted changes, else the
+// last commit), through testf and `vitest related`. A narrowing, not the gate.
+//   tman affected                     tman affected -List
+//   tman affected -Since main         tman affected src/BeagleTerm.Core/Foo.cs
+alias "affected" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/test-affected.ps1"
+    max-time "20m"  // above the run-tests watchdog; see "gate"
+}
+
+// Where test time goes: latest gate/vitest run's slowest groups and tests, and the latest E2E
+// run's slowest specs (scripts/test-timings.ps1; recorded by run-tests.ps1 and run-e2e.ps1).
+alias "timings" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/test-timings.ps1"
+    max-time "2m"
 }
 
 // Which tests are flaky: joins test-results/runs.jsonl (every run, green included) with
@@ -131,7 +149,7 @@ alias "check" {
 alias "fixtures" {
     command "wsl.exe"
     args "-d" "Ubuntu-24.04" "--" "bash" "-lc" \
-        "cd /mnt/c/Users/dev/work/beagle-term && bash tests/playwright/fixtures/ssh/setup.sh && bash tests/playwright/fixtures/docker/setup.sh"
+        "bash tests/playwright/fixtures/ssh/setup.sh && bash tests/playwright/fixtures/docker/setup.sh"
     max-time "20m"
     stall "10m"
 }
@@ -205,6 +223,12 @@ alias "demo" {
 // runner dies and takes the supervised server with it. From an agent, launch it
 // detached rather than backgrounded:
 //   Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend' -WindowStyle Hidden
+//
+// The dev backend runs as INSTANCE `dev` (start-backend.ps1 defaults BEAGLETERM_INSTANCE): its
+// own local daemon, sessions.db, debug logs (%APPDATA%\BeagleTerm\instances\dev) and, on every
+// WSL/SSH host, its own ~/.beagle-term-dev, socket directory and deploy lock — never the installed
+// app's (`default`). The first start copies the default sessions.db in once. To share the
+// installed app's daemon and desktops on purpose, start it with BEAGLETERM_INSTANCE=default.
 
 alias "backend" {
     command "pwsh"
@@ -213,10 +237,11 @@ alias "backend" {
     stall "24h"
 }
 
-// Backend for E2E: SSH fixture host aliases resolve, and the local daemon gets its own
-// socket namespace. Without the namespace every BeagleTerm on the machine shares one
-// discovery file, so an INSTALLED app's daemon can serve the tests instead of the dev
-// tree — which presents as a different test failing on each run.
+// Backend for E2E: SSH fixture host aliases resolve, and it runs as INSTANCE `e2e` — its own
+// local daemon namespace and database, and ~/.beagle-term-e2e (socket dir, deploy lock) on the
+// fixture containers and the dedicated distro. Without it an INSTALLED app's (or the dev
+// backend's) daemon can serve the tests instead of the tree under test — which presents as a
+// different test failing on each run.
 // Never touches user/system SSH files.
 // The flag set lives in scripts/start-backend-e2e.ps1 (single source; agnt's autostart
 // backend calls the same script).
@@ -289,9 +314,10 @@ alias "unlock" {
 //
 // --all-instances is passed deliberately, and it is no longer the default: this alias exists to
 // reap a daemon that will otherwise go on serving pre-rebuild code, and the one it most often has
-// to reach — an isolated E2E backend's — lives in a SIBLING runtime namespace that a scoped stop
-// cannot see. Note this stops every instance's daemon, including another checkout's; each is
-// asked to shut down gracefully first and is killed only if it does not go.
+// to reach — the dev backend's (`dev`) or an isolated E2E backend's (`e2e`) — lives in a SIBLING
+// runtime namespace that a scoped stop cannot see. Note this stops every instance's LOCAL daemon,
+// including the installed app's and another checkout's; each is asked to shut down gracefully
+// first and is killed only if it does not go. Remote (WSL/SSH) daemons are not touched.
 alias "stop-daemon" {
     command "dotnet"
     args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local" "--all-instances"

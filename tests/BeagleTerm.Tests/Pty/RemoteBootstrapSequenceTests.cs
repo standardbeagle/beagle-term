@@ -1,0 +1,185 @@
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.Pty;
+
+/// <summary>
+/// The one remote bootstrap (<see cref="RemoteConnectionBase.RunBootstrapSequenceAsync"/>), driven
+/// through a scripted host. Each transport used to carry its own copy of this sequence, and
+/// neither copy was reachable by a test — only its pieces were (the confirmation, the lock
+/// scripts, Evaluate). These pin the sequence the pieces are assembled into.
+/// </summary>
+public sealed class RemoteBootstrapSequenceTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private const string Rid = "linux-x64";
+    private const string Local = "aaaa1111";
+
+    private static RemoteConnectionBase.BootstrapProbe Probe(
+        string? remoteHash = Local, bool socket = true, bool binary = true) =>
+        new(Rid, "10.0.100", remoteHash, null, socket, binary, socket);
+
+    /// <summary>A host whose probe answers come from a queue and whose scripts are recorded.</summary>
+    private sealed class ScriptedHost : RemoteConnectionBase
+    {
+        public readonly Queue<BootstrapProbe> Probes = new();
+        public BootstrapProbe LastProbe;
+        public readonly Queue<string> LockAnswers = new();
+        public readonly List<string> LockScripts = new();
+        public readonly List<string> Cleanups = new();
+        public readonly List<DeployStep> Deploys = new();
+        public bool? Flavor;
+        public string? EmbeddedDir = "/embedded";
+        public Exception? DeployFailure;
+
+        public Task RunAsync() => RunBootstrapSequenceAsync(null, CancellationToken.None);
+
+        private BootstrapProbe Next()
+        {
+            if (Probes.Count > 0) LastProbe = Probes.Dequeue();
+            return LastProbe;
+        }
+
+        private protected override Task<BootstrapProbe> ProbeForBootstrapAsync(
+            IProgress<ConnectionProgress>? progress, CancellationToken ct) => Task.FromResult(Next());
+
+        private protected override Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
+            => Task.FromResult(Next());
+
+        private protected override SelectedServer SelectServer(string rid, string dotnetVersion)
+            => new(rid, EmbeddedDir, UseFd: false, LocalHash: EmbeddedDir is null ? null : Local);
+
+        private protected override void UseServerFlavor(bool frameworkDependent) => Flavor = frameworkDependent;
+
+        private protected override Exception ServerNotFound(string rid) => new FileNotFoundException("no server for " + rid);
+
+        private protected override Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+        {
+            LockScripts.Add(script);
+            return Task.FromResult<string?>(LockAnswers.Count > 0 ? LockAnswers.Dequeue() : DeployLockHeldMarker);
+        }
+
+        private protected override Task RunHostCleanupAsync(string script, CancellationToken ct)
+        {
+            lock (Cleanups) Cleanups.Add(script);
+            return Task.CompletedTask;
+        }
+
+        private protected override Task DeployAndStartAsync(DeployStep step, CancellationToken ct)
+        {
+            Deploys.Add(step);
+            return DeployFailure is null ? Task.CompletedTask : Task.FromException(DeployFailure);
+        }
+
+        public bool Released(DeployLockOwner owner)
+        {
+            lock (Cleanups) return Cleanups.Contains(RemoveDeployLockScript(owner.Token));
+        }
+
+        public override string Host => "scripted";
+        public override void Dispose() { }
+        protected override bool IsConnected => false;
+        protected override string NotConnectedMessage => "not connected";
+        protected override int BridgeVerifyTimeoutMs => 1000;
+        protected override void LogBridge(string message) { }
+        protected override string WatchdogDeadReason => "watchdog";
+        protected override string BridgeExitedImmediatelyMessage => "exited";
+        protected override Exception BridgeVerifyFailure(string message) => new IOException(message);
+        protected override bool OnDisconnecting(TransportDisconnectedEventArgs e) => false;
+        protected override Task<bool?> ProbeSocketAliveAsync(CancellationToken ct) => Task.FromResult<bool?>(null);
+    }
+
+    [Fact]
+    public async Task AHostAlreadyServingThisBuild_IsProbedOnce_AndNothingElse()
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe());
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.False(host.Flavor); // the flavor is still recorded: the attach invokes it
+    }
+
+    [Fact]
+    public async Task AStoppedHost_IsDeployedUnderTheLock_AndTheLockIsReleased()
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        var step = Assert.Single(host.Deploys);
+        Assert.True(step.Decision.NeedsDeploy);
+        Assert.True(step.Decision.NeedsDaemonStart);
+        Assert.Equal(Local, step.Server.LocalHash);
+        Assert.True(host.Released(step.Lock), "the lock taken for the deploy was not released");
+    }
+
+    [Fact]
+    public async Task AFailedDeploy_StillReleasesTheLock()
+    {
+        var host = new ScriptedHost { DeployFailure = new IOException("extract failed") };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false));
+
+        await Assert.ThrowsAsync<IOException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.True(host.Released(Assert.Single(host.Deploys).Lock));
+    }
+
+    [Fact]
+    public async Task AnotherDeployerThatFinishedMeanwhile_IsAttachedTo_NotDeployedOver()
+    {
+        // The probe before the lock saw nothing serving; the re-probe under it finds the build
+        // another window just installed and started. Deploying anyway killed that daemon.
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false));
+        host.Probes.Enqueue(Probe());
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Single(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.Contains(host.Cleanups, s => s.Contains("rm -rf \"$_LOCK\"", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALockHeldElsewhere_AttachesToAServingDaemon_AndOtherwiseFails(bool servingAfterTheWait)
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false));
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+        host.Probes.Enqueue(servingAfterTheWait ? Probe() : Probe(remoteHash: null, socket: false));
+
+        var run = host.RunAsync().WaitAsync(Bound);
+        if (servingAfterTheWait)
+        {
+            await run;
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+            Assert.Contains("Another deploy is in progress on scripted", ex.Message);
+        }
+
+        Assert.Equal(2, host.LockScripts.Count); // one look, one bounded wait
+        Assert.Empty(host.Deploys);
+    }
+
+    private static string DeployLockBusyMarkerOutput => RemoteConnectionBase.DeployLockBusyMarker + "\n";
+
+    [Fact]
+    public async Task NoDaemonNoBinaryAndNothingToDeploy_IsTheTransportsServerNotFound()
+    {
+        var host = new ScriptedHost { EmbeddedDir = null };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<FileNotFoundException>(() => host.RunAsync().WaitAsync(Bound));
+        Assert.Equal("no server for " + Rid, ex.Message);
+    }
+}

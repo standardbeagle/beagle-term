@@ -443,7 +443,8 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
     }
 
     /// <summary>
@@ -455,7 +456,31 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
+    }
+
+    /// <summary>
+    /// The SSH client a workspace (session-server) connection uses: the ONE place it is built.
+    /// Keys that need a passphrase go through explicit settings (asked up front through
+    /// <paramref name="prompter"/>); everything else through <c>~/.ssh/config</c> as
+    /// <see cref="SshConfigPreprocessor"/> prepares it — HostName, Port, User, ProxyJump,
+    /// <c>Match exec</c>. Not connected; the caller connects on its own budget.
+    ///
+    /// <para>The connection doctor used to build its own <c>user@host:port</c> settings and
+    /// ignore the config entirely, so for any host whose route lives in the config (an alias, a
+    /// jump host, a non-default port) it probed a different machine — or none — than the connect
+    /// it was diagnosing.</para>
+    /// </summary>
+    public static async Task<SshClient> CreateClientAsync(
+        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct)
+    {
+        var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
+            .ConfigureAwait(false);
+        if (explicitSettings is not null)
+            return new SshClient(explicitSettings);
+
+        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter));
     }
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
@@ -559,6 +584,9 @@ internal static class SshSettingsBuilder
             // Every prompt on this path has already been answered above, so the library's connect
             // ceiling bounds machine work only.
             ConnectTimeout = TmdsConnectTimeout,
+            // Explicit settings read no config, so this path connects to the parse-time
+            // resolution (TransportConfig.Parse: HostName and Port of the alias's Host blocks),
+            // not the full evaluation the config path gets through SshDestinationBuilder.
             HostName = hostname,
             Port = port,
             UserName = username ?? Environment.UserName,
@@ -576,7 +604,8 @@ internal static class SshSettingsBuilder
     private static SshConfigSettings BuildCore(SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,
         CredentialPrompter? prompter,
-        string display)
+        string display,
+        SshConfigPreprocessor.MatchContext matchContext)
     {
         var settings = new SshConfigSettings
         {
@@ -588,7 +617,7 @@ internal static class SshSettingsBuilder
             HostAuthentication = SshHostKeyPolicy.AcceptNew
         };
 
-        ApplyIsolatedConfig(settings);
+        ApplyConfigFiles(settings, matchContext);
 
         ApplyOptions(settings, authMethod, identityFiles);
 
@@ -649,12 +678,29 @@ internal static class SshSettingsBuilder
         settings.Options = options;
     }
 
-    private static void ApplyIsolatedConfig(SshConfigSettings settings)
+    /// <summary>
+    /// The config files Tmds.Ssh reads: the isolated test config when one is set, else its
+    /// defaults (the user's and the system's) — passed through <see cref="SshConfigPreprocessor"/>,
+    /// which decides any <c>Match exec</c> Tmds.Ssh cannot evaluate and leaves every other config
+    /// exactly as it was.
+    /// </summary>
+    private static void ApplyConfigFiles(SshConfigSettings settings, SshConfigPreprocessor.MatchContext matchContext)
+    {
+        var paths = ConfigFilePaths();
+        var prepared = SshConfigPreprocessor.Prepare(paths, matchContext);
+        settings.ConfigFilePaths = prepared.ToList();
+    }
+
+    /// <summary>
+    /// The config files a connect reads, before any rewriting: the isolated test config when
+    /// <see cref="TestConfigEnvironmentVariable"/> is set, else Tmds.Ssh's defaults.
+    /// </summary>
+    internal static IReadOnlyList<string> ConfigFilePaths()
     {
         var configPath = Environment.GetEnvironmentVariable(TestConfigEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(configPath)) return;
-
-        settings.ConfigFilePaths = [Path.GetFullPath(configPath)];
+        return string.IsNullOrWhiteSpace(configPath)
+            ? SshConfigSettings.DefaultConfigFilePaths.ToList()
+            : [Path.GetFullPath(configPath)];
     }
 
     internal static void ApplyIsolatedKnownHosts(SshClientSettings settings)
@@ -668,19 +714,42 @@ internal static class SshSettingsBuilder
 }
 
 /// <summary>
-/// Builds the SSH destination string (user@host:port) from transport config.
+/// The destination (<c>[user@]host[:port]</c>) the SSH client is asked to connect to, beside the
+/// <c>~/.ssh/config</c> files <see cref="SshSettingsBuilder"/> hands it. This is where the
+/// connect's port is decided — for the session-server connect, the raw PTY transport and the
+/// connection doctor alike.
+///
+/// <para>
+/// OpenSSH's order: a port that was named — in the URI, or by the alias's <c>Host</c> block as
+/// <see cref="TransportConfig.Parse(string?)"/> read it — is given, and wins (as <c>ssh -p</c>
+/// does). A port nothing named (<see cref="WorkspaceTransportConfig.PortIsDefaulted"/>) is left
+/// out, so the client takes it from its own evaluation of the config — <c>Match</c> (with
+/// <c>exec</c> decided by <see cref="SshConfigPreprocessor"/>), <c>Include</c> — else 22.
+/// </para>
+/// <para>
+/// It used to give <c>{Port}</c> always, and a URI that named no port parsed to 22 whenever the
+/// one-file parse found no Port: so a Port in an <c>Include</c>d file or a <c>Match</c> block was
+/// overridden by 22 on every connect, though the client had read it.
+/// </para>
+/// <para>
+/// The host stays <see cref="WorkspaceTransportConfig.Hostname"/> — the alias already resolved
+/// through its HostName — so the client does not apply the alias's own <c>Host</c> block itself.
+/// That is deliberate: Tmds.Ssh throws on directives it does not implement (<c>HostKeyAlias</c>,
+/// <c>ForwardAgent</c>, <c>LocalForward</c> …), and handing it the alias would make every such
+/// block, the E2E fixture's included, fail to connect. What it needs from that block, the parse
+/// already supplies (HostName, Port, User, IdentityFile).
+/// </para>
 /// </summary>
 internal static class SshDestinationBuilder
 {
     public static string Build(SshTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
 
     public static string Build(WorkspaceTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
+
+    // An IPv6 literal is bracketed: Tmds.Ssh takes the LAST colon as the port separator, so a bare
+    // "::1" with no port would read as host "::" port 1.
+    private static string Format(string username, string host, int? port)
+        => $"{username}@{(host.Contains(':') ? $"[{host}]" : host)}{(port is { } p ? $":{p}" : "")}";
 }

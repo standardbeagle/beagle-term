@@ -64,7 +64,9 @@ public enum ConnectionFailureReason
     DeployFailed,
     DaemonStartFailed,
     BridgeFailed,
-    Disconnected
+    Disconnected,
+    /// <summary>The local SSH config uses something this client cannot apply.</summary>
+    ConfigInvalid
 }
 
 /// <summary>
@@ -132,11 +134,44 @@ public sealed class ConnectionFailedException : Exception
         Exception? inner = null,
         string? stage = null,
         string? host = null)
-        : base(UserMessage(reason, stage, host), inner)
+        : this(UserMessage(reason, stage, host), reason, detail, inner, stage)
+    {
+    }
+
+    private ConnectionFailedException(string message, ConnectionFailureReason reason, string? detail,
+        Exception? inner, string? stage)
+        : base(message, inner)
     {
         Reason = reason;
         Stage = stage;
         Detail = detail;
+    }
+
+    /// <summary>
+    /// The local SSH config uses a directive this client cannot apply. The message names the
+    /// directive and the file — the two things the user has to change — and nothing else, and both
+    /// are checked before they go in: the directive must be a bare keyword, the file a rooted local
+    /// path (the user's own config on this machine, never anything from a host). Either one that
+    /// fails the check is left out rather than echoed.
+    /// </summary>
+    public static ConnectionFailedException SshConfigUnsupported(
+        string? directive, string? file, Exception? inner = null, string? stage = null, string? host = null)
+    {
+        var safeDirective = directive is { Length: > 0 and <= 40 }
+            && System.Text.RegularExpressions.Regex.IsMatch(directive, "^[A-Za-z][A-Za-z0-9]*$")
+            ? directive : null;
+        var safeFile = file is { Length: > 0 and <= 400 } && Path.IsPathRooted(file)
+            && file.IndexOfAny(['\r', '\n', '\0']) < 0
+            ? file : null;
+
+        var phrase = "the SSH config uses "
+            + (safeDirective is null ? "a directive" : $"'{safeDirective}'")
+            + (safeFile is null ? "" : $" in {safeFile}")
+            + " that BeagleTerm cannot apply";
+        return new ConnectionFailedException(
+            Compose(phrase, stage, host), ConnectionFailureReason.ConfigInvalid,
+            detail: $"Unsupported SSH config ({directive ?? "?"} in {file ?? "?"}): {inner?.Message}",
+            inner, stage);
     }
 
     /// <summary>
@@ -159,9 +194,15 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.DaemonStartFailed => "the session server did not start on the host",
             ConnectionFailureReason.BridgeFailed => "the session server did not answer over the bridge",
             ConnectionFailureReason.Disconnected => "the connection was lost",
+            ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
             _ => "the connection failed",
         };
 
+        return Compose(phrase, stage, host);
+    }
+
+    private static string Compose(string phrase, string? stage, string? host)
+    {
         var sb = new System.Text.StringBuilder("Connection");
         if (!string.IsNullOrEmpty(host)) sb.Append(" to ").Append(host);
         sb.Append(" failed");
@@ -716,18 +757,13 @@ public sealed class WorkspaceConnectionManager
     {
         if (IsDisposed) return false;
 
-        var hasConfig = _lastConfigs.TryGetValue(connectionKey, out var config);
-
-        // Cancel any existing reconnect loop first. The old task is not awaited — it drains
-        // in the background after cancellation. When a replacement is about to start, the old
-        // loop is SUPERSEDED, not failed: the new one owns this key's outcome, and a Failed from
-        // the old one reported every terminal on the host as lost while this reconnect went on
-        // to succeed. With no config there is no replacement, so that cancel stays a failure.
-        CancelReconnectLoop(connectionKey, hasConfig ? LoopCancel.Superseded : LoopCancel.GaveUp);
-        ReconnectTasks.TryRemove(connectionKey, out _);
-
-        if (!hasConfig || config is null)
+        if (!_lastConfigs.TryGetValue(connectionKey, out var config) || config is null)
+        {
+            // Nothing can replace the loop, so cancelling it is giving up — terminal for its
+            // waiters, and reported as such.
+            CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
             return false;
+        }
 
         // Remove stale connection if present
         if (Connections.TryRemove(connectionKey, out var stale))
@@ -736,18 +772,12 @@ public sealed class WorkspaceConnectionManager
             stale.Dispose();
         }
 
-        // Start fresh reconnect with a new CTS
-        var loop = ReconnectAsync(connectionKey, config, CreateReconnectCts(connectionKey));
-        ReconnectTasks[connectionKey] = loop;
-
-        // The entry goes when the loop does — by VALUE, so only if it is still this loop's. The
-        // loop cannot remove it itself (it never sees its own task), and the by-key removal it
-        // used to do in OnReconnectLoopEnded evicted a successor's entry: see there.
-        _ = loop.ContinueWith(
-            finished => ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                .Remove(new KeyValuePair<string, Task>(connectionKey, finished)),
-            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        return true;
+        // A fresh loop REPLACES whatever is running: the old one is SUPERSEDED, not failed — the
+        // new one owns this key's outcome, and a Failed from the old one reported every terminal
+        // on the host as lost while this reconnect went on to succeed. Through StartReconnect, the
+        // one place a loop is published and made cancellable: building the loop here by hand let
+        // a drop-started loop survive beside this one with only one of them cancellable.
+        return StartReconnect(connectionKey, config, supersede: true);
     }
 
     // --- Base hooks: disconnect → reconnect ---------------------------------

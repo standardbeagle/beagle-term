@@ -28,9 +28,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// the exposure is real only for the SSH-forwarded-socket case this daemon also serves.
     /// </summary>
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
-    private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers = new();
-    private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions = new();
-    private readonly ConcurrentDictionary<string, string> _reattachIndex = new();
+    /// <summary>Session managers, their reattach index, client holdings and key locks.</summary>
+    private readonly SessionManagerRegistry _managerRegistry = new();
+    private ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers => _managerRegistry.Managers;
+
+    /// <summary>The session-manager registry. Test seam.</summary>
+    internal SessionManagerRegistry ManagerRegistryForTest => _managerRegistry;
 
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
@@ -69,6 +72,24 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>How many "kept abandoned" lines the sweep has emitted in total. Test seam.</summary>
     internal int KeptAbandonedLogEmissions { get; private set; }
 
+    /// <summary>
+    /// Every method this daemon dispatches: its own (<c>health</c>, <c>auth</c>,
+    /// <c>server.shutdown</c>) and every handler's. Test seam — the dispatch-ordering coverage
+    /// test holds <see cref="DispatchOrdering"/> to it.
+    /// </summary>
+    internal IEnumerable<string> RegisteredMethodsForTest()
+    {
+        RpcHandlerBase[] handlers =
+        [
+            _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
+            _processHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
+            _capabilities.Db, _capabilities.ProcessInfo,
+        ];
+        return new[] { "health", "auth", "server.shutdown" }
+            .Concat(handlers.SelectMany(h => h.RegisteredMethods));
+    }
+
     // Idle self-shutdown: when the client count has been 0 continuously for _idleShutdown, the
     // server invokes _onIdleShutdown (cancels the run loop) and exits. Guards a persistent local
     // daemon against being orphaned by a hard GUI crash, and keeps tests from leaving daemons.
@@ -89,6 +110,8 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly AcpRpcHandler _acpHandler;
     private readonly ProcessRpcHandler _processHandler;
     private readonly SmRpcHandler _smHandler;
+    // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
+    private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
@@ -151,13 +174,13 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
         _transcripts = OpenTranscripts();
-        _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
+        _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -209,13 +232,13 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning restore CS0618
             _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
-        _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
+        _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -363,38 +386,26 @@ public sealed class SessionServer : IAsyncDisposable
             // Everything above was read without a lock, and sm.connect reattaches a detached
             // manager at any moment: a reconnect landing between those reads and the removal got
             // back the id of a manager this sweep then disposed under it. The reattach runs under
-            // its index key's connect gate, so the verdict is re-read and acted on under that same
-            // gate. A gate that is busy means a connect (or a stop) for this key is in flight
-            // right now — the manager is left for the next sweep rather than waited for.
+            // its key's lock, so the verdict is re-read and acted on under that same lock. A lock
+            // that is busy means a connect, a stop or a takeover for this key is in flight right
+            // now — the manager is left for the next sweep rather than waited for.
             var reaped = false;
-            _smHandler.TryUnderConnectGate(sm.IndexKey, () =>
+            _managerRegistry.TryWithKeyLock(SessionManagerRegistry.LockKeyOf(sm), () =>
             {
                 if (sm.DisconnectedAt is not { } stillAt || stillAt >= cutoff || sm.HasLiveWork)
                     return;
-                // By value: only the manager that was judged, never a replacement under its id.
-                if (!_sessionManagers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(id, sm)))
+                // By value, everywhere: only the manager that was judged, never a replacement
+                // under its id or rebound to its reattach key (orphaning one of those from the
+                // index made the next reconnect lose cwd/env/history and build a third runspace).
+                if (!_managerRegistry.TryRemove(sm))
                     return;
-
-                // Remove by the namespaced IndexKey the session was registered under (set at
-                // connect). The old raw-ConnectionUri removal missed sessionKey-keyed sessions
-                // entirely, and would never match the now-namespaced keys.
-                //
-                // Value-conditional remove: only drop the index entry if it STILL points at this
-                // swept SM. An unconditional remove of an entry rebound to a fresh live SM (SM-B)
-                // would orphan SM-B from the reattach index — the next reconnect would then lose
-                // cwd/env/history and spawn a third runspace. Mirrors the close path in
-                // SmRpcHandler (T-…:567).
-                if (sm.IndexKey is { } reattachKey)
-                    _reattachIndex.TryRemove(new KeyValuePair<string, string>(reattachKey, id));
                 try { sm.Dispose(); } catch { /* best effort */ }
                 reaped = true;
             });
             if (!reaped) continue;
 
-            // SmRpcHandler keeps per-session-manager state (exec gate, failed-stop mark, and
-            // the connect gate of the swept manager's index key) that only its own close path
-            // used to drop; a sweep left it behind for the daemon's lifetime. After the gate is
-            // released: forgetting retires that gate, which needs it free.
+            // SmRpcHandler keeps per-session-manager state (the failed-stop mark) that only its
+            // own close path used to drop; a sweep left it behind for the daemon's lifetime.
             RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
             ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
         }
@@ -635,6 +646,18 @@ public sealed class SessionServer : IAsyncDisposable
     public void EnableRemoteShutdown(Action<string> onShutdown) => _onShutdownRequested = onShutdown;
 
     /// <summary>
+    /// Gives <c>sm.connect</c> a spare host to adopt (see <see cref="SpareHostPool{TSpare}"/>); the server
+    /// owns it from here and disposes it on shutdown. Call before the server starts accepting.
+    /// Deliberately not in the constructor, for the reason the prewarm is not: the test suite
+    /// creates servers constantly, and each would hold a runspace.
+    /// </summary>
+    internal void EnableSpareHosts(SpareHostPool<SpareHost> pool)
+    {
+        _spareHosts = pool;
+        _smHandler.SpareHosts = pool;
+    }
+
+    /// <summary>
     /// Ends this daemon on request: saves state, tells every attached client (in parallel, each
     /// bounded), then hands the run loop to the host's stop hook.
     ///
@@ -825,6 +848,9 @@ public sealed class SessionServer : IAsyncDisposable
         //    admitted but never STARTED (still queued behind another on its chain, or waiting for
         //    a slot) is dropped when the client goes away.
         using var disconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A third, narrower token: one request the client has abandoned ($/cancelRequest). Only
+        // side-effect-free reads get one; see ClientRequestCancellations.
+        var cancellations = new ClientRequestCancellations();
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -843,6 +869,14 @@ public sealed class SessionServer : IAsyncDisposable
                     continue;
                 }
 
+                // Handled on the read loop itself, never queued: a cancel that waited on the chain
+                // of the request it cancels would arrive after that request had already run.
+                if (request.Method == ClientRequestCancellations.CancelMethod)
+                {
+                    cancellations.Cancel(request);
+                    continue;
+                }
+
                 // NOT awaited: this loop is the only reader of the connection, so awaiting a
                 // handler here made every slow request block the ones behind it — an agent turn
                 // waiting on a rate-limited API held up a new tab's sm.connect until the client's
@@ -850,7 +884,7 @@ public sealed class SessionServer : IAsyncDisposable
                 // (a PTY's keystrokes, a session's command queue, one agent conversation) and
                 // lets unrelated streams proceed. See ClientDispatchScheduler.
                 var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated,
-                    key => _reattachIndex.TryGetValue("key:" + key, out var liveId) ? liveId : null);
+                    _managerRegistry.IndexKeyOf);
                 // The heartbeat starts HERE, at enqueue, not inside DispatchAsync. A request that
                 // is queued behind another on the same ordering key has not started running, and
                 // it is exactly as slow from the client's side as one that has — but a heartbeat
@@ -861,22 +895,34 @@ public sealed class SessionServer : IAsyncDisposable
                 // holds if the daemon is never silent while it owes an answer. The heartbeat dies
                 // with the connection (disconnect token): nobody is listening after a disconnect.
                 var progress = RequestProgress.Begin(client, request, disconnect.Token);
-                var handlerToken = cancellationToken;
+                var abandon = cancellations.Begin(request, cancellationToken);
+                var handlerToken = abandon?.Token ?? cancellationToken;
+                Func<ValueTask>? cleanup = progress is null && abandon is null ? null : async () =>
+                {
+                    cancellations.End(request, abandon);
+                    if (progress is not null) await progress.DisposeAsync();
+                };
                 try
                 {
                     // A request the scheduler has no room for is ANSWERED (a scrubbed busy error
                     // echoing its id) and the loop goes on reading. It used to surface as an
                     // exception that ended this loop, which disconnected the client — and with it
                     // released every session it held — because one stream was backed up.
+                    //
+                    // An abandoned request is skipped when it reaches the head of its chain rather
+                    // than dropped from the chain: the requests behind it still wait for the ones
+                    // ahead of it, so cancelling cannot reorder a stream.
                     await scheduler.RunAsync(orderingKey,
-                        () => DispatchAsync(client, request, handlerToken, progress), disconnect.Token,
-                        progress is null ? null : () => progress.DisposeAsync(), line.Length,
+                        () => abandon is { IsCancellationRequested: true }
+                            ? Task.CompletedTask
+                            : DispatchAsync(client, request, handlerToken, progress),
+                        disconnect.Token, cleanup, line.Length,
                         onBusy: () => ReplyBusyAsync(client, request, disconnect.Token),
                         bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method));
                 }
                 catch
                 {
-                    if (progress is not null) await progress.DisposeAsync();
+                    if (cleanup is not null) await cleanup();
                     throw;
                 }
             }
@@ -891,6 +937,9 @@ public sealed class SessionServer : IAsyncDisposable
             // requests; the handlers already running hold the server token and finish here. The
             // drain is how cleanup waits for them before it tears their sessions down — bounded,
             // so one wedged handler delays the cleanup rather than preventing it.
+            // First of all, before the drain: from here this client holds nothing a live client
+            // should be refused for (ServerClient.IsLiveHolder).
+            client.MarkReadLoopEnded();
             await disconnect.CancelAsync();
             ClientDisconnectObservedForTest?.Invoke();
             await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
@@ -1385,7 +1434,14 @@ public sealed class SessionServer : IAsyncDisposable
         {
             RunDisposeStep($"session-manager {id[..Math.Min(8, id.Length)]}", sm.Dispose);
         }
-        _sessionManagers.Clear();
+        _managerRegistry.Clear();
+
+        // The spare is nobody's yet; one still building disposes itself when it finishes.
+        if (_spareHosts is { } spares)
+        {
+            _smHandler.SpareHosts = null;
+            RunDisposeStep("spare-host", spares.Dispose);
+        }
 
         // Dispose all AI sessions
         RunDisposeStep("ai", _aiManager.Dispose);
@@ -1447,591 +1503,6 @@ public sealed class SessionServer : IAsyncDisposable
             try { if (Directory.Exists(_isolatedStateRoot)) Directory.Delete(_isolatedStateRoot, recursive: true); }
             catch { /* a test's temp dir; the OS reclaims it */ }
         }
-    }
-}
-
-/// <summary>
-/// A PTY session managed by the server, holding the Porta.Pty connection
-/// and forwarding output to an attached client.
-/// </summary>
-internal sealed class ManagedSession : IDisposable
-{
-    private readonly IPtyConnection _connection;
-    // Guards _outputBuffer AND _attachedClient publication, so attach/replay/append are serialized:
-    // the read loop appends and drains under this lock's protection, and a client is only published
-    // (Attach) / cleared (Detach) under it. All sections are short and synchronous — no await is
-    // ever held across _bufferLock.
-    private readonly object _bufferLock = new();
-    private readonly DetachOutputRing _outputBuffer =
-        new(DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks);
-
-    /// <summary>
-    /// The screen as it stands right now, kept current whether or not a client is attached.
-    ///
-    /// <para>
-    /// Reattach paints this instead of replaying the ring. The <c>session.*</c> id-space used to
-    /// be the odd one out — <c>process.*</c> painted while this replayed — so one tmux contract
-    /// had two mechanisms and only one of them showed a full-screen program correctly. Guarded by
-    /// <see cref="_bufferLock"/>, the same lock the ring uses.
-    /// </para>
-    /// </summary>
-    private readonly PtyScreen _screen;
-    // Serializes the two drainers (attach-time replay and post-append live delivery) so buffered
-    // output always precedes live output and no chunk is sent twice or stranded.
-    private readonly SemaphoreSlim _deliverGate = new(1, 1);
-    // Set by Attach(expectPaint: true), cleared once the paint has been attempted. While set, the
-    // live drain holds everything in the ring: a screen paint is only correct if the client has
-    // seen nothing yet, and Attach and the paint are separated by an await. See Attach.
-    private bool _paintPending;
-    private CancellationTokenSource? _readCts;
-    private Task? _readTask;
-    private volatile ServerClient? _attachedClient;
-    private int _disposed;
-    private int _isRunning = 1;
-    private readonly object _exitLock = new();
-    private int? _pendingExitCode;
-
-    /// <summary>
-    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event thread
-    /// and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A bare non-volatile
-    /// <c>int?</c> gave no memory barrier, so the poll could miss the write and synthesize
-    /// exitCode=0 over a real one. Every access goes through <see cref="_exitLock"/>, exactly as
-    /// <c>ManagedProcess.PendingExitCode</c> does.
-    /// </summary>
-    private int? PendingExitCode
-    {
-        get { lock (_exitLock) return _pendingExitCode; }
-        set { lock (_exitLock) _pendingExitCode = value; }
-    }
-
-    public string Id { get; }
-    public string Name { get; set; }
-    public string Command { get; }
-    public string Cwd { get; }
-    public int Pid => _connection.Pid;
-    public bool IsRunning => Volatile.Read(ref _isRunning) == 1;
-    public int? ExitCode { get; private set; }
-
-    /// <summary>
-    /// UTC time the exit was finalised (exit code known, <see cref="Exited"/> about to fire).
-    /// Null while running. The exited-session sweep keys its TTL on this, so a session is
-    /// retained long enough for a reattaching GUI to learn the exit code before it is disposed.
-    /// </summary>
-    public DateTime? ExitedAt { get; private set; }
-    public DateTime Created { get; } = DateTime.UtcNow;
-    public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
-    public string? AttachedClientId => _attachedClient?.Id;
-
-    /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
-    internal long BufferedBytes { get { lock (_bufferLock) return _outputBuffer.BufferedBytes; } }
-
-    /// <summary>Chunks currently held in the detach buffer (diagnostics/tests).</summary>
-    internal int BufferedChunkCount { get { lock (_bufferLock) return _outputBuffer.Count; } }
-
-    /// <summary>
-    /// The connection that owns this session (last attached). Unlike <see cref="AttachedClientId"/>
-    /// this is NOT cleared on <see cref="Detach"/>, so a process exit can still be pushed to the
-    /// owning connection while the session is detached but the connection is still alive — the VPN
-    /// reliability contract. Cross-connection isolation still holds: only the owner is notified,
-    /// never every client. When the owning connection has dropped, delivery is a no-op and the exit
-    /// is reconciled on reattach via session.list.
-    /// </summary>
-    public string? OwnerClientId { get; private set; }
-
-    /// <summary>
-    /// Fired when the PTY process exits.
-    /// </summary>
-    public event Action<string, int>? Exited;
-
-    /// <param name="cols">
-    /// PTY width. Passed in rather than defaulted because the screen is laid out at this width:
-    /// a session created at 200 columns whose screen assumed 80 paints its first snapshot with
-    /// the wrong wrapping, and nothing corrects it until the client happens to resize.
-    /// </param>
-    /// <param name="rows">PTY height, for the same reason.</param>
-    public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection, int cols = 80, int rows = 24)
-    {
-        Id = id;
-        Name = name;
-        Command = command;
-        Cwd = cwd;
-        _connection = connection;
-        _screen = new PtyScreen($"Session {Id}", cols, rows);
-        _connection.ProcessExited += OnProcessExited;
-    }
-
-    public void StartReading()
-    {
-        _readCts = new CancellationTokenSource();
-        _readTask = ReadOutputAsync(_readCts.Token);
-
-        // If process already exited before reading started, OnProcessExited
-        // called _readCts?.CancelAfter() which was a no-op (CTS didn't exist yet).
-        // Apply the drain timeout now.
-        if (PendingExitCode is not null)
-            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
-    }
-
-    /// <summary>
-    /// Publishes <paramref name="client"/> as the attached client.
-    /// </summary>
-    /// <param name="expectPaint">
-    /// Whether a <see cref="ReplayBufferedOutputAsync"/> paint follows. When true, live delivery
-    /// is held back until that paint has been sent.
-    /// <para>
-    /// This is not an optimisation, it is a correctness requirement. Attaching and painting are
-    /// two calls with an <c>await</c> between them (the attach RESPONSE is written in the gap), so
-    /// live chunks could reach the client first — and then the paint, which reflects the same
-    /// screen, delivered them a second time. The observable symptom was a duplicated chunk spliced
-    /// into an otherwise contiguous stream. A screen paint is only correct if the client has seen
-    /// nothing yet, so nothing may be sent until it lands.
-    /// </para>
-    /// <para>
-    /// Pass false only when there is nothing to paint (a brand-new session). A caller that passes
-    /// true and never calls <see cref="ReplayBufferedOutputAsync"/> stalls this session's output.
-    /// </para>
-    /// </param>
-    /// <param name="takeover">
-    /// The id of the live holder the caller expects to displace, or null to refuse when one
-    /// exists. The refusal exists to stop a SECOND GUI from silently stealing a terminal, so a
-    /// takeover has to be INFORMED: the caller names the holder (the daemon-side client id of
-    /// its own lost bridge, learned from <c>health</c>), and only that holder is displaced. A
-    /// name that does not match the current holder is refused exactly like no name at all — a
-    /// bare "yes, take it" flag was honoured unconditionally, and on the shared default instance
-    /// two windows restoring the same desktop stole every PTY from each other on every reload.
-    /// The case this exists for: after an SSH VPN drop the sshd on the host keeps the forwarded
-    /// socket open, so the daemon-side client of the lost bridge is never faulted and a plain
-    /// re-attach from the replacement bridge is refused. The displaced holder is detached (it
-    /// stops receiving output) and is told so with a <c>session.displaced</c> notification, so it
-    /// does not sit there looking stalled; the session is not closed.
-    /// </param>
-    /// <returns>
-    /// False when a live, healthy client other than <paramref name="client"/> already holds the
-    /// session and <paramref name="takeover"/> does not name it; nothing is changed in that case,
-    /// and <see cref="AttachedClientId"/> tells the caller who does hold it. Same rule as
-    /// <c>ManagedProcess.AttachAsync</c>: one GUI must not be able to silently steal another's
-    /// terminal. A null or faulted holder (a GUI that died without its disconnect cleanup having
-    /// run yet) is taken over, and re-attaching the client that already holds the session is
-    /// always allowed.
-    /// </returns>
-    public bool Attach(ServerClient client, bool expectPaint = true, string? takeover = null)
-    {
-        // Publish the client under the same lock that guards the buffer, so a live append racing
-        // the attach cannot observe a half-published state (fixes the out-of-order / stranded-chunk
-        // races). Actual delivery of buffered output happens in ReplayBufferedOutputAsync below.
-        ServerClient? displaced = null;
-        lock (_bufferLock)
-        {
-            var holder = _attachedClient;
-            if (holder is not null && !holder.IsFaulted && !ReferenceEquals(holder, client))
-            {
-                if (takeover is null || !string.Equals(takeover, holder.Id, StringComparison.Ordinal))
-                    return false; // someone live already holds it, and the caller did not name them
-                displaced = holder;
-            }
-
-            _attachedClient = client;
-            OwnerClientId = client.Id;
-            LastAttached = DateTime.UtcNow;
-            _paintPending = expectPaint;
-        }
-
-        // Outside the lock: ServerLog does file IO under its own lock, and the notification is
-        // a socket write.
-        if (displaced is not null)
-        {
-            ServerLog.Log($"Session {Id}: client {client.Id} took over from live holder {displaced.Id}");
-            NotifyDisplaced(displaced, client.Id);
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Tells a holder that another client took its session. Without this the displaced side just
-    /// stopped receiving output, which is indistinguishable from a stalled shell. Fire-and-forget:
-    /// a dead holder swallows it (WriteLineAsync faults the client rather than throwing).
-    /// </summary>
-    private void NotifyDisplaced(ServerClient displaced, string byClientId)
-    {
-        var notification = JsonRpcProtocol.SerializeNotification("session.displaced", new
-        {
-            sessionId = Id,
-            reason = "takeover",
-            byClientId
-        });
-        _ = displaced.WriteLineAsync(notification, CancellationToken.None);
-    }
-
-    /// <summary>
-    /// Brings the attached client up to date after it stopped receiving output.
-    ///
-    /// <para>
-    /// Paints the current screen, exactly as the <c>process.*</c> id-space does. The ring is the
-    /// fallback, not the mechanism: if a snapshot cannot be produced or delivered, the buffered
-    /// output is drained instead, so a serializer fault degrades to the pre-emulator behaviour
-    /// rather than to an empty terminal.
-    /// </para>
-    /// <para>
-    /// Name kept for its callers; it no longer replays in the normal path.
-    /// </para>
-    /// </summary>
-    public async Task ReplayBufferedOutputAsync()
-    {
-        // Hold the SAME gate the live drain uses. The snapshot is a delivery, and a delivery that
-        // is not ordered against the drain can land after live output it was meant to precede:
-        // the paint was previously sent outside the gate, so on a busy session the client could
-        // receive live chunks first and then the catch-up screen spliced in behind them. That is
-        // both a duplicate and a reordering, and it is what the gate's own comment already
-        // promised would not happen.
-        await _deliverGate.WaitAsync();
-        try
-        {
-            ServerClient? client;
-            string? snapshot;
-            long watermark;
-            lock (_bufferLock)
-            {
-                client = _attachedClient;
-                snapshot = client is null ? null : _screen.TrySerialize();
-                // Captured with the snapshot, under the lock that also guards Append and
-                // _screen.Feed: it names exactly the chunks this snapshot reflects.
-                watermark = _outputBuffer.NewestSeq;
-            }
-
-            if (client is not null && snapshot is not null && await TrySendOutputAsync(client, snapshot))
-            {
-                // Drop only what the snapshot actually covers. Clearing the whole ring here used
-                // to discard chunks appended DURING the send — the screen never showed them and
-                // the transcript no longer held them, so they were simply lost.
-                lock (_bufferLock)
-                    _outputBuffer.DropThrough(watermark);
-            }
-
-            // Send failed: nothing is discarded, so the next attempt can still deliver the ring.
-        }
-        finally
-        {
-            // Cleared whether or not the paint landed. On failure the ring still holds everything
-            // and the drain below is the fallback delivery — leaving the flag set would stall the
-            // session's output permanently rather than degrading to a replay.
-            lock (_bufferLock)
-                _paintPending = false;
-            _deliverGate.Release();
-        }
-
-        // Outside the gate, because DeliverBufferedOutputAsync takes it itself. Unconditional:
-        // after a successful paint the ring holds whatever arrived DURING it, and after a failed
-        // one it still holds everything — either way the remainder has to go out, and either way
-        // it goes out after the paint rather than racing it.
-        await DeliverBufferedOutputAsync();
-    }
-
-    private async Task DeliverBufferedOutputAsync()
-    {
-        await _deliverGate.WaitAsync();
-        try
-        {
-            while (true)
-            {
-                ServerClient client;
-                long droppedBytes;
-                bool hasChunk;
-                string data = "";
-                long seq = -1;
-                lock (_bufferLock)
-                {
-                    if (_attachedClient is not { } attached)
-                        return; // detached (or never attached): leave the buffer intact for next attach
-                    if (_paintPending)
-                        return; // attached but not yet painted: the paint must land first
-                    client = attached;
-
-                    // Emit a truncation marker first if output was dropped since the last one, so it
-                    // lands in the stream where the gap occurred (ahead of the surviving chunks).
-                    // Only PEEK the pending count here — it is committed after a confirmed send so a
-                    // failed send doesn't silently swallow the marker.
-                    droppedBytes = _outputBuffer.PendingDropBytes;
-                    hasChunk = droppedBytes == 0 && _outputBuffer.TryPeek(out data, out seq);
-                    if (droppedBytes == 0 && !hasChunk)
-                        return; // fully drained
-                }
-
-                if (droppedBytes > 0)
-                {
-                    var markerData = DetachOutputRing.BuildDropMarkerData(droppedBytes);
-                    if (!await TrySendOutputAsync(client, markerData))
-                        return; // marker not committed — retried on the next attach
-                    lock (_bufferLock)
-                        _outputBuffer.CommitDropMarker(droppedBytes);
-                    continue; // the marker does not consume a buffered chunk
-                }
-
-                if (!await TrySendOutputAsync(client, data))
-                    return; // write failed: chunk stays buffered, client detached — replays next attach
-                lock (_bufferLock)
-                    _outputBuffer.RemoveOldest(seq);
-            }
-        }
-        finally
-        {
-            _deliverGate.Release();
-        }
-    }
-
-    /// <summary>
-    /// Sends one output notification. On transport failure (VPN blip — the exact case this buffer
-    /// exists for) detaches the client so the unsent tail is retained and replayed on reattach,
-    /// rather than being consumed and lost. Returns false when the send failed.
-    /// </summary>
-    private async Task<bool> TrySendOutputAsync(ServerClient client, string data)
-    {
-        var notification = JsonRpcProtocol.SerializeNotification("output", new
-        {
-            sessionId = Id,
-            data
-        });
-        try
-        {
-            await client.WriteLineAsync(notification, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            // Defensive: WriteLineAsync currently swallows transport errors, but don't rely on it.
-            ServerLog.Log($"Session {Id} output delivery threw: {ex.Message}");
-        }
-
-        // WriteLineAsync marks the client faulted (and returns) on a dead transport instead of
-        // throwing. If the write didn't land, detach so the unsent chunk is retained and replayed
-        // on the next attach rather than being consumed and lost (the VPN-blip contract).
-        if (client.IsFaulted)
-        {
-            lock (_bufferLock)
-                if (ReferenceEquals(_attachedClient, client))
-                    _attachedClient = null;
-            ServerLog.Log($"Session {Id} output delivery failed (client faulted), retained for replay on reattach");
-            return false;
-        }
-
-        return true;
-    }
-
-    public void Detach()
-    {
-        lock (_bufferLock)
-        {
-            _attachedClient = null;
-            // "Waiting for a paint" is meaningless with nobody attached, and the next Attach sets
-            // it afresh. Harmless to leave set (the drain also requires a client) but it would be
-            // a live hold with no owner, which is exactly the shape of state that later confuses
-            // someone reading the drain.
-            _paintPending = false;
-        }
-    }
-
-    /// <summary>
-    /// Detaches only if the currently attached client is <paramref name="clientId"/>, atomically
-    /// under <c>_bufferLock</c>. Disconnect cleanup must use this rather than a check-then-act on
-    /// <see cref="AttachedClientId"/>: a concurrent <see cref="Attach"/> can publish a NEW client
-    /// between the check and the detach, and an unguarded <see cref="Detach"/> would then clear the
-    /// freshly-attached client — stranding an idle session's buffered prompt (the "reattached but
-    /// no prompt" symptom). Returns true if this call performed the detach.
-    /// </summary>
-    public bool DetachIf(string clientId)
-    {
-        lock (_bufferLock)
-        {
-            if (_attachedClient?.Id == clientId)
-            {
-                _attachedClient = null;
-                _paintPending = false;
-                return true;
-            }
-            return false;
-        }
-    }
-
-    public void WriteInput(string data)
-    {
-        if (!IsRunning)
-            throw new InvalidOperationException("Session process has exited");
-
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(data); }
-        catch (FormatException ex)
-        {
-            throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(data));
-        }
-        _connection.WriterStream.Write(bytes);
-        _connection.WriterStream.Flush();
-    }
-
-    public void Resize(int cols, int rows)
-    {
-        if (!IsRunning)
-            throw new InvalidOperationException("Session process has exited");
-        if (!TerminalGeometry.IsValid(cols, rows))
-            throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
-
-        _connection.Resize(cols, rows);
-
-        // Keep the screen at the PTY's geometry, or the snapshot an attach produces is laid out
-        // for the wrong width. Wrapped lines reflow rather than clip, so this preserves text.
-        lock (_bufferLock)
-            _screen.Resize(cols, rows);
-    }
-
-    private async Task ReadOutputAsync(CancellationToken cancellationToken)
-    {
-        var buffer = new byte[4096];
-        long totalBytes = 0;
-
-        ServerLog.Log($"ReadOutputAsync started for session {Id}, hasClient={_attachedClient is not null}");
-
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                int bytesRead;
-                try
-                {
-                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
-                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
-                    // Dispose() Kills+disposes _connection, closing the master fd so
-                    // the orphaned read unblocks.
-                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                        _connection.ReaderStream, buffer, cancellationToken);
-                }
-                catch (OperationCanceledException) { break; }
-                catch (IOException ex)
-                {
-                    ServerLog.Log($"Session {Id} IOException during read: {ex.Message}");
-                    break;
-                }
-
-                if (bytesRead == 0)
-                {
-                    ServerLog.Log($"Session {Id} EOF on reader (0 bytes)");
-                    break;
-                }
-
-                totalBytes += bytesRead;
-                var data = Convert.ToBase64String(buffer, 0, bytesRead);
-
-                // Route EVERY chunk through the buffer, then drain to the attached client (if any).
-                // Buffering first — rather than writing live output directly when a client happens
-                // to be attached — is what makes attach/replay/append atomic: buffered chunks always
-                // precede live ones, and a chunk appended during an in-flight attach is picked up by
-                // this same drain instead of being stranded. When detached, the drain is a no-op and
-                // the chunk waits in the (byte-capped) ring for the next attach.
-                lock (_bufferLock)
-                {
-                    _outputBuffer.Append(data, bytesRead);
-
-                    // Feed the screen from the same lock and the same chunk, so it and the ring
-                    // can never disagree about what has been seen.
-                    _screen.Feed(buffer.AsSpan(0, bytesRead));
-                }
-                await DeliverBufferedOutputAsync();
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected: process exit drain timeout or server shutdown
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"Session {Id} read error: {ex}");
-        }
-
-        long bufferedB, droppedB;
-        lock (_bufferLock) { bufferedB = _outputBuffer.BufferedBytes; droppedB = _outputBuffer.DroppedBytes; }
-        ServerLog.Log($"ReadOutputAsync ended for session {Id}: totalBytes={totalBytes} " +
-            $"buffered={bufferedB}B droppedOverflow={droppedB}B");
-
-        // The read loop may exit (via EIO/EOF) before OnProcessExited fires —
-        // the PTY slave closes before Porta.Pty delivers the exit event.
-        // Wait briefly for the exit event to arrive (skip if we're being disposed).
-        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
-        {
-            for (int i = 0; i < 50 && PendingExitCode is null; i++)
-                await Task.Delay(100);
-        }
-
-        // Fire exit AFTER all output has been drained — this guarantees
-        // clients receive all output notifications before session.exited.
-        if (PendingExitCode is null)
-        {
-            // ProcessExited event never fired (common on Windows ConPTY for
-            // short-lived processes). Check if the process actually exited
-            // and synthesize the exit notification so clients aren't left waiting.
-            // ??= under the lock: a real exit code arriving concurrently must never be
-            // clobbered by the synthesized 0.
-            try
-            {
-                if (_connection.WaitForExit(0))
-                {
-                    ServerLog.Log($"Session {Id} process exited but ProcessExited event never fired — synthesizing exit code 0");
-                    lock (_exitLock) _pendingExitCode ??= 0;
-                    Volatile.Write(ref _isRunning, 0);
-                }
-            }
-            catch { /* WaitForExit may throw if already disposed */ }
-        }
-
-        if (PendingExitCode is { } exitCode)
-        {
-            ExitCode = exitCode;
-            ExitedAt = DateTime.UtcNow;
-            ServerLog.Log($"Session {Id} firing Exited (deferred) with code {exitCode}");
-            Exited?.Invoke(Id, exitCode);
-        }
-        else if (!IsRunning)
-        {
-            ServerLog.Log($"Session {Id} WARNING: read loop ended, IsRunning=false but no pending exit code");
-        }
-    }
-
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
-    {
-        ServerLog.Log($"Session {Id} process exited with code {e.ExitCode}");
-        PendingExitCode = e.ExitCode;
-        Volatile.Write(ref _isRunning, 0);
-        // Don't fire Exited here — ReadOutputAsync will fire it after
-        // draining all remaining output from the PTY stream.
-        // Cancel the read CTS after a drain period — the PTY master FD
-        // may not EOF until Dispose(), so we can't rely on EOF alone.
-        // CancelAfter on the MAIN CTS ensures the currently-blocking
-        // ReadAsync gets interrupted (unlike a separate drain CTS which
-        // only takes effect on the next iteration).
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
-    }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-
-        _readCts?.Cancel();
-        _connection.ProcessExited -= OnProcessExited;
-
-        if (IsRunning)
-        {
-            // session.close: escalates past an ignored SIGHUP (PtyTermination), so a closed
-            // terminal's program cannot outlive the close with nothing left to reach it.
-            try { PtyTermination.Terminate(_connection, TimeSpan.FromSeconds(1), TimeSpan.Zero); }
-            catch { }
-        }
-
-        try { _readTask?.Wait(TimeSpan.FromSeconds(1)); }
-        catch { }
-
-        _readCts?.Dispose();
-        _connection.Dispose();
-        // _deliverGate is dropped, not disposed: a disposed SemaphoreSlim abandons its async
-        // waiters (a session.attach replay parked behind the live drain) and they never return.
-        // See ManagedProcess.Dispose.
-
-        Volatile.Write(ref _isRunning, 0);
     }
 }
 
@@ -2142,6 +1613,37 @@ internal sealed class ServerClient : IAsyncDisposable
     // this, cleanup writes this and then reads the registrations. That only excludes "each missed
     // the other" if the write is visible before the read that follows it — a full fence.
     internal void MarkDisconnectCleanupStarted() => Interlocked.Exchange(ref _disconnectCleanupStarted, 1);
+
+    private int _readLoopEnded; // 1 = the server will read nothing more from this client
+
+    /// <summary>
+    /// Whether this client can still be the HOLDER of something — the one question every takeover
+    /// check asks (agent attach, a PTY's claim, an <c>sm.exec</c> takeover). False from the moment
+    /// its read loop ends, which is BEFORE the bounded handler drain and the disconnect cleanup
+    /// that follow it, and long before the client leaves the registry at the end of that cleanup.
+    ///
+    /// <para>
+    /// The checks used to read three different things, each wrong in its own window:
+    /// <c>clients.ContainsKey</c> (agents) stayed true for the drain (up to 5s) plus an awaited
+    /// Copilot cleanup (up to 10s), so a restore's attach was refused "another window holds this
+    /// chat" and offered a takeover against a client that no longer existed; <c>!IsFaulted</c>
+    /// (PTYs) misses a plain EOF, which does not fault anything until the final dispose; and
+    /// <see cref="DisconnectCleanupStarted"/> comes after the drain. A client that will never send
+    /// another request holds nothing a live one should be refused for.
+    /// </para>
+    /// </summary>
+    public bool IsLiveHolder => Volatile.Read(ref _readLoopEnded) == 0 && !DisconnectCleanupStarted && !IsFaulted;
+
+    /// <summary>The read loop has ended (EOF, fault, cancellation). See <see cref="IsLiveHolder"/>.</summary>
+    internal void MarkReadLoopEnded() => Interlocked.Exchange(ref _readLoopEnded, 1);
+
+    /// <summary>
+    /// Whether <paramref name="clientId"/> names a registered client that is still a live holder.
+    /// An id that is not registered at all is no holder either.
+    /// </summary>
+    internal static bool IsLiveHolderId(
+        System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient> clients, string clientId)
+        => clients.TryGetValue(clientId, out var c) && c.IsLiveHolder;
 
     /// <summary>
     /// Marks the client as authenticated.
@@ -2294,12 +1796,17 @@ internal sealed class ServerClient : IAsyncDisposable
             // the socket write blocked once its buffer fills. Without a timeout that write — and
             // thus _writeLock — never returns, freezing the PTY output pump forever even after
             // the GUI reattaches. On timeout, treat the client as dead so it gets reaped.
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(SendTimeout);
+            //
+            // The caller's token governs the wait for the lock, never the write itself: a frame
+            // that has started is written whole. A handler token can now be one request's
+            // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
+            // line on a connection that stays open — every later frame unparseable.
+            using var timeoutCts = new CancellationTokenSource(SendTimeout);
             await _writer.WriteLineAsync(line.AsMemory(), timeoutCts.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (lockTaken)
         {
+            // Only the send timeout can cancel once the lock is held.
             MarkFaulted();
         }
         catch (IOException)

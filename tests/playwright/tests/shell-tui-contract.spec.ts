@@ -155,20 +155,16 @@ test.describe('Terminal ↔ CLI contract', () => {
   });
 
   test('a --print CLI gets a stdin stream that reaches EOF', async ({ browser }) => {
-    // KNOWN BUG — documented, not yet fixed. A command containing a shell pipeline that
-    // resolves to PTY mode is handed to process.spawn as raw argv, so `|` becomes a literal
-    // argument and the first word is resolved as a file relative to $HOME:
+    // A pipeline whose native stage would get a PTY used to be handed to process.spawn as raw
+    // argv — a PTY execs one program, with no shell — so `|` became an argument:
     //
     //   process.spawn: InvalidOperationException: Could not start terminal process
     //     C:\Users\dev\echo "piped-payload" "|" "node" "...mock-tui.js" "--print"
-    //     The system cannot find the file specified.
     //
-    // The user sees only the scrubbed "Internal error". A PTY must run the pipeline through a
-    // shell (that is what a real terminal does) or refuse to PTY-spawn metacharacter commands.
-    // test.fail() keeps the suite honest: it documents the defect AND starts failing loudly
-    // once the bug is fixed, so this marker cannot rot.
-    test.fail();
-
+    // A compound line now always runs in the session (CommandAliasResolver.IsCompoundCommandLine),
+    // which runs the pipeline and gives node a stdin that reaches EOF. This was test.fail() until
+    // then, and that marker also misfired: a run slowed past the test timeout reads "timedOut",
+    // not the expected "failed", and was reported as a failure.
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
     try {

@@ -13,9 +13,9 @@ namespace BeagleTerm.PowerShell;
 /// Each method sends JSON-RPC calls through a shared <see cref="ISessionBridge"/>.
 /// The bridge is lazily obtained from the manager on first use.
 ///
-/// File, AI/Copilot, and environment variable operations are delegated to
-/// <see cref="BridgeFileContext"/>, <see cref="BridgeAiContext"/>, and
-/// <see cref="BridgeEnvContext"/> respectively.
+/// Files, agents (Copilot, ACP) and environment variables are sub-contexts —
+/// <see cref="Files"/>, <see cref="Agents"/>, <see cref="EnvironmentVariables"/> — that callers use
+/// directly; nothing is forwarded through this type.
 /// </summary>
 public sealed class BridgeSessionContext : ISessionContext
 {
@@ -139,6 +139,15 @@ public sealed class BridgeSessionContext : ISessionContext
 
     public string Id => _sessionId;
 
+    /// <summary>The session's files. Callers use the sub-context directly; nothing is forwarded.</summary>
+    public ISessionFiles Files => _fileContext;
+
+    /// <summary>The session's environment variables.</summary>
+    public ISessionEnvironmentVariables EnvironmentVariables => _envContext;
+
+    /// <summary>The agent chats (Copilot, ACP) the session's host runs for it.</summary>
+    public ISessionAgents Agents => _aiContext;
+
     /// <summary>
     /// The bridge this context is CURRENTLY bound to, or null when it has not acquired one
     /// yet. Never connects: <see cref="GetBridgeAsync"/> would spin a bridge up, which a
@@ -164,6 +173,14 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </para>
     /// </summary>
     public string SessionManagerId { get; internal set; } = string.Empty;
+
+    /// <summary>
+    /// The id the host's daemon lists this registration under in <c>session.list</c> — what a
+    /// reconcile must ask about. The session-manager id for a PowerShell session (listed as
+    /// <c>type: "ps"</c>); for an attached PTY, the daemon's own <c>session.*</c> id, because the
+    /// context is registered under the GUI's local PTY id, which no daemon list can ever name.
+    /// </summary>
+    internal string DaemonListedId { get; init; } = string.Empty;
 
     /// <summary>
     /// The id every <c>ps.*</c> and <c>sm.*</c> RPC must carry.
@@ -339,37 +356,6 @@ public sealed class BridgeSessionContext : ISessionContext
         });
     }
 
-    public TabCompletionResult? GetCompletions(string input, int cursorPosition,
-        CancellationToken cancellationToken = default)
-    {
-        // Bridge operations are async; block here to match the synchronous interface
-        return GetCompletionsInternalAsync(input, cursorPosition, cancellationToken)
-            .GetAwaiter().GetResult();
-    }
-
-    private async Task<TabCompletionResult?> GetCompletionsInternalAsync(
-        string input, int cursorPosition, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var bridge = await GetBridgeAsync(cancellationToken);
-            var response = await bridge.SendRequestAsync("ps.getCompletions",
-                new { sessionId = WireSessionId, input, cursorPosition }, cancellationToken);
-
-            if (!response.IsError && response.Result is { } resultEl
-                && resultEl.ValueKind != JsonValueKind.Null)
-            {
-                return resultEl.Deserialize<TabCompletionResult>(JsonOptions);
-            }
-        }
-        catch
-        {
-            // Return null on any failure
-        }
-
-        return null;
-    }
-
     /// <summary>
     /// The location as currently cached, for the cache's own tests. Not a caller-facing accessor:
     /// callers ask <see cref="GetSessionLocationAsync"/>, which fetches when the cache is
@@ -469,39 +455,6 @@ public sealed class BridgeSessionContext : ISessionContext
         return null;
     }
 
-    public (string editor, string[] args) ResolveEditor()
-    {
-        // Bridge operations are async; block here to match the synchronous interface
-        return ResolveEditorInternalAsync().GetAwaiter().GetResult();
-    }
-
-    private async Task<(string editor, string[] args)> ResolveEditorInternalAsync()
-    {
-        try
-        {
-            var bridge = await GetBridgeAsync();
-            var response = await bridge.SendRequestAsync("ps.resolveEditor");
-
-            if (!response.IsError && response.Result is { } resultEl)
-            {
-                var editor = resultEl.TryGetProperty("editor", out var editorEl)
-                    ? editorEl.GetString() ?? "nano"
-                    : "nano";
-                var args = resultEl.TryGetProperty("args", out var argsEl)
-                    && argsEl.ValueKind == JsonValueKind.Array
-                    ? argsEl.EnumerateArray().Select(a => a.GetString() ?? "").ToArray()
-                    : Array.Empty<string>();
-                return (editor, args);
-            }
-        }
-        catch
-        {
-            // Fallback to nano on any failure
-        }
-
-        return ("nano", Array.Empty<string>());
-    }
-
     public async Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default)
     {
         try
@@ -573,34 +526,6 @@ public sealed class BridgeSessionContext : ISessionContext
     // bridge, and consumers that show the label for a local session read it from elsewhere.
     private string FallbackHostname() => _config is LocalTransportConfig ? "remote" : _config.HostLabel;
 
-    // --- File operations (delegated to BridgeFileContext) ---
-
-    /// <summary>
-    /// Serve a binary file from the remote host via the session bridge.
-    /// Returns the raw bytes and MIME type, or an error message.
-    /// </summary>
-    public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
-        string path, CancellationToken ct = default)
-        => _fileContext.ServeFileAsync(path, ct);
-
-    /// <summary>
-    /// Read a file on the remote host via the session bridge.
-    /// </summary>
-    public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-        string path, string? cwd, CancellationToken ct = default)
-        => _fileContext.ReadFileAsync(path, cwd, ct);
-
-    /// <summary>
-    /// Write a file on the remote host via the session bridge.
-    /// </summary>
-    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default)
-        => _fileContext.WriteFileAsync(path, cwd, content, ct);
-
-    public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-        string path, string? cwd, byte[] content, CancellationToken ct = default)
-        => _fileContext.WriteFileBytesAsync(path, cwd, content, ct);
-
     /// <summary>
     /// The bridge does the moving. Local, WSL and SSH bridges each implement
     /// <see cref="Pty.Transport.ITreeUploader"/> in the way their host is reachable; this only
@@ -647,99 +572,10 @@ public sealed class BridgeSessionContext : ISessionContext
         }
     }
 
-    public List<ObjectData> GetChildren(string directoryPath)
-        => _fileContext.GetChildren(directoryPath);
-
-    // --- Environment variable operations (delegated to BridgeEnvContext) ---
-
-    public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default)
-        => _envContext.GetEnvironmentVariablesAsync(ct);
-
-    public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default)
-        => _envContext.SetEnvironmentVariableAsync(name, value, ct);
-
-    public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default)
-        => _envContext.DeleteEnvironmentVariableAsync(name, ct);
-
     public void ClearScreen()
     {
         // No remote screen state to clear
     }
-
-    // --- AI session operations (delegated to BridgeAiContext) ---
-
-    /// <summary>
-    /// Creates an AI CLI session on the remote host via the session bridge.
-    /// </summary>
-    public Task<int> CreateAiSessionAsync(
-        string sessionId, string command, string[] args, string? cwd,
-        CancellationToken ct = default)
-        => _aiContext.CreateAiSessionAsync(sessionId, command, args, cwd, ct);
-
-    /// <summary>
-    /// Sends text to an AI session's stdin on the remote host.
-    /// </summary>
-    public Task SendAiInputAsync(string sessionId, string text, CancellationToken ct = default)
-        => _aiContext.SendAiInputAsync(sessionId, text, ct);
-
-    /// <summary>
-    /// Closes an AI session on the remote host.
-    /// </summary>
-    public Task<bool> CloseAiSessionAsync(string sessionId, CancellationToken ct = default)
-        => _aiContext.CloseAiSessionAsync(sessionId, ct);
-
-    /// <summary>
-    /// Creates a Copilot SDK session on the remote host via the session bridge.
-    /// </summary>
-    public Task<string> CreateCopilotSessionAsync(
-        string sessionId, string? correlationId, string? model, string? systemPrompt,
-        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false)
-        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct,
-            resumeSessionId, ephemeral);
-
-    /// <summary>
-    /// Sends a message to a Copilot session on the remote host.
-    /// </summary>
-    public Task SendCopilotMessageAsync(string sessionId, string content, CancellationToken ct = default)
-        => _aiContext.SendCopilotMessageAsync(sessionId, content, ct);
-
-    /// <summary>
-    /// Aborts the current response in a Copilot session on the remote host.
-    /// </summary>
-    public Task AbortCopilotSessionAsync(string sessionId, CancellationToken ct = default)
-        => _aiContext.AbortCopilotSessionAsync(sessionId, ct);
-
-    /// <summary>
-    /// Kills a Copilot session on the remote host.
-    /// </summary>
-    public Task KillCopilotSessionAsync(string sessionId, CancellationToken ct = default)
-        => _aiContext.KillCopilotSessionAsync(sessionId, ct);
-
-    /// <summary>
-    /// Lists the Copilot sessions the remote host is still holding.
-    /// </summary>
-    public Task<JsonElement?> ListCopilotSessionsAsync(CancellationToken ct = default)
-        => _aiContext.ListCopilotSessionsAsync(ct);
-
-    /// <summary>
-    /// Reattaches to a Copilot session that outlived the GUI; the host replays what it missed.
-    /// </summary>
-    public Task AttachCopilotSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
-        => _aiContext.AttachCopilotSessionAsync(sessionId, correlationId, ct, takeover);
-
-    /// <summary>
-    /// Lists available Copilot models on the remote host.
-    /// </summary>
-    public Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)
-        => _aiContext.ListCopilotModelsAsync(ct);
-
-    /// <summary>
-    /// Gets auth status from Copilot on the remote host.
-    /// </summary>
-    public Task<JsonElement?> GetCopilotAuthStatusAsync(CancellationToken ct = default)
-        => _aiContext.GetCopilotAuthStatusAsync(ct);
 
     /// <summary>
     /// Asks the session server for a session manager's CURRENT working directory.
@@ -808,53 +644,6 @@ public sealed class BridgeSessionContext : ISessionContext
             => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
                 ? v.GetString() : null;
     }
-
-    /// <summary>Creates an ACP agent session on the remote host via the session bridge.</summary>
-    public Task CreateAcpSessionAsync(
-        string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null)
-        => _aiContext.CreateAcpSessionAsync(sessionId, correlationId, command, cwd, initialPrompt, ct, resumeAgentSessionId);
-
-    /// <summary>Sends a message to an ACP session on the remote host.</summary>
-    public Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
-        => _aiContext.SendAcpMessageAsync(sessionId, content, ct);
-
-    /// <summary>Lists the ACP sessions this host holds, attached or detached.</summary>
-    public Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default)
-        => _aiContext.ListAcpSessionsAsync(ct);
-
-    /// <summary>Reclaims a surviving ACP session and replays what it produced while detached.</summary>
-    public Task AttachAcpSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
-        => _aiContext.AttachAcpSessionAsync(sessionId, correlationId, ct, takeover);
-
-    /// <summary>Closes an ACP session on the remote host.</summary>
-    public Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
-        => _aiContext.CloseAcpSessionAsync(sessionId, ct);
-
-    /// <summary>Aborts the current turn in an ACP session on the remote host.</summary>
-    public Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default)
-        => _aiContext.AbortAcpSessionAsync(sessionId, ct);
-
-    /// <summary>Answers a pending ACP permission request on the remote host.</summary>
-    public Task RespondAcpPermissionAsync(
-        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
-        => _aiContext.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
-
-    /// <summary>Changes a negotiated agent setting (model, mode, effort) on the remote host.</summary>
-    public Task SetAcpConfigOptionAsync(
-        string sessionId, string optionId, string value, CancellationToken ct = default)
-        => _aiContext.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
-
-    // --- File transfer operations (delegated to BridgeFileContext) ---
-
-    public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
-        string path, CancellationToken ct = default)
-        => _fileContext.ProbeFileAsync(path, ct);
-
-    public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
-        string path, long maxSize, CancellationToken ct = default)
-        => _fileContext.ReadFileContentAsync(path, maxSize, ct);
 
     // --- Notification subscription ---
 

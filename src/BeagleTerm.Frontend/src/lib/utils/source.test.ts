@@ -8,7 +8,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   },
 }));
 
-import { isRemoteSessionManager, isTransferEligible, getConnectionKind, getHostname } from './source';
+import { isRemoteSessionManager, isTransferEligible, getConnectionKind, getHostname, uriHost } from './source';
 
 beforeEach(() => {
   mockGetSessionManager.mockReset();
@@ -105,5 +105,17 @@ describe('getHostname', () => {
 
   it('returns undefined for undefined sessionManagerId', () => {
     expect(getHostname(undefined)).toBeUndefined();
+  });
+});
+
+describe('uriHost', () => {
+  it('strips the scheme whatever its case, as the backend parses it', () => {
+    expect(uriHost('workspace://testuser@beagle-test-ssh')).toBe('testuser@beagle-test-ssh');
+    expect(uriHost('WORKSPACE://testuser@beagle-test-ssh')).toBe('testuser@beagle-test-ssh');
+    expect(uriHost('Wsl://Ubuntu')).toBe('Ubuntu');
+  });
+
+  it('leaves a value with no scheme alone', () => {
+    expect(uriHost('user@host:22')).toBe('user@host:22');
   });
 });

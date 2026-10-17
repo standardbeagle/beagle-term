@@ -106,7 +106,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
                 $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
         }
 
-        await _context.CreateAcpSessionAsync(
+        await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
             request.ResumeAgentSessionId)
             .ConfigureAwait(false);
@@ -119,7 +119,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     /// </summary>
     public async Task<AcpSessionListing> ListSessionsAsync(CancellationToken ct = default)
     {
-        var result = await _context.ListAcpSessionsAsync(ct).ConfigureAwait(false);
+        var result = await _context.Agents.ListAcpSessionsAsync(ct).ConfigureAwait(false);
         // Read defensively: a daemon older than the field simply omits it, and unknown is a valid
         // answer that callers must not mistake for a mismatch.
         var daemonInstanceId = result is { } r
@@ -158,25 +158,25 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
     public Task AttachSessionAsync(
         string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
-        => _context.AttachAcpSessionAsync(sessionId, correlationId, ct, takeover);
+        => _context.Agents.AttachAcpSessionAsync(sessionId, correlationId, ct, takeover);
 
     public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)
-        => _context.SendAcpMessageAsync(sessionId, content, ct);
+        => _context.Agents.SendAcpMessageAsync(sessionId, content, ct);
 
     public Task CloseSessionAsync(string sessionId, CancellationToken ct = default)
-        => _context.CloseAcpSessionAsync(sessionId, ct);
+        => _context.Agents.CloseAcpSessionAsync(sessionId, ct);
 
     public Task AbortAsync(string sessionId, CancellationToken ct = default)
-        => _context.AbortAcpSessionAsync(sessionId, ct);
+        => _context.Agents.AbortAcpSessionAsync(sessionId, ct);
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
         CancellationToken ct = default)
-        => _context.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
 
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
-        => _context.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+        => _context.Agents.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
 
     public void Dispose()
     {

@@ -7,7 +7,7 @@ namespace BeagleTerm.PowerShell;
 /// Environment variable operations delegated from <see cref="BridgeSessionContext"/>.
 /// Handles Get/Set/Delete environment variables via JSON-RPC calls through a shared bridge accessor.
 /// </summary>
-internal sealed class BridgeEnvContext
+internal sealed class BridgeEnvContext : ISessionEnvironmentVariables
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
     /// <summary>

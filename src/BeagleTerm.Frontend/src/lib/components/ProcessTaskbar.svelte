@@ -3,6 +3,7 @@
   import type { Desktop, ProcessState } from '$lib/types/desktop';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { uriHost } from '$lib/utils/source';
   import { dockStore } from '$lib/stores/dock.svelte';
   import ContextMenu from './ContextMenu.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
@@ -143,7 +144,7 @@
     {@const procSm = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined}
     {@const smState = sessionManagerStore.getStateForProcess(process)}
     {@const isDisconnected = smState === 'disconnected' || smState === 'failed'}
-    {@const procHostname = procSm?.connectionUri?.replace(/^[a-z]+:\/\//, '')}
+    {@const procHostname = procSm?.connectionUri ? uriHost(procSm.connectionUri) : undefined}
     {@const procKind = procSm?.connectionKind}
     <button
       class="process-tab"

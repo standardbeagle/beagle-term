@@ -25,6 +25,9 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
 
     private int _disposed;
 
+    /// <summary>The server itself, for a test that checks an answer against the daemon's own state.</summary>
+    public SessionServer.SessionServer Server => _server;
+
     private InProcessSessionServer(
         SessionServer.SessionServer server,
         SessionBridge bridge,

@@ -461,28 +461,32 @@ public sealed class AcpService : IAsyncDisposable
 
     private async Task RunTurnAsync(AcpSession s, string content)
     {
+        Exception? failure = null;
         try
         {
+            // session/prompt resolves when the turn ends.
             await s.Connection.RequestAsync("session/prompt", new
             {
                 sessionId = s.AcpSessionId,
                 prompt = new[] { new { type = "text", text = content } }
             }).ConfigureAwait(false);
-
-            // session/prompt resolves when the turn ends.
-            SessionIdle?.Invoke(s.Id);
         }
         catch (Exception ex)
         {
-            // Both: the error is what happened, idle is that the turn is over. A client that got
-            // only the error kept its spinner up for a turn that would never end.
-            ReportFailure(s.Id, "session/prompt", ex);
-            SessionIdle?.Invoke(s.Id);
+            failure = ex;
         }
-        finally
-        {
-            Volatile.Write(ref s.TurnInFlight, 0);
-        }
+
+        // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
+        // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle
+        // failed "still answering", acp.attached read busy for a turn that had ended (a reattached
+        // chat stuck on its spinner), and a turn started from the idle handler had its flag
+        // cleared from under it by the finally that ran next.
+        Volatile.Write(ref s.TurnInFlight, 0);
+
+        // Both on failure: the error is what happened, idle is that the turn is over. A client
+        // that got only the error kept its spinner up for a turn that would never end.
+        if (failure is not null) ReportFailure(s.Id, "session/prompt", failure);
+        SessionIdle?.Invoke(s.Id);
     }
 
     /// <summary>Whether a prompt is in flight for the session (false for an unknown session).</summary>
@@ -574,10 +578,12 @@ public sealed class AcpService : IAsyncDisposable
         return tcs.TrySetResult(new { outcome });
     }
 
-    public bool CloseSession(string sessionId)
-        => CloseSessionAsync(sessionId).GetAwaiter().GetResult();
-
-    /// <summary>Closes only after confirmed process exit. A failed stop retains the session for retry.</summary>
+    /// <summary>
+    /// Closes only after confirmed process exit. A failed stop retains the session for retry.
+    /// False when there was no such session. There is deliberately no synchronous form: the GUI's
+    /// in-process channel reaches this from a message handler, and a blocking close parked the
+    /// WebSocket read thread for the stop's 5s plus a kill.
+    /// </summary>
     public async Task<bool> CloseSessionAsync(string sessionId, CancellationToken ct = default)
     {
         if (StopFailureForTest is { } fail) await fail(sessionId).ConfigureAwait(false);

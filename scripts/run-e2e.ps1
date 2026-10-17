@@ -135,15 +135,33 @@ function Get-BackendCapacity {
 # endpoint reports liveness, not capacity to do more work. A restart costs ~20-30s against
 # batches that take minutes, so it is cheaper to pay it every time than to guess. The capacity
 # probe is still consulted, purely to say WHY in the log.
+#
+# Only the first restart of a run builds. The sources do not change under a run, and a restart
+# through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
+# of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
+# rest start that same build (-NoBuild), and health is polled every second, not every five.
+$script:backendBuilt = $false
 function Restart-Backend {
     param([string]$Why)
-    Write-Host "[e2e] restarting backend: $Why" -ForegroundColor Yellow
-    Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend-e2e' -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(300)
+    $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
+    if ($script:backendBuilt) { $runArgs += '-NoBuild' }
+    Write-Host "[e2e] restarting backend$(if ($script:backendBuilt) { ' (no build)' }): $Why" -ForegroundColor Yellow
+    $started = Get-Date
+    Start-Process tman -ArgumentList $runArgs -WindowStyle Hidden
+    # Down first, then up: polled every second, the OLD backend answers /health until --replace
+    # has killed it, and that answer must not be read as the new one's. (HttpListener's port is
+    # owned by System, so the listener's pid cannot tell them apart.)
+    $goneBy = $started.AddSeconds(60)
+    while ((Test-Url $backendHealth) -and (Get-Date) -lt $goneBy) { Start-Sleep -Seconds 1 }
+    $deadline = $started.AddSeconds(300)
     do {
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 1
         $ok = Test-Url $backendHealth
     } while (-not $ok -and (Get-Date) -lt $deadline)
+    if ($ok) {
+        $script:backendBuilt = $true
+        Write-Host ("[e2e] backend healthy after {0:n0}s" -f ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
+    }
     return $ok
 }
 
@@ -159,18 +177,25 @@ function Restart-Backend {
 # (the old one is gone, and the new one connects to nothing until a page asks), the locks its
 # predecessor could have left are removed. Only on hosts this run owns: the fixture containers
 # and the dedicated distro, never a developer's default one.
+#
+# The lock is per INSTANCE (RemoteHostLayout): the E2E backend runs as `e2e` (backend-e2e's
+# -IsolatedRuntime), so its deployer takes ~/.beagle-term-e2e.deploy.lock and deploys into
+# ~/.beagle-term-e2e. That is the only lock cleared here — the default instance's
+# ~/.beagle-term.deploy.lock belongs to whatever else uses the host.
+$E2eInstance = 'e2e'
 function Clear-OrphanedDeployLocks {
+    $lockName = ".beagle-term-$E2eInstance.deploy.lock"
     & wsl.exe docker info *> $null
     if ($LASTEXITCODE -eq 0) {
         $names = @(& wsl.exe docker ps --filter 'name=beagleterm-ssh' --format '{{.Names}}' 2>$null) |
             ForEach-Object { "$_".Trim() } | Where-Object { $_ }
         foreach ($name in $names) {
-            & wsl.exe docker exec $name rm -rf /home/testuser/.beagle-term.deploy.lock *> $null
+            & wsl.exe docker exec $name rm -rf "/home/testuser/$lockName" *> $null
         }
     }
     $distro = $env:BEAGLE_E2E_WSL_DISTRO
     if ($distro -and $distro -ne 'default') {
-        & wsl.exe -d $distro -- sh -c 'rm -rf "$HOME/.beagle-term.deploy.lock"' *> $null
+        & wsl.exe -d $distro -- sh -c "rm -rf `"`$HOME/$lockName`"" *> $null
     }
 }
 
@@ -181,21 +206,68 @@ function Get-RestartReason {
     return "sessions=$($cap.sessions) handles=$($cap.processHandleCount)"
 }
 
-# The frontend is restarted only when it is DOWN. It holds no session state, so it does not
-# degrade the way the backend does — but it does disappear: a dev server whose tman runner is
-# gone is an orphan, and the next tman call of any kind reaps it. That took the frontend out
-# from under a batch in the middle of a run, and every later spec skipped or failed on
-# ERR_CONNECTION_REFUSED. Started here under its tman name, it is owned by a live runner.
-function Start-FrontendIfDown {
-    if (Test-Url $frontendUrl) { return $true }
-    Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
-    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden
+# The frontend is restarted when it is DOWN or STALE, never on a schedule. It holds no session
+# state, so it does not degrade the way the backend does — but:
+#
+#   * It disappears: a dev server whose tman runner is gone is an orphan, and the next tman call
+#     of any kind reaps it. That took the frontend out from under a batch in the middle of a run,
+#     and every later spec skipped or failed on ERR_CONNECTION_REFUSED. Started here under its
+#     tman name, it is owned by a live runner.
+#   * It goes stale. Vite takes edits into the module graph it already has, and after a store
+#     changes, the instance the page loaded and the one a spec imports by URL
+#     (`import('/src/lib/stores/…')` — dialog-a11y's replace prompt, stalled-requests' session
+#     probe) can be two different modules. The spec then drives or reads a store the app never
+#     sees, and fails the same way on every run until someone restarts the server by hand: two
+#     full runs failed exactly those two tests, both green on a fresh frontend. So a server
+#     started before the newest file under src/ (a merge, a checkout, an edit) is restarted.
+#   * It may not be THIS tree's. Another checkout's dev server on :5273 answers 200 and serves
+#     that checkout's code; the run would test the wrong tree. That server is someone else's, so
+#     the run stops and says so rather than killing it.
+$frontendDir = Join-Path $repo 'src\BeagleTerm.Frontend'
+
+function Get-FrontendListener {
+    $conn = Get-NetTCPConnection -LocalPort 5273 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $conn) { return $null }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+    if (-not $proc) { return $null }
+    [pscustomobject]@{ Pid = [int]$conn.OwningProcess; CommandLine = "$($proc.CommandLine)"; Started = $proc.CreationDate }
+}
+
+function Get-FrontendSourceTime {
+    (Get-ChildItem (Join-Path $frontendDir 'src') -Recurse -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1)?.LastWriteTime
+}
+
+# $null when the frontend is up and serving this tree's current source; otherwise why it is not.
+function Confirm-Frontend {
+    $listener = Get-FrontendListener
+    if ($listener -and $listener.CommandLine -notlike "*$frontendDir*") {
+        return "port 5273 is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, then: $frontendCommand"
+    }
+    $source = Get-FrontendSourceTime
+    $stale = $listener -and $source -and $source -gt $listener.Started
+    if ($listener -and -not $stale -and (Test-Url $frontendUrl)) { return $null }
+
+    if ($stale) {
+        Write-Host "[e2e] frontend (:5273) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
+    } else {
+        Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
+    }
+    if ($listener) {
+        Push-Location $repo
+        try { & tman kill frontend 2>&1 | Out-Null } finally { Pop-Location }
+        # Killing the runner does not always end vite: its node process can keep the port.
+        $left = Get-FrontendListener
+        if ($left -and $left.CommandLine -like "*$frontendDir*") { Stop-Process -Id $left.Pid -Force -ErrorAction SilentlyContinue }
+    }
+    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden -WorkingDirectory $repo
     $deadline = (Get-Date).AddSeconds(120)
     do {
         Start-Sleep -Seconds 3
         $ok = Test-Url $frontendUrl
     } while (-not $ok -and (Get-Date) -lt $deadline)
-    return $ok
+    if ($ok) { return $null }
+    return "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
 }
 
 # ── Targeted run ─────────────────────────────────────────────────────────────────────────
@@ -206,7 +278,9 @@ if ($forward.Count -gt 0) {
     # every test fail in a way that reads as a product bug, so say so before running any.
     $down = @()
     if (-not (Test-Url $backendHealth)) { $down += "backend (:5280) is not answering. Start it with:`n    $backendCommand" }
-    if (-not (Test-Url $frontendUrl))   { $down += "frontend (:5273) is not answering. Start it with:`n    $frontendCommand" }
+    # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
+    # the same specs on every targeted rerun, which is exactly when nobody suspects the server.
+    if ($why = Confirm-Frontend)        { $down += $why }
     if ($down) {
         $down | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor Red }
         exit 2
@@ -503,6 +577,18 @@ function Get-FailedTests($Suite, [string]$File) {
     foreach ($child in @($Suite.suites | Where-Object { $null -ne $_ })) { Get-FailedTests $child $file }
 }
 
+function Get-TestTimings($Suite, [string]$File) {
+    # Same walk as Get-FailedTests, every spec: the last attempt's duration and status.
+    if ($null -eq $Suite) { return }
+    $file = if ($Suite.file) { $Suite.file } else { $File }
+    foreach ($spec in @($Suite.specs | Where-Object { $null -ne $_ })) {
+        $result = @($spec.tests | ForEach-Object { $_.results } | Where-Object { $_ }) | Select-Object -Last 1
+        if ($null -eq $result) { continue }
+        [pscustomobject]@{ file = $file; title = $spec.title; status = $result.status; durationMs = [int]$result.duration }
+    }
+    foreach ($child in @($Suite.suites | Where-Object { $null -ne $_ })) { Get-TestTimings $child $file }
+}
+
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
@@ -513,8 +599,15 @@ Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches b
 $done = @{}
 foreach ($b in Read-Batches $runDir) { if (-not $b.infrastructure) { $done[[int]$b.batch] = $b } }
 
-if (-not (Start-FrontendIfDown)) {
-    Stop-Run "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
+if ($why = Confirm-Frontend) { Stop-Run $why }
+
+# Before anything slow. A checkout whose tests/playwright was never installed (any fresh
+# worktree) spent ~20 minutes on fixture setup and then aborted batch 1 with "playwright exited
+# 1 ... without writing a report" — the cause, "playwright is not recognized", was only on the
+# console of a detached run.
+$playwrightBin = Join-Path $playwrightDir 'node_modules/.bin/playwright'
+if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
+    Stop-Run "playwright is not installed in $playwrightDir - install it once with: cd tests/playwright; pnpm install --frozen-lockfile"
 }
 
 [void](Initialize-Fixtures (-not $modes.Contains('resume')))
@@ -527,7 +620,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $batch = @($specs[$start..([Math]::Min($start + $batchSize - 1, $specs.Count - 1))])
 
     $freeStart = Wait-ForMemory
-    if (-not (Start-FrontendIfDown)) { Stop-Run "frontend (:5273) went down before batch $n and could not be restarted. Log: .tman\frontend.log" }
+    if ($why = Confirm-Frontend) { Stop-Run "before batch ${n}: $why" }
     # Before the backend restart below: setup restarts the containers under any connection a
     # backend holds, and the backend this batch gets must come up against fixtures that are up.
     [void](Repair-FixturesIfDown)
@@ -538,7 +631,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     if (-not (Restart-Backend $why)) {
         # Once more before giving up: a restart can lose a race with the port's last holder.
         if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
-            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\debug-*.log"
+            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
         }
     }
     $firstBatch = $false
@@ -583,9 +676,29 @@ for ($n = 1; $n -le $totalBatches; $n++) {
                         file = $f.file; title = $f.title; durationMs = $f.durationMs; error = $f.error } |
                 ConvertTo-Json -Compress | Add-Content -Path (Join-Path $e2eRoot 'failures.jsonl') -Encoding utf8
         }
+        # Timings survive the report: one line per test into test-results/e2e/timings.jsonl, green
+        # batches included — the green ones are the trend worth reading (scripts/test-timings.ps1).
+        try {
+            foreach ($t in @($report.suites | Where-Object { $null -ne $_ } | ForEach-Object { Get-TestTimings $_ $null })) {
+                [ordered]@{ runId = $run.runId; commit = $run.commit; batch = $n; file = $t.file; title = $t.title
+                            status = $t.status; durationMs = $t.durationMs } |
+                    ConvertTo-Json -Compress | Add-Content -Path (Join-Path $e2eRoot 'timings.jsonl') -Encoding utf8
+            }
+        } catch { Write-Host "[e2e] could not record timings: $($_.Exception.Message)" -ForegroundColor DarkGray }
         # Retention by outcome, as for the unit tiers: a green batch's report is noise, a red
         # one's is the evidence.
         if ($exit -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
+        else {
+            # The report names each failure's page snapshot (error-context.md) under playwright's
+            # own output dir, which the NEXT playwright process empties, the following batch or any
+            # rerun. A failure that would not reproduce alone (slash-commands-wsl's /edit, first
+            # spec after a backend restart) had lost its snapshot by the time anyone looked.
+            $artifacts = Join-Path $playwrightDir 'test-results'
+            if (Test-Path $artifacts) {
+                try { Copy-Item $artifacts (Join-Path $runDir "batch-$n-artifacts") -Recurse -Force -ErrorAction Stop }
+                catch { Write-Host "[e2e] could not keep batch $n's failure artifacts: $($_.Exception.Message)" -ForegroundColor DarkGray }
+            }
+        }
     } elseif ($exit -ne 0) {
         # No report at all: playwright itself did not get as far as running tests.
         Stop-Run "playwright exited $exit in batch $n without writing a report (config, global setup or a crash) - nothing in this batch ran"

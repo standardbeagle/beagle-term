@@ -7,10 +7,15 @@ namespace BeagleTerm.SessionServer;
 /// Append-only file logger for the session server daemon.
 ///
 /// <para>
-/// Writes to <c>~/.beagle-term/server.log</c> for the default instance and
-/// <c>~/.beagle-term/server-&lt;instance&gt;.log</c> for a named one (<c>BEAGLETERM_INSTANCE</c>).
+/// Writes to <c>server.log</c> in the instance's own server directory
+/// (<see cref="BeagleTermPaths.ServerDirNameFor"/>): <c>~/.beagle-term/server.log</c> for the
+/// default instance, <c>~/.beagle-term-&lt;instance&gt;/server.log</c> for a named one
+/// (<c>BEAGLETERM_INSTANCE</c>) — on a WSL/SSH host, the directory the instance is deployed into.
 /// Two instances used to share one file, so starting an <c>e2e</c> daemon truncated the log of
-/// the daemon a user was about to send us. <see cref="PathOverrideEnvVar"/> replaces the whole
+/// the daemon a user was about to send us; then a named instance's file was
+/// <c>~/.beagle-term/server-&lt;instance&gt;.log</c>, inside the DEFAULT instance's directory, so a
+/// default-instance WSL redeploy (which replaced that directory) deleted it.
+/// <see cref="PathOverrideEnvVar"/> replaces the whole
 /// path: the test host points it at a temp directory, because every test that touched the
 /// daemon used to write a "session-server started" banner into the developer's REAL log and
 /// hold that file open for the run.
@@ -119,27 +124,17 @@ internal static class ServerLog
 
     /// <summary>
     /// The file this process logs to: the <see cref="PathOverrideEnvVar"/> value when set (made
-    /// absolute), otherwise <c>&lt;home&gt;/.beagle-term/&lt;FileNameFor(instance)&gt;</c>.
-    /// Pure, so it can be pinned without touching the static state.
+    /// absolute), otherwise <c>&lt;home&gt;/&lt;ServerDirNameFor(instance)&gt;/server.log</c> — the path
+    /// <c>RemoteHostLayout.ServerLogPath</c> names to host scripts. Pure, so it can be pinned without
+    /// touching the static state.
     /// </summary>
     internal static string ResolveLogPath(string? overridePath, string? instanceName, string homeDirectory)
     {
         if (!string.IsNullOrWhiteSpace(overridePath))
             return Path.GetFullPath(overridePath.Trim());
 
-        return Path.Combine(homeDirectory, ".beagle-term", FileNameFor(instanceName));
-    }
-
-    /// <summary>
-    /// The log file name for an instance: the default keeps the historical <c>server.log</c> so
-    /// nothing that reads it has to move; a named instance gets its own file.
-    /// </summary>
-    internal static string FileNameFor(string? instanceName)
-    {
-        var name = BeagleTermPaths.Normalize(instanceName);
-        return string.Equals(name, BeagleTermPaths.DefaultInstance, StringComparison.Ordinal)
-            ? "server.log"
-            : $"server-{name}.log";
+        return Path.Combine(homeDirectory, BeagleTermPaths.ServerDirNameFor(instanceName),
+            BeagleTermPaths.ServerLogFileName);
     }
 
     /// <summary>

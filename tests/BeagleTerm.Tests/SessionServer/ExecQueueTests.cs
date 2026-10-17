@@ -225,6 +225,18 @@ public class ExecQueueTests
     }
 
     [Fact]
+    public void ARetiredQueueIsReportedAsAStoppingSession_NotAFullQueue()
+    {
+        // A queue is retired only when its manager is stopping. "Command queue is full" told the
+        // user to wait and retry a session that was going away; the answer is the allowlisted
+        // stopping text every other path on a stopping manager gives.
+        Assert.Equal(SessionManagerInstance.StoppingMessage,
+            ExecQueue.RefusalMessage(ExecQueue.EnqueueResult.Retired));
+        Assert.StartsWith("Command queue is full", ExecQueue.RefusalMessage(ExecQueue.EnqueueResult.Full));
+        Assert.StartsWith("Command queue is full", ExecQueue.RefusalMessage(ExecQueue.EnqueueResult.TooLarge));
+    }
+
+    [Fact]
     public async Task RetireOnlySucceedsWhenIdle_AndARetiredQueueRefusesWork()
     {
         var queue = new ExecQueue();

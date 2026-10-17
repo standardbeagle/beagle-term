@@ -45,7 +45,9 @@ public sealed record DiagnosticResult(
 /// </summary>
 internal sealed class ConnectionDoctor
 {
-    private const string RemoteServerDir = ".beagle-term";
+    // This instance's install directory, as the connect path names it — the doctor kept a private
+    // ".beagle-term", so under any named instance it inspected a directory the connect never used.
+    private static string RemoteServerDir => RemoteConnectionBase.RemoteServerDirName;
     private const string RemoteServerBinary = "workspace-server";
 
     private static readonly TimeSpan SshConnectTimeout = TimeSpan.FromSeconds(10);
@@ -58,8 +60,8 @@ internal sealed class ConnectionDoctor
 
     /// <param name="managerFor">
     /// The bridge manager that serves a config (<c>ITransportResolver.GetBridgeManager</c>). The
-    /// doctor's bridge check and its reconnect fixes go through it, so they exercise the same
-    /// connection a session would use.
+    /// doctor's bridge check reads the connection it holds (never opening one), and its reconnect
+    /// fixes go through it, so they exercise the same connection a session would use.
     /// </param>
     public ConnectionDoctor(Func<TransportConfig, ISessionBridgeManager?> managerFor)
     {
@@ -71,7 +73,7 @@ internal sealed class ConnectionDoctor
     /// known and provably dead), <c>UNVERIFIED</c> (socket present, no pid file — the absence of
     /// evidence, not evidence of a crash) or <c>STOPPED</c>.
     /// </summary>
-    internal const string DaemonStatusScript =
+    internal static string DaemonStatusScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
@@ -84,7 +86,7 @@ internal sealed class ConnectionDoctor
     /// that is gone. It cannot remove a live daemon's socket whatever the caller believed when it
     /// asked — it prints <c>KEPT</c> instead.
     /// </summary>
-    internal const string CleanSocketScript =
+    internal static string CleanSocketScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         RemoteConnectionBase.RemoteStaleSocketCleanupScript + "; " +
         "if [ -S \"$SOCK\" ]; then echo KEPT; " +
@@ -158,7 +160,10 @@ internal sealed class ConnectionDoctor
         {
             client = await ConnectSshAsync(config, ct);
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Ok,
-                $"Connected as {config.Username ?? Environment.UserName}@{config.Hostname}:{config.Port}"));
+                // The destination the client was given, not Hostname:Port — a port left to
+                // ~/.ssh/config is not known here, and naming the parse-time one would claim a
+                // port the connect may not have used.
+                $"Connected to {SshDestinationBuilder.Build(config)}"));
         }
         catch (Exception ex)
         {
@@ -417,14 +422,41 @@ internal sealed class ConnectionDoctor
         }
     }
 
-    private async Task<DiagnosticResult> CheckBridgeAsync(TransportConfig config, CancellationToken ct)
+    /// <summary>
+    /// Probes the bridge that is ALREADY open to the host, and never opens one. A diagnosis is
+    /// read-only: only a fix the user picks (<see cref="FixAsync"/>) may connect, deploy or start
+    /// anything.
+    ///
+    /// <para>
+    /// This used to call <see cref="ISessionBridgeManager.GetOrCreateBridgeAsync"/> — a full
+    /// bootstrap (deploy, daemon start) on the very host under diagnosis. On a host whose bootstrap
+    /// was failing that probe failed the same way and raised <c>BootstrapFailed</c>, which runs the
+    /// background doctor: every diagnosis started the next (one host logged ~346 runs in 30s).
+    /// <c>BackgroundDoctorGate</c> damped the storm; this removes its cause.
+    /// </para>
+    /// </summary>
+    internal async Task<DiagnosticResult> CheckBridgeAsync(TransportConfig config, CancellationToken ct)
     {
         try
         {
             var manager = RequireManager(config);
+            if (!manager.CanReportConnectedBridge)
+            {
+                // A manager that cannot say what is connected cannot be asked without connecting.
+                return new DiagnosticResult("bridge", DiagnosticStatus.Warning,
+                    "Bridge state unknown: checking it would start a connection, so it was not checked",
+                    "Reconnect", "restart-daemon");
+            }
+
+            if (manager.TryGetConnectedBridge(config) is not { } bridge)
+            {
+                return new DiagnosticResult("bridge", DiagnosticStatus.Warning,
+                    "Not connected: no bridge to this host is open (nothing was started to check)",
+                    "Connect now (deploys and starts the daemon if needed)", "restart-daemon");
+            }
+
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var bridge = await manager.GetOrCreateBridgeAsync(config, cts.Token);
             var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
             return ping.IsError
                 ? new DiagnosticResult("bridge", DiagnosticStatus.Error,
@@ -468,11 +500,13 @@ internal sealed class ConnectionDoctor
         try
         {
             var manager = RequireManager(config);
-            // Drop the bridge so the connect below runs a full bootstrap.
-            manager.RemoveBridge(config);
+            // A full bootstrap on a fresh bridge — as a REPLACEMENT, never remove-then-connect:
+            // the sessions on the old bridge are told it went and re-attach to the new one when
+            // it is announced. Removing it quietly left every pane on that host holding a
+            // disposed connection that nothing would ever re-attach.
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(budget);
-            await manager.GetOrCreateBridgeAsync(config, cts.Token);
+            await manager.ReplaceBridgeAsync(config, cts.Token);
             return new DiagnosticResult("fix", DiagnosticStatus.Ok, succeeded);
         }
         catch (Exception ex)
@@ -526,30 +560,22 @@ internal sealed class ConnectionDoctor
         }
     }
 
-    private static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    /// <summary>
+    /// Connects exactly as the connect being diagnosed does — the same builder
+    /// (<see cref="SshSettingsBuilder.CreateClientAsync"/>), so <c>~/.ssh/config</c>'s HostName,
+    /// User, ProxyJump and <c>Match exec</c> apply, with the same isolated known-hosts handling.
+    /// It built its own <c>user@host:port</c> settings and read no config at all, so it could probe
+    /// a different route than the connect it was diagnosing — or, for an alias, no host at all.
+    /// No prompter: a doctor run has nobody to ask.
+    /// </summary>
+    internal static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
     {
-        var username = config.Username ?? Environment.UserName;
-        var credentials = await SshAuthBuilder.BuildAsync(
-            config.AuthMethod, config.IdentityFiles, null,
-            $"{username}@{config.Hostname}");
-
-        var settings = new SshClientSettings($"{username}@{config.Hostname}:{config.Port}")
-        {
-            ConnectTimeout = SshConnectTimeout,
-            AutoConnect = false,
-            // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
-            HostAuthentication = SshHostKeyPolicy.AcceptNew,
-            UpdateKnownHostsFileAfterAuthentication = true
-        };
-        SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
-
-        if (credentials.Count > 0)
-            settings.Credentials = credentials;
-
-        var client = new SshClient(settings);
+        var client = await SshSettingsBuilder.CreateClientAsync(config, prompter: null, ct).ConfigureAwait(false);
         try
         {
-            await client.ConnectAsync(ct);
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(SshConnectTimeout);
+            await client.ConnectAsync(connectCts.Token);
             return client;
         }
         catch

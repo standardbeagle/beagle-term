@@ -6,10 +6,9 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>
 /// Inbound desktop:* command handler. Translates frontend intent into mutations
-/// on the authoritative <see cref="LayoutService"/>. Mutations raise
-/// <c>LayoutService.LayoutChanged</c>, which <see cref="EventBridge"/> broadcasts
-/// as <c>desktop:layout</c>; this handler only replies directly to read requests
-/// (restore / requestLayout) that do not themselves mutate state.
+/// on the authoritative <see cref="LayoutService"/>, off the transport read thread and in
+/// arrival order. A mutation is answered only when it carries a correlation id; reads
+/// (restore / reattach) always answer.
 ///
 /// Replaces the dead <c>DesktopHandler</c> and the desktop persistence that was
 /// previously split into <c>ProfileMessageHandler</c>. The frontend is now a thin
@@ -64,34 +63,95 @@ internal sealed class LayoutHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("desktop:restore", p => { HandleRestore(p); return Task.CompletedTask; });
+        register("desktop:restore", p => Read(p, HandleRestore));
         // desktop:requestLayout is gone: nothing in the frontend sent it, and nothing consumes the
         // desktop:layout broadcast it answered with — every layout mutation is optimistic-local
         // plus a granular command, and a mutation that needs the backend's contents gets an
         // explicit reply (desktop:reattached). See .claude/rules/message-naming.md, dead messages.
 
-        register("desktop:create", p => { HandleCreate(p); return Task.CompletedTask; });
+        register("desktop:create", p => Command("desktop:create", p, HandleCreate));
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
         // with nothing pointing at them. `desktop:close` keeps its name because it is what the
         // close affordance does; `desktop:shutdown` is the deliberate act that ends the work.
-        register("desktop:close", p => { HandleDetach(p); return Task.CompletedTask; });
-        register("desktop:reattach", p => { HandleReattach(p); return Task.CompletedTask; });
+        register("desktop:close", p => Command("desktop:close", p, HandleDetach));
+        register("desktop:reattach", p => Read(p, HandleReattach));
         register("desktop:shutdown", HandleShutdownAsync);
-        register("desktop:rename", p => { HandleRename(p); return Task.CompletedTask; });
-        register("desktop:reorder", p => { HandleReorder(p); return Task.CompletedTask; });
-        register("desktop:setActive", p => { HandleSetActive(p); return Task.CompletedTask; });
+        register("desktop:rename", p => Command("desktop:rename", p, HandleRename));
+        register("desktop:reorder", p => Command("desktop:reorder", p, HandleReorder));
+        register("desktop:setActive", p => Command("desktop:setActive", p, HandleSetActive));
 
-        register("desktop:addProcess", p => { HandleAddProcess(p); return Task.CompletedTask; });
-        register("desktop:removeProcess", p => { HandleRemoveProcess(p); return Task.CompletedTask; });
-        register("desktop:setForeground", p => { HandleSetForeground(p); return Task.CompletedTask; });
-        register("desktop:updateProcess", p => { HandleUpdateProcess(p); return Task.CompletedTask; });
+        register("desktop:addProcess", p => Command("desktop:addProcess", p, HandleAddProcess));
+        register("desktop:removeProcess", p => Command("desktop:removeProcess", p, HandleRemoveProcess));
+        register("desktop:setForeground", p => Command("desktop:setForeground", p, HandleSetForeground));
+        register("desktop:updateProcess", p => Command("desktop:updateProcess", p, HandleUpdateProcess));
 
         // One command pair for every kind of thing a desktop displays but does not own as a
         // process — inline PTYs, agent chats, widget panels. It replaced four messages
         // (recordPtySession/forgetPtySession/recordAgentSession/forgetAgentSession) of which two
         // were already aliases of one handler, and which would have become six for widget panels.
-        register("desktop:recordAttachment", p => { HandleRecordAttachment(p); return Task.CompletedTask; });
-        register("desktop:forgetAttachment", p => { HandleForgetAttachment(p); return Task.CompletedTask; });
+        register("desktop:recordAttachment", p => Command("desktop:recordAttachment", p, HandleRecordAttachment));
+        register("desktop:forgetAttachment", p => Command("desktop:forgetAttachment", p, HandleForgetAttachment));
+    }
+
+    // -- The command queue ----------------------------------------------------
+
+    /// <summary>Allowlisted <c>{method}:error</c> text for a layout write that did not land.</summary>
+    internal const string LayoutWriteFailed = "The desktop layout could not be saved";
+
+    private readonly object _queueGate = new();
+    private Task _tail = Task.CompletedTask;
+
+    /// <summary>
+    /// Runs layout work OFF the transport read thread, one item at a time, in arrival order.
+    ///
+    /// <para>
+    /// Every one of these is SQLite I/O — a full reload of every desktop, process and attachment,
+    /// then a transactional write — and the handlers used to run it synchronously from the
+    /// dispatcher, on the thread that reads every later message, keystrokes included. A database
+    /// locked by another process (the installed app shares <c>sessions.db</c> by default) held
+    /// that thread for the driver's whole busy wait. Merely yielding would reorder them: an
+    /// <c>addProcess</c> followed at once by an <c>updateProcess</c> must not have the update find
+    /// no process. Hence one FIFO chain; enqueueing it is all the read thread does.
+    /// </para>
+    /// </summary>
+    private Task Enqueue(Action work)
+    {
+        lock (_queueGate)
+        {
+            var next = _tail.ContinueWith(_ => work(), CancellationToken.None,
+                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+            _tail = next;
+            return next;
+        }
+    }
+
+    /// <summary>A request that answers for itself (restore, reattach), queued behind earlier writes.</summary>
+    private Task Read(JsonElement p, Action<JsonElement> handler) => Enqueue(() => handler(p));
+
+    /// <summary>
+    /// A layout mutation, queued. A request that carries a correlation id is answered
+    /// (<c>{method}:result</c>, or <c>{method}:error</c> with allowlisted text) so the frontend's
+    /// optimistic change can learn it did not land; the failures used to reach nobody, and the
+    /// window went on showing a layout the database did not hold. One without ids gets no reply —
+    /// it would be a broadcast nobody could attribute.
+    /// </summary>
+    private Task Command(string method, JsonElement p, Action<JsonElement> mutation)
+    {
+        var ids = RequestIds.From(p);
+        return Enqueue(() =>
+        {
+            try
+            {
+                mutation(p);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
+                if (ids.CorrelationId is not null) _sender.ReplyError(method, ids, LayoutWriteFailed);
+                return;
+            }
+            if (ids.CorrelationId is not null) _sender.Reply(method, ids, new Dictionary<string, object?>());
+        });
     }
 
     // -- Reads ----------------------------------------------------------------
@@ -196,6 +256,8 @@ internal sealed class LayoutHandler : IMessageHandler
     /// </summary>
     private async Task HandleShutdownAsync(JsonElement p)
     {
+        // Off the read thread: the layout reads and the stop below are SQLite and bridge I/O.
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(p);
         var id = Str(p, "id");
         if (id is null)
@@ -321,7 +383,8 @@ internal sealed class LayoutHandler : IMessageHandler
         _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"),
             daemonProcessId: Str(p, "daemonProcessId"),
             daemonInstanceId: Str(p, "daemonInstanceId"),
-            sessionKey: Str(p, "sessionKey"));
+            sessionKey: Str(p, "sessionKey"),
+            name: Str(p, "name"));
     }
 
     /// <summary>

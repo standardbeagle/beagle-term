@@ -36,7 +36,7 @@ public sealed class SessionContextManager : IDisposable
     /// <para>
     /// Two id-spaces name the same session. Remote sessions converge them on purpose
     /// (<c>WorkspaceMessageHandler</c> registers under the sessionManagerId), but local sessions
-    /// register under the in-process <c>Session.Id</c> while every GUI message names the session
+    /// register under the id <c>createSession</c> minted while every GUI message names the session
     /// manager. So a lookup by sessionManagerId missed for local sessions and silently fell
     /// through to whatever default the caller had — how <c>/acp</c> ended up in the home
     /// directory. An alias, rather than a second registration, so the context has exactly one
@@ -86,7 +86,13 @@ public sealed class SessionContextManager : IDisposable
     /// Register a session routed through a session bridge (local, workspace, or WSL).
     /// Creates and caches a <see cref="BridgeSessionContext"/> for the session.
     /// </summary>
-    public void RegisterBridgeSession(string sessionId, TransportConfig config)
+    /// <param name="daemonListedId">
+    /// The id the host's daemon lists this session under, when that is not
+    /// <paramref name="sessionId"/>: an attached PTY is registered under the GUI's own PTY id, and
+    /// the daemon knows it by the <c>session.*</c> id it was attached from. Null means the two
+    /// agree (a PowerShell session registered under its session-manager id).
+    /// </param>
+    public void RegisterBridgeSession(string sessionId, TransportConfig config, string? daemonListedId = null)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
         ArgumentNullException.ThrowIfNull(config);
@@ -118,6 +124,7 @@ public sealed class SessionContextManager : IDisposable
         var context = new BridgeSessionContext(bridgeManager, config, sessionId)
         {
             SessionManagerId = sessionId,
+            DaemonListedId = string.IsNullOrEmpty(daemonListedId) ? sessionId : daemonListedId,
         };
         _bridgeSessions[sessionId] = context;
     }
@@ -126,7 +133,7 @@ public sealed class SessionContextManager : IDisposable
     /// Register a local session to be routed through the local SessionServer bridge.
     /// Only call this when the local bridge is available.
     /// </summary>
-    /// <param name="sessionId">The in-process Session's id; also the wire session id.</param>
+    /// <param name="sessionId">The id this registration is known by (minted by <c>createSession</c>).</param>
     /// <param name="sessionManagerId">
     /// The id the GUI knows this session by. Registered as an alias so a lookup by either id
     /// finds the same context — see <see cref="_sessionManagerAliases"/>.
@@ -143,7 +150,7 @@ public sealed class SessionContextManager : IDisposable
         var context = new BridgeSessionContext(_localBridgeManager, config, sessionId)
         {
             // Local is the case where the two ids genuinely differ: the context is keyed by the
-            // in-process Session.Id while the server keys its sm.* state by the manager id. Record
+            // id createSession minted while the server keys its sm.* state by the manager id. Record
             // the canonical one so callers never have to work out which they were handed.
             // Falling back to sessionId keeps a caller that omits it addressable rather than
             // silently unresolvable.
@@ -165,7 +172,7 @@ public sealed class SessionContextManager : IDisposable
 
     /// <summary>
     /// The session id a session-manager id currently aliases, when it names a live
-    /// registration. Lets createSession replace a stale companion instead of orphaning it.
+    /// registration. Lets createSession replace a stale registration instead of orphaning it.
     /// </summary>
     public bool TryGetAliasedSessionId(string sessionManagerId, out string sessionId)
         => _sessionManagerAliases.TryGetValue(sessionManagerId, out sessionId!);
@@ -181,6 +188,9 @@ public sealed class SessionContextManager : IDisposable
             .Where(ctx => !string.IsNullOrEmpty(ctx.SessionManagerId) && ctx.BoundBridge is not null)
             .Select(ctx => (ctx.SessionManagerId, ctx.BoundBridge!))
             .ToList();
+
+    /// <summary>Every registered session, each once (aliases are not separate sessions).</summary>
+    public IReadOnlyList<BridgeSessionContext> ListSessions() => _bridgeSessions.Values.ToList();
 
     /// <summary>
     /// Unregister a session (called on session close). Disposes the bridge context if present.

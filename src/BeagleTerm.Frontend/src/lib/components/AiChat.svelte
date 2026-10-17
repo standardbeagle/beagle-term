@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack, flushSync } from 'svelte';
-  import { renderMarkdown, handleMarkdownClick } from '$lib/utils/markdown';
+  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
+  import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import { demandsAttention, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
@@ -127,6 +129,9 @@
   const helpers: AiChatHelpers = {
     setActiveTool: (tool) => { activeTool = tool; },
   };
+
+  // Started as the chat is created, so it is usually in before the first reply is.
+  void markdownRenderer.ensure();
 
   // Autoscroll on every change to the transcript's SIZE or its LAST message's text. Depending on
   // the array alone was not enough: providers stream by mutating `.content` in place on the last
@@ -514,6 +519,12 @@
     </div>
   </div>
 
+  {#if markdownRenderer.error}
+    <div class="markdown-error" role="status" data-testid="markdown-error">
+      Formatting is unavailable ({markdownRenderer.error}); replies are shown as plain text.
+    </div>
+  {/if}
+
   <div class="messages" bind:this={messagesRef}>
     {#each session.messages as message (message.id)}
       {#if message.role === 'tools'}
@@ -540,7 +551,11 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="message-content" onclick={message.role === 'assistant' ? onContentClick : undefined}>
           {#if message.role === 'assistant'}
-            {@html renderMarkdown(message.content)}
+            {#if markdownRenderer.render}
+              {@html markdownRenderer.render(message.content)}
+            {:else}
+              <span class="markdown-pending">{message.content}</span>
+            {/if}
           {:else}
             {message.content}
           {/if}
@@ -908,8 +923,18 @@
     line-height: 1.5;
   }
 
-  .message.user .message-content {
+  .message.user .message-content,
+  .markdown-pending {
     white-space: pre-wrap;
+  }
+
+  .markdown-error {
+    margin: var(--spacing-xs) var(--spacing-sm) 0;
+    padding: var(--spacing-xs) var(--spacing-sm);
+    border: 1px solid var(--color-warning, #b58900);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    font-size: 0.85em;
   }
 
   .message-content :global(p) {

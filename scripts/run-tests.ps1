@@ -139,7 +139,17 @@ if ($Runner -eq 'dotnet') {
     $hangDump = if ($env:BEAGLE_TEST_HANG_DUMP) { $env:BEAGLE_TEST_HANG_DUMP } else { 'none' }
     # --results-directory is passed as well: without it the TRX lands next to the csproj even
     # when LogFileName is absolute on some SDK versions.
-    $allArgs = @($RunnerArgs) + @(
+    # A unit-test build needs the test project and its project references, nothing else. Without
+    # these the GUI project's BeforeBuild targets ran for every gate: two linux `dotnet publish`
+    # runs of the session-server payload after any server-side edit (121s measured of a 155s
+    # build), `pnpm install` + `vite build` after any frontend edit (~45s), and a nested second
+    # build of the SessionServer subtree under different global properties (~9s). No unit test
+    # reads a fresh payload or the real wwwroot (the payload-packaging tests read whatever is
+    # already there and skip without it). The dev backend and E2E build without these flags, and
+    # the fixture setup refuses a stale payload, so nothing that deploys can go stale silently.
+    # BEAGLE_TEST_FULL_BUILD=1 restores the old behaviour.
+    $buildArgs = if ($env:BEAGLE_TEST_FULL_BUILD -eq '1') { @() } else { @('-p:SkipSessionServer=true', '-p:SkipFrontend=true') }
+    $allArgs = @($RunnerArgs) + $buildArgs + @(
         '--logger', "trx;LogFileName=$trx",
         '--results-directory', $runsDir,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
@@ -171,7 +181,13 @@ if ($Runner -eq 'dotnet') {
     $allArgs = @($RunnerArgs) + @(
         '--reporter=default', '--reporter=json', "--outputFile.json=$json"
     )
-    & pnpm @allArgs
+    # The console is kept too: vitest exits 1 for an unhandled error or rejection raised outside
+    # any test, and the json reporter has no field for one — it says success:true, every test
+    # passed. Those runs were recorded as "exited 1 with no failed test results parsed" with
+    # nothing to say what had been thrown (deleted on a green run like every other artifact).
+    $consoleLog = Join-Path $runsDir "$runId.vitest.log"
+    $artifacts += $consoleLog
+    & pnpm @allArgs 2>&1 | Tee-Object -FilePath $consoleLog | Out-Host
     $exit = $LASTEXITCODE
 }
 
@@ -291,6 +307,111 @@ try {
     if ($exit -eq 0) { $exit = 1 }  # a run whose evidence is unreadable is not a green run
 }
 
+# --- timings -------------------------------------------------------------------------------
+#
+# Where the time goes, kept for EVERY run. The artifacts that hold per-test durations are deleted
+# when a run is green (above), and a green run is exactly the one whose timings are worth
+# trending, so the slowest tests and slowest classes/files are summarised into one compact line
+# per run before that happens: test-results/timings.jsonl. `scripts/test-timings.ps1` reads it.
+# Never fatal — timing is evidence, not a verdict.
+function Get-RunTimings {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return $null }
+    $tests = @()
+    if ($Runner -eq 'dotnet') {
+        [xml]$doc = Get-Content $Path -Raw
+        foreach ($r in $doc.SelectNodes("//*[local-name()='UnitTestResult']")) {
+            if (-not $r.duration) { continue }
+            $name = [string]$r.testName
+            # Class = the name up to the method: strip a theory's "(args)" first, then the method.
+            $bare = ($name -split '\(', 2)[0]
+            # vstest stamps startTime/endTime when it RECORDS the result (they differ by ticks), so
+            # the real start is endTime - duration.
+            $duration = [TimeSpan]::Parse($r.duration)
+            $start = $null; $end = $null
+            if ($r.endTime) {
+                $end = [DateTimeOffset]::Parse($r.endTime); $start = $end - $duration
+            }
+            $tests += [pscustomobject]@{
+                test  = $name
+                group = $bare.Substring(0, [Math]::Max(0, $bare.LastIndexOf('.')))
+                ms    = [int]$duration.TotalMilliseconds
+                start = $start
+                end   = $end
+            }
+        }
+    } else {
+        $report = Get-Content $Path -Raw | ConvertFrom-Json
+        foreach ($suite in @($report.testResults)) {
+            $file = ([string]$suite.name) -replace '^.*?[\\/]src[\\/]', 'src/'
+            foreach ($t in @($suite.assertionResults)) {
+                $tests += [pscustomobject]@{
+                    test  = "$file > $(if ($t.fullName) { $t.fullName } else { $t.title })"
+                    group = $file
+                    ms    = [int]$t.duration
+                }
+            }
+        }
+    }
+    if ($tests.Count -eq 0) { return $null }
+    $groups = $tests | Group-Object group | ForEach-Object {
+        [ordered]@{ name = $_.Name; ms = [int](($_.Group | Measure-Object ms -Sum).Sum); count = $_.Count }
+    } | Sort-Object { $_.ms } -Descending
+    # The test phase alone (first test start -> last test end), so build time and test time can be
+    # told apart in wallMs, and the SERIAL TAIL: how long the run spent with at most one test in
+    # flight at its end — xUnit runs DisableParallelization collections after every parallel one,
+    # one at a time, so this is the part of the run no core count shortens.
+    $testWallMs = $null; $serialTailMs = $null; $tail = @()
+    $timed = @($tests | Where-Object { $_.start -and $_.end })
+    if ($timed.Count -gt 0) {
+        $t0 = ($timed | Measure-Object { $_.start.UtcTicks } -Minimum).Minimum
+        $t1 = ($timed | Measure-Object { $_.end.UtcTicks } -Maximum).Maximum
+        $testWallMs = [int](($t1 - $t0) / 10000)
+        # The tail begins where two tests last overlapped for a meaningful stretch (50ms): a start
+        # reconstructed as endTime - duration can graze its neighbour by a few ms in a serial run.
+        $lastOverlap = $t0
+        $events = foreach ($x in $timed) { [pscustomobject]@{ t = $x.start.UtcTicks; d = 1 }; [pscustomobject]@{ t = $x.end.UtcTicks; d = -1 } }
+        $live = 0; $since = $null
+        foreach ($e in ($events | Sort-Object t, d)) {
+            $live += $e.d
+            if ($live -ge 2) { if ($null -eq $since) { $since = $e.t } }
+            elseif ($null -ne $since) {
+                if (($e.t - $since) -ge 500000) { $lastOverlap = $e.t }
+                $since = $null
+            }
+        }
+        $serialTailMs = [int](($t1 - $lastOverlap) / 10000)
+        $tail = @($timed | Where-Object { $_.start.UtcTicks -ge $lastOverlap } | Group-Object group | ForEach-Object {
+            [ordered]@{ name = $_.Name; ms = [int](($_.Group | Measure-Object ms -Sum).Sum); count = $_.Count }
+        } | Sort-Object { $_.ms } -Descending | Select-Object -First 15)
+    }
+    return [ordered]@{
+        runId     = $runId
+        at        = $startedAt.ToString('o')
+        runner    = $Runner
+        label     = $Label
+        commit    = $commit
+        dirty     = $dirty
+        exitCode  = $exit
+        wallMs    = [int]($finishedAt - $startedAt).TotalMilliseconds
+        testCount = $tests.Count
+        sumMs     = [int](($tests | Measure-Object ms -Sum).Sum)
+        testWallMs   = $testWallMs
+        serialTailMs = $serialTailMs
+        tail      = $tail
+        slowest   = @($tests | Sort-Object ms -Descending | Select-Object -First 40 | ForEach-Object { [ordered]@{ test = $_.test; ms = $_.ms } })
+        groups    = @($groups | Select-Object -First 40)
+    }
+}
+try {
+    $timings = Get-RunTimings $artifacts[0]
+    if ($timings) {
+        Add-Content -Path (Join-Path $resultsDir 'timings.jsonl') -Value ($timings | ConvertTo-Json -Compress -Depth 5)
+    }
+} catch {
+    Write-Host "Could not record timings: $($_.Exception.Message)" -ForegroundColor DarkGray
+}
+
 $inFlight = @(Get-InFlightTests)
 if ($watchdogFired) {
     $failures += [pscustomobject]@{
@@ -364,6 +485,12 @@ if ($exit -ne 0 -and $failures.Count -eq 0) {
         test     = '(run failed without reporting individual test failures)'
         message  = if ($parseError) {
             "Runner exited $exit and its result file could not be parsed ($parseError) - truncated TRX/JSON from a crashed or killed host."
+        } elseif ($consoleLog -and (Test-Path $consoleLog) -and
+                  ($unhandled = Select-String -Path $consoleLog -Pattern 'Unhandled (Errors?|Rejection)' -Context 0, 30 |
+                    Select-Object -First 1)) {
+            # Strip ANSI so the record reads as text.
+            $text = (@($unhandled.Line) + @($unhandled.Context.PostContext)) -join "`n" -replace "\x1b\[[0-9;]*m", ''
+            "Runner exited $exit with every test passing - an error was thrown outside any test:`n$text"
         } else {
             "Runner exited $exit with no failed test results parsed - build failure, crash, or an empty/invalid filter."
         }

@@ -155,15 +155,22 @@ test.describe('vim (via /x PTY)', () => {
   });
 });
 
+// On Windows `bash` is usually WSL's bash.exe, which opens the developer's DEFAULT distro and runs
+// their ~/.bashrc. One full run failed when that rc's conda crashed at startup and its "send this
+// report? [y/N]" prompt swallowed the keystrokes meant for bash. These tests are about keystroke
+// handling, not anyone's shell setup, so they start bash without rc files and wait for its prompt.
+const CLEAN_BASH = '/x bash --norc --noprofile';
+
 test.describe('PTY keystroke handling', () => {
   test('Arrow keys work in PTY bash', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
 
-    await textarea(page).fill('/x bash');
+    await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 20_000 });
 
     await focusXterm(page);
 
@@ -211,11 +218,12 @@ test.describe('PTY keystroke handling', () => {
   test('Ctrl+C interrupts command in PTY', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
 
-    await textarea(page).fill('/x bash');
+    await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 20_000 });
 
     await focusXterm(page);
 
@@ -223,7 +231,12 @@ test.describe('PTY keystroke handling', () => {
     await page.keyboard.press('Enter');
     await page.waitForTimeout(500);
     await page.keyboard.press('Control+C');
-    await page.waitForTimeout(500);
+
+    // Proof the interrupt landed: bash runs the next line well inside sleep's 60s. The marker is
+    // computed, so the terminal echoing the typed text cannot satisfy it — only bash can.
+    await page.keyboard.type('echo "after-ctrl-c-$((40+2))"');
+    await page.keyboard.press('Enter');
+    await expect(xtermContainer(page)).toContainText('after-ctrl-c-42', { timeout: 10_000 });
 
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');

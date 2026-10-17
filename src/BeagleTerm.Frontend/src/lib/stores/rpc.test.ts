@@ -379,5 +379,27 @@ describe('abort', () => {
     const outcome = await tryRequest('demo:thing', {}, { signal: AbortSignal.abort() });
     expect((outcome as { error: RpcError }).error.code).toBe('aborted');
     expect(mockSend).not.toHaveBeenCalledWith('demo:thing', expect.anything());
+    // Nothing was sent, so there is nothing to cancel.
+    expect(mockSend).not.toHaveBeenCalledWith('rpc:cancel', expect.anything());
+  });
+
+  it('tells the backend, so it can stop work nobody will read', async () => {
+    // A superseded completion used to run to the end on the daemon — on the session's runspace,
+    // ahead of the command the user typed next.
+    const controller = new AbortController();
+    const promise = tryRequest('demo:thing', {}, { signal: controller.signal });
+    const correlationId = lastCorrelationId('demo:thing');
+    controller.abort();
+    await promise;
+    expect(mockSend).toHaveBeenCalledWith('rpc:cancel', { correlationId });
+  });
+
+  it('does not cancel a request that already settled', async () => {
+    const controller = new AbortController();
+    const promise = tryRequest('demo:thing', {}, { signal: controller.signal });
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing'), value: 1 });
+    await promise;
+    controller.abort();
+    expect(mockSend).not.toHaveBeenCalledWith('rpc:cancel', expect.anything());
   });
 });

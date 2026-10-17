@@ -6,7 +6,9 @@ namespace BeagleTerm.App;
 
 /// <summary>
 /// Simple append-only file logger for release-mode diagnostics.
-/// Writes to %APPDATA%/BeagleTerm/debug.log (Windows) or ~/.local/share/beagle-term/debug.log (Linux).
+/// Writes one <c>debug-&lt;stamp&gt;-&lt;pid&gt;.log</c> per process under %APPDATA%/BeagleTerm (Windows) or
+/// ~/.local/share/beagle-term (Linux) for the default instance, and under <c>instances/&lt;name&gt;</c>
+/// there for a named one (see <see cref="DirectoryFor"/>).
 ///
 /// Writes are enqueued to a bounded channel and drained by a single background task that
 /// batch-appends them. Callers never pay a synchronous open/write/flush/close round-trip or
@@ -34,11 +36,41 @@ internal static class DiagnosticLog
     /// </summary>
     private const int RetainedLogs = 10;
 
-    static DiagnosticLog()
+    /// <summary>
+    /// Points the log at a directory of the caller's choosing. The test assembly sets it (from a
+    /// module initializer) so no test host ever writes the user's real log directory — they used
+    /// to, from every agent worktree, and their files rotated the app's own logs out of the
+    /// ten-file retention.
+    /// </summary>
+    internal const string DirectoryOverrideEnvVar = "BEAGLE_DEBUG_LOG_DIR";
+
+    /// <summary>
+    /// The log directory for <paramref name="instance"/>. The default instance keeps the historical
+    /// <c>%APPDATA%\BeagleTerm</c> (<c>~/.local/share/beagle-term</c>) so an upgrade does not lose
+    /// the trail; a named instance (the dev backend is <c>dev</c>, E2E is <c>e2e</c>) logs under
+    /// <c>instances\&lt;name&gt;</c> beside it, so a dev session's logs never rotate the installed
+    /// app's out of the retention window and "which build wrote this?" has an answer.
+    /// <paramref name="overrideDir"/>, when set, wins outright.
+    /// </summary>
+    internal static string DirectoryFor(string? instance, string? overrideDir)
     {
-        var dir = OperatingSystem.IsWindows()
+        if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
+
+        var root = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeagleTerm")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term");
+
+        var name = Utilities.BeagleTermPaths.Normalize(instance);
+        return string.Equals(name, Utilities.BeagleTermPaths.DefaultInstance, StringComparison.Ordinal)
+            ? root
+            : Path.Combine(root, "instances", name);
+    }
+
+    static DiagnosticLog()
+    {
+        var dir = DirectoryFor(
+            Utilities.BeagleTermPaths.InstanceName,
+            Environment.GetEnvironmentVariable(DirectoryOverrideEnvVar));
 
         Directory.CreateDirectory(dir);
 

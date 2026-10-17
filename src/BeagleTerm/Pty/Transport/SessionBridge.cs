@@ -171,6 +171,7 @@ internal sealed class SessionBridge : ISessionBridge
             throw new IOException($"Session bridge disconnected ({_hostDisplay})");
         }
 
+        var written = false;
         try
         {
             // Register cancellation BEFORE the write so a request stalled in the write phase
@@ -186,6 +187,7 @@ internal sealed class SessionBridge : ISessionBridge
             // transport, so local/WSL/SSH numbers are directly comparable.
             var startTicks = PerfTrace.Now();
             await WriteLineSerializedAsync(line, effectiveCt);
+            written = true;
             if (PerfTrace.IsEnabled)
             {
                 PerfTrace.RecordSince("rpc.write", startTicks, method);
@@ -203,7 +205,29 @@ internal sealed class SessionBridge : ISessionBridge
         catch
         {
             _pending.TryRemove(id, out _);
+            // The CALLER gave up on a request the daemon already has: tell it, so a cancellable
+            // read (a superseded completion) stops instead of holding the session's chain and
+            // runspace for an answer nobody will read. Not on our own silence deadline — that
+            // means the daemon is unresponsive, and it says nothing about the work. A daemon that
+            // does not know the method, or the id, ignores it.
+            if (written && ct.IsCancellationRequested)
+                _ = SendCancelRequestAsync(id);
             throw;
+        }
+    }
+
+    /// <summary>The daemon's request-cancel notification (<c>ClientRequestCancellations</c>).</summary>
+    internal const string CancelRequestMethod = "$/cancelRequest";
+
+    private async Task SendCancelRequestAsync(long id)
+    {
+        try
+        {
+            await SendNotificationAsync(CancelRequestMethod, new { id });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SessionBridge] {CancelRequestMethod} for {id} not sent ({_hostDisplay}): {ex.GetType().Name}");
         }
     }
 
@@ -417,13 +441,35 @@ internal sealed class SessionBridge : ISessionBridge
         }
     }
 
+    /// <summary>
+    /// The non-blocking half of <see cref="Dispose"/>: closes the request path, cancels the read
+    /// loop's token and every pending request. Idempotent.
+    ///
+    /// <para>
+    /// Separate because a read on a relay PIPE does not observe its token (an anonymous pipe read
+    /// on Windows is synchronous underneath), so the read loop ends only when the relay closes.
+    /// The owner shuts the bridge down, closes the relay, THEN disposes — and the join in
+    /// <see cref="Dispose"/> finds a loop that has already ended instead of waiting out its 2s on
+    /// a read that cannot end while the relay is open.
+    /// </para>
+    /// </summary>
+    public void Shutdown()
+    {
+        if (Interlocked.Exchange(ref _shutdown, 1) == 1) return;
+
+        Volatile.Write(ref _pendingClosed, 1);
+        try { _readCts?.Cancel(); }
+        catch (ObjectDisposedException) { /* disposed in the meantime */ }
+        CancelAllPending();
+    }
+
+    private int _shutdown;
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
-        Volatile.Write(ref _pendingClosed, 1);
-        _readCts?.Cancel();
-        CancelAllPending();
+        Shutdown();
 
         // Skip the wait when Dispose runs from inside the read loop's own finally (see
         // ReadLoopAsync): nothing remains for that task to do, and waiting on it from within

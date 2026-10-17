@@ -103,9 +103,11 @@ public class ConnectionDoctorTests
     [Fact]
     public async Task Doctor_WorkspaceHost_SendsDoctorMessages()
     {
-        // Use localhost with a port that should fail fast (SSH refused).
-        // This verifies the handler catches the exception and sends doctor messages.
-        await Dispatch("workspace:doctor", new { host = "workspace://testuser@127.0.0.1:1" });
+        // Use localhost with a port that fails fast: it accepts and resets, where a refused port
+        // costs Windows ~2s of SYN retries. This verifies the handler catches the exception and
+        // sends doctor messages.
+        using var unreachable = new BeagleTerm.Tests.Helpers.RejectingLoopbackPort();
+        await Dispatch("workspace:doctor", new { host = $"workspace://testuser@127.0.0.1:{unreachable.Port}" });
 
         var msgs = GetMessages();
         var doctorMsgs = msgs.Where(m =>

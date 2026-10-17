@@ -56,6 +56,15 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
-    pool: 'threads',
+    // vmThreads, not threads: each file still gets its own module graph and globals (a VM
+    // context per file — no shared store singletons, which is why `isolate: false` is not an
+    // option here), but the worker and its environment are reused instead of rebuilt per file.
+    // Measured on this suite (8 logical CPUs): `tman vitest` wall 25.8s -> 17.2s, the difference
+    // being environment setup (happy-dom) and worker preparation. The cost is memory: a VM
+    // context's modules are only reclaimed when its worker is recycled past memoryLimit, so the
+    // run peaks at ~2.0GB against threads' ~1.1GB. Four workers rather than the default seven
+    // (2.6GB peak, ~2s faster) because this machine runs builds beside it.
+    pool: 'vmThreads',
+    poolOptions: { vmThreads: { memoryLimit: '300MB', maxThreads: 4 } },
   }
 });

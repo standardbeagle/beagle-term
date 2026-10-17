@@ -4,75 +4,19 @@ using BeagleTerm.Pty.Transport;
 namespace BeagleTerm.PowerShell;
 
 /// <summary>
-/// AI and Copilot session operations delegated from <see cref="BridgeSessionContext"/>.
-/// Handles create/send/close for Claude AI CLI sessions and Copilot SDK sessions
-/// via JSON-RPC calls through a shared bridge accessor.
+/// A bridge session's <see cref="ISessionAgents"/>: Copilot SDK and ACP sessions on the session's
+/// host, each operation one JSON-RPC call through the session's bridge accessor. Reached as
+/// <see cref="BridgeSessionContext.Agents"/>. The <c>ai.*</c> create/input/close it also carried
+/// had no caller (AGENTS.md: "<c>ai.*</c> has no production caller") and are gone; the daemon's
+/// <c>AiRpcHandler</c> surface is untouched.
 /// </summary>
-internal sealed class BridgeAiContext
+internal sealed class BridgeAiContext : ISessionAgents
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
 
     public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge)
     {
         _getBridge = getBridge;
-    }
-
-    public async Task<int> CreateAiSessionAsync(
-        string sessionId, string command, string[] args, string? cwd,
-        CancellationToken ct = default)
-    {
-        var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("ai.create", new
-        {
-            sessionId,
-            command,
-            args,
-            cwd
-        }, ct);
-
-        if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote ai.create failed: {response.Error!.Message} (code {response.Error.Code})");
-
-        var pid = 0;
-        if (response.Result is { } result && result.TryGetProperty("pid", out var pidEl)
-            && pidEl.ValueKind == JsonValueKind.Number)
-        {
-            pid = pidEl.GetInt32();
-        }
-
-        return pid;
-    }
-
-    public async Task SendAiInputAsync(string sessionId, string text, CancellationToken ct = default)
-    {
-        var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("ai.input", new
-        {
-            sessionId,
-            text
-        }, ct);
-
-        if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote ai.input failed: {response.Error!.Message} (code {response.Error.Code})");
-    }
-
-    public async Task<bool> CloseAiSessionAsync(string sessionId, CancellationToken ct = default)
-    {
-        var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("ai.close", new
-        {
-            sessionId
-        }, ct);
-
-        if (response.IsError)
-            return false;
-
-        if (response.Result is { } result && result.TryGetProperty("closed", out var closedEl))
-            return closedEl.ValueKind == JsonValueKind.True;
-
-        return true;
     }
 
     public async Task<string> CreateCopilotSessionAsync(

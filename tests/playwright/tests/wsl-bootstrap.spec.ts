@@ -15,6 +15,8 @@ import {
   assertTextOutput,
   isWindows,
 } from '../fixtures';
+// The E2E backend's install directory on the distro (fixtures/remote-layout.ts).
+import { REMOTE_SERVER_DIR } from '../fixtures/remote-layout';
 
 /**
  * WSL sm:connect round-trip after fresh bootstrap.
@@ -129,14 +131,14 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', { tag: '@destru
       'pkill -f "[w]orkspace-server --daemon" 2>/dev/null; pkill -f "[S]essionServer.dll --daemon" 2>/dev/null || true'
     );
     // Remove version files that guard against unnecessary redeploy.
-    await wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');
+    await wslExec(`rm -f ~/${REMOTE_SERVER_DIR}/.version ~/${REMOTE_SERVER_DIR}/.version-fd 2>/dev/null || true`);
     // Small pause to let WSL process table settle.
     await new Promise((r) => setTimeout(r, 500));
   }
 
   // ── Test 1: Version file present after fresh bootstrap ────────────────────────
 
-  test('bootstrap creates .version file in ~/.beagle-term/', async () => {
+  test(`bootstrap creates .version file in ~/${REMOTE_SERVER_DIR}/`, async () => {
     test.setTimeout(90_000);
     if (skipIfUnavailable()) return;
 
@@ -164,7 +166,7 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', { tag: '@destru
       // bootstrap runs beside it, and the marker is the LAST thing the deploy chain writes.
       // (Measured: marker present ~15s after the socket answered.)
       const readMarker = () =>
-        wslExec('cat ~/.beagle-term/.version-fd 2>/dev/null || cat ~/.beagle-term/.version 2>/dev/null || echo MISSING');
+        wslExec(`cat ~/${REMOTE_SERVER_DIR}/.version-fd 2>/dev/null || cat ~/${REMOTE_SERVER_DIR}/.version 2>/dev/null || echo MISSING`);
       await expect
         .poll(readMarker, {
           message: 'a version marker (.version or .version-fd) should exist after bootstrap (stale-deploy detection failed)',

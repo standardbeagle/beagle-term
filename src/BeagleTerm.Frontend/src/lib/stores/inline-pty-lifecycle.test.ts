@@ -36,6 +36,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
+import { dockStore } from './dock.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 
 function emit(type: string, payload: unknown) {
@@ -75,6 +76,7 @@ beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
   mockCreateSessionManager.mockClear();
+  dockStore.cleanup();
   desktopStore.cleanup();
   desktopStore.initialize();
   mockSend.mockClear();
@@ -165,6 +167,77 @@ describe('inline PTY lifecycle', () => {
     desktopStore.clear();
     expect(sent('process:kill')).toEqual([]);
   });
+
+  /**
+   * Only a MOUNTED terminal used to hear `process:exited`. A process that exited while its block
+   * was unmounted (another foreground process, a desktop switch) stayed live: the block never
+   * ended, the restore record was never forgotten, and the remount attached to a dead process.
+   */
+  it('a PTY that exits while its block is unmounted ends the block and forgets its record', () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:htop', exitCode: 3 });
+
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(block.exitCode).toBe(3);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
+    expect(sent('process:kill')).toEqual([]);
+  });
+
+  it('a reattached block that was never mounted ends too when its process exits', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [], attachSessionId: 'process:old' })!;
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:old', exitCode: 0 });
+
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:old' }]);
+  });
+
+  /**
+   * Closing the PowerShell process a terminal was started from removed the process and its
+   * blocks' route, but the PTY ran on unseen — its attachment row still naming the removed
+   * process, so no restore could ever claim it either.
+   */
+  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', () => {
+    restoreTwoDesktops();
+    startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:htop' });
+  });
+
+  it('closing the owning process abandons a spawn still in flight, so its late reply is killed', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.killProcess('d1', 'd1-p0');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+  });
+
+  it('an exit for a process no block holds changes nothing', () => {
+    restoreTwoDesktops();
+    startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:someone-else', exitCode: 0 });
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
 });
 
 /**
@@ -211,7 +284,12 @@ describe('an inline PTY spawn in flight', () => {
     expect(sent('desktop:recordAttachment')).toHaveLength(1);
   });
 
-  it('is dropped when the spawn fails, so a remount asks again', () => {
+  /**
+   * A refused spawn is an outcome, not a spawn that never happened. Merely forgetting it left the
+   * block open with no pending spawn, so the next mount of the block (a tab switch) spawned the
+   * same failing command again — and again on every switch.
+   */
+  it('ends the block with the refusal when the spawn fails, so a remount shows it instead of retrying', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
     desktopStore.registerInlineSpawn(executionId, 'corr-1');
@@ -220,6 +298,10 @@ describe('an inline PTY spawn in flight', () => {
 
     expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(block.exitCode).toBe(-1);
+    expect(block.outputs).toContainEqual({ type: 'error', message: 'no such command' });
   });
 
   it('a Stop pressed while the spawn is out waits for it, and kills the process the moment it is bound', () => {
@@ -565,5 +647,158 @@ describe('one-shot restore subscriptions', () => {
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [] });
     emit('sm:history', { sessionManagerId: 'sm-1', entries: [] });
     expect(desktopStore.trackedSubscriptionCount).toBe(baseline);
+  });
+});
+
+/**
+ * A spawn is the component's act, but it is answered whenever the daemon answers — and the user
+ * can detach the desktop in between. Detaching keeps the desktop's work running by design, so a
+ * spawn landing then still belongs to it: it must be recorded against the detached desktop.
+ * Resolving the owner among the TABS only skipped the record, and a reload then spawned the
+ * terminal a second time (or lost the inline one).
+ */
+describe('a spawn that lands while its desktop is detached', () => {
+  it('is still recorded against that desktop', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:htop', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    expect(sent('desktop:recordAttachment')).toEqual([
+      expect.objectContaining({ id: 'process:htop', kind: 'pty', desktopId: 'd1', ownerProcessId: 'd1-p0' })
+    ]);
+  });
+
+  it('binds a PTY tile\'s daemon process on its record', () => {
+    emit('desktop:restored', { desktops: [desktop('d1', true), desktop('d2', false)] });
+    const tileId = desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile-1', 'tile-1');
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, 'corr-tile');
+
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-tile', processId: 'process:tile', pid: 1, sessionManagerId: 'sm-tile' });
+
+    expect(tileId).toBe('tile-1');
+    expect(sent('desktop:updateProcess')).toEqual([
+      expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:tile', sessionKey: 'tile-1' })
+    ]);
+  });
+});
+
+/**
+ * "Couldn't dock htop": a PTY typed at a PowerShell prompt is a block, not a desktop process,
+ * and docking was only offered for desktop processes (the taskbar menu — which does not even
+ * render on a tab with one process). Docking such a terminal promotes it to a docked tile bound
+ * to the SAME running process, on the same host.
+ */
+describe('docking an inline terminal', () => {
+  function restoreWslTab() {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true, foregroundProcessId: 'd1-p0',
+        processes: [{
+          id: 'd1-p0', name: 'Ubuntu', type: 'powershell', state: 'running', isForeground: true,
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }]
+      }]
+    });
+  }
+
+  it('moves a running inline htop on a WSL tab to a docked tile on the same process', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    const outcome = desktopStore.dockTerminal(executionId);
+
+    expect(outcome.ok).toBe(true);
+    const tileId = (outcome as { processId: string }).processId;
+    const desktop = desktopStore.desktops[0];
+    const tile = desktop.processes.find((p) => p.id === tileId)!;
+    expect(tile).toMatchObject({
+      type: 'pty', daemonProcessId: 'process:htop', sessionManagerId: 'sm-1', sessionKey: 'd1-p0',
+      source: { kind: 'wsl', uri: 'wsl://Ubuntu-24.04' }
+    });
+    expect(dockStore.dockedFor('d1')).toEqual([tileId]);
+    // The prompt the user typed into stays in front; the terminal is on the rail.
+    expect(desktop.foregroundProcessId).toBe('d1-p0');
+    // Nothing was killed or respawned: the tile attaches to the running process.
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:spawn')).toEqual([]);
+    expect(sent('desktop:addProcess')).toEqual([
+      expect.objectContaining({ desktopId: 'd1', process: expect.objectContaining({ id: tileId, daemonProcessId: 'process:htop' }) })
+    ]);
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
+    // The block left the transcript; the tile's terminal attaches to the same process.
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.id === executionId)).toBe(false);
+    desktopStore.foregroundProcess('d1', tileId);
+    const attach = desktopStore.executionsForDesktop('d1')
+      .flatMap((e) => e.outputs).find((o) => o.type === 'pty');
+    expect(attach).toMatchObject({ attachSessionId: 'process:htop', sessionManagerId: 'sm-1' });
+  });
+
+  it('closing the docked tile kills only its own process, not its tab\'s other terminals', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const docked = startInlinePty('process:htop');
+    startInlinePty('process:other');
+    processStore.adoptProcess('process:other', 'sm-1', 'top');
+    const outcome = desktopStore.dockTerminal(docked) as { ok: true; processId: string };
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', outcome.processId);
+
+    expect(sent('process:kill').map((p) => p.processId)).toEqual(['process:htop']);
+  });
+
+  it('a terminal whose spawn has not answered yet says so instead of docking nothing', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    const outcome = desktopStore.dockTerminal(executionId);
+    expect(outcome.ok).toBe(false);
+    expect(dockStore.dockedFor('d1')).toEqual([]);
+  });
+});
+
+/**
+ * Every act that removes blocks retires everything the page holds for them through one path
+ * (process-runtime.ts). Each used to clear its own subset: a cleared block's spawn still bound
+ * its late process to nothing, and a shut-down desktop kept every route and terminal binding.
+ */
+describe('retiring what the page holds for removed blocks', () => {
+  it('a block cleared while its spawn is out abandons the spawn: the late process is killed', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.clear();
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+  });
+
+  it('shutting a desktop down retires its processes\' terminal bindings and transcripts', async () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:htop');
+
+    const done = desktopStore.shutdownDesktop('d1');
+    const [request] = sent('desktop:shutdown');
+    emit('desktop:shutdown:result', { correlationId: request.correlationId });
+    expect(await done).toBe(true);
+
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
   });
 });

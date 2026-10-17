@@ -190,9 +190,35 @@ internal sealed class PowerShellCompletionEngine
         return false;
     }
 
+    /// <summary>
+    /// Runs one native completion with <paramref name="budget"/> instead of
+    /// <see cref="CompletionTimeoutMs"/>, for <see cref="PowerShellHost.WarmCompletions"/>. A
+    /// warm-up stopped at the user-facing budget would stop the very analysis it exists to finish.
+    /// True when TabExpansion2 answered with at least one match.
+    /// </summary>
+    internal bool WarmNative(string input, int cursorPosition, TimeSpan budget)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddCommand("TabExpansion2")
+          .AddParameter("inputScript", input)
+          .AddParameter("cursorColumn", cursorPosition);
+        var asyncResult = ps.BeginInvoke();
+        if (!asyncResult.AsyncWaitHandle.WaitOne(budget))
+        {
+            try { ps.Stop(); } catch { }
+            return false;
+        }
+        var results = ps.EndInvoke(asyncResult);
+        return results.Count > 0
+            && results[0].BaseObject is CommandCompletion completion
+            && completion.CompletionMatches.Count > 0;
+    }
+
     private TabCompletionResult? GetNativeCompletions(string input, int cursorPosition,
         CancellationToken cancellationToken)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
@@ -211,17 +237,24 @@ internal sealed class PowerShellCompletionEngine
             if (waitIndex != 0)
             {
                 try { ps.Stop(); } catch { }
+                LogNativeMiss(waitIndex == 1 ? "cancelled" : "timed out", sw);
                 return null;
             }
 
             var results = ps.EndInvoke(asyncResult);
 
-            if (results.Count == 0 || ps.HadErrors)
-                return null;
-
-            var completionObj = results[0].BaseObject as CommandCompletion;
+            // A non-terminating error does not void the completion beside it: an argument
+            // completer or a dynamic-parameter probe can write one while TabExpansion2 still
+            // answers in full. Dropping the answer on HadErrors left the merged reply with only
+            // its history item — one item, so no dropdown.
+            var completionObj = results.Count > 0 ? results[0].BaseObject as CommandCompletion : null;
             if (completionObj == null || completionObj.CompletionMatches.Count == 0)
+            {
+                LogNativeMiss(ps.HadErrors
+                    ? $"no matches, errors: {ps.Streams.Error.FirstOrDefault()?.Exception?.Message}"
+                    : "no matches", sw);
                 return null;
+            }
 
             var items = completionObj.CompletionMatches
                 .Take(50)
@@ -247,10 +280,16 @@ internal sealed class PowerShellCompletionEngine
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[PowerShellCompletionEngine] Native completion error: {ex.Message}");
+            LogNativeMiss($"{ex.GetType().Name}: {ex.Message}", sw);
             return null;
         }
     }
+
+    // A native miss leaves the reply to history/smart items alone, which reads in the UI as
+    // "Tab completes one odd thing" — so say why, where the daemon's stage timings already go.
+    private static void LogNativeMiss(string reason, System.Diagnostics.Stopwatch sw)
+        => PowerShellHost.StageLogger?.Invoke(
+            $"native completion empty after {sw.ElapsedMilliseconds}ms: {reason}");
 
     private static string MapCompletionResultType(CompletionResultType type)
     {

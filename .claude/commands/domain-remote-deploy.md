@@ -31,12 +31,18 @@ Selection: if `dotnet --version` >= 10 AND FD binaries exist, use FD. Otherwise 
 
 ## Remote Paths
 
+- **Per instance** (`RemoteHostLayout` owns every path below; never hand-write them). The paths
+  shown are the DEFAULT instance's (the installed app). A named instance — `dev` (dev backend),
+  `e2e` (E2E) — uses `~/.beagle-term-<name>/`, a `beagle-term-<name>` socket directory,
+  `~/.beagle-term-<name>.deploy.lock`, and launches the daemon/relay with `env BEAGLETERM_INSTANCE=<name>`.
 - Server directory: `~/.beagle-term/`
 - Binary: `~/.beagle-term/workspace-server` (apphost) or `~/.beagle-term/BeagleTerm.SessionServer.dll`
 - Socket: `$XDG_RUNTIME_DIR/beagle-term/session-server.sock` (fallback: `/tmp/beagle-term-$(id -un)/session-server.sock`)
 - PID file: `{socket_dir}/session-server.pid`
 - Auth key: `{socket_dir}/session-server.sock.key`
 - Version hash: `~/.beagle-term/.version` (SC) or `~/.beagle-term/.version-fd` (FD)
+- Daemon log: `~/.beagle-term/server.log` (`~/.beagle-term-<name>/server.log` for a named instance;
+  `RemoteHostLayout.ServerLogPath`). A redeploy clears the directory but keeps `*.log`.
 - PsBash module: `~/.local/share/powershell/Modules/PsBash/0.1.0/`
 
 ## Pre-Change Checklist

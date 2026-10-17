@@ -872,6 +872,26 @@ public class RemoteConnectionGuardTests
     }
 
     [Fact]
+    public void StaleSocketCleanup_AnUnreadableCmdline_IsNotEvidenceOfPidReuse()
+    {
+        // The PID-reuse clause removed the socket whenever grep on /proc/$_PID/cmdline FAILED,
+        // and grep fails on a file it cannot read exactly as on one that does not match: on a host
+        // with no /proc (macOS) or hidepid, every connect deleted the LIVE daemon's socket. Only a
+        // readable cmdline that names something else is evidence — the liveness probe's own rule.
+        var clauses = RemoteConnectionBase.RemoteStaleSocketCleanupScript
+            .Split("; fi", StringSplitOptions.RemoveEmptyEntries)
+            .Where(c => c.Contains("rm -f \"$SOCK\"", StringComparison.Ordinal)
+                        && c.Contains("/proc/", StringComparison.Ordinal))
+            .ToList();
+
+        var reuse = Assert.Single(clauses);
+        var readable = reuse.IndexOf("[ -r \"/proc/$_PID/cmdline\" ]", StringComparison.Ordinal);
+        var grep = reuse.IndexOf("! grep -q", StringComparison.Ordinal);
+        Assert.True(readable >= 0 && readable < grep, reuse);
+        Assert.Contains("[ -r \"/proc/$_PID/cmdline\" ] &&", RemoteConnectionBase.SocketLivenessScriptForTest);
+    }
+
+    [Fact]
     public void SocketLivenessProbe_CallsALiveSocketlessDaemonUnknown_NotStopped()
     {
         // STOPPED is the only answer that authorises a kill by PID unaided. A daemon whose socket

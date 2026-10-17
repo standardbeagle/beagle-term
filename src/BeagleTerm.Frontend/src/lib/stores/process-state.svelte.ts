@@ -5,8 +5,9 @@
  * via the context object and must not own any $state signals directly.
  */
 import { send } from '$lib/stores/messages';
+import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
-import { isRemoteSessionManager } from '$lib/utils/source';
+import { isRemoteSessionManager, uriHost } from '$lib/utils/source';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -16,6 +17,7 @@ import type { DesktopContext } from './desktop-shared';
 import { isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import type { OpenSessionRequest } from './process-session';
 
 export interface ProcessStateDeps {
   /**
@@ -28,6 +30,14 @@ export interface ProcessStateDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string }
   ): string | null;
+  /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
+  openSession(processId: string, request: OpenSessionRequest): void;
+  /**
+   * Ends the inline terminals a process's blocks hold: live ones are killed and their records
+   * forgotten, spawns still in flight are abandoned (a late reply is killed, not bound).
+   * `spawnsOnly` leaves live ones alone — a PTY tile's own process is killed by its tile.
+   */
+  endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -41,16 +51,38 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // key (see createSessionManager): the desktop's runspace stays isolated AND
       // reattaches to the same runspace after a page reload.
       const pid = processId ?? crypto.randomUUID();
+      // The tab is the foreground from the first frame, as a "Connecting..." stub its session
+      // binds to when the connect lands — the same shape as a remote open
+      // (createAndConnectProcess). It used to be added only once the connect resolved (~0.5s for
+      // a fresh local runspace, longer under load), and until then the desktop's previous
+      // foreground was in front, ready and typeable: a command typed in that window ran there,
+      // and the late add then took the foreground and hid the block it had just produced.
+      ctx.addProcess(desktopId, {
+        id: pid,
+        type: 'powershell',
+        name: 'PowerShell',
+        command: 'pwsh',
+        state: 'running',
+        startedAt: new Date().toISOString(),
+        connectionStatus: 'Connecting...'
+      });
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
-        // The desktop was closed or shut down while the connect was out: the process would never
-        // be added, so stop the new manager instead of orphaning its runspace.
-        if (!ctx.getDesktops().some((d) => d.id === desktopId)) {
-          sessionManagerStore.disconnect(result.sessionManagerId);
+        // The stub was killed, or its desktop closed or shut down, while the connect was out:
+        // nothing will address this manager again, so stop it instead of orphaning its runspace.
+        if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
+          if (isLastProcessUsingSm(result.sessionManagerId, pid)) {
+            sessionManagerStore.disconnect(result.sessionManagerId);
+          }
           return;
         }
-        createPowerShellProcess(desktopId, result.sessionManagerId, pid);
+        ctx.updateProcess(desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+        deps.openSession(pid, { sessionManagerId: result.sessionManagerId, host: null });
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
+        // A local open that did not happen leaves nothing behind but the toast, as before.
+        if (processPresence(ctx.getDesktops(), desktopId, pid) === 'present') {
+          ctx.removeProcess(desktopId, pid);
+        }
         notificationStore.showToast('Connection failed', err.message, 'error',
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.
@@ -65,20 +97,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const isRemote = isRemoteSessionManager(sessionManagerId);
     const sm = sessionManagerStore.getSessionManager(sessionManagerId);
 
-    if (isRemote && sm?.connectionUri) {
-      // Pass sessionManagerId so the backend keys the legacy session context on the
-      // SAME id as the bridge session manager (see WorkspaceMessageHandler) — this
-      // converges proc.sessionId and proc.sessionManagerId on remote channels.
-      send('workspace:openTab', { host: sm.connectionUri, processId: resolvedProcessId, sessionManagerId });
-    } else {
-      // sessionManagerId travels here for the same reason workspace:openTab carries it above:
-      // the backend registers the session's context under this id too, so anything that names
-      // the session manager (a SessionScope, for one) resolves to this session rather than
-      // missing and falling back to some other session's directory.
-      send('createSession', { name: 'PowerShell', processId: resolvedProcessId, sessionManagerId });
-    }
-
-    const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
+    const hostname = sm?.connectionUri ? uriHost(sm.connectionUri) : undefined;
     const process: DesktopProcess = {
       id: resolvedProcessId,
       sessionManagerId,
@@ -96,6 +115,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
 
     ctx.addProcess(desktopId, process);
+    // Opened after the process exists, so its answer has a tab to land on. Remote: the backend
+    // keys the legacy session context on the SAME id as the bridge session manager, which
+    // converges proc.sessionId and proc.sessionManagerId; local: it registers the session's
+    // context under that id too, so a SessionScope naming it resolves to this session.
+    deps.openSession(resolvedProcessId, {
+      sessionManagerId,
+      host: isRemote && sm?.connectionUri ? sm.connectionUri : null
+    });
   }
 
   // Creates a visible process stub immediately, then connects the session manager in the
@@ -114,7 +141,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     opts: { removeOnFailure?: boolean; failureTitle?: string } = {}
   ): string {
     const processId = crypto.randomUUID();
-    const hostname = uri.replace(/^[a-z]+:\/\//, '');
+    const hostname = uriHost(uri);
     const stub: DesktopProcess = {
       id: processId,
       type: 'powershell',
@@ -142,7 +169,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         return;
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
-      send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
+      deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
     }).catch((err: Error) => {
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
@@ -333,6 +360,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
 
+    // Closing a process is the user's end of everything it shows. Its blocks go with it, and an
+    // inline terminal in one of them used to run on unseen — its attachment row still naming the
+    // removed process, so no restore could claim it either.
+    deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
+
     if (proc.type === 'powershell') {
       // sm:disconnect routes through the bridge registry keyed by sessionManagerId,
       // not the process .sessionId (a different id space on remote channels). Only
@@ -343,7 +375,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
       }
       // sm:disconnect stops the DAEMON-side manager only. A local powershell tile also owns
-      // a GUI-side companion (in-process Session + bridge context) that nothing else closes:
+      // a GUI-side registration (its bridge context) that nothing else closes:
       // page reloads and tile kills both used to leak it. closeSession is the same
       // last-user guard because a shared remote context must outlive a sibling's kill.
       if (proc.sessionId && lastUser) {
@@ -366,7 +398,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       //
       // Looked up by sessionManagerId because a PTY's SessionManagerInstance is per-process
       // (see createPtyProcess), so this resolves to exactly this PTY's server process.
-      if (proc.sessionManagerId) {
+      //
+      // A tile that knows its daemon process kills exactly that one: a tile docked from an inline
+      // terminal shares its PowerShell process's session manager (inline-pty-dock.ts), and killing
+      // everything that manager runs would take the PowerShell tab's other terminals with it.
+      if (proc.daemonProcessId) {
+        void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: proc.sessionManagerId });
+      } else if (proc.sessionManagerId) {
         for (const serverProc of processStore.getProcessesForSessionManager(proc.sessionManagerId)) {
           processStore.killProcess(serverProc.id);
         }
@@ -386,6 +424,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   function renameProcess(desktopId: string, processId: string, name: string) {
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
+    // Persisted: the rename used to live in this store alone, so the process came back under its
+    // old name on every reload.
+    sendLayoutCommand('desktop:updateProcess', { processId, name });
   }
 
   // --- PTY-specific session management ---
@@ -420,6 +461,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
     ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name }));
+    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name });
     send('session:rename', { sessionId, name });
   }
 

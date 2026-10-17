@@ -106,9 +106,9 @@ public sealed class GitBisectService : GitServiceBase
 
             // Lines like: git bisect good <hash>
             //             git bisect bad <hash>
-            if (line.StartsWith("git bisect good "))
+            if (line.StartsWith("git bisect good ", StringComparison.Ordinal))
                 good.Add(line["git bisect good ".Length..].Trim());
-            else if (line.StartsWith("git bisect bad "))
+            else if (line.StartsWith("git bisect bad ", StringComparison.Ordinal))
                 bad = line["git bisect bad ".Length..].Trim();
         }
 
@@ -165,7 +165,7 @@ public sealed class GitBisectService : GitServiceBase
 
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (line.StartsWith("# "))
+            if (line.StartsWith("# ", StringComparison.Ordinal))
             {
                 // Comment lines from bisect log: "# status: ..."
                 entries.Add(new GitBisectLogEntry
@@ -177,7 +177,7 @@ public sealed class GitBisectService : GitServiceBase
             }
 
             // Command lines: "git bisect start", "git bisect good <hash>", etc.
-            if (!line.StartsWith("git bisect "))
+            if (!line.StartsWith("git bisect ", StringComparison.Ordinal))
                 continue;
 
             var rest = line["git bisect ".Length..];

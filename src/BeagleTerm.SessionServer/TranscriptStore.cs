@@ -319,7 +319,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </para>
     /// </summary>
     public IReadOnlyList<RecoveredTranscript> LoadAll(string kind, TimeSpan? timeout = null)
+        => LoadAll(kind, out _, timeout);
+
+    /// <summary>
+    /// <see cref="LoadAll(string,TimeSpan?)"/>, also handing back the read itself when it did NOT
+    /// finish: <paramref name="remainder"/> is null when the list is complete, and otherwise the
+    /// task that completes with the full list once the writer gets there (or faults if it never
+    /// does). A partial list is not an inventory, and a caller that answers "gone" for what is
+    /// missing from it must know which kind it holds.
+    /// </summary>
+    public IReadOnlyList<RecoveredTranscript> LoadAll(string kind,
+        out Task<IReadOnlyList<RecoveredTranscript>>? remainder, TimeSpan? timeout = null)
     {
+        remainder = null;
         var tcs = new TaskCompletionSource<IReadOnlyList<RecoveredTranscript>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var partial = new List<RecoveredTranscript>();
         Enqueue(new ReadAllOp(Path.Combine(_root, SafeKind(kind)), tcs, partial));
@@ -329,6 +341,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
         catch (TimeoutException)
         {
+            remainder = tcs.Task;
             List<RecoveredTranscript> soFar;
             lock (partial) soFar = [.. partial];
             SortOldestFirst(soFar);
@@ -338,8 +351,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // ReadAll does not throw; this is a writer that failed around it. Nothing was read.
+            // ReadAll does not throw; this is a writer that failed around it. Not an inventory
+            // either: the (faulted) read goes back as the remainder.
             ServerLog.Log($"Transcript load for '{kind}' failed: {ex.GetType().Name}: {ex.Message}");
+            remainder = tcs.Task;
             List<RecoveredTranscript> soFar;
             lock (partial) soFar = [.. partial];
             SortOldestFirst(soFar);

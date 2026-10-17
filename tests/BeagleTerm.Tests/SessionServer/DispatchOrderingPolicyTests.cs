@@ -1,0 +1,45 @@
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Every method the daemon serves says, by name, which resource its requests are ordered by.
+///
+/// <para>
+/// The ordering defects this daemon has had were one class, found one method at a time: a method
+/// that fell through a prefix rule onto the wrong chain — <c>process.spawn</c> onto one chain for
+/// every desktop, <c>db.connect</c> onto a chain per stray id, <c>file.write</c> unordered,
+/// <c>filetree.watch</c> racing its unwatch, <c>sm.connect</c> and <c>sm.stop</c> for one desktop
+/// on two unrelated chains, <c>ps.*</c> and <c>sm.*</c> for one runspace on two. A new method now
+/// fails here until it has a policy, which forces the question to be asked when it is cheap.
+/// </para>
+/// </summary>
+public sealed class DispatchOrderingPolicyTests
+{
+    [Fact]
+    public async Task EveryRegisteredMethodHasAnExplicitOrderingPolicy()
+    {
+        var server = IsolatedDaemon.Create();
+        try
+        {
+            var registered = server.RegisteredMethodsForTest().ToHashSet(StringComparer.Ordinal);
+            Assert.NotEmpty(registered);
+
+            var missing = registered.Where(m => !DispatchOrdering.HasPolicy(m)).Order().ToArray();
+            Assert.True(missing.Length == 0,
+                "methods with no ordering policy in DispatchOrdering (say which resource each " +
+                "touches — a stream key, a per-key chain, or Unordered): " + string.Join(", ", missing));
+
+            // And no policy for a method nobody serves: a stale entry reads as coverage it is not.
+            var stale = DispatchOrdering.PolicyMethods.Where(m => !registered.Contains(m)).Order().ToArray();
+            Assert.True(stale.Length == 0,
+                "ordering policies for methods no handler registers: " + string.Join(", ", stale));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+}

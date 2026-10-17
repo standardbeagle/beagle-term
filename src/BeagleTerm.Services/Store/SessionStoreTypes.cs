@@ -1,6 +1,15 @@
 namespace BeagleTerm.Store;
 
 /// <summary>
+/// The persisted desktop layout as one read (<see cref="SessionStore.ReadLayoutRows"/>): each
+/// desktop row with its layout blob, and its processes and attachments keyed by desktop id.
+/// </summary>
+public sealed record LayoutRows(
+    IReadOnlyList<(Desktop Desktop, string? LayoutJson)> Desktops,
+    ILookup<string, DesktopProcess> Processes,
+    ILookup<string, DesktopAttachment> Attachments);
+
+/// <summary>
 /// A saved connection configuration (SSH, WSL, Docker, local).
 /// </summary>
 public sealed record ConnectionProfile

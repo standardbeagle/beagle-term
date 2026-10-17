@@ -1,0 +1,414 @@
+/**
+ * Opening a PowerShell process's session — `createSession` (local) or `workspace:openTab`
+ * (remote) — and what the answer does to the tab.
+ *
+ * Split out of `desktop.svelte.ts` (`.claude/rules/god-objects.md`) when the open became a
+ * correlated request. It used to be a bare `send`, answered by a `session:created` /
+ * `session:error` / `workspace:error` broadcast matched on `processId` alone — and a process id is
+ * shared by every window on one instance, because the windows render the same layout. A second
+ * window's restore sent `createSession` for the first window's processes, and the FIRST window
+ * adopted the reply: it took the new session id and `closeSession`d the one it was using. A
+ * second window's failed connect marked the first window's tab failed the same way.
+ *
+ * Now the open goes through `rpc.ts`: this window acts on the answers to the requests it made,
+ * matched on their correlation id, and on nothing else. The bus handlers below remain only for a
+ * reply that carries no correlation id at all — a backend that predates the echo — and they never
+ * touch a reply that carries one, which is either this window's (already handled by its request)
+ * or another window's (not ours to apply).
+ */
+import { flushSync } from 'svelte';
+import { send, on } from '$lib/stores/messages';
+import { correlationOf, tryRequest } from '$lib/stores/rpc';
+import { remoteConnectionKey } from '$lib/stores/connection.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
+import { restoreStatus } from '$lib/stores/restore-status.svelte';
+import type { DesktopProcess, ProcessSource } from '$lib/types/desktop';
+import type { DesktopContext } from './desktop-shared';
+
+/**
+ * Silence budget for one open. A slow connect is never mistaken for a dead one: the GUI ticks
+ * `rpc:progress` for every correlated request while its handler runs (a cold SSH deploy included).
+ */
+export const OPEN_SESSION_SILENCE_MS = 30_000;
+
+/** What a process's session is opened with. */
+export interface OpenSessionRequest {
+  sessionManagerId: string;
+  /** The remote host URI (`workspace:openTab`), or null for a local session (`createSession`). */
+  host: string | null;
+  /** The local session's name. */
+  name?: string;
+}
+
+export interface SessionCreatedPayload {
+  sessionId: string;
+  name?: string;
+  host?: string;
+  desktopId?: string;
+  type?: string;
+  cwd?: string;
+  processId?: string;
+}
+
+export interface ProcessSessionDeps {
+  ctx: DesktopContext;
+  /** Reconnects one process under its own key (restore's rebind). */
+  rebindProcess(processId: string): Promise<string | null>;
+}
+
+type ConnectFailureKind = 'workspace' | 'session';
+
+export function createProcessSessions(deps: ProcessSessionDeps) {
+  const { ctx } = deps;
+
+  /**
+   * Processes THIS page added (`addProcess`), as opposed to ones the restore pipeline rendered
+   * from the layout. A failed connect may remove only these — see `failPendingConnect`.
+   */
+  const createdThisPage = new Set<string>();
+  /** Process id → the session id its failed connect was reported under, until it connects. */
+  const failedConnects = new Map<string, string>();
+
+  function locate(processId: string): { desktopId: string; proc: DesktopProcess } | undefined {
+    for (const desktop of ctx.getDesktops()) {
+      const proc = desktop.processes.find((p) => p.id === processId);
+      if (proc) return { desktopId: desktop.id, proc };
+    }
+    return undefined;
+  }
+
+  /**
+   * A tab's connect failed. What happens to the tab depends on what it is, and only one case may
+   * delete it: a stub this page just created, that never got a session and holds no transcript,
+   * is a request that did not happen — removing it is tidying up. Anything else is a restored or
+   * previously connected tab, and its failed reconnect is "could not verify", not "gone": the
+   * tab, its transcript and its layout record stay, it is marked failed, and the loss is reported
+   * with a retry — the same treatment restore gives a connect it could not complete
+   * (desktop-restore.ts `connectProcess`). Deleting it here is how a transport error used to take
+   * a tab and its history with it.
+   *
+   * Returns which it was. A KEPT tab is reported here, through the interruption (which carries
+   * the retry and the pane marker, and raises its own toast), so the caller must not raise a
+   * second toast for the same event; a removed stub leaves nothing behind, and the caller's
+   * toast is the only thing that says why the tab went.
+   */
+  function failPendingConnect(desktopId: string, processId: string, error: string): 'kept' | 'removed' | null {
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc) return null;
+
+    const isFreshStub = createdThisPage.has(processId)
+      && !proc.sessionId
+      && (ctx.getProcessState(processId)?.executions.length ?? 0) === 0;
+    if (isFreshStub) {
+      ctx.removeProcess(desktopId, processId);
+      return 'removed';
+    }
+
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
+    // The id the casualty is reported under: the session the pane holds, or the process itself
+    // when it never got one back (never blank — a blank id matches every other blank id).
+    const reportedAs = proc.sessionId ?? processId;
+    failedConnects.set(processId, reportedAs);
+    const retry = () => { void deps.rebindProcess(processId); };
+    restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry });
+    interruptions.report({
+      sessionManagerId: proc.sessionManagerId ?? '',
+      sessionIds: [reportedAs],
+      reason: 'unverified',
+      what: 'session',
+      detail: error,
+      ownerProcessId: processId,
+      // No `retire`: nothing here proves the session is gone, so dismissing hides the marker
+      // and leaves the record (same rule as pty-unverified.ts).
+      retry
+    });
+    return 'kept';
+  }
+
+  /** The session came up after all: drop the failed-connect marks {@link failPendingConnect} set. */
+  function clearFailedConnect(processId: string) {
+    const reportedAs = failedConnects.get(processId);
+    if (reportedAs === undefined) return;
+    failedConnects.delete(processId);
+    interruptions.clearSession(reportedAs);
+    restoreStatus.clearConnectFailure(processId);
+  }
+
+  /**
+   * Binds the session the backend created for `processId` — this window's own request's answer
+   * (or an uncorrelated one from a backend that predates the echo).
+   *
+   * A reconnect rebind resends the open for a process that already has a session from before. A
+   * daemon restart mints a new session id (remote: sessionId === sessionManagerId), so a reply
+   * naming a different session is this process's own rebind, not a stale race — the new id is
+   * adopted, and the superseded LOCAL GUI-side registration is closed (a remote id going stale means
+   * its daemon already restarted, so there is nothing live left to close there).
+   */
+  function bindCreatedSession(processId: string, sessionId: string) {
+    const found = locate(processId);
+    // The process went while the open was out (killed). Nothing to bind.
+    if (!found) return;
+    const { desktopId, proc } = found;
+    // The session is up, so a failed connect reported for this tab is over — before the
+    // duplicate check, because a retried reattach comes back under the same id.
+    clearFailedConnect(processId);
+    if (proc.sessionId === sessionId) return;
+    const previousSessionId = proc.sessionId;
+    // Sets sessionId (gates input readiness): mutate, then flush (flush-sync rule).
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionId }));
+    flushSync();
+    // A local process carries no `source` at all (createPowerShellProcess), so "local" is the
+    // absence of a remote source, not `source.kind === 'local'`.
+    if (previousSessionId && (!proc.source || proc.source.kind === 'local')) {
+      send('closeSession', { sessionId: previousSessionId });
+    }
+    send('getEnvironment', { sessionId });
+    send('getHistory', { sessionId });
+  }
+
+  /**
+   * One failed open, reported once: the tab is kept (and reported through its interruption, which
+   * raises its own toast) or removed (and this toast says why), or — when the failure names no tab
+   * — the toast alone.
+   */
+  function reportConnectFailure(
+    kind: ConnectFailureKind,
+    target: { desktopId: string; processId: string } | undefined,
+    host: string | undefined,
+    error: string
+  ) {
+    const outcome = target ? failPendingConnect(target.desktopId, target.processId, error) : null;
+    // Paint the removal or the failed mark now (flush-sync rule).
+    flushSync();
+    console.error(`[${kind}:error] ${host ? `${host}: ` : ''}${error}`);
+    // One event, one toast. A kept tab was just reported as an interruption — that carries the
+    // retry and the pane marker — and a second toast beside it said the same thing twice.
+    if (outcome === 'kept') return;
+    // A toast, never alert(): this can run inside a WS handler, and a modal alert stalls the bus's
+    // synchronous handler fan-out — every later frame, PTY echo included — until it is dismissed.
+    // Decide: the user has to choose whether to retry the connection.
+    if (kind === 'workspace') {
+      notificationStore.showToast(
+        'Workspace connection failed', `${host ?? ''}: ${error}`, 'error',
+        { demand: 'Decide', groupKey: 'workspace:error' });
+    } else {
+      notificationStore.showToast(
+        'Session failed to start', error, 'error',
+        { demand: 'Decide', groupKey: 'session:error' });
+    }
+  }
+
+  /**
+   * Opens `processId`'s session and applies the answer to THIS window's request only.
+   *
+   * Silence is a failure only for a process that has no session to fall back on: a rebind of a
+   * tab that already has one keeps working (or fails loudly on its next command). A dropped link
+   * is no verdict at all — the reconnect re-runs every process's connect.
+   */
+  function openSession(processId: string, request: OpenSessionRequest): void {
+    const kind: ConnectFailureKind = request.host ? 'workspace' : 'session';
+    const method = request.host ? 'workspace:openTab' : 'createSession';
+    // sessionManagerId travels on the local branch too: it is what registers the session's
+    // context under the id the rest of the app names it by; without it a local session resolves
+    // to nothing, and anything asking where that session is (a SessionScope — /acp, git, a PTY's
+    // start directory) fails or lands somewhere else.
+    const payload = request.host
+      ? { host: request.host, processId, sessionManagerId: request.sessionManagerId }
+      : { name: request.name || 'PowerShell', processId, sessionManagerId: request.sessionManagerId };
+
+    void tryRequest<SessionCreatedPayload>(method, payload, {
+      resultTypes: ['session:created'],
+      errorTypes: [request.host ? 'workspace:error' : 'session:error'],
+      timeoutMs: OPEN_SESSION_SILENCE_MS
+    }).then((outcome) => {
+      if (outcome.ok) {
+        if (outcome.value?.sessionId) bindCreatedSession(processId, outcome.value.sessionId);
+        return;
+      }
+      const code = outcome.error.code;
+      if (code === 'disconnected' || code === 'aborted') return;
+      const found = locate(processId);
+      if (!found) return;
+      if (code === 'timeout' && found.proc.sessionId) return;
+      const error = code === 'timeout'
+        ? 'The backend stopped answering while the session was being opened.'
+        : outcome.error.message;
+      reportConnectFailure(kind, { desktopId: found.desktopId, processId }, request.host ?? undefined, error);
+    });
+  }
+
+  /**
+   * The source of a session attached from another connection (`connection:attach` →
+   * `session:created { desktopId, host }`).
+   *
+   * `host` there is the backend's CONNECTION KEY (`user@host:22`, a distro name), not a URI, so it
+   * cannot be persisted as one or parsed for a scheme: stored as `source.uri` it named no host a
+   * restore could reconnect to. The source is the session manager the backend reports under that
+   * key — its own kind and URI. A key no connected manager answers to (nothing to reconnect with)
+   * leaves the process without a source; a URI from an older backend is still read as one.
+   */
+  function attachedSource(host: string, cwd?: string): Pick<DesktopProcess, 'source'> {
+    for (const [id, sm] of sessionManagerStore.sessionManagers) {
+      if (sm.connectionKind === 'local' || !sm.connectionUri) continue;
+      if (remoteConnectionKey(id) !== host) continue;
+      return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
+    }
+    if (!host.includes('://')) return {};
+    const scheme = host.toLowerCase();  // case-insensitive, as the backend parses it
+    const kind: ProcessSource['kind'] =
+      scheme.startsWith('wsl://') ? 'wsl'
+      : scheme.startsWith('ssh://') ? 'ssh'
+      : scheme.startsWith('docker://') ? 'docker'
+      : 'workspace';
+    return { source: { kind, uri: host, cwd } };
+  }
+
+  /**
+   * A PowerShell session attached from another connection becomes a tab on the desktop the
+   * attach named. Called by the window that asked (AttachSessionDialog, with its own request's
+   * reply), never from the broadcast — every window would otherwise open the same tab.
+   */
+  function adoptAttachedSession(payload: SessionCreatedPayload): string | null {
+    if (!payload.desktopId || !payload.host || !payload.sessionId) return null;
+    const targetDesktopId = payload.desktopId;
+    if (!ctx.getDesktops().some((d) => d.id === targetDesktopId)) return null;
+    const processId = crypto.randomUUID();
+    const process: DesktopProcess = {
+      id: processId, sessionId: payload.sessionId, type: 'powershell',
+      name: payload.name || 'Attached Session',
+      command: payload.name || 'Attached Session',
+      state: 'running',
+      ...attachedSource(payload.host, payload.cwd),
+      startedAt: new Date().toISOString()
+    };
+    ctx.addProcess(targetDesktopId, process);
+    // An attached session arrives with no session manager, and every command goes through one
+    // (`sm:exec`): typed into as it was, the tab threw inside submit and left a pending block
+    // nothing would settle. Connect the tab's own manager on the host it was attached from, under
+    // its own key — exactly what a restored tab gets — so it runs commands now and comes back the
+    // same way after a reload.
+    if (process.source) void deps.rebindProcess(processId);
+    flushSync();
+    send('getEnvironment', { sessionId: payload.sessionId });
+    send('getHistory', { sessionId: payload.sessionId });
+    return processId;
+  }
+
+  /** The pending tabs a host's uncorrelated failure or creation could belong to. */
+  function pendingCandidates(matches: (sm: ReturnType<typeof sessionManagerStore.getSessionManager>) => boolean) {
+    const candidates: { desktopId: string; processId: string }[] = [];
+    for (const desktop of ctx.getDesktops()) {
+      for (const p of desktop.processes) {
+        if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
+        const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+        if (matches(sm)) candidates.push({ desktopId: desktop.id, processId: p.id });
+      }
+    }
+    return candidates;
+  }
+
+  /**
+   * The bus side: replies that carry NO correlation id. A correlated reply is never applied here —
+   * it answers a request, and the window that made the request applies it (see the module note).
+   */
+  function subscribe(): (() => void)[] {
+    return [
+      on<{ host: string; error: string; processId?: string }>('workspace:error', (payload) => {
+        if (correlationOf(payload) !== null) return;
+        let target: { desktopId: string; processId: string } | undefined;
+        if (payload.processId) {
+          // Never a bare removeProcess: this id is also what a restore or a reconnect rebind
+          // sends with `workspace:openTab`, for a tab that has a transcript to lose.
+          const found = locate(payload.processId);
+          if (found) target = { desktopId: found.desktopId, processId: payload.processId };
+        } else {
+          // No processId: identify the failed tab by its HOST, and only act when exactly one
+          // candidate matches. Deleting the user's tab is not something to do on a guess; with
+          // several tabs connecting at once the guess is wrong as often as it is right, so an
+          // ambiguous error is reported and nothing is removed.
+          const candidates = pendingCandidates((sm) =>
+            !!sm && sm.connectionKind !== 'local' && sm.connectionUri === payload.host);
+          if (candidates.length === 1) target = candidates[0];
+          else if (candidates.length > 1) {
+            console.warn(
+              `[workspace:error] ${payload.host}: ${candidates.length} tabs are connecting to ` +
+              `this host and the error names none of them — leaving them in place`);
+          }
+        }
+        reportConnectFailure('workspace', target, payload.host, payload.error);
+      }),
+
+      on<SessionCreatedPayload>('session:created', (payload) => {
+        if (correlationOf(payload) !== null) return;
+        // The request carries a processId and the reply echoes it: matched to the exact process
+        // that asked, even when several creates race.
+        if (payload.processId) {
+          // Sent but no longer present (killed before the reply): nothing to bind, and never a
+          // fall-through to the guessing below — that is the race the id exists to prevent.
+          bindCreatedSession(payload.processId, payload.sessionId);
+          return;
+        }
+
+        // No processId (an older backend): host match, and only when UNAMBIGUOUS. Binding a
+        // session id to a guessed tab gives one tab the other's session when two are mid-connect
+        // to the same host, and every command typed into it runs somewhere the user did not choose.
+        const candidates = pendingCandidates((sm) => payload.host
+          ? sm?.connectionUri === payload.host
+          : (!sm || sm.connectionKind === 'local'));
+        if (candidates.length > 1) {
+          console.warn(
+            `[session:created] ${candidates.length} tabs match host '${payload.host ?? 'local'}' ` +
+            `and the reply carries no processId — refusing to guess which one owns this session`);
+          return;
+        }
+        if (candidates.length === 1) {
+          bindCreatedSession(candidates[0].processId, payload.sessionId);
+          return;
+        }
+        // An attach reply from a backend that does not echo the attach's correlation id.
+        adoptAttachedSession(payload);
+      }),
+
+      on<{ error: string; processId?: string }>('session:error', (payload) => {
+        if (correlationOf(payload) !== null) return;
+        let target: { desktopId: string; processId: string } | undefined;
+        if (payload.processId) {
+          // Same rule as workspace:error: only a fresh stub is removed; a restored or
+          // reconnecting local tab keeps its transcript and gets a retry.
+          const found = locate(payload.processId);
+          if (found) target = { desktopId: found.desktopId, processId: payload.processId };
+        } else {
+          // No processId: a LOCAL pending tab, and only when exactly one matches.
+          const candidates = pendingCandidates((sm) => !sm || sm.connectionKind === 'local');
+          if (candidates.length === 1) target = candidates[0];
+          else if (candidates.length > 1) {
+            console.warn(
+              `[session:error] ${candidates.length} local tabs are connecting and the error ` +
+              `names none of them — leaving them in place`);
+          }
+        }
+        reportConnectFailure('session', target, undefined, payload.error);
+      })
+    ];
+  }
+
+  return {
+    openSession,
+    adoptAttachedSession,
+    failPendingConnect,
+    subscribe,
+    /** A process this page created (addProcess) — the only kind a failed connect may remove. */
+    noteCreatedThisPage(processId: string) { createdThisPage.add(processId); },
+    /** The process is gone: nothing about its connect is remembered. */
+    forgetProcess(processId: string) {
+      createdThisPage.delete(processId);
+      failedConnects.delete(processId);
+    },
+    reset() {
+      createdThisPage.clear();
+      failedConnects.clear();
+    }
+  };
+}

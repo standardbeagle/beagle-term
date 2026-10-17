@@ -41,7 +41,7 @@ public sealed class DevServer : IDisposable
             {
                 status = bridgeReady ? "ok" : "degraded",
                 localBridgeAvailable = _router.Services.LocalBridgeManager.IsAvailable,
-                sessions = _sessionManager.ListSessions().Count,
+                sessions = _router.SessionContextManager.ListSessions().Count,
                 jobs = _sessionManager.JobManager.GetJobs().Count,
                 processHandleCount = Environment.ProcessId > 0
                     ? System.Diagnostics.Process.GetCurrentProcess().HandleCount

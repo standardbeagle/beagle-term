@@ -6,11 +6,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * A PTY that is a desktop PROCESS (not a block inside a PowerShell tab) used to be recorded with
  * no way to find it again — no daemon process id, no daemon instance, no session key — so restore
  * either deleted it on every reload or kept it as an inert tile forever. The record now carries
- * those three facts, and restore gives the tile the same verdict an inline PTY gets:
+ * those three facts, and restore acts on the backend's verdict for the tile (`verdicts` on the
+ * `sm:processes` reply — the backend owns the rule) the way it does for an inline PTY:
  *
  *   alive                       -> reattached as a live terminal in its own tile
- *   missing, same daemon        -> exited while the GUI was away: the row is forgotten
- *   missing, different daemon   -> a restart casualty: kept, tombstoned, reported with a restart
+ *   exited (same daemon)        -> exited while the GUI was away: the row is forgotten
+ *   daemon-restarted            -> a restart casualty: kept, tombstoned, reported with a restart
+ *   unverified / no verdict     -> kept, reported unverified with a retry; never removed
  *   no linkage (legacy row)     -> inert detached tile, exactly as before
  */
 
@@ -60,6 +62,8 @@ vi.mock('$lib/stores/process.svelte', () => ({
     foregroundProcess: vi.fn(),
     onOutput: vi.fn(() => () => {}),
     getProcessesForSessionManager: vi.fn(() => []),
+    // A tile that knows its daemon process is killed by that id (process-state killProcess).
+    killProcess: vi.fn(() => Promise.resolve({ ok: true })),
   }
 }));
 
@@ -182,9 +186,12 @@ describe('desktop-level PTY restore', () => {
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
 
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [],
+      verdicts: { 'p-htop': { verdict: 'exited' } }
+    });
 
-    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile');
     expect(mockAdoptProcess).not.toHaveBeenCalled();
@@ -196,7 +203,10 @@ describe('desktop-level PTY restore', () => {
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
 
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     expect(sent('desktop:removeProcess')).toHaveLength(0);
     expect(tile()).toBeDefined();
@@ -213,7 +223,10 @@ describe('desktop-level PTY restore', () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     // Restart, then the marker's own dismiss — the order PaneInterruptionMarker uses.
     interruptions.entryFor('p-htop')?.restart?.('p-htop');
@@ -241,7 +254,10 @@ describe('desktop-level PTY restore', () => {
       command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"]
     });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-pwsh': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     interruptions.entryFor('p-pwsh')?.restart?.('p-pwsh');
 
@@ -260,7 +276,10 @@ describe('desktop-level PTY restore', () => {
       command: '/x htop -d 5'
     });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     interruptions.entryFor('p-htop')?.restart?.('p-htop');
 
@@ -272,7 +291,10 @@ describe('desktop-level PTY restore', () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     interruptions.entryFor('p-htop')?.restart?.('p-htop');
     const [spawned] = ptyBlocks();
@@ -296,7 +318,10 @@ describe('desktop-level PTY restore', () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     const restart = interruptions.entryFor('p-htop')?.restart;
     restart?.('p-htop');
@@ -309,11 +334,14 @@ describe('desktop-level PTY restore', () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     desktopStore.dismissLostSession('p-htop');
 
-    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
   });
 
@@ -348,6 +376,29 @@ describe('desktop-level PTY restore', () => {
     reconnectLink('local');
     await settle();
     expect(ptyBlocks()).toHaveLength(1);
+  });
+
+  it('sends the tile\'s daemon process, with the daemon it was recorded under, on the list request', async () => {
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    expect(sent('sm:list-processes')[0]?.verify).toEqual([{ id: 'p-htop', daemonInstanceId: 'daemon-A' }]);
+  });
+
+  it('keeps a tile the reply gives no verdict for, and reports it unverified — no tombstone, no removal', async () => {
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    // Same daemon, not listed — but with no verdict the bare list is not read as an exit.
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
+
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+    expect(tile()).toBeDefined();
+    expect(mockDisconnect).not.toHaveBeenCalled();
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId)).toBe(false);
+    expect(interruptions.reasonFor('p-htop')).toBe('unverified');
+    expect(interruptions.entryFor('p-htop')).toMatchObject({ ownerProcessId: 'tile', what: 'terminal' });
+    expect(interruptions.entryFor('p-htop')?.retry).toBeDefined();
   });
 
   it('keeps the tile when the list cannot be answered (could not verify is not gone)', async () => {
@@ -385,7 +436,10 @@ describe('desktop-level PTY restore', () => {
     await settle();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
 
-    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [],
+      verdicts: { 'p-htop': { verdict: 'exited' } }
+    });
 
     expect(tile()).toBeUndefined();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('ps');

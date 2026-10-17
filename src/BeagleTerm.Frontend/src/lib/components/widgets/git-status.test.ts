@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractBranchInfo,
+  diffLinePrefix,
+  hunkPatch,
   extractFileLists,
   extractGitStatusData,
   getDiffLineClass,
@@ -300,5 +302,39 @@ describe('fileStateName', () => {
     expect(fileStateName(99)).toBe('99');
     expect(fileStateName(null)).toBe('');
     expect(fileStateName(undefined)).toBe('');
+  });
+});
+
+describe('diffLinePrefix', () => {
+  it('maps the ordinals the daemon sends', () => {
+    expect([0, 1, 2].map(diffLinePrefix)).toEqual([' ', '+', '-']);
+  });
+
+  it('accepts names in either spelling', () => {
+    expect(diffLinePrefix('addition')).toBe('+');
+    expect(diffLinePrefix('Deletion')).toBe('-');
+    expect(diffLinePrefix('context')).toBe(' ');
+  });
+
+  it('treats anything unknown as context', () => {
+    expect(diffLinePrefix(9)).toBe(' ');
+    expect(diffLinePrefix(undefined)).toBe(' ');
+  });
+});
+
+describe('hunkPatch', () => {
+  const hunk = { header: '@@ -1,3 +1,3 @@', lines: [' a', '-b', '+B', ' c'], selected: true };
+
+  it('carries the file header git apply requires and ends in a newline', () => {
+    expect(hunkPatch('f.txt', null, hunk)).toBe(
+      '--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n'
+    );
+  });
+
+  it('names the old path of a renamed file', () => {
+    expect(hunkPatch('new.txt', 'old.txt', hunk).split('\n').slice(0, 2)).toEqual([
+      '--- a/old.txt',
+      '+++ b/new.txt',
+    ]);
   });
 });

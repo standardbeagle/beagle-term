@@ -13,6 +13,7 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
+import { sendLayoutCommand } from './layout-commands';
 import type { AiChatSession } from './ai-chat.svelte';
 
 /**
@@ -45,8 +46,8 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, initialPromptSent: false,
-  scrollTop: 0, totalCost: 0,
+  isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  providerState: null, scrollTop: 0, totalCost: 0,
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,
@@ -250,7 +251,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function recordOverlay(
     desktopId: string, kind: 'editor' | 'viewer', path: string, draft?: string
   ): void {
-    send('desktop:recordAttachment', {
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: `${kind}:${desktopId}`,
       kind,

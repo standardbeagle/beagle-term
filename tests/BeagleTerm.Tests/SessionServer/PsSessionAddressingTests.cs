@@ -34,7 +34,7 @@ public sealed class PsSessionNotFoundTests : IAsyncLifetime
     {
         _client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        _handler = new PsRpcHandler(_managers, _clients);
+        _handler = new PsRpcHandler(new SessionManagerRegistry(_managers, _clients));
     }
 
     [Theory]
@@ -93,7 +93,7 @@ public sealed class PsOwnershipTests : IAsyncLifetime
     {
         _client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        _handler = new PsRpcHandler(_managers, _clients);
+        _handler = new PsRpcHandler(new SessionManagerRegistry(_managers, _clients));
     }
 
     private async Task<JsonElement> Call(string method, object payload)

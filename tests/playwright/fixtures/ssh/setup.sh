@@ -186,6 +186,13 @@ if [ -n "$SERVER_DIR" ]; then
     assert_fresh "FD (framework-dependent)" "$SERVER_DIR" "BeagleTerm.SessionServer.dll"
 fi
 
+# Where the payload goes in each container: the E2E backend's install directory. Remote session
+# servers are scoped by instance (RemoteHostLayout) and every E2E backend runs as `e2e`, so it
+# deploys into, reads its version marker from and starts its daemon out of ~/.beagle-term-e2e —
+# a payload in the default ~/.beagle-term would never be looked at. Keep in step with
+# tests/playwright/fixtures/remote-layout.ts and entrypoint.sh.
+E2E_SERVER_DIR=/home/testuser/.beagle-term-e2e
+
 # Containers that get the workspace server
 WORKSPACE_CONTAINERS=(
     "beagleterm-ssh-fixture"
@@ -196,30 +203,59 @@ WORKSPACE_CONTAINERS=(
     "beagleterm-ssh-passphrase"
 )
 
+# One command line where docker lives (WSL, from Git Bash). A string rather than argv: MSYS
+# rewrites a /mnt/... argument to a native wsl.exe into a Windows path.
+on_docker_host() {
+    if $IS_WINDOWS; then wsl -e bash -c "$1"; else bash -c "$1"; fi
+}
+
+# A payload directory as one hash: relative path, size and mtime of every file.
+payload_stamp() {
+    (cd "$1" && find . -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+}
+
+# deploy_payload <container> <payload dir> <fixup run in the install dir>
+# Returns 1 when the container already holds this exact payload. Every playwright process runs
+# this setup (global-setup, so each `tman e2e1`), and an unconditional redeploy restarted all
+# seven containers each time — ~10s apiece, and under whatever connections the backend held,
+# which is why a targeted run needed a backend restart before it. The stamp is written last, so
+# an interrupted deploy has none and is redone; a recreated container starts without one.
+# BEAGLE_FIXTURE_REDEPLOY=1 forces the deploy. Each step checks itself: `set -e` does not
+# apply inside a function called as an `if` condition.
+deploy_payload() {
+    local container="$1" dir="$2" fixup="$3" src="$2" stamp current
+    if $IS_WINDOWS; then src="/mnt${dir}"; fi
+    stamp=$(payload_stamp "$dir")
+    current=$(on_docker_host "docker exec $container cat $E2E_SERVER_DIR/.fixture-stamp 2>/dev/null" || true)
+    if [ "${BEAGLE_FIXTURE_REDEPLOY:-0}" != "1" ] && [ "$current" = "$stamp" ]; then
+        echo "    $container already runs this payload; not redeploying"
+        return 1
+    fi
+    echo "    Deploying to $container..."
+    on_docker_host "docker exec $container pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
+    on_docker_host "docker exec $container rm -rf $E2E_SERVER_DIR" \
+        && on_docker_host "docker cp '$src' $container:$E2E_SERVER_DIR" \
+        && on_docker_host "docker exec $container bash -c 'cd $E2E_SERVER_DIR && $fixup && echo $stamp > .fixture-stamp'" \
+        && on_docker_host "docker exec $container chown -R testuser:testuser $E2E_SERVER_DIR" \
+        && on_docker_host "docker restart $container" \
+        || { echo "    ERROR: deploying to $container failed" >&2; exit 1; }
+    return 0
+}
+
 if [ -n "$SERVER_DIR" ]; then
     echo "==> Deploying workspace server (framework-dependent) to fixture containers..."
+    deployed=0
     for container in "${WORKSPACE_CONTAINERS[@]}"; do
-        echo "    Deploying to $container..."
-        if $IS_WINDOWS; then
-            WSL_DIR="/mnt${SERVER_DIR}"
-            wsl -e bash -c "docker exec $container pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
-            wsl -e bash -c "docker exec $container rm -rf /home/testuser/.beagle-term"
-            wsl -e bash -c "docker cp '$WSL_DIR' $container:/home/testuser/.beagle-term"
-            wsl -e bash -c "docker exec $container chown -R testuser:testuser /home/testuser/.beagle-term"
-            wsl -e bash -c "docker exec $container bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
-            wsl -e bash -c "docker restart $container"
-        else
-            docker exec "$container" pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
-            docker exec "$container" rm -rf /home/testuser/.beagle-term
-            docker cp "$SERVER_DIR" "$container:/home/testuser/.beagle-term"
-            docker exec "$container" chown -R testuser:testuser /home/testuser/.beagle-term
-            docker exec "$container" bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
-            docker restart "$container"
+        if deploy_payload "$container" "$SERVER_DIR" \
+            'if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'; then
+            deployed=$((deployed + 1))
         fi
     done
-    echo "==> Waiting for containers to restart..."
-    sleep 5
-    echo "==> Workspace server deployed to ${#WORKSPACE_CONTAINERS[@]} containers."
+    if [ "$deployed" -gt 0 ]; then
+        echo "==> Waiting for containers to restart..."
+        sleep 5
+    fi
+    echo "==> Workspace server deployed to $deployed of ${#WORKSPACE_CONTAINERS[@]} containers."
 else
     echo "==> No workspace server directory found (need linux-x64-fd build)."
     echo "==> Run './scripts/dev-build.ps1' or './scripts/build.sh' first."
@@ -238,24 +274,11 @@ fi
 
 if [ -n "$SC_SERVER_DIR" ]; then
     echo "==> Deploying workspace server (self-contained) to beagleterm-ssh-nodotnet..."
-    if $IS_WINDOWS; then
-        WSL_SC_DIR="/mnt${SC_SERVER_DIR}"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term"
-        wsl -e bash -c "docker cp '$WSL_SC_DIR' beagleterm-ssh-nodotnet:/home/testuser/.beagle-term"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
-        wsl -e bash -c "docker restart beagleterm-ssh-nodotnet"
-    else
-        docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
-        docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term
-        docker cp "$SC_SERVER_DIR" beagleterm-ssh-nodotnet:/home/testuser/.beagle-term
-        docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term
-        docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
-        docker restart beagleterm-ssh-nodotnet
+    if deploy_payload beagleterm-ssh-nodotnet "$SC_SERVER_DIR" \
+        'chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'; then
+        sleep 3
+        echo "==> SC workspace server deployed to beagleterm-ssh-nodotnet."
     fi
-    sleep 3
-    echo "==> SC workspace server deployed to beagleterm-ssh-nodotnet."
 else
     echo "==> No SC server binary found (need linux-x64 self-contained build)."
     echo "==> Run 'dotnet publish -r linux-x64 --self-contained true' first."
@@ -314,6 +337,16 @@ write_ssh_config_block() {
     echo "" >> "$config_file"
     cat >> "$config_file" <<EOF
 $MARKER_BEGIN
+# Match exec, which Tmds.Ssh cannot parse and BeagleTerm evaluates itself (SshConfigPreprocessor):
+# a real fleet config routes with it, and one such line used to fail EVERY ssh connect. Every
+# fixture connect passes through both stanzas: the false one would send it to port 1, the true
+# one changes nothing. "exit N" runs the same under cmd.exe (Windows) and /bin/sh. originalhost
+# is 127.0.0.1 because the app resolves the fixture alias before the connect.
+Match originalhost 127.0.0.1 exec "exit 1"
+  Port 1
+Match originalhost 127.0.0.1 exec "exit 0"
+  ServerAliveInterval 15
+
 # RSA key auth (primary fixture)
 Host beagle-test-ssh
   HostKeyAlias beagle-test-ssh

@@ -118,13 +118,38 @@ public class CommandAliasResolverTests
         Assert.Null(result);
     }
 
-    [Fact]
-    public void TryResolveWithoutRunspace_PsCmdletPipedToUnknown_ReturnsNull()
+    /// <summary>
+    /// A PTY execs one program with argv — no shell — so a compound line routed there had its
+    /// operators passed as arguments ("could not start terminal process C:\…\echo "x" "|" …").
+    /// Every compound line runs in the session, decided without a runspace lookup.
+    /// </summary>
+    [Theory]
+    [InlineData("Get-Content file | ssh host")]
+    [InlineData("git log --oneline | Select-Object -First 3")]
+    [InlineData("echo piped-payload | node cli.js --print")]
+    [InlineData("cd src; vim notes.txt")]
+    [InlineData("make && ./run")]
+    [InlineData("make || echo failed")]
+    [InlineData("git log > out.txt")]
+    [InlineData("node cli.js < input.txt")]
+    [InlineData("git status\nhtop")]
+    [InlineData("vim file.txt;")] // argv would hand vim "file.txt;"
+    public void TryResolveWithoutRunspace_CompoundLine_RunsInTheSession(string command)
     {
-        // First segment is Get-Content (PS cmdlet pattern) → continue
-        // Second segment is ssh → unknown → null (needs runspace)
-        var result = CommandAliasResolver.TryResolveWithoutRunspace("Get-Content file | ssh host");
-        Assert.Null(result);
+        Assert.True(CommandAliasResolver.IsCompoundCommandLine(command));
+        Assert.Equal(false, CommandAliasResolver.TryResolveWithoutRunspace(command));
+    }
+
+    /// <summary>Quoted operators are arguments: these are single invocations and keep their route.</summary>
+    [Theory]
+    [InlineData("claude \"fix the bug; then run the tests\"")]
+    [InlineData("node -e \"console.log(1|2)\"")]
+    [InlineData("git commit -m 'a && b'")]
+    [InlineData("htop")]
+    public void IsCompoundCommandLine_QuotedOperatorsAreArguments(string command)
+    {
+        Assert.False(CommandAliasResolver.IsCompoundCommandLine(command));
+        Assert.Null(CommandAliasResolver.TryResolveWithoutRunspace(command));
     }
 
     [Fact]
@@ -302,6 +327,18 @@ public class CommandAliasResolverTests
     }
 
     [Fact]
+    public void ResolveForPty_NativeCommandInAPipeline_RunsInTheSession()
+    {
+        using var rs = CreateRunspace();
+
+        var decision = CommandAliasResolver.ResolveForPty($"{NativeExe} --flag | Select-Object -First 1", rs);
+
+        Assert.False(decision.UsePty);
+        Assert.Null(decision.ExpandedCommand);
+        Assert.False(CommandAliasResolver.ShouldUsePty($"Write-Output x | {NativeExe}", rs));
+    }
+
+    [Fact]
     public void ResolveForPty_PlainExecutable_ExportsNoExpansion()
     {
         using var rs = CreateRunspace();
@@ -310,6 +347,27 @@ public class CommandAliasResolverTests
 
         Assert.True(decision.UsePty);
         Assert.Null(decision.ExpandedCommand); // already concrete — nothing to rewrite
+    }
+
+    /// <summary>
+    /// Routing a native command used to look its head up twice — once to decide PTY, again to
+    /// decide the expansion — and a Get-Command for an application searches PATH (~5 ms each on
+    /// Windows, more on a long PATH), on the session's runspace, before every such command. One
+    /// lookup now serves both. Counted by shadowing Get-Command with a counting function, which
+    /// the resolver's AddCommand("Get-Command") resolves to just as a user's override would.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveForPty_PlainExecutable_LooksTheCommandUpOnce(bool withArgs)
+    {
+        using var rs = CreateRunspace();
+        Run(rs, "$global:btGcmCount = 0; function global:Get-Command { $global:btGcmCount++; Microsoft.PowerShell.Core\\Get-Command @args }");
+
+        var decision = CommandAliasResolver.ResolveForPty(withArgs ? $"{NativeExe} --flag" : NativeExe, rs);
+
+        Assert.True(decision.UsePty);
+        Assert.Equal(1, Convert.ToInt32(rs.SessionStateProxy.GetVariable("btGcmCount")));
     }
 
     [Fact]

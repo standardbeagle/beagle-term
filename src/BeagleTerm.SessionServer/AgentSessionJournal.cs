@@ -193,11 +193,30 @@ internal sealed class AgentSessionJournal
     /// when the store's retention does.
     /// </para>
     /// </summary>
-    public int RecoverFromStore()
+    /// <param name="timeout">How long the read may take before what it has is used (tests).</param>
+    public int RecoverFromStore(TimeSpan? timeout = null)
     {
         if (_store is null) return 0;
+        var count = AddRecovered(_store.LoadAll(_kind, out var remainder, timeout));
+        if (count > 0)
+            ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
+        if (remainder is not null)
+        {
+            lock (_entries) _recoveryIncomplete = true;
+            ServerLog.Log($"{_kind} transcript recovery is incomplete; unknown ids are unverified until it finishes");
+            _ = FinishRecoveryAsync(remainder);
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Adds what a read of the store found, skipping ids this daemon already holds and ids whose
+    /// fate was settled while the read was still running (see <see cref="_settledDuringRecovery"/>).
+    /// </summary>
+    private int AddRecovered(IEnumerable<RecoveredTranscript> transcripts)
+    {
         var count = 0;
-        foreach (var t in _store.LoadAll(_kind))
+        foreach (var t in transcripts)
         {
             var sessionId = t.Header.Key;
             if (string.IsNullOrEmpty(sessionId) || _entries.ContainsKey(sessionId)) continue;
@@ -210,11 +229,109 @@ internal sealed class AgentSessionJournal
                 ServerLog.Log($"Skipping unreadable {_kind} transcript: {ex.GetType().Name}: {ex.Message}");
                 continue;
             }
-            if (_entries.TryAdd(sessionId, entry)) count++;
+            lock (_entries)
+            {
+                if (_settledDuringRecovery.Contains(sessionId) || _reservedCreates.ContainsKey(sessionId)) continue;
+                if (_entries.TryAdd(sessionId, entry)) count++;
+            }
         }
-        if (count > 0)
-            ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
         return count;
+    }
+
+    private async Task FinishRecoveryAsync(Task<IReadOnlyList<RecoveredTranscript>> remainder)
+    {
+        IReadOnlyList<RecoveredTranscript> all;
+        try { all = await remainder.ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            // Stays incomplete: unknown ids remain unverified, and an attach reads its own.
+            ServerLog.Log($"{_kind} transcript recovery did not finish: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+        var late = AddRecovered(all);
+        lock (_entries)
+        {
+            _recoveryIncomplete = false;
+            _settledDuringRecovery.Clear();
+            _provenAbsent.Clear();
+        }
+        ServerLog.Log($"{_kind} transcript recovery finished late; {late} more recovered");
+    }
+
+    /// <summary>
+    /// True once the startup read of the store is known to be complete (or there is no store).
+    ///
+    /// <para>
+    /// The read is bounded, and one that outlasts the bound returns what it had. An id missing
+    /// from a partial read is not missing from the store, so until the rest arrives an unknown id
+    /// is unverified rather than gone (<see cref="MissingCode"/>): answering the typed
+    /// <c>SessionGone</c> for it made the frontend forget that chat's desktop record for good.
+    /// </para>
+    /// </summary>
+    public bool RecoveryComplete
+    {
+        get { lock (_entries) return !_recoveryIncomplete; }
+    }
+
+    // All three guarded by _entries.
+    private bool _recoveryIncomplete;
+
+    /// <summary>
+    /// Ids decided while an incomplete recovery was still reading — forgotten (their file is
+    /// deleted, so the stale read must not resurrect them) or read individually. Cleared when it
+    /// completes.
+    /// </summary>
+    private readonly HashSet<string> _settledDuringRecovery = new(StringComparer.Ordinal);
+
+    /// <summary>Ids an individual read found no transcript for: gone, recovery or not.</summary>
+    private readonly HashSet<string> _provenAbsent = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// While recovery is incomplete, reads the one transcript <paramref name="sessionId"/> would
+    /// have, so an attach is answered from the store rather than from a partial inventory. True
+    /// when the id now has an entry it did not have before. A store that cannot answer leaves the
+    /// id unverified — a failed read is not evidence the transcript is gone.
+    /// </summary>
+    public async Task<bool> TryRecoverAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (_store is null) return false;
+        lock (_entries)
+        {
+            if (!_recoveryIncomplete || _entries.ContainsKey(sessionId)
+                || _reservedCreates.ContainsKey(sessionId) || _provenAbsent.Contains(sessionId)) return false;
+        }
+
+        RecoveredTranscript? transcript;
+        try { transcript = await _store.LoadAsync(_kind, sessionId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"Reading the {_kind} transcript of {sessionId} failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+
+        AgentSessionEntry? entry = null;
+        if (transcript is not null)
+        {
+            try { entry = AgentSessionEntry.FromTranscript(sessionId, transcript); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"Skipping unreadable {_kind} transcript: {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
+
+        lock (_entries)
+        {
+            if (entry is null)
+            {
+                // Read in queue order after every earlier write: there is no such transcript.
+                if (_recoveryIncomplete) _provenAbsent.Add(sessionId);
+                return false;
+            }
+            if (_entries.ContainsKey(sessionId) || _reservedCreates.ContainsKey(sessionId)) return false;
+            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
+            return _entries.TryAdd(sessionId, entry);
+        }
     }
 
     public bool TryGet(string sessionId, out AgentSessionEntry entry)
@@ -236,8 +353,12 @@ internal sealed class AgentSessionJournal
     public string DescribeMissing(string sessionId)
     {
         lock (_entries)
+        {
             if (_reservedCreates.ContainsKey(sessionId))
                 return "The agent session is still being created; retry after creation finishes";
+            if (IsUnverifiedLocked(sessionId))
+                return "This session server is still reading the conversations a previous one saved; retry shortly";
+        }
         if (!_entries.TryGetValue(sessionId, out var entry))
             return $"{_kind} session '{sessionId}' not found on this session server — it belongs "
                  + "to an earlier one, or it was already closed";
@@ -260,33 +381,26 @@ internal sealed class AgentSessionJournal
     public int MissingCode(string sessionId)
     {
         lock (_entries)
-            if (_reservedCreates.ContainsKey(sessionId))
+        {
+            if (_reservedCreates.ContainsKey(sessionId) || _entries.ContainsKey(sessionId)
+                || IsUnverifiedLocked(sessionId))
                 return BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams;
-        return _entries.ContainsKey(sessionId)
-            ? BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams
-            : BeagleTerm.Terminal.JsonRpcProtocol.SessionGone;
+        }
+        return BeagleTerm.Terminal.JsonRpcProtocol.SessionGone;
     }
+
+    /// <summary>
+    /// An id the startup recovery may simply not have read yet (see <see cref="RecoveryComplete"/>).
+    /// Caller holds the <c>_entries</c> lock.
+    /// </summary>
+    private bool IsUnverifiedLocked(string sessionId)
+        => _recoveryIncomplete && !_entries.ContainsKey(sessionId) && !_provenAbsent.Contains(sessionId);
 
     /// <summary>The client currently owning a session, or null when detached/unknown.</summary>
     public string? OwnerOf(string sessionId)
     {
         lock (_entries)
             return _entries.TryGetValue(sessionId, out var e) ? e.OwnerClientId : null;
-    }
-
-    /// <summary>
-    /// Records the provider's own id for a session, once the provider has answered with one, and
-    /// amends the persisted header so a recovered entry can offer a resume.
-    /// </summary>
-    public void SetAgentSessionId(string sessionId, string? agentSessionId)
-    {
-        if (string.IsNullOrEmpty(agentSessionId)) return;
-        lock (_entries)
-        {
-            if (!_entries.TryGetValue(sessionId, out var entry)) return;
-            _store?.UpdateHeader(_kind, sessionId, h => h with { AgentSessionId = agentSessionId });
-            entry.AgentSessionId = agentSessionId;
-        }
     }
 
     /// <summary>
@@ -304,28 +418,18 @@ internal sealed class AgentSessionJournal
     /// session is unknown — a caller must answer "not found" rather than inventing one.
     /// </summary>
     public AgentSessionEntry? Attach(string sessionId, string clientId)
-        => Attach(sessionId, clientId, out _);
-
-    /// <summary>
-    /// <see cref="Attach(string,string)"/>, also reporting whether a replay to this SAME client
-    /// was still draining. That is a retry of an attach whose reply was slow, not a second
-    /// client, and it must not be answered with a second copy of the transcript — the first is
-    /// still arriving, and both land in the one chat. The caller replies and skips the replay.
-    /// </summary>
-    public AgentSessionEntry? Attach(string sessionId, string clientId, out bool replayAlreadyInFlight)
     {
         lock (_entries)
         {
-            replayAlreadyInFlight = false;
             if (_reservedCreates.ContainsKey(sessionId)
                 || !_entries.TryGetValue(sessionId, out var entry)) return null;
-            replayAlreadyInFlight = entry.Attach(clientId);
+            entry.Attach(clientId);
             return entry;
         }
     }
 
     /// <summary>
-    /// <see cref="Attach(string,string,out bool)"/> under the takeover contract PTY attach has
+    /// <see cref="Attach(string,string)"/> under the takeover contract PTY attach has
     /// (<see cref="AttachTakeover"/>): a session a DIFFERENT live client holds is not handed over
     /// unless the caller names that holder.
     ///
@@ -337,8 +441,9 @@ internal sealed class AgentSessionJournal
     /// </para>
     /// </summary>
     /// <param name="isLive">
-    /// Whether a client id is still connected. A holder that is not is no holder: its disconnect
-    /// cleanup has simply not run yet, and refusing on its behalf would strand the session.
+    /// Whether a client id is still a live holder (<see cref="ServerClient.IsLiveHolder"/>). A
+    /// holder that is not is no holder: its read loop has ended and its disconnect cleanup simply
+    /// has not finished yet, and refusing on its behalf would strand the session.
     /// </param>
     public AgentAttachResult TryAttach(string sessionId, string clientId, string? takeover,
         Func<string, bool>? isLive = null)
@@ -353,12 +458,12 @@ internal sealed class AgentSessionJournal
             if (holder is not null && holder != clientId && (isLive?.Invoke(holder) ?? true))
             {
                 if (!string.Equals(takeover, holder, StringComparison.Ordinal))
-                    return new AgentAttachResult(null, false, holder, null);
+                    return new AgentAttachResult(null, 0, holder, null);
                 displaced = holder;
             }
 
-            var replayAlreadyInFlight = entry.Attach(clientId);
-            return new AgentAttachResult(entry, replayAlreadyInFlight, null, displaced);
+            var window = entry.Attach(clientId);
+            return new AgentAttachResult(entry, window, null, displaced);
         }
     }
 
@@ -418,6 +523,8 @@ internal sealed class AgentSessionJournal
         lock (_entries)
         {
             _reservedCreates.Remove(sessionId);
+            // Its file is gone: a recovery read still running must not bring it back.
+            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
             // Only the entry whose transcript was deleted: an id can be registered again while
             // the delete is in flight, and that session is not the one being closed.
             return entry is not null
@@ -483,9 +590,10 @@ internal sealed class AgentSessionJournal
 /// The outcome of <see cref="AgentSessionJournal.TryAttach"/>. <see cref="Entry"/> null with
 /// <see cref="HeldBy"/> null means the session is unknown; with <see cref="HeldBy"/> set, a live
 /// client holds it and was not named. <see cref="Displaced"/> is the holder a takeover removed.
+/// <see cref="ReplayWindow"/> is the replay window the claim opened (<see cref="AgentSessionEntry.Attach"/>).
 /// </summary>
 internal readonly record struct AgentAttachResult(
-    AgentSessionEntry? Entry, bool ReplayAlreadyInFlight, string? HeldBy, string? Displaced);
+    AgentSessionEntry? Entry, long ReplayWindow, string? HeldBy, string? Displaced);
 
 /// <summary>One agent chat session's ownership and buffered transcript.</summary>
 internal sealed class AgentSessionEntry
@@ -618,19 +726,79 @@ internal sealed class AgentSessionEntry
     }
 
     /// <summary>
-    /// Claims the session for a client and opens a replay window. Returns true when a replay to
-    /// this same client was already open — the window is left as it is, so the in-flight drain
-    /// finishes exactly once rather than being restarted alongside a second copy.
+    /// Claims the session for a client and opens a NEW replay window, returning its id. Every
+    /// attach gets its own window: a drain holding an older id stops at its next batch.
+    ///
+    /// <para>
+    /// This used to leave an open window alone when the same client attached again ("a retry while
+    /// the first replay drains") and the caller skipped the replay. But attaches are serialised per
+    /// (client, session) by the dispatcher, so a window still open for the same client is never a
+    /// replay that is running — it is one an earlier attach opened and abandoned (its handler failed
+    /// between the claim and the drain). Leaving it meant nobody would ever drain or close it: the
+    /// retry got no transcript and no <c>*.created</c> under its own id, and every live notification
+    /// from then on was buffered and never sent.
+    /// </para>
     /// </summary>
-    public bool Attach(string clientId)
+    public long Attach(string clientId)
     {
         lock (_lock)
         {
-            var alreadyReplaying = _replayingFor == clientId && OwnerClientId == clientId;
             OwnerClientId = clientId;
             DetachedAt = null;
-            if (!alreadyReplaying) _replayingFor = clientId;
-            return alreadyReplaying;
+            _replayingFor = clientId;
+            return ++_replayWindow;
+        }
+    }
+
+    /// <summary>Id of the replay window most recently opened by <see cref="Attach"/>.</summary>
+    private long _replayWindow;
+
+    /// <summary>
+    /// The next batch of the replay window <paramref name="window"/>, advancing
+    /// <paramref name="cursor"/>. Null when that window is no longer the open one (a later attach
+    /// superseded it, or its client detached) — the caller stops. Empty when everything recorded so
+    /// far has been taken; the window stays OPEN (live sends stay held) until
+    /// <see cref="TryEndReplay"/>, so the caller can still write its closing statement inside it.
+    /// </summary>
+    public IReadOnlyList<string>? TakeReplayBatch(long window, ref long cursor, int max = 256)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow != window || _replayingFor is null) return null;
+            List<string>? batch = null;
+            foreach (var (seq, json, _) in _transcript)
+            {
+                if (seq < cursor) continue;
+                (batch ??= []).Add(json);
+                cursor = seq + 1;
+                if (batch.Count >= max) break;
+            }
+            return batch ?? (IReadOnlyList<string>)[];
+        }
+    }
+
+    /// <summary>
+    /// Closes the replay window <paramref name="window"/> if nothing was recorded past
+    /// <paramref name="cursor"/>; otherwise leaves it open and returns false, and the caller sends
+    /// what arrived first. True too when the window is no longer the open one (nothing to close).
+    /// </summary>
+    public bool TryEndReplay(long window, long cursor)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow != window || _replayingFor is null) return true;
+            if (_seqCounter > cursor) return false;
+            _replayingFor = null;
+            return true;
+        }
+    }
+
+    /// <summary>Abandons replay window <paramref name="window"/> if it is still the open one.</summary>
+    public void CancelReplay(long window)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow == window) _replayingFor = null;
         }
     }
 
@@ -725,7 +893,8 @@ internal static class AgentSessionAttach
         ServerClient client, BeagleTerm.Terminal.JsonRpcRequest request, string sessionId, string surface,
         CancellationToken ct)
     {
-        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request), clients.ContainsKey);
+        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request),
+            id => ServerClient.IsLiveHolderId(clients, id));
 
         if (result.HeldBy is { } holder)
         {
@@ -747,8 +916,9 @@ internal static class AgentSessionAttach
 
     /// <summary>
     /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
-    /// replay window so live events resume. Stops on a faulted transport rather than spinning
-    /// through a backlog nobody is receiving.
+    /// replay window so live events resume. The client-id form, for <c>ai.attach</c> (no production
+    /// caller, left as it was); <c>acp.attach</c> / <c>copilot.attach</c> replay through
+    /// <see cref="AgentSurface.AttachAsync"/>, which keeps the window open for its closing statement.
     /// </summary>
     public static async Task ReplayAsync(
         AgentSessionEntry entry, ServerClient client, CancellationToken ct)

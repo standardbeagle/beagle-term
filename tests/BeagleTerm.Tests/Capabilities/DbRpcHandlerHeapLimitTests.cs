@@ -27,7 +27,7 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
     [Fact]
     public async Task Connect_AppliesTheProcessWideSqliteHeapLimit()
     {
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         await Connect(handler, client, output, CreateDatabase());
 
@@ -44,7 +44,7 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
     [Fact]
     public async Task Query_RefusesARowOf256SixteenMegabyteBlobs()
     {
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, CreateDatabase());
         var before = GC.GetTotalMemory(forceFullCollection: true);
@@ -65,7 +65,7 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
     [Fact]
     public async Task Query_RefusesARowWhoseLazyValuesTogetherPassTheHeapLimit()
     {
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, CreateDatabase());
 
@@ -87,7 +87,7 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
     [Fact]
     public async Task Query_RefusesARowWhoseEagerValuesTogetherPassTheHeapLimit()
     {
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, CreateDatabase());
         raw.sqlite3_memory_highwater(1);   // reset

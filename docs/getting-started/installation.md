@@ -33,8 +33,8 @@ sidebar_position: 1
 git clone https://github.com/standardbeagle/beagle-term.git
 cd beagle-term
 
-# Install frontend dependencies
-npm install
+# Install frontend dependencies (pnpm; the build also does this, frozen to the lockfile)
+pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
 # Build and run in development mode
 dotnet run --project src/BeagleTerm

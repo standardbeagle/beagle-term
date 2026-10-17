@@ -214,3 +214,127 @@ describe('CopilotChat input request', () => {
     expect(session.pendingInputRequest).toBeNull();
   });
 });
+
+/** The start is the session's (agent-chat-lifecycle): a remount waits for it, never resends it. */
+describe('CopilotChat remounted while starting', () => {
+  it('waits for its own create instead of sending a second one', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('copilot:create')[0];
+
+    await destroy();
+    mountChat(session);
+    await settle();
+    expect(sent('copilot:create')).toHaveLength(1);
+
+    deliver('copilot:created', { sessionId: 'cp-1', correlationId });
+    await settle();
+    expect(session.sessionId).toBe('cp-1');
+  });
+
+  /** The unmounted-create gap /claude had (see AcpChat.mounted.test.ts for the full story). */
+  it('a create answered while the chat is unmounted is recorded at once, and the remount binds it', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createAiChatSession();
+      session.open({});
+      const props = { desktopId: 'desk-1', ownerProcessId: 'owner-1' };
+      mountChat(session, props);
+      await settle();
+      const { correlationId } = sent('copilot:create')[0];
+
+      await destroy();
+      deliver('copilot:created', { sessionId: 'cp-1', correlationId });
+      await settle();
+
+      expect(sent('desktop:recordAttachment')).toEqual([
+        expect.objectContaining({ desktopId: 'desk-1', id: 'cp-1', kind: 'copilot', ownerProcessId: 'owner-1' })
+      ]);
+      expect(sent('copilot:close')).toEqual([]);
+
+      const el = mountChat(session, props);
+      await settle();
+
+      expect(sent('copilot:create')).toHaveLength(1);
+      expect(session.sessionId).toBe('cp-1');
+      expect(session.isConnected).toBe(true);
+      expect(session.pendingStart).toBeNull();
+
+      typeAndSend(el, session, 'hello');
+      await settle();
+      expect(sent('copilot:input')).toEqual([expect.objectContaining({ sessionId: 'cp-1', content: 'hello' })]);
+
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+      expect(sent('copilot:create')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a refused attach matched only by its request id still offers the way back', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    const el = mountChat(session, { attachSessionId: 'cp-old' });
+    await settle();
+    const { correlationId } = sent('copilot:attach')[0];
+
+    deliver('copilot:error', { correlationId, error: 'bridge not registered' });
+    await settle();
+
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Retry')).toBe(true);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+});
+
+/** What streams while the chat is unmounted — see the same suite in AcpChat.mounted.test.ts. */
+describe('CopilotChat remounted while its session streams', () => {
+  function assistantText(session: AiChatSession): string[] {
+    return session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+  }
+
+  it('shows what streamed during the unmount exactly once, and the question it asked', async () => {
+    const { session } = await liveChat('cp-1');
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'Hello ' });
+    await settle();
+
+    await destroy();
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'world' });
+    deliver('copilot:inputRequest', { sessionId: 'cp-1', question: 'Which branch?' });
+    deliver('copilot:delta', { sessionId: 'cp-other', content: 'NOT MINE' });
+    await settle();
+
+    const el = mountChat(session);
+    await settle();
+
+    expect(assistantText(session)).toEqual(['Hello world']);
+    expect(session.messages.filter((m) => m.content === 'Which branch?')).toHaveLength(1);
+    expect(sent('copilot:attach')).toEqual([]);
+    expect(session.pendingInputRequest).toEqual({ question: 'Which branch?' });
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
+
+    deliver('copilot:delta', { sessionId: 'cp-1', content: '!' });
+    await settle();
+    expect(assistantText(session)).toEqual(['Hello world!']);
+  });
+
+  it('an idle sent during the unmount ends the turn', async () => {
+    const { session } = await liveChat('cp-1');
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'Done' });
+    await settle();
+    expect(session.isProcessing).toBe(true);
+
+    await destroy();
+    deliver('copilot:idle', { sessionId: 'cp-1' });
+    await settle();
+
+    const el = mountChat(session);
+    await settle();
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages.filter((m) => m.isStreaming)).toEqual([]);
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('ready');
+  });
+});

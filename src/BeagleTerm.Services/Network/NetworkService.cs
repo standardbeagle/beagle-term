@@ -218,6 +218,7 @@ public sealed class NetworkService
         CancellationToken ct = default)
     {
         var hops = new List<TraceHop>(maxHops);
+        var hopAddresses = new List<IPAddress?>(maxHops);
         var buffer = new byte[32];
 
         using var pinger = new Ping();
@@ -233,15 +234,15 @@ public sealed class NetworkService
                 var reply = await pinger.SendPingAsync(target, timeout, buffer, options).ConfigureAwait(false);
 
                 string? address = null;
-                string? hostname = null;
+                IPAddress? hopAddress = null;
                 double? roundtrip = null;
                 var timedOut = false;
 
                 if (reply.Status == IPStatus.Success || reply.Status == IPStatus.TtlExpired)
                 {
+                    hopAddress = reply.Address;
                     address = reply.Address?.ToString();
                     roundtrip = reply.RoundtripTime;
-                    hostname = ReverseLookup(reply.Address);
                 }
                 else
                 {
@@ -252,10 +253,10 @@ public sealed class NetworkService
                 {
                     HopNumber = ttl,
                     Address = address,
-                    Hostname = hostname,
                     RoundtripMs = roundtrip,
                     TimedOut = timedOut,
                 });
+                hopAddresses.Add(hopAddress);
 
                 if (reply.Status == IPStatus.Success)
                     break;
@@ -267,7 +268,20 @@ public sealed class NetworkService
                     HopNumber = ttl,
                     TimedOut = true,
                 });
+                hopAddresses.Add(null);
             }
+        }
+
+        // Names are resolved AFTER the trace, all at once, each bounded. They used to be looked up
+        // inline with the synchronous Dns.GetHostEntry: a blocked thread-pool thread per hop, and
+        // a router with no PTR record (most of them) cost the resolver's full timeout — seconds —
+        // before the next probe was even sent, so a 15-hop trace spent most of its time in DNS.
+        var names = await ResolveHopNamesAsync(hopAddresses, ReverseLookupTimeout,
+            static address => Dns.GetHostEntryAsync(address), ct).ConfigureAwait(false);
+        for (var i = 0; i < hops.Count; i++)
+        {
+            if (names[i] is { } name)
+                hops[i] = hops[i] with { Hostname = name };
         }
 
         return hops.ToArray();
@@ -586,19 +600,54 @@ public sealed class NetworkService
         }
     }
 
-    private static string? ReverseLookup(IPAddress? address)
-    {
-        if (address is null)
-            return null;
+    /// <summary>How long one hop's reverse lookup may take before the hop is reported unnamed.</summary>
+    internal static readonly TimeSpan ReverseLookupTimeout = TimeSpan.FromSeconds(2);
 
-        try
+    /// <summary>
+    /// Reverse-resolves every hop address concurrently, each lookup bounded by
+    /// <paramref name="perLookupTimeout"/>; a hop whose lookup fails, times out, or returns only
+    /// the address itself has no name. Each distinct address is looked up once (a trace often
+    /// repeats a router). Cancellation of <paramref name="ct"/> propagates.
+    /// </summary>
+    internal static async Task<string?[]> ResolveHopNamesAsync(
+        IReadOnlyList<IPAddress?> addresses,
+        TimeSpan perLookupTimeout,
+        Func<IPAddress, Task<IPHostEntry>> resolve,
+        CancellationToken ct)
+    {
+        var lookups = new Dictionary<IPAddress, Task<string?>>();
+        foreach (var address in addresses)
         {
-            var entry = Dns.GetHostEntry(address);
-            return entry.HostName != address.ToString() ? entry.HostName : null;
+            if (address is not null && !lookups.ContainsKey(address))
+                lookups[address] = LookupAsync(address);
         }
-        catch
+
+        await Task.WhenAll(lookups.Values).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        var names = new string?[addresses.Count];
+        for (var i = 0; i < addresses.Count; i++)
         {
-            return null;
+            if (addresses[i] is { } address)
+                names[i] = lookups[address].Result;
+        }
+        return names;
+
+        async Task<string?> LookupAsync(IPAddress address)
+        {
+            try
+            {
+                var entry = await resolve(address).WaitAsync(perLookupTimeout, ct).ConfigureAwait(false);
+                return entry.HostName != address.ToString() ? entry.HostName : null;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return null; // rethrown once, above, after every lookup has settled
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 

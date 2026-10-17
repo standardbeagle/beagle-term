@@ -10,7 +10,6 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly BackgroundProcessManager _backgroundManager;
     private readonly SessionContextManager _sessionContextManager;
-    private readonly SessionManager _sessionManager;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly ConcurrentDictionary<string, string> _backgroundedExecutions;
 
@@ -18,14 +17,12 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
         MessageSender sender,
         BackgroundProcessManager backgroundManager,
         SessionContextManager sessionContextManager,
-        SessionManager sessionManager,
         JsonSerializerOptions jsonOptions,
         ConcurrentDictionary<string, string> backgroundedExecutions)
     {
         _sender = sender;
         _backgroundManager = backgroundManager;
         _sessionContextManager = sessionContextManager;
-        _sessionManager = sessionManager;
         _jsonOptions = jsonOptions;
         _backgroundedExecutions = backgroundedExecutions;
     }
@@ -201,14 +198,13 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
     {
         var processId = payload.GetProperty("processId").GetString()!;
 
-        var process = _backgroundManager.Get(processId);
+        // Removing the record is all. The process's SessionId is the TAB's session — background
+        // execution runs in the session it was started from. Removing used to unregister that
+        // session and close its GUI companion: a leftover of the original design, where
+        // backgrounding swapped the tab onto a fresh session and the old one went with the record.
+        // With no swap, it cut the live tab off from its bridge (every later environment,
+        // history or file request for it was "not registered").
         var removed = _backgroundManager.Remove(processId);
-
-        if (removed && process != null)
-        {
-            _sessionContextManager.UnregisterSession(process.SessionId);
-            _sessionManager.CloseSession(process.SessionId);
-        }
 
         _sender.Send("background:removed", new { processId, success = removed });
     }

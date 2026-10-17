@@ -183,7 +183,9 @@ public class Terminal
         _usingAltBuffer = false;
 
         // Initialize parser and input handler
-        _parser = new EscapeSequenceParser();
+        // InputHandler.HandleCsi reads its parameters and returns; nothing keeps them, so the
+        // per-sequence copy buys nothing here.
+        _parser = new EscapeSequenceParser { ShareCsiParams = true };
         _inputHandler = new InputHandler(this);
         _keyboardInput = new KeyboardInputGenerator(this);
         _mouseTracker = new MouseTracker(this);
@@ -191,6 +193,7 @@ public class Terminal
 
         // Subscribe to parser events using C# event pattern
         _parser.Print += OnParserPrint;
+        _parser.PrintAsciiRun += OnParserPrintAsciiRun;
         _parser.Execute += OnParserExecute;
         _parser.Csi += OnParserCsi;
         _parser.Esc += OnParserEsc;
@@ -213,6 +216,30 @@ public class Terminal
     {
         _inputHandler.Print(e.Data);
     }
+
+    private void OnParserPrintAsciiRun(ReadOnlySpan<char> run)
+    {
+        _inputHandler.PrintAsciiRun(run);
+    }
+
+    /// <summary>
+    /// The bulk ASCII print path (<see cref="EscapeSequenceParser.PrintAsciiRun"/>). On by
+    /// default; switching it off sends every printable character through the per-character
+    /// <see cref="InputHandler.Print"/>, which is the reference the bulk path is tested against.
+    /// </summary>
+    internal bool AsciiFastPath
+    {
+        get => _asciiFastPath;
+        set
+        {
+            if (value == _asciiFastPath) return;
+            _asciiFastPath = value;
+            if (value) _parser.PrintAsciiRun += OnParserPrintAsciiRun;
+            else _parser.PrintAsciiRun -= OnParserPrintAsciiRun;
+        }
+    }
+
+    private bool _asciiFastPath = true;
 
     /// <summary>
     /// Handles execute events from the parser.
@@ -252,6 +279,17 @@ public class Terminal
     public void Write(string data)
     {
         if (string.IsNullOrEmpty(data))
+            return;
+
+        _parser.Parse(data.AsSpan());
+    }
+
+    /// <summary>
+    /// Writes data to the terminal without requiring it to be a string.
+    /// </summary>
+    public void Write(ReadOnlySpan<char> data)
+    {
+        if (data.IsEmpty)
             return;
 
         _parser.Parse(data);
@@ -638,6 +676,7 @@ public class Terminal
     {
         // Unsubscribe from parser events
         _parser.Print -= OnParserPrint;
+        _parser.PrintAsciiRun -= OnParserPrintAsciiRun;
         _parser.Execute -= OnParserExecute;
         _parser.Csi -= OnParserCsi;
         _parser.Esc -= OnParserEsc;

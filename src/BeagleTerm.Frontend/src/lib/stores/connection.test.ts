@@ -69,7 +69,8 @@ import {
   connectionStore,
   connectionKeyFromUri,
   connectionKeyFromProfile,
-  formatFailureReason
+  formatFailureReason,
+  describeOlderServer
 } from './connection.svelte';
 
 describe('connectionKeyFromUri', () => {
@@ -121,6 +122,52 @@ describe('connectionStore', () => {
 
       emit('__connectionChange', { status: 'connected', reconnected: true });
       expect(connectionStore.bridgeStatus).toBe('connected');
+    });
+  });
+
+  describe('a connection kept on an older session server', () => {
+    // An unanswered replace prompt used to be logged as the user's decline and left them on a
+    // stale daemon with nothing on screen. The backend now says so after Connected.
+    it('is shown after connected, with why it was kept', () => {
+      emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'connected' });
+      emit('connection:olderServerAttached', {
+        connectionKey: 'Ubuntu-24.04', localVersion: '6078e415aa', remoteVersion: '37716594bb', reason: 'unanswered'
+      });
+
+      const notice = connectionStore.getOlderServer('Ubuntu-24.04');
+      expect(notice).toEqual({ localVersion: '6078e415aa', remoteVersion: '37716594bb', reason: 'unanswered' });
+      const line = describeOlderServer('Ubuntu-24.04', notice!);
+      expect(line).toContain('37716594');
+      expect(line).toContain('6078e415');
+      expect(line).toContain('nobody answered');
+    });
+
+    it('goes with the next state change, which starts a new attempt', () => {
+      emit('connection:olderServerAttached', { connectionKey: 'k', reason: 'declined' });
+      emit('connection:stateChanged', { connectionKey: 'k', state: 'connected' });
+      expect(connectionStore.getOlderServer('k')?.reason).toBe('declined');
+
+      emit('connection:stateChanged', { connectionKey: 'k', state: 'reconnecting', attempt: 1 });
+      expect(connectionStore.getOlderServer('k')).toBeUndefined();
+    });
+
+    it('Replace now asks the backend to replace it, and Keep only hides it', () => {
+      emit('connection:olderServerAttached', { connectionKey: 'a', reason: 'unanswered' });
+      emit('connection:olderServerAttached', { connectionKey: 'b', reason: 'unanswered' });
+
+      connectionStore.replaceOlderServer('a');
+      expect(mockSend).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a' });
+      expect(connectionStore.getOlderServer('a')).toBeUndefined();
+
+      mockSend.mockClear();
+      connectionStore.dismissOlderServer('b');
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(connectionStore.getOlderServer('b')).toBeUndefined();
+    });
+
+    it('ignores a notice with no connection key', () => {
+      emit('connection:olderServerAttached', { reason: 'unanswered' });
+      expect(connectionStore.getOlderServer('')).toBeUndefined();
     });
   });
 
@@ -560,6 +607,11 @@ describe('connectionStore', () => {
       expect(
         formatFailureReason({ state: 'failed', failureReason: 'cancelled' })
       ).toBe('Cancelled');
+      // The transport reports an unusable ssh config as ConfigInvalid; it has its own label, not
+      // the generic "Connection failed".
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'configinvalid' })
+      ).toBe('The SSH config for this host could not be applied');
       expect(formatFailureReason({ state: 'failed' })).toBe('Connection failed');
     });
 

@@ -113,29 +113,10 @@ public class InputHandler
         }
 
 
-        // Handle autowrap
-        if (_buffer.X >= _terminal.Cols)
-        {
-            if (_terminal.Options.Wraparound)
-            {
-                if (_buffer.Y == _buffer.ScrollBottom)
-                {
-                    _buffer.SetCursor(0, _buffer.Y);
-                    _buffer.ScrollUp(1, true);
-                }
-                else
-                {
-                    _buffer.SetCursor(0, _buffer.Y + 1);
-                }
-                _buffer.Lines[_buffer.Y + _buffer.YBase]!.IsWrapped = true;
-            }
-            else
-            {
-                return; // Don't print beyond line edge
-            }
-        }
+        if (!WrapIfPending())
+            return; // Don't print beyond line edge
 
-        var line = _buffer.Lines[_buffer.Y + _buffer.YBase]; 
+        var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
         if (line == null)
             return;
 
@@ -164,8 +145,9 @@ public class InputHandler
         // Insert mode handling
         if (_terminal.InsertMode)
         {
-            // Shift cells right
-            line?.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, false);
+            // Shift cells right. Back to front: the ranges overlap, and a forward copy smears the
+            // cell under the cursor across the rest of the line.
+            line?.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, applyInReverse: true);
         }
 
         // Set the cell
@@ -185,6 +167,108 @@ public class InputHandler
 
         // Use MoveCursor to allow X to be one past the last column (pending wrap)
         _buffer.SetCursorRaw(_buffer.X + width, _buffer.Y);
+    }
+
+    /// <summary>
+    /// One cached string per ASCII code, so a printed ASCII cell shares its content string
+    /// instead of allocating one. Only 0x20-0x7E are populated; a run never holds anything else.
+    /// </summary>
+    private static readonly string[] AsciiStrings = CreateAsciiStrings();
+
+    private static string[] CreateAsciiStrings()
+    {
+        var strings = new string[0x7F];
+        for (var c = 0x20; c < 0x7F; c++)
+            strings[c] = ((char)c).ToString();
+        return strings;
+    }
+
+    /// <summary>
+    /// Prints a run of printable ASCII (0x20-0x7E) — the result is cell-for-cell what
+    /// <see cref="Print"/> produces for each character in turn, without its per-character
+    /// string, translation lookup and width calculation.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every character of such a run is width 1 and never combining, so the only per-character
+    /// decisions <see cref="Print"/> makes that still apply are autowrap (handled per row here)
+    /// and the cell contents (current attributes and hyperlink, which cannot change inside a run
+    /// — changing them takes an escape sequence, and that ends the run).
+    /// </para>
+    /// <para>
+    /// Two cases go to <see cref="Print"/> one character at a time instead, because the bulk
+    /// write would have to reproduce their per-character behaviour: an active charset that
+    /// translates (DEC line drawing, UK — any non-ASCII G-set), and insert mode, which shifts
+    /// the line once per character.
+    /// </para>
+    /// </remarks>
+    public void PrintAsciiRun(ReadOnlySpan<char> run)
+    {
+        if (_terminal.InsertMode || _charsets.GetValueOrDefault(_currentCharset) is not null)
+        {
+            foreach (var c in run)
+                Print(AsciiStrings[c]);
+            return;
+        }
+
+        var attr = _curAttr;
+        var hyperlink = _terminal.CurrentHyperlink;
+        while (!run.IsEmpty)
+        {
+            // With wraparound off, every remaining character would hit the edge and be dropped.
+            if (!WrapIfPending())
+                return;
+
+            var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
+            if (line == null)
+                return; // as Print: the cursor does not move, so neither does any later char
+
+            var x = _buffer.X;
+            var count = Math.Min(run.Length, _terminal.Cols - x);
+            for (var i = 0; i < count; i++)
+            {
+                var c = run[i];
+                var cell = new BufferCell
+                {
+                    Content = AsciiStrings[c],
+                    Width = 1,
+                    Attributes = attr,
+                    CodePoint = c,
+                    Hyperlink = hyperlink
+                };
+                line.SetCell(x + i, ref cell);
+            }
+
+            // As Print: X may land one past the last column (pending wrap).
+            _buffer.SetCursorRaw(x + count, _buffer.Y);
+            run = run[count..];
+        }
+    }
+
+    /// <summary>
+    /// Autowrap: when the cursor sits past the last column, moves it to the start of the next
+    /// row (scrolling at the bottom margin) and marks that row wrapped. False when wraparound is
+    /// off and the cursor is at the edge, i.e. the character must not be printed.
+    /// </summary>
+    private bool WrapIfPending()
+    {
+        if (_buffer.X < _terminal.Cols)
+            return true;
+
+        if (!_terminal.Options.Wraparound)
+            return false;
+
+        if (_buffer.Y == _buffer.ScrollBottom)
+        {
+            _buffer.SetCursor(0, _buffer.Y);
+            _buffer.ScrollUp(1, true);
+        }
+        else
+        {
+            _buffer.SetCursor(0, _buffer.Y + 1);
+        }
+        _buffer.Lines[_buffer.Y + _buffer.YBase]!.IsWrapped = true;
+        return true;
     }
 
     /// <summary>
@@ -977,9 +1061,9 @@ public class InputHandler
         if (line == null)
             return;
 
-        // Shift cells right from cursor position
+        // Shift cells right from cursor position — back to front, as the ranges overlap.
         line.CopyCellsFrom(line, _buffer.X, _buffer.X + count,
-            _terminal.Cols - _buffer.X - count, false);
+            _terminal.Cols - _buffer.X - count, applyInReverse: true);
 
         // Blank the inserted cells at cursor position
         var emptyCell = BufferCell.Space;
