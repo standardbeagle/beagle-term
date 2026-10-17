@@ -129,6 +129,10 @@
   // left to race the new one.
   let inFlightCompletion: AbortController | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  // Blur hides the dropdown after a grace period (so a click on an item lands first). The timer
+  // must die when focus comes back: left running, a blur-then-refocus followed by Tab within the
+  // grace period opened the dropdown only for the old blur to close it — phantom text, no list.
+  let blurTimer: ReturnType<typeof setTimeout> | null = null;
 
   // PsBash runtime module status — queried per session
   let psBashLoaded = $state(true);
@@ -224,6 +228,7 @@
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (blurTimer) clearTimeout(blurTimer);
       // Settle an in-flight completion rather than leaving it attached to a destroyed input.
       inFlightCompletion?.abort();
       inFlightCompletion = null;
@@ -718,8 +723,18 @@
       oninput={handleInput}
       onscroll={syncOverlayScroll}
       onkeydown={handleKeyDown}
-      onfocus={() => { inputFocused = true; }}
-      onblur={() => { inputFocused = false; setTimeout(() => showDropdown = false, 150); }}
+      onfocus={() => {
+        inputFocused = true;
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+      }}
+      onblur={() => {
+        inputFocused = false;
+        if (blurTimer) clearTimeout(blurTimer);
+        blurTimer = setTimeout(() => {
+          blurTimer = null;
+          if (!inputFocused) showDropdown = false;
+        }, 150);
+      }}
       disabled={!desktopStore.isSessionReady}
       placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length)}
       spellcheck="false"

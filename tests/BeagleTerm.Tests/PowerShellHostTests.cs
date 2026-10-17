@@ -453,6 +453,27 @@ public class CompletionTests : IClassFixture<CompletionHostFixture>
     }
 
     [Fact]
+    public async Task GetCompletions_CompleterThatWritesAnError_StillReturnsItsMatches()
+    {
+        // A completer's non-terminating error sets HadErrors on the TabExpansion2 pipeline while
+        // the completion beside it is complete. The engine used to drop the whole native answer
+        // on HadErrors, so Tab offered nothing (or only a history item) for such a command.
+        await _host.ExecuteAsync(
+                "function Invoke-ErrCompleterProbe { param([string]$Target) }; " +
+                "Register-ArgumentCompleter -CommandName Invoke-ErrCompleterProbe -ParameterName Target " +
+                "-ScriptBlock { Write-Error 'completer noise'; 'alpha-probe','beta-probe' }",
+                _ => { }, _ => { }, _ => { })
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        const string input = "Invoke-ErrCompleterProbe -Target ";
+        var result = _host.GetCompletions(input, input.Length);
+
+        Assert.NotNull(result);
+        Assert.Contains(result.Completions, c => c.CompletionText == "alpha-probe");
+        Assert.Contains(result.Completions, c => c.CompletionText == "beta-probe");
+    }
+
+    [Fact]
     public void GetCompletions_LsDash_ReturnsParameters()
     {
         var result = _host.GetCompletions("ls -", 4);
