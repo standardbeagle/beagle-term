@@ -181,7 +181,13 @@ if ($Runner -eq 'dotnet') {
     $allArgs = @($RunnerArgs) + @(
         '--reporter=default', '--reporter=json', "--outputFile.json=$json"
     )
-    & pnpm @allArgs
+    # The console is kept too: vitest exits 1 for an unhandled error or rejection raised outside
+    # any test, and the json reporter has no field for one — it says success:true, every test
+    # passed. Those runs were recorded as "exited 1 with no failed test results parsed" with
+    # nothing to say what had been thrown (deleted on a green run like every other artifact).
+    $consoleLog = Join-Path $runsDir "$runId.vitest.log"
+    $artifacts += $consoleLog
+    & pnpm @allArgs 2>&1 | Tee-Object -FilePath $consoleLog | Out-Host
     $exit = $LASTEXITCODE
 }
 
@@ -479,6 +485,12 @@ if ($exit -ne 0 -and $failures.Count -eq 0) {
         test     = '(run failed without reporting individual test failures)'
         message  = if ($parseError) {
             "Runner exited $exit and its result file could not be parsed ($parseError) - truncated TRX/JSON from a crashed or killed host."
+        } elseif ($consoleLog -and (Test-Path $consoleLog) -and
+                  ($unhandled = Select-String -Path $consoleLog -Pattern 'Unhandled (Errors?|Rejection)' -Context 0, 30 |
+                    Select-Object -First 1)) {
+            # Strip ANSI so the record reads as text.
+            $text = (@($unhandled.Line) + @($unhandled.Context.PostContext)) -join "`n" -replace "\x1b\[[0-9;]*m", ''
+            "Runner exited $exit with every test passing - an error was thrown outside any test:`n$text"
         } else {
             "Runner exited $exit with no failed test results parsed - build failure, crash, or an empty/invalid filter."
         }
