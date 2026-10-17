@@ -68,23 +68,25 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     // the caller before the outer deadline fires.
 
     /// <summary>
-    /// Timeout for the cold-boot warm-up call that runs before the probe.
+    /// Timeout for a connect's FIRST wsl.exe call — the bootstrap probe, run as the "start"
+    /// stage (it used to be a separate warm-up before the probe).
     /// The FIRST wsl.exe invocation against a stopped distro must spin up the WSL2
     /// lightweight VM, boot the distro, and (on systemd distros) bring up the user
     /// session before any command runs. Measured cold-boot on a systemd Ubuntu-24.04
     /// was ~13.5s; loaded machines are worse. This stage absorbs that variable latency
-    /// with a generous budget so the probe — which assumes a warm instance — keeps a
-    /// tight deadline. Well under WslConnectionManager's outer 180s ConnectTimeout.
+    /// with a generous budget so the later probes — which can assume a warm instance —
+    /// keep a tight deadline. Well under WslConnectionManager's outer 180s ConnectTimeout.
     /// </summary>
     internal const int ColdBootTimeoutMs = 60_000;
 
     /// <summary>
-    /// Timeout for the WSL probe call (environment detection, socket status check).
-    /// The probe runs after <see cref="ColdBootTimeoutMs"/> has warmed the instance AND
-    /// the dotnet host, but it still spawns several subprocesses (dotnet --version,
-    /// command -v, cat, test) on an instance that may still be settling its systemd user
-    /// session. 15s absorbs that and transient host load without overrunning the outer
-    /// ConnectTimeout (cold-boot latency proper is the warm-up stage's job, not this one).
+    /// Timeout for a WSL re-probe (environment detection, socket status check) once the first
+    /// call (<see cref="ColdBootTimeoutMs"/>) has booted the instance and started the dotnet
+    /// host: after a confirmation, under the deploy lock, after lock contention. It still spawns
+    /// several subprocesses (dotnet --version, command -v, cat, test) on an instance that may
+    /// still be settling its systemd user session. 15s absorbs that and transient host load
+    /// without overrunning the outer ConnectTimeout (cold-boot latency proper is the first
+    /// call's budget, not this one).
     /// </summary>
     internal const int ProbeTimeoutMs = 15_000;
 
@@ -97,9 +99,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     /// <summary>
     /// Timeout for the daemon-start + socket-wait stage.
-    /// The shell script starts the daemon and exits immediately; socket polling
-    /// is done in .NET (<see cref="PollForSocketAsync"/>) so it is fully subject
-    /// to <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
+    /// The shell script starts the daemon and waits in-shell (up to
+    /// <see cref="DaemonSocketWaitSeconds"/>) for the socket; when it does not report the bind,
+    /// .NET polls for it (<see cref="PollForSocketAsync"/>), fully subject to
+    /// <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
     /// on loaded machines and slow WSL 2 I/O. The outer ConnectTimeout (180s) on
     /// WslConnectionManager is the hard ceiling; each stage must fit within it.
     /// </summary>
@@ -371,20 +374,20 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private protected override async Task<BootstrapProbe> ProbeForBootstrapAsync(
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
-        // Warm-up stage: the first wsl.exe call against a stopped distro pays the full
-        // WSL2 VM + distro + systemd-user-session boot cost (measured ~13.5s cold on
-        // systemd Ubuntu, worse under load), AND the first `dotnet` invocation pays the
-        // host's own cold-start. Warm BOTH here under a generous deadline so the probe —
-        // which runs `dotnet --version` among other things — keeps a tight budget. The
-        // `|| true` keeps this a no-op success when dotnet isn't installed (the probe
-        // then reports MISSING). When the instance is already up this returns sub-second.
+        // The first wsl.exe call against a stopped distro pays the full WSL2 VM + distro +
+        // systemd-user-session boot cost (measured ~13.5s cold on systemd Ubuntu, worse under
+        // load), AND the first `dotnet` invocation pays the host's own cold-start. That call is
+        // the probe itself, on the cold-boot budget: it used to be a separate warm-up running
+        // `dotnet --version` under ColdBootTimeoutMs followed by the probe running it AGAIN under
+        // ProbeTimeoutMs — two wsl.exe round trips and two dotnet starts on every connect, warm
+        // distro or not. The cold-boot guarantee is the same (the boot and the first dotnet start
+        // are absorbed by a 60s budget, so a cold distro is never failed at the probe's 15s); the
+        // re-probes after a confirmation or a lock wait keep the tight budget, since the instance
+        // is up by then. The probe is read-only and survivable (RemoteProbePrologue), and
+        // `dotnet --version` prints only the version even on a first use (no welcome banner).
+        // The stage stays "wsl:start" — on a cold distro that is what the wait is.
         progress?.Report(new ConnectionProgress("wsl:start", "Starting WSL distro..."));
-        await RunWslAsync(
-            "command -v dotnet >/dev/null 2>&1 && dotnet --version >/dev/null 2>&1; true",
-            ct, ColdBootTimeoutMs, "start");
-
-        progress?.Report(new ConnectionProgress("wsl:probe", "Probing WSL environment..."));
-        var probe = await ProbeWslAsync(ct);
+        var probe = await ProbeWslAsync(ct, ColdBootTimeoutMs, "start");
 
         _dotnetPath = probe.DotnetPath;
         // Use probed full path; fall back to common locations, then bare name.
@@ -460,9 +463,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>
     /// Single WSL call that probes the environment and returns all bootstrap-relevant info.
     /// </summary>
-    private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct)
+    private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct,
+        int timeoutMs = ProbeTimeoutMs, string stage = "probe")
     {
-        var output = await RunWslAsync(ProbeScript, ct, ProbeTimeoutMs, "probe");
+        var output = await RunWslAsync(ProbeScript, ct, timeoutMs, stage);
         return ParseProbeResult(output);
     }
 
@@ -554,8 +558,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// The shared daemon start (<see cref="RemoteConnectionBase.DaemonStartScript"/>) for this
     /// distro: the probed <c>setsid</c> (quoted: it came back from the host), the FD or SC
     /// command, and WSL's 30s in-shell budget — the wait that keeps the WSL2 instance alive
-    /// through dotnet's cold start. Its report is not read here: <see cref="PollForSocketAsync"/>
-    /// verifies the bind from .NET and stays cancellable.
+    /// through dotnet's cold start. Its report is read by <see cref="AwaitSocketAfterStartAsync"/>,
+    /// which falls back to <see cref="PollForSocketAsync"/> unless the socket is reported bound.
     /// </summary>
     private string BuildDaemonStart()
     {
@@ -670,14 +674,38 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         {
             // The start backgrounds the daemon and then blocks in-shell until the socket binds —
             // this keeps the WSL2 instance alive through dotnet's cold start (see
-            // DaemonStartScript). PollForSocketAsync then verifies the bind from .NET and stays
-            // cancellation-responsive.
+            // DaemonStartScript).
             using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
+            var report = await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
                 DaemonStartTimeoutMs, "daemon-start");
-            await PollForSocketAsync(daemonCts.Token, ct);
+            await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
         }
+    }
+
+    /// <summary>
+    /// After a <see cref="DaemonStartScript"/>: done if the script itself saw the socket bind, else
+    /// <see cref="PollForSocketAsync"/>.
+    ///
+    /// <para>
+    /// The script's own <c>[ -S "$SOCK" ]</c> on the prologue's socket path is the very test the
+    /// poll makes, already passed, so a <see cref="DaemonStartedMarker"/> report needs no second
+    /// look. Skipping it saves the poll's 800ms initial delay and a <c>wsl.exe</c> round trip on
+    /// every cold start. Anything less than an unambiguous report (a failure, no output, a stray
+    /// line) takes the poll exactly as before — it is what tells a daemon still starting from one
+    /// that died, and what reads the crash log.
+    /// </para>
+    /// </summary>
+    private async Task AwaitSocketAfterStartAsync(string report, CancellationToken ct, CancellationToken userCt)
+    {
+        if (DaemonStartReportedRunning(report))
+        {
+            DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");
+            return;
+        }
+        DiagnosticLog.Log($"WSL daemon start did not report a bound socket on {Host} " +
+            $"({DaemonStartFailure(report, DaemonSocketWaitSeconds)}); polling for it");
+        await PollForSocketAsync(ct, userCt);
     }
 
     /// <summary>
@@ -734,13 +762,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private async Task ForceStartDaemonAsync(CancellationToken ct)
     {
         // Kill the existing daemon, start a fresh one. The start blocks in-shell until the socket
-        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript);
-        // PollForSocketAsync then verifies from .NET and stays cancellation-aware.
+        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript); its
+        // report is read, and polled behind only when it does not say the socket bound.
         using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
-        await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
+        var report = await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
             daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-        await PollForSocketAsync(daemonCts.Token, ct);
+        await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
     }
 
     /// <summary>

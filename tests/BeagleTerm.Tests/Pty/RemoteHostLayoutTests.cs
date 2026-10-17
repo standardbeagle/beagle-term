@@ -200,6 +200,34 @@ public class RemoteHostLayoutTests
         Assert.Contains("'[.]beagle-term-dev/workspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
     }
 
+    [Theory]
+    [InlineData("default")]
+    [InlineData("dev")]
+    [InlineData("my.inst")]
+    public void KillOrphans_WaitsOnExactlyThePatternsItKilled_AndIsBounded(string instance)
+    {
+        // The wait after the kill is pgrep over the SAME bracket patterns: a different pattern could
+        // wait on another instance's daemon (or this shell), and none at all was a fixed sleep.
+        var script = RemoteHostLayout.For(instance).KillOrphanDaemonsScript;
+        var waited = Regex.Matches(script, "pgrep -f '([^']+)'").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(PkillPatterns(script), waited);
+        Assert.Contains("while [ $_w -lt 40 ]", script);
+        Assert.DoesNotContain("sleep 0.3", script);
+        Assert.EndsWith("exit 0", script);
+    }
+
+    [Fact]
+    public void PidFileKill_WaitsForThePidItSignalled_AndOnlyWhenThereWasOne()
+    {
+        var script = RemoteConnectionBase.KillDaemonByPidFileScript;
+        Assert.Contains("if [ -n \"$_PID\" ]; then " + RemoteConnectionBase.AwaitPidExitScript + "; fi", script);
+        Assert.Contains("kill -0 \"$_PID\"", RemoteConnectionBase.AwaitPidExitScript);
+        // A zombie has exited; waiting on one would cost the full cap where pid 1 does not reap.
+        Assert.Contains("State:[[:space:]]*Z", RemoteConnectionBase.AwaitPidExitScript);
+        Assert.Contains("while [ $_w -lt 40 ]", RemoteConnectionBase.AwaitPidExitScript);
+        Assert.DoesNotContain("sleep 0.3", script);
+    }
+
     private static List<string> PkillPatterns(string script) =>
         Regex.Matches(script, "pkill -f '([^']+)'").Select(m => m.Groups[1].Value).ToList();
 }

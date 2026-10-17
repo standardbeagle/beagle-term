@@ -73,8 +73,13 @@ public sealed class RemoteHostLayoutWslTests
     {
         await SkipUnlessWslAsync();
 
-        // pgrep in place of pkill: the same pattern, evaluated without killing anything.
-        var select = RemoteHostLayout.For("dev").KillOrphanDaemonsScript.Replace("pkill -f", "pgrep -f");
+        // pgrep in place of pkill: the same pattern, evaluated without killing anything. Only the
+        // kill statements: the wait after them would sit out its cap on these live fakes.
+        var select = string.Join("; ", RemoteHostLayout.For("dev").KillOrphanDaemonsScript
+            .Split("; ")
+            .Where(s => s.StartsWith("pkill -f ", StringComparison.Ordinal))
+            .Select(s => s.Replace("pkill -f", "pgrep -f")));
+        Assert.Equal(2, select.Split("pgrep -f").Length - 1);
 
         var output = await RunInTempHomeAsync(
             "for d in .beagle-term .beagle-term-dev .beagle-term-dev2; do " +
@@ -97,6 +102,117 @@ public sealed class RemoteHostLayoutWslTests
         Assert.Contains("DEFAULT=SPARED", output);
         Assert.Contains("DEV2=SPARED", output);
         Assert.Contains("SELF=SPARED", output);
+    }
+
+    // --- the kills wait for the daemon to EXIT, not for a fixed 0.3s ---------------------------
+    //
+    // A daemon's graceful shutdown deletes its socket path on the way out; one still exiting when
+    // its successor binds unlinks the new socket. Each test's fake daemon takes 0.6s to exit on
+    // SIGTERM (twice the fixed sleep the scripts used to end with) and marks the moment it does, so
+    // a kill script that returns before then is caught. Every fake lives under a throwaway
+    // instance's directory in a throwaway $HOME: the real kill patterns run, and cannot reach a
+    // real daemon.
+
+    /// <summary>A fake daemon at <c>$D/workspace-server</c> whose SIGTERM disposition is <paramref name="onTerm"/>.</summary>
+    private static string FakeDaemon(string onTerm) =>
+        "mkdir -p \"$D\"; " +
+        $"printf '%s\\n' '#!/bin/sh' \"trap '{onTerm}' TERM\" 'while :; do sleep 0.05; done' > \"$D/workspace-server\"; " +
+        "chmod +x \"$D/workspace-server\"; " +
+        // Quoted path: the cmdline of THIS shell then never carries the daemon's path contiguously
+        // with " --daemon", so the pattern under test cannot match the test itself.
+        "\"$D/workspace-server\" --daemon & P=$!; sleep 0.3; ";
+
+    private const string SlowExit = "sleep 0.6; touch $HOME/exited; exit 0";
+
+    private static string ThrowawayInstance() => "layout-wait-" + Guid.NewGuid().ToString("N")[..8];
+
+    private const string Timed =
+        "_s=$(date +%s%N); ( {0} ); echo \"ELAPSED_MS=$(( ($(date +%s%N) - _s) / 1000000 ))\"; " +
+        "[ -e \"$HOME/exited\" ] && echo WAITED || echo RETURNED_EARLY; " +
+        "kill -9 $P 2>/dev/null; pkill -9 -P $P 2>/dev/null; wait 2>/dev/null; true";
+
+    [SkippableFact]
+    public async Task OrphanKill_ReturnsOnlyOnceTheDaemonHasExited()
+    {
+        await SkipUnlessWslAsync();
+        var layout = RemoteHostLayout.For(ThrowawayInstance());
+
+        var output = await RunInTempHomeAsync(
+            $"D=\"$HOME/{layout.ServerDirName}\"; " + FakeDaemon(SlowExit) +
+            string.Format(Timed, layout.KillOrphanDaemonsScript));
+
+        Assert.Contains("WAITED", output);
+    }
+
+    [SkippableFact]
+    public async Task PidFileKill_ReturnsOnlyOnceTheDaemonHasExited()
+    {
+        await SkipUnlessWslAsync();
+        var layout = RemoteHostLayout.For(ThrowawayInstance());
+
+        var output = await RunInTempHomeAsync(
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            $"D=\"$HOME/{layout.ServerDirName}\"; " + FakeDaemon(SlowExit) +
+            "echo $P > \"${SOCK%.sock}.pid\"; : > \"$SOCK\"; " +
+            string.Format(Timed, layout.SocketPathPrologue + "; " + RemoteConnectionBase.KillDaemonByPidFileScript) +
+            "; [ -e \"$SOCK\" ] || [ -e \"${SOCK%.sock}.pid\" ] && echo ENDPOINT=LEFT || echo ENDPOINT=REMOVED");
+
+        Assert.Contains("WAITED", output);
+        Assert.Contains("ENDPOINT=REMOVED", output);
+    }
+
+    [SkippableFact]
+    public async Task PidFileKill_GivesUpOnADaemonThatIgnoresTerm()
+    {
+        await SkipUnlessWslAsync();
+        var layout = RemoteHostLayout.For(ThrowawayInstance());
+
+        // The wait is bounded: a daemon that never exits on SIGTERM costs the cap, never a hang.
+        var output = await RunInTempHomeAsync(
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            $"D=\"$HOME/{layout.ServerDirName}\"; " + FakeDaemon("") +
+            "echo $P > \"${SOCK%.sock}.pid\"; " +
+            string.Format(Timed, layout.SocketPathPrologue + "; " + RemoteConnectionBase.KillDaemonByPidFileScript) +
+            "; echo SCRIPT=DONE");
+
+        Assert.Contains("RETURNED_EARLY", output); // it never exited; the script returned anyway
+        Assert.Contains("SCRIPT=DONE", output);
+    }
+
+    [SkippableFact]
+    public async Task DaemonStart_ReportsTheBindAsItsLastLine_WhichIsWhatAWslStartTrusts()
+    {
+        // A WSL start no longer polls behind the start script when the script says RUNNING, so the
+        // report itself is load-bearing: run the real script against a fake daemon that binds the
+        // real socket path late, and read its output the way WslConnection does.
+        await SkipUnlessWslAsync();
+        var instance = ThrowawayInstance();
+        var layout = RemoteHostLayout.For(instance);
+        string start;
+        using (RemoteHostLayout.UseForTest(instance))
+            start = RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", 10);
+
+        var output = await RunInTempHomeAsync(
+            "command -v python3 >/dev/null 2>&1 || { echo NOPY; exit 0; }; " +
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            "echo \"$SOCK\" > \"$HOME/sockpath\"; " +
+            $"D=\"$HOME/{layout.ServerDirName}\"; mkdir -p \"$D\"; " +
+            // The fake: binds the socket 0.4s after launch (python3 as its child, so this sh with
+            // the daemon's path in its cmdline stays alive for the start's liveness scan).
+            "printf '%s\\n' '#!/bin/sh' 'echo $$ > \"$HOME/fakepid\"' 'sleep 0.4' " +
+            "'python3 -c \"import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(15)\" \"$(cat \"$HOME/sockpath\")\"' " +
+            "> \"$D/workspace-server\"; chmod +x \"$D/workspace-server\"; " +
+            "_s=$(date +%s%N); echo 'REPORT<<'; ( " + layout.SocketPathPrologue + "; " + start + " ); echo '>>REPORT'; " +
+            "echo \"ELAPSED_MS=$(( ($(date +%s%N) - _s) / 1000000 ))\"; " +
+            // By the pid the fake recorded: this shell's own cmdline carries the start script, so a
+            // pattern naming the daemon's path would match the test itself.
+            "_DP=$(cat \"$HOME/fakepid\" 2>/dev/null); " +
+            "[ -n \"$_DP\" ] && { pkill -P $_DP; kill $_DP; } 2>/dev/null; true");
+
+        Skip.If(output.Contains("NOPY"), "no python3 in the distro to bind a Unix socket");
+        var from = output.IndexOf("REPORT<<", StringComparison.Ordinal) + "REPORT<<".Length;
+        var report = output[from..output.IndexOf(">>REPORT", StringComparison.Ordinal)];
+        Assert.True(RemoteConnectionBase.DaemonStartReportedRunning(report), report);
     }
 
     [SkippableTheory]

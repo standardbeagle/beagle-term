@@ -919,12 +919,32 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// follows binds a fresh socket. By PID, never <c>pkill -f</c>: the script that runs this also
     /// carries the daemon's command line, and a pattern kill would match the shell running it.
     /// Requires <see cref="RemoteSocketPathPrologue"/> to have run first.
+    /// <para>
+    /// Then it waits for the signalled daemon to EXIT (<see cref="AwaitPidExitScript"/>), not for a
+    /// fixed 0.3s: a daemon's graceful shutdown deletes its socket path on the way out, and one that
+    /// outlived a fixed sleep could unlink the socket its successor had just bound at the same path.
+    /// Waiting for the exit is both faster (a daemon gone in 50ms costs 50ms) and the actual
+    /// condition. Nothing signalled, nothing to wait for.
+    /// </para>
     /// </summary>
     internal const string KillDaemonByPidFileScript =
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-        "sleep 0.3";
+        "if [ -n \"$_PID\" ]; then " + AwaitPidExitScript + "; fi";
+
+    /// <summary>
+    /// Waits, in 50ms steps and for at most 40 of them (2s), while <c>$_PID</c> is still a running
+    /// process. A zombie counts as gone: it has run its exit path, and a host whose pid 1 does not
+    /// reap (a bare container) would otherwise hold every kill to the full cap. A pid this user
+    /// cannot signal (reused by another user's process) ends the wait at once. Bounded: a daemon
+    /// that ignores SIGTERM costs the cap, never a hang. The cap is above the 0.3s fixed sleep this
+    /// replaced on purpose — that sleep was never a measure of how long a shutdown takes.
+    /// </summary>
+    internal const string AwaitPidExitScript =
+        "_w=0; while [ $_w -lt 40 ] && kill -0 \"$_PID\" 2>/dev/null && " +
+        "! grep -q '^State:[[:space:]]*Z' \"/proc/$_PID/status\" 2>/dev/null; " +
+        "do sleep 0.05; _w=$((_w+1)); done";
 
     /// <summary>
     /// This instance's install directory under the remote user's home, on every transport:
@@ -1002,7 +1022,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
             "fi; " +
             $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
-            "_i=0; _ng=0; " +
+            // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
+            // tick made it wait up to a quarter second past the bind. That second is the loop's
+            // first four ticks (_i starts at 4), so the budget is unchanged, and the liveness scan
+            // below first runs at ~1s — a crash still ends the wait after five absent scans.
+            "_f=0; while [ $_f -lt 20 ] && [ ! -S \"$SOCK\" ]; do sleep 0.05; _f=$((_f+1)); done; " +
+            "_i=4; _ng=0; " +
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
             // The liveness scan, throttled to every 4th 250ms tick.
@@ -1037,6 +1062,22 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// Reads a <see cref="DaemonStartScript"/> report: null when the socket bound, else what to
     /// say about why it did not — the log's head when there was one.
     /// </summary>
+    /// <summary>
+    /// Whether a <see cref="DaemonStartScript"/> report says, unambiguously, that the socket bound:
+    /// its last line is exactly <see cref="DaemonStartedMarker"/> and nothing in it is a failure
+    /// report. Stricter than <see cref="DaemonStartFailure"/> (which reads a trailing marker as
+    /// success), because a caller uses this to SKIP verifying the bind: anything else — no output, a
+    /// failure, a log head that happens to end in the marker — is "not proven", and the caller
+    /// verifies as it always did.
+    /// </summary>
+    internal static bool DaemonStartReportedRunning(string? output)
+    {
+        if (string.IsNullOrEmpty(output) ||
+            output.Contains(DaemonStartFailedMarker, StringComparison.Ordinal)) return false;
+        var last = output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
+        return string.Equals(last, DaemonStartedMarker, StringComparison.Ordinal);
+    }
+
     internal static string? DaemonStartFailure(string output, int waitSeconds)
     {
         var result = output.Trim();
@@ -1219,7 +1260,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal static string AcquireDeployLockScript(DeployLockOwner owner, int waitSeconds) =>
         DeployLockPathScript + "; _held=0; _i=0; " +
-        $"while [ $_i -lt {Math.Max(1, waitSeconds * 2)} ]; do " +
+        $"while [ $_i -lt {DeployLockAttempts(waitSeconds)} ]; do " +
         "  if mkdir \"$_LOCK\" 2>/dev/null; then _held=1; break; fi; " +
         // Abandoned holder: only when its age is READABLE and past the timeout. An unreadable
         // mtime is "cannot tell", and cannot tell must not break another process's lock.
@@ -1245,13 +1286,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "      [ -e \"$_LOCK\" ] || mv \"$_S\" \"$_LOCK\" 2>/dev/null; rm -rf \"$_S\" 2>/dev/null; " +
         "    fi; " +
         "  fi; " +
-        "  _i=$((_i+1)); sleep 0.5; " +
+        // Sleeps only BETWEEN attempts. After the last one there is nothing left to wait for, and
+        // the single no-wait attempt TakeDeployLockAsync makes first (waitSeconds 0) used to spend
+        // half a second here before it could even report who holds the lock.
+        $"  _i=$((_i+1)); [ $_i -lt {DeployLockAttempts(waitSeconds)} ] && sleep 0.5; " +
         "done; " +
         "if [ $_held -eq 1 ]; then " +
         $"  printf '%s at=%s\\n' '{owner.ToOwnerLine()}' \"$(date +%s)\" > \"$_LOCK/owner\" 2>/dev/null; " +
         $"  echo \"{DeployLockHeldMarker}\"; " +
         $"else echo \"{DeployLockBusyMarker}\"; " +
         $"  printf '{DeployLockOwner.BusyOwnerPrefix}'; cat \"$_LOCK/owner\" 2>/dev/null; echo; fi";
+
+    /// <summary>How many times <see cref="AcquireDeployLockScript"/> tries <c>mkdir</c>, 0.5s apart.</summary>
+    private static int DeployLockAttempts(int waitSeconds) => Math.Max(1, waitSeconds * 2);
 
     /// <summary>
     /// Removes the deploy lock IF the named token holds it. Idempotent; safe when it was never
