@@ -427,25 +427,45 @@ export function createExecutionActions(ctx: DesktopContext) {
    * own control sends (so it escalates to Dismiss the same way), but never a Dismiss itself — an
    * interrupt key that silently abandoned a block on its second press would surprise anyone who
    * pressed it twice out of habit.
+   *
+   * With nothing running it stops the newest command still PENDING — submitted, not yet named by
+   * `sm:exec:started`. That window is seconds on a cold session, and it is exactly when someone
+   * who mistyped presses Ctrl+C; the key used to do nothing there, and the command then ran in
+   * full. requestStop already holds a pending block's stop until the daemon names it.
+   *
+   * Returns whether the key was taken, so the input lets Ctrl+C copy otherwise. A pending id with
+   * no open block behind it (the queue is not kept tidy on every path) does not take it.
    */
-  function cancel() {
+  function cancel(): boolean {
     const foregroundProcessId = ctx.getForegroundProcessId();
-    if (!foregroundProcessId) return;
+    if (!foregroundProcessId) return false;
     const state = ctx.getProcessState(foregroundProcessId);
-    if (!state || state.activeExecutionIds.length === 0) return;
+    if (!state) return false;
     const desktop = ctx.getActiveDesktop();
     const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    if (!proc?.sessionId) return;
+    if (!proc?.sessionId) return false;
 
-    const executionId = state.activeExecutionIds[state.activeExecutionIds.length - 1];
-    const execution = state.executions.find((e) => e.id === executionId);
-    if (execution) {
-      if (stopControlFor(execution) === 'stop') stops.requestStop(foregroundProcessId, execution);
-      return;
+    if (state.activeExecutionIds.length > 0) {
+      const executionId = state.activeExecutionIds[state.activeExecutionIds.length - 1];
+      const execution = state.executions.find((e) => e.id === executionId);
+      if (execution) {
+        if (stopControlFor(execution) === 'stop') stops.requestStop(foregroundProcessId, execution);
+        return true;
+      }
+      // Listed as running with no block behind it (cleared while it ran): nothing to mark, but the
+      // daemon can still be told to stop it.
+      if (proc.sessionManagerId) stops.sendCancel(proc.sessionManagerId, executionId);
+      return true;
     }
-    // Listed as running with no block behind it (cleared while it ran): nothing to mark, but the
-    // daemon can still be told to stop it.
-    if (proc.sessionManagerId) stops.sendCancel(proc.sessionManagerId, executionId);
+
+    for (let i = state.pendingCommandQueue.length - 1; i >= 0; i--) {
+      const pending = state.executions.find((e) => e.id === state.pendingCommandQueue[i]);
+      if (pending && !pending.endTime && stopControlFor(pending) === 'stop') {
+        stops.requestStop(foregroundProcessId, pending);
+        return true;
+      }
+    }
+    return false;
   }
 
 

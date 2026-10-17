@@ -519,10 +519,9 @@
         break;
 
       case 'c':
-        if (event.ctrlKey && desktopStore.isExecuting) {
-          event.preventDefault();
-          desktopStore.cancel();
-        }
+        // cancel() says whether there was anything to stop, a command still waiting to start
+        // included; otherwise Ctrl+C is left to copy.
+        if (event.ctrlKey && desktopStore.cancel()) event.preventDefault();
         break;
     }
   }

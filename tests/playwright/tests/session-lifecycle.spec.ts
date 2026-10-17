@@ -100,6 +100,20 @@ test('Ctrl+C cancels running command and re-enables textarea', async ({ localPag
   await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
 });
 
+test('Ctrl+C pressed straight after Enter cancels, even before the command has started', async ({ localPage: page }) => {
+  // No wait for "Running": the key lands while the block may still be pending (submitted, not yet
+  // named by sm:exec:started), which on a cold session is seconds. It used to be dropped there,
+  // and the command then ran its full 60s.
+  const ta = textarea(page);
+  await ta.fill('Start-Sleep 60');
+  await ta.press('Enter');
+  await ta.press('Control+c');
+
+  await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
+  await expect(page.locator('.desktop-content:not(.hidden) .execution-block').last())
+    .not.toContainText('Running...', { timeout: 5_000 });
+});
+
 // ── Command history ──────────────────────────────────────────────────────────
 
 test('ArrowUp recalls previous command', async ({ localPage: page }) => {

@@ -948,9 +948,8 @@
     if (shouldYieldToTerminal(event)) return;
 
     // Ctrl+C to cancel current execution
-    if (event.ctrlKey && event.key === 'c' && desktopStore.isExecuting) {
+    if (event.ctrlKey && event.key === 'c' && desktopStore.cancel()) {
       event.preventDefault();
-      desktopStore.cancel();
     }
 
     // Ctrl+L to clear terminal output

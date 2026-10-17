@@ -1999,6 +1999,30 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
+  it('Ctrl+C before the daemon has started the command stops it the moment it is named', () => {
+    const { ctx, actions, unsubs } = setup({ processManager: 'sm-own' });
+    actions.execute('Start-Sleep 60');
+    const pendingId = ctx.processStates.get(processId)!.pendingCommandQueue[0];
+    expect(ctx.processStates.get(processId)!.activeExecutionIds).toEqual([]);
+
+    expect(actions.cancel()).toBe(true);
+    expect(exec(ctx, pendingId)!.stopRequested).toBe(true);
+    expect(cancels()).toEqual([]);
+
+    emit('sm:exec:started', { sessionId: 'sm-own', executionId: 'x-real', clientExecutionId: pendingId });
+    expect(cancels()).toEqual([expect.objectContaining({ sessionManagerId: 'sm-own', executionId: 'x-real' })]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('Ctrl+C with nothing to stop is not taken, a stale pending id included, so it can copy', () => {
+    const { ctx, actions, unsubs } = setup({ processManager: 'sm-own' });
+    expect(actions.cancel()).toBe(false);
+    ctx.processStates.get(processId)!.pendingCommandQueue.push('pending-with-no-block');
+    expect(actions.cancel()).toBe(false);
+    expect(cancels()).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
   /** The daemon's answer is used when it comes — and only then; the tests above never answer. */
   async function answer(state: string, extra: Record<string, unknown> = {}) {
     const { correlationId, executionId } = cancels()[0];

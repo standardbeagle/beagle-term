@@ -160,10 +160,14 @@ test.describe('slash commands from WSL session', () => {
   test('/edit reads remote file content via session bridge', async () => {
     // Create a file on the remote host, then open in editor — content should load
     const testContent = 'Remote WSL file content for E2E';
-    // runCommand, not fill + toBeEnabled: the textarea stays enabled while a command runs, so
-    // that wait passed at once and /edit read the file before Set-Content had written it — the
-    // read is a daemon file op, not a pipeline queued behind the command.
+    // Wait for the block's own success badge. Neither the enabled textarea (it stays enabled while a
+    // command runs) nor runCommand's idle placeholder proves the write happened: a submitted command
+    // reads as idle until the daemon STARTS it, so on a cold session (first spec after a backend
+    // restart in the full run) /edit opened the file before Set-Content had run and showed it empty.
+    // The read is a daemon file op, not a pipeline queued behind the command.
     await runCommand(wslPage, `Set-Content -Path "/tmp/beagle-e2e-read.txt" -Value "${testContent}"`);
+    await expect(wslPage.locator('.desktop-content:not(.hidden) .execution-block').last().locator('.badge.success'))
+      .toBeVisible({ timeout: 30_000 });
 
     await textarea(wslPage).fill('/edit /tmp/beagle-e2e-read.txt');
     await textarea(wslPage).press('Enter');
