@@ -187,7 +187,7 @@
   <Target Name="PublishSessionServer" BeforeTargets="Build"
           Condition="'$(SkipSessionServer)' != 'true'"
           Inputs="@(SessionServerPublishInput)"
-          Outputs="$(OutputPath)session-server\payload.stamp;$(OutputPath)session-server\linux-x64\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64-fd\BeagleTerm.SessionServer.dll">
+          Outputs="$(OutputPath)session-server\payload.stamp;$(OutputPath)session-server\linux-x64\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64-fd\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64.hash;$(OutputPath)session-server\linux-x64-fd.hash">
     <!-- payload.stamp is touched LAST, after both publishes and the runtimepack guard succeed.
          The two DLLs alone cannot say "complete": a publish that died after writing the first
          flavor's DLL (or an FD payload that failed the guard) left both present, and the next
@@ -222,7 +222,7 @@
     <!-- `dotnet publish` does not clean its output; a dependency removed from the project would
          otherwise keep shipping from the previous publish. Drop the stamp and both payload dirs
          first so a failure part-way leaves the target out of date, not "current". -->
-    <Delete Files="$(_SSDest)/payload.stamp" />
+    <Delete Files="$(_SSDest)/payload.stamp;$(_SSDest)/linux-x64.hash;$(_SSDest)/linux-x64-fd.hash" />
     <RemoveDir Directories="$(_SSDest)/linux-x64;$(_SSDest)/linux-x64-fd" />
     <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
@@ -237,6 +237,31 @@
     <!-- Refuse a contaminated FD payload rather than discovering it on the remote. -->
     <Error Text="session-server/linux-x64-fd/BeagleTerm.SessionServer.deps.json lists runtime pack assets: the framework-dependent payload was built from the self-contained flavor's output and will not start on any host."
            Condition="$([System.IO.File]::ReadAllText('$(_SSDest)/linux-x64-fd/BeagleTerm.SessionServer.deps.json').Contains('runtimepack'))" />
+    <!-- The .hash sidecars, as build.sh / publish-windows.ps1 write them for a release.
+         ServerDeployment.ResolveLocalVersionHash prefers a sidecar; without one a dev build
+         re-hashed the whole payload (61 MB FD, 140 MB SC) on every remote connect and every
+         doctor run. Produced by the session server's own hash-dir CLI mode — the ONE
+         implementation of the manifest hash (ServerVersionHash.ComputeDirectory) — run from the
+         local build BuildLocalSessionServer just made (Build on an already-built project
+         instance is a cached no-op that returns its TargetPath). Never reimplement the hash here:
+         a second producer is how build.sh and publish-windows.ps1 drifted apart before.
+         ServerDeploymentSqlitePackagingTests pins sidecar == computed. -->
+    <MSBuild Projects="$(_SSProj)" Targets="Build"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=;SkipSessionServer=true;SkipFrontend=true">
+      <Output TaskParameter="TargetOutputs" ItemName="_SSLocalServerDll" />
+    </MSBuild>
+    <Exec Command="dotnet &quot;@(_SSLocalServerDll)&quot; --hash-dir &quot;$(_SSDest)/linux-x64&quot;"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" EchoOff="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_SSHashSc" />
+    </Exec>
+    <Exec Command="dotnet &quot;@(_SSLocalServerDll)&quot; --hash-dir &quot;$(_SSDest)/linux-x64-fd&quot;"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" EchoOff="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_SSHashFd" />
+    </Exec>
+    <Error Text="--hash-dir produced no hash for the session-server payloads (sc='$(_SSHashSc)', fd='$(_SSHashFd)')."
+           Condition="$(_SSHashSc.Trim().Length) != 64 OR $(_SSHashFd.Trim().Length) != 64" />
+    <WriteLinesToFile File="$(_SSDest)/linux-x64.hash" Lines="$(_SSHashSc.Trim())" Overwrite="true" />
+    <WriteLinesToFile File="$(_SSDest)/linux-x64-fd.hash" Lines="$(_SSHashFd.Trim())" Overwrite="true" />
     <Touch Files="$(_SSDest)/payload.stamp" AlwaysCreate="true" />
   </Target>
 

@@ -56,16 +56,82 @@ public static class ServerVersionHash
     {
         if (!Directory.Exists(directory)) return null;
 
+        var files = EnumerateManifestFiles(directory).ToArray();
+
+        // Each file is streamed, never loaded whole (the self-contained payload is ~140 MB, and
+        // ReadAllBytes put every file on the LOH in turn), and the files are hashed in parallel —
+        // the manifest is assembled afterwards in manifest order, so parallelism cannot reorder it.
+        var digests = new string[files.Length];
+        Parallel.For(0, files.Length, i => digests[i] = HashFile(files[i].Full));
+
         var manifest = new StringBuilder();
-        foreach (var (relative, full) in EnumerateManifestFiles(directory))
+        for (var i = 0; i < files.Length; i++)
         {
-            manifest.Append(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(full))));
+            manifest.Append(digests[i]);
             manifest.Append("  ");
-            manifest.Append(relative);
+            manifest.Append(files[i].Relative);
             manifest.Append('\n');
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString())));
+    }
+
+    private static string HashFile(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 1 << 16, FileOptions.SequentialScan);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Fingerprint, string Hash)>
+        Memo = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// <see cref="ComputeDirectory"/>, computed once per process per payload. The connect path
+    /// and the doctor resolve the local hash on every bootstrap; with no shipped <c>.hash</c>
+    /// sidecar (a dev build before the csproj wrote one) each of them re-read the whole payload.
+    ///
+    /// <para>
+    /// The cache is keyed by the directory and validated by a fingerprint of the manifest's
+    /// METADATA — every file's relative path, length and last-write time — which costs one
+    /// directory walk and no file reads. Any added, removed, resized or rewritten file changes the
+    /// fingerprint and forces a recompute, so a rebuilt payload is never answered with the old
+    /// hash. Callers that must hash the bytes regardless (the <c>--hash-dir</c> CLI that writes
+    /// the sidecar, the tests that pin the format) use <see cref="ComputeDirectory"/> directly.
+    /// </para>
+    /// </summary>
+    public static string? ComputeDirectoryMemoized(string directory)
+    {
+        if (!Directory.Exists(directory)) return null;
+
+        var key = Path.GetFullPath(directory);
+        var fingerprint = Fingerprint(key);
+        if (Memo.TryGetValue(key, out var cached) && cached.Fingerprint == fingerprint)
+            return cached.Hash;
+
+        var hash = ComputeDirectory(key);
+        if (hash is null) return null;
+        Memo[key] = (fingerprint, hash);
+        return hash;
+    }
+
+    /// <summary>Metadata-only identity of a payload: path, length and mtime of every manifest file.</summary>
+    internal static string Fingerprint(string directory)
+    {
+        // DirectoryInfo enumeration fills Length/LastWriteTime from the directory listing itself,
+        // so this is one walk and no per-file stat.
+        var files = new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories)
+            .Where(f => !f.Name.EndsWith(ExcludedExtension, StringComparison.OrdinalIgnoreCase))
+            .Select(f => (Relative: Path.GetRelativePath(directory, f.FullName).Replace('\\', '/'), Info: f))
+            .OrderBy(x => x.Relative, StringComparer.Ordinal);
+        var sb = new StringBuilder();
+        foreach (var (relative, info) in files)
+        {
+            sb.Append(relative).Append('\0')
+              .Append(info.Length).Append('\0')
+              .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
     }
 
     /// <summary>
@@ -84,6 +150,5 @@ public static class ServerVersionHash
     /// Hash of a single file. Retained only for callers that genuinely mean one file; it is NOT
     /// the staleness hash — see the type summary for why that was wrong.
     /// </summary>
-    public static string Compute(string filePath)
-        => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(filePath)));
+    public static string Compute(string filePath) => HashFile(filePath);
 }
