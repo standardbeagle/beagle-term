@@ -53,6 +53,25 @@ public class CommandPathLatencyProbe
             exec.Add(sw.Elapsed.TotalMilliseconds);
         }
 
+        // PTY routing (ps.resolveCommand's work) for commands the fast path cannot classify: an
+        // application on PATH, an alias to one, and a name that is nowhere (a full PATH search).
+        await host.ExecuteAsync("Set-Alias probe-git git", _ => { }, _ => { }, _ => { });
+        var resolveLines = new List<string>();
+        foreach (var command in new[] { "git status", "probe-git status", "no-such-tool-xyz --flag" })
+        {
+            CommandAliasResolver.ResolveForPty(command, host.GetRunspace());
+            var samples = new List<double>();
+            for (var i = 0; i < CompletionRuns; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                CommandAliasResolver.ResolveForPty(command, host.GetRunspace());
+                samples.Add(sw.Elapsed.TotalMilliseconds);
+            }
+            resolveLines.Add(Line($"resolveForPty '{command}' x{samples.Count}", samples));
+        }
+        foreach (var l in resolveLines) _out.WriteLine(l);
+        AppendToReport(resolveLines);
+
         host.GetCompletions("Get-Chi", 7);
         var completion = new List<double>();
         for (var i = 0; i < CompletionRuns; i++)
@@ -90,6 +109,66 @@ public class CommandPathLatencyProbe
         {
             try { File.Delete(historyFile); } catch { }
         }
+    }
+
+    /// <summary>
+    /// The same path through an in-process daemon over the bridge: what one <c>sm.exec</c> costs
+    /// from request to <c>sm.complete</c>, and what the <c>ps.resolveCommand</c> round trip that
+    /// precedes every non-fast-path command adds on top (locally; over SSH add a network RTT).
+    /// </summary>
+    [Fact]
+    public async Task DaemonRoundTrip_LatencyReport()
+    {
+        var (server, bridge) = await BeagleTerm.Tests.Integration.InProcessSessionServer.CreateAsync();
+        await using var _ = server;
+        var completes = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>();
+        TaskCompletionSource Done(string id) => completes.GetOrAdd(id,
+            _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "sm.complete" && e.Params is { } p
+                && p.TryGetProperty("executionId", out var x) && x.GetString() is { } id)
+                Done(id).TrySetResult();
+        };
+
+        var connect = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "latency-probe" });
+        Assert.False(connect.IsError, connect.Error?.Message);
+        var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+        async Task ExecAsync(string command)
+        {
+            var exec = await bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false });
+            Assert.False(exec.IsError, exec.Error?.Message);
+            await Done(exec.Result!.Value.GetProperty("executionId").GetString()!).Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        for (var i = 0; i < 3; i++) await ExecAsync("$null");
+
+        var exec = new List<double>();
+        for (var i = 0; i < ExecRuns; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            await ExecAsync("$null");
+            exec.Add(sw.Elapsed.TotalMilliseconds);
+        }
+
+        var resolve = new List<double>();
+        for (var i = 0; i < CompletionRuns; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            var r = await bridge.SendRequestAsync("ps.resolveCommand", new { command = "git status", sessionId = smId });
+            resolve.Add(sw.Elapsed.TotalMilliseconds);
+            Assert.False(r.IsError, r.Error?.Message);
+        }
+
+        var lines = new[]
+        {
+            $"--- daemon round trips  {DateTime.Now:yyyy-MM-dd HH:mm:ss}  ---",
+            Line($"sm.exec '$null' -> sm.complete x{exec.Count}", exec),
+            Line($"ps.resolveCommand 'git status' x{resolve.Count}", resolve),
+        };
+        foreach (var l in lines) _out.WriteLine(l);
+        AppendToReport(lines);
     }
 
     private static Task RunTrivialAsync(PowerShellHost host)
