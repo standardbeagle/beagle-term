@@ -21,7 +21,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </para>
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("PsRunspaceSerial")]
+[Collection("TimingSensitive")]
 public class CompletionCancellationTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _out;

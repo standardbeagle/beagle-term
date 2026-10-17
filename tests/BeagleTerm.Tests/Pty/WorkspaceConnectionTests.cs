@@ -655,10 +655,11 @@ public class BridgeVerifyTests
     private static async Task RunVerifyAsync(
         Func<CancellationToken, Task<string?>> readLine,
         Func<string, CancellationToken, Task> writeLine,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? verifyTimeoutMs = null)
     {
         var config = new WorkspaceTransportConfig { Hostname = "test-host" };
-        using var connection = new WorkspaceConnection(config);
+        using var connection = new WorkspaceConnection(config) { VerifyTimeoutOverrideMs = verifyTimeoutMs };
 
         var bridge = new SessionBridge(readLine, writeLine, "test-host");
         bridge.StartReading();
@@ -760,8 +761,10 @@ public class BridgeVerifyTests
 
         Func<string, CancellationToken, Task> writeLine = (_, _) => Task.CompletedTask;
 
+        // The timeout path, not the SSH budget itself (pinned in SshBridgeDisconnectTests): a
+        // short override instead of waiting out the production 5s.
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => RunVerifyAsync(readLine, writeLine));
+            () => RunVerifyAsync(readLine, writeLine, verifyTimeoutMs: 300));
         Assert.Contains("timed out", ex.Message);
     }
 

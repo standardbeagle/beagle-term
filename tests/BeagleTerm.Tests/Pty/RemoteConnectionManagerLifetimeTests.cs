@@ -96,9 +96,14 @@ public class RemoteConnectionManagerLifetimeTests
         /// <summary>Every connection state the shared loop raised, in order.</summary>
         public readonly List<ConnectionStateKind> States = new();
 
-        // Recorded through the public event, the way every real subscriber hears it.
+        // Recorded through the public event, the way every real subscriber hears it. The backoff
+        // runs 100x fast: these tests are about what the loop raises and in which order, and
+        // the real schedule (1s, then 2s, ...) was most of their time.
         public FakeManager()
-            => ConnectionStateChanged += (_, e) => { lock (States) States.Add(e.State); };
+        {
+            BackoffTime = new BeagleTerm.Tests.Helpers.CompressedTimeProvider(100);
+            ConnectionStateChanged += (_, e) => { lock (States) States.Add(e.State); };
+        }
 
         public bool Raised(ConnectionStateKind state)
         {

@@ -12,7 +12,7 @@ accumulating — the cause of the recurring MSB3021/MSB3027 build-lock failures 
 port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 
 ```bash
-tman gate                  # THE per-change gate: ~45s, ~2056 tests
+tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
@@ -293,7 +293,24 @@ parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessi
 migrations against it. `ServiceContainerTests` and `EventBridgeDisposeTests` did exactly that, so
 every `tman gate` silently migrated the live database. It hid for seven migrations because none of
 them removed anything; the eighth rebuilt a table and the installed build could no longer read it.
-Use `TempStore.Create()`.
+Use `TempStore.Create()`. The store opens with `synchronous = NORMAL` (WAL): FULL fsynced every
+commit, which was 7.7 ms of each history insert in the app and most of the time of every
+store-backed test. Under WAL, NORMAL cannot corrupt the database; what it gives up is the last
+commit or two across an OS crash or power loss, never across an app crash.
+
+**Where the gate's time went, and the patterns that took it back.** `pwsh scripts/test-timings.ps1`
+prints the test phase, the **serial tail** (time after the last moment two tests overlapped — the
+`DisableParallelization` collections, which xUnit runs alone after everything else) and the
+classes in it. Things that cost seconds per test and their fixes, in tests that must keep proving
+the same thing: a connect to a CLOSED loopback port costs ~2s on Windows (a refused SYN is
+retried) — use `Helpers/RejectingLoopbackPort`, which accepts and resets; a production budget on
+a give-up path (`ContextWait`, `VerifyTimeoutOverrideMs`, `SessionStore.OverrideBusyTimeoutForTests`)
+— shorten it in the test, keep the production value pinned elsewhere; a deadline or heartbeat
+test — `FakeTimeProvider`; a loop's backoff — `RemoteConnectionManagerBase.BackoffTime` with
+`Helpers/CompressedTimeProvider`. Membership in a `DisableParallelization` collection is the
+expensive part of a slow test: put only what needs to run alone there (`PsRunspaceSerial` is a
+plain collection, serial with itself only; the latency-bound runspace tests live in
+`TimingSensitive`).
 
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
@@ -937,6 +954,9 @@ connection singletons need a serial collection or a bound — gated, with a shri
   The math now lives in `pty-shrink.ts` with `pty-setup.ts` re-exporting it; collect for that
   file went 8.97s → 0.32s and the suite 10m+ → 45s. If a pure helper needs testing, split it
   out rather than importing the module that drags in the terminal.
+- **Vitest runs on `vmThreads`, four workers** (`vite.config.ts`): a VM context per file keeps
+  store singletons per-file (`isolate: false` breaks ~20 files) while reusing the worker and its
+  environment, ~26s → ~17s. It peaks near 2GB instead of 1.1GB; that is the trade.
 
 <!-- agnt:begin (managed by `agnt run` — do not edit inside this block) -->
 agnt MCP server = browser superpowers for AI coding agents. Tools below live on the `agnt` MCP server. Call as MCP tools directly. NOT shell. NOT `agnt <tool>` CLI.

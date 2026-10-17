@@ -387,25 +387,43 @@ public class SessionStoreTests : IDisposable
     {
         _store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
 
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        var writeTask = Task.Run(() =>
-        {
-            int i = 0;
-            while (!cts.Token.IsCancellationRequested)
-            {
-                _store.UpsertDesktopProcess(MakeProcess($"rw-{i++}", "d1"));
-            }
-        });
+        await RaceWritesAgainst("rw", () => _store.GetProcessesForDesktop("d1"));
+    }
 
+    /// <summary>
+    /// A fixed number of writes, raced by <paramref name="read"/> for as long as they run. It used
+    /// to be a fixed 2-3s of both, most of it spent re-reading an ever-longer list; a count bounds
+    /// the work, and the writer starts only once the reader has, so the race is not vacuous.
+    /// </summary>
+    private async Task RaceWritesAgainst(string prefix, Action read)
+    {
+        const int writes = 150;
+        var writing = 1;
+        var reads = 0;
+        var readerRunning = new ManualResetEventSlim();
         var readTask = Task.Run(() =>
         {
-            while (!cts.Token.IsCancellationRequested)
+            do
             {
-                _store.GetProcessesForDesktop("d1");
+                read();
+                reads++;
+                readerRunning.Set();
+            } while (Volatile.Read(ref writing) == 1);
+        });
+        var writeTask = Task.Run(() =>
+        {
+            try
+            {
+                Assert.True(readerRunning.Wait(TimeSpan.FromSeconds(30)), "the reader never started");
+                for (var i = 0; i < writes; i++)
+                    _store.UpsertDesktopProcess(MakeProcess($"{prefix}-{i}", "d1"));
             }
+            finally { Volatile.Write(ref writing, 0); }
         });
 
-        await Task.WhenAll(writeTask, readTask);
+        await Task.WhenAll(writeTask, readTask).WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(writes, _store.GetProcessesForDesktop("d1").Count);
+        Assert.True(reads > 0);
     }
 
     /// <summary>
@@ -422,20 +440,7 @@ public class SessionStoreTests : IDisposable
     {
         _store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
 
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var writeTask = Task.Run(() =>
-        {
-            var i = 0;
-            while (!cts.Token.IsCancellationRequested)
-                _store.UpsertDesktopProcess(MakeProcess($"schema-race-{i++}", "d1"));
-        });
-        var versionTask = Task.Run(() =>
-        {
-            while (!cts.Token.IsCancellationRequested)
-                Assert.True(_store.GetSchemaVersion() > 0);
-        });
-
-        await Task.WhenAll(writeTask, versionTask);
+        await RaceWritesAgainst("schema-race", () => Assert.True(_store.GetSchemaVersion() > 0));
     }
 
     // -- Profile delete releases the rows that reference it --------------------
@@ -784,16 +789,21 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void GetRecentHistory_With500Entries_ReturnsLimitedOrdered()
     {
-        for (int i = 0; i < 500; i++)
+        // Seeded in one transaction: 500 separate commits were 500 WAL syncs, and the claim here is
+        // about the read, not the writes.
+        _store.InTransaction(() =>
         {
-            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            for (int i = 0; i < 500; i++)
             {
-                SourceKind = "ssh",
-                SourceUri = $"host-{i}",
-                Command = "pwsh",
-                UsedAt = DateTime.UtcNow.AddMinutes(i),
-            });
-        }
+                _store.AddHistoryEntry(new ConnectionHistoryEntry
+                {
+                    SourceKind = "ssh",
+                    SourceUri = $"host-{i}",
+                    Command = "pwsh",
+                    UsedAt = DateTime.UtcNow.AddMinutes(i),
+                });
+            }
+        });
 
         // Default limit is 50
         var history = _store.GetRecentHistory();

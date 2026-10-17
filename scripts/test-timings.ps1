@@ -20,6 +20,14 @@ function Show-Run($r) {
     Write-Host ("`n== {0} {1}  {2}  wall {3:n1}s  {4} tests  sum {5:n1}s  (x{6} parallel)  exit {7}" -f `
         $r.label, $r.runId, ($r.commit ?? '').Substring(0, [Math]::Min(7, ($r.commit ?? '').Length)),
         ($r.wallMs / 1000), $r.testCount, ($r.sumMs / 1000), $par, $r.exitCode) -ForegroundColor Cyan
+    if ($null -ne $r.testWallMs) {
+        Write-Host ("  test phase {0:n1}s (so ~{1:n1}s build/startup)  serial tail {2:n1}s" -f `
+            ($r.testWallMs / 1000), (($r.wallMs - $r.testWallMs) / 1000), ($r.serialTailMs / 1000)) -ForegroundColor Cyan
+        if (@($r.tail).Count -gt 0) {
+            Write-Host "  serial tail by class:" -ForegroundColor DarkGray
+            foreach ($g in @($r.tail)) { Write-Host ("    {0,8:n1}s {1,5}  {2}" -f ($g.ms / 1000), $g.count, $g.name) }
+        }
+    }
     Write-Host "  slowest groups:" -ForegroundColor DarkGray
     foreach ($g in @($r.groups | Select-Object -First $Top)) {
         Write-Host ("    {0,8:n1}s {1,5}  {2}" -f ($g.ms / 1000), $g.count, $g.name)

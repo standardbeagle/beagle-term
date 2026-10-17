@@ -92,34 +92,6 @@ public class PowerShellHostTests : IDisposable
         await Assert.ThrowsAsync<OperationCanceledException>(() => task);
     }
 
-    /// <summary>
-    /// Completion of a pipeline is observed when it happens, not on the next poll. The engine
-    /// used to check <c>IsCompleted</c> every 50 ms (a ~62 ms tick on Windows), so even
-    /// <c>$null</c> took at least one tick — added to every command and to the start of every
-    /// command queued behind it. The MINIMUM over several runs is the mechanism's floor, and is
-    /// robust to a loaded box: only one run of twenty has to be unhindered. (Serial collection:
-    /// it is an elapsed-time upper bound, test-hygiene R3.)
-    /// </summary>
-    [Fact]
-    public async Task ExecuteAsync_TrivialCommand_IsNotHeldForAPollingTick()
-    {
-        // Warm the runspace: the first pipelines pay JIT and type-table costs.
-        for (var i = 0; i < 3; i++)
-            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
-
-        var fastest = TimeSpan.MaxValue;
-        for (var i = 0; i < 20; i++)
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
-            if (sw.Elapsed < fastest) fastest = sw.Elapsed;
-        }
-
-        Assert.True(fastest < TimeSpan.FromMilliseconds(40),
-            $"the fastest of 20 trivial commands took {fastest.TotalMilliseconds:F1} ms; " +
-            "completion is being polled rather than awaited");
-    }
-
     [Fact]
     public async Task ExecuteAsync_CancelledWhileRunning_StopsThePipelinePromptly()
     {
@@ -293,6 +265,59 @@ public class PowerShellHostTests : IDisposable
     }
 }
 
+/// <summary>
+/// The <see cref="PowerShellHost"/> tests whose claim IS a latency bound, and so assert an
+/// elapsed-time upper bound (test-hygiene R3): they run in the serial TimingSensitive collection,
+/// while the rest of the runspace tests share PsRunspaceSerial with the parallel phase.
+/// </summary>
+[Collection("TimingSensitive")]
+public class PowerShellHostLatencyTests : IDisposable
+{
+    private readonly PowerShellHost _host = new("LatencyTests");
+
+    public void Dispose() => _host.Dispose();
+
+    /// <summary>
+    /// Completion of a pipeline is observed when it happens, not on the next poll. The engine
+    /// used to check <c>IsCompleted</c> every 50 ms (a ~62 ms tick on Windows), so even
+    /// <c>$null</c> took at least one tick — added to every command and to the start of every
+    /// command queued behind it. The MINIMUM over several runs is the mechanism's floor, and is
+    /// robust to a loaded box: only one run of twenty has to be unhindered. (TimingSensitive:
+    /// it is an elapsed-time upper bound, test-hygiene R3.)
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_TrivialCommand_IsNotHeldForAPollingTick()
+    {
+        // Warm the runspace: the first pipelines pay JIT and type-table costs.
+        for (var i = 0; i < 3; i++)
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+
+        var fastest = TimeSpan.MaxValue;
+        for (var i = 0; i < 20; i++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+            if (sw.Elapsed < fastest) fastest = sw.Elapsed;
+        }
+
+        Assert.True(fastest < TimeSpan.FromMilliseconds(40),
+            $"the fastest of 20 trivial commands took {fastest.TotalMilliseconds:F1} ms; " +
+            "completion is being polled rather than awaited");
+    }
+
+    [Fact]
+    public void GetCompletions_TrailingPipe_ReturnsInstantCompletions()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = _host.GetCompletions("ls | ", 5);
+        sw.Stop();
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
+    }
+}
+
 public class SessionManagerTests
 {
     [Fact]
@@ -384,12 +409,30 @@ public class SessionTests
 /// sourcing — for every individual test. The completion tests only query the runspace and never
 /// mutate it, so one host per class is behaviourally identical and dramatically cheaper.
 /// Each class implementing <c>IClassFixture&lt;CompletionHostFixture&gt;</c> gets its own instance.
+///
+/// <para>
+/// Command discovery is warmed before any test asks for a completion. A command-name completion
+/// (<c>Get-Proc</c>) on a cold runspace analyses every module on the path, and under a loaded gate
+/// that overran the engine's 2s <c>TabExpansion2</c> budget — the completion came back null and
+/// <c>GetCompletions_GetProc_ReturnsCommandCompletions</c> failed (18 times in the record) for a
+/// reason that is about the box, not about what completion returns. These tests assert content;
+/// the cold-start latency is a product question, not theirs.
+/// </para>
 /// </summary>
-public sealed class CompletionHostFixture : IDisposable
+public sealed class CompletionHostFixture : IAsyncLifetime
 {
     public PowerShellHost Host { get; } = new("TestCompletions");
 
-    public void Dispose() => Host.Dispose();
+    public Task InitializeAsync() => Host.ExecuteAsync(
+            "Get-Command -Name Get-Proc* -ErrorAction SilentlyContinue | Out-Null",
+            _ => { }, _ => { }, _ => { })
+        .WaitAsync(TimeSpan.FromSeconds(60));
+
+    public Task DisposeAsync()
+    {
+        Host.Dispose();
+        return Task.CompletedTask;
+    }
 }
 
 [Collection("PsRunspaceSerial")]
@@ -527,18 +570,6 @@ public class PipePositionCompletionTests : IClassFixture<CompletionHostFixture>
     private readonly PowerShellHost _host;
 
     public PipePositionCompletionTests(CompletionHostFixture fixture) => _host = fixture.Host;
-
-    [Fact]
-    public void GetCompletions_TrailingPipe_ReturnsInstantCompletions()
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = _host.GetCompletions("ls | ", 5);
-        sw.Stop();
-
-        Assert.NotNull(result);
-        Assert.NotEmpty(result.Completions);
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
-    }
 
     [Fact]
     public void GetCompletions_TrailingPipe_IncludesCommonCommands()

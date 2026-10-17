@@ -7,7 +7,12 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Pty;
 
-[Collection("TimingSensitive")]
+/// <summary>
+/// The bridge's protocol behaviour. Nothing here measures wall time (the deadline tests run on a
+/// <c>FakeTimeProvider</c>), so the class runs in parallel; the two tests that assert an
+/// elapsed-time upper bound are <see cref="SessionBridgeLatencyTests"/>, in the serial
+/// TimingSensitive collection (test-hygiene R3).
+/// </summary>
 public class SessionBridgeTests
 {
     /// <summary>
@@ -25,28 +30,26 @@ public class SessionBridgeTests
     /// Creates a SessionBridge with piped streams for testing.
     /// bridgeOutWriter is what the "remote" writes to (bridge reads from).
     /// bridgeInReader is what the "remote" reads from (bridge writes to).
+    ///
+    /// <para>
+    /// In-memory <see cref="System.IO.Pipelines.Pipe"/>s, not Windows anonymous pipes: a read on an
+    /// anonymous pipe ignores cancellation, so every test that disposed a bridge whose remote end
+    /// was still open paid the full 2s read-loop wait in <see cref="SessionBridge.Dispose"/>.
+    /// Closing <c>remoteWriter</c> still completes the pipe, so the bridge still sees EOF.
+    /// </para>
     /// </summary>
     private static (SessionBridge bridge, StreamWriter remoteWriter, StreamReader remoteReader) CreateTestBridge()
     {
-        // Bridge reads from this pipe
-        var bridgeReadPipe = new System.IO.Pipes.AnonymousPipeServerStream(
-            System.IO.Pipes.PipeDirection.Out);
-        var bridgeReadClient = new System.IO.Pipes.AnonymousPipeClientStream(
-            System.IO.Pipes.PipeDirection.In,
-            bridgeReadPipe.ClientSafePipeHandle);
+        // Bridge reads from this pipe; the "remote" writes into it.
+        var toBridge = new System.IO.Pipelines.Pipe();
+        // Bridge writes to this pipe; the "remote" reads from it.
+        var fromBridge = new System.IO.Pipelines.Pipe();
 
-        // Bridge writes to this pipe
-        var bridgeWritePipe = new System.IO.Pipes.AnonymousPipeServerStream(
-            System.IO.Pipes.PipeDirection.In);
-        var bridgeWriteClient = new System.IO.Pipes.AnonymousPipeClientStream(
-            System.IO.Pipes.PipeDirection.Out,
-            bridgeWritePipe.ClientSafePipeHandle);
+        var bridgeReader = new StreamReader(toBridge.Reader.AsStream());
+        var bridgeWriter = new StreamWriter(fromBridge.Writer.AsStream()) { AutoFlush = true };
 
-        var bridgeReader = new StreamReader(bridgeReadClient);
-        var bridgeWriter = new StreamWriter(bridgeWriteClient) { AutoFlush = true };
-
-        var remoteWriter = new StreamWriter(bridgeReadPipe) { AutoFlush = true };
-        var remoteReader = new StreamReader(bridgeWritePipe);
+        var remoteWriter = new StreamWriter(toBridge.Writer.AsStream()) { AutoFlush = true };
+        var remoteReader = new StreamReader(fromBridge.Reader.AsStream());
 
         var bridge = new SessionBridge(bridgeReader, bridgeWriter, "test");
         return (bridge, remoteWriter, remoteReader);
@@ -498,72 +501,6 @@ public class SessionBridgeTests
     }
 
     /// <summary>
-    /// Simulates the --attach immediate exit scenario at the SessionBridge level.
-    /// When the bridge process exits immediately (socket gone), the read delegate
-    /// returns null on the first call. The bridge must fire Disconnected quickly
-    /// (within the 500ms VerifyBridgeAliveAsync window) so the retry path triggers.
-    /// </summary>
-    [Fact]
-    public async Task DelegateBridge_ImmediateEof_FiresDisconnectQuickly()
-    {
-        // Simulate a bridge where the remote process exits immediately (EOF on first read)
-        var readCallCount = 0;
-        Func<CancellationToken, Task<string?>> readLine = ct =>
-        {
-            Interlocked.Increment(ref readCallCount);
-            return Task.FromResult<string?>(null); // immediate EOF
-        };
-        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
-
-        var bridge = new SessionBridge(readLine, writeLine, "immediate-exit-test");
-
-        var disconnectedTcs = new TaskCompletionSource<TransportDisconnectedEventArgs>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        bridge.Disconnected += (_, e) => disconnectedTcs.TrySetResult(e);
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        bridge.StartReading();
-
-        // Disconnect must fire quickly — well within the 500ms VerifyBridgeAliveAsync delay
-        var result = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        sw.Stop();
-
-        Assert.True(sw.ElapsedMilliseconds < 500,
-            $"Disconnect took {sw.ElapsedMilliseconds}ms — must be < 500ms for VerifyBridgeAliveAsync to detect it.");
-        Assert.Contains("immediate-exit-test", result.Reason);
-        Assert.True(readCallCount >= 1, "ReadLine should have been called at least once");
-
-        bridge.Dispose();
-    }
-
-    /// <summary>
-    /// Dispose is reachable from inside the read loop's own finally: Disconnected → connection →
-    /// manager → connection.Dispose → TeardownBridge → bridge.Dispose. Waiting on the read task
-    /// from within it could only expire, burning the full 2s on every EOF-driven disconnect.
-    /// </summary>
-    [Fact]
-    public async Task Dispose_FromInsideTheDisconnectedHandler_DoesNotWaitOnItself()
-    {
-        Func<CancellationToken, Task<string?>> readLine = _ => Task.FromResult<string?>(null); // immediate EOF
-        Func<string, CancellationToken, Task> writeLine = (_, _) => Task.CompletedTask;
-        var bridge = new SessionBridge(readLine, writeLine, "self-dispose");
-
-        var disposeElapsed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bridge.Disconnected += (_, _) =>
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            bridge.Dispose();
-            disposeElapsed.TrySetResult(sw.Elapsed);
-        };
-
-        bridge.StartReading();
-        var elapsed = await disposeElapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-        Assert.True(elapsed < TimeSpan.FromMilliseconds(1000),
-            $"Dispose from the Disconnected handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read loop");
-    }
-
-    /// <summary>
     /// Verifies that when a bridge exits immediately (EOF), any pending request
     /// fails with IOException rather than hanging. This is critical for the retry
     /// path: if SendRequestAsync hangs, the connection attempt deadlocks.
@@ -995,5 +932,80 @@ public class SessionBridgeTests
         {
             bridge.Dispose();
         }
+    }
+}
+
+/// <summary>
+/// The two <see cref="SessionBridge"/> tests whose claim IS a latency bound — an EOF must surface
+/// inside VerifyBridgeAliveAsync's window, and Dispose from the Disconnected handler must not wait
+/// on its own read loop — and so assert elapsed-time upper bounds (test-hygiene R3).
+/// </summary>
+[Collection("TimingSensitive")]
+public class SessionBridgeLatencyTests
+{
+    /// <summary>
+    /// Simulates the --attach immediate exit scenario at the SessionBridge level.
+    /// When the bridge process exits immediately (socket gone), the read delegate
+    /// returns null on the first call. The bridge must fire Disconnected quickly
+    /// (within the 500ms VerifyBridgeAliveAsync window) so the retry path triggers.
+    /// </summary>
+    [Fact]
+    public async Task DelegateBridge_ImmediateEof_FiresDisconnectQuickly()
+    {
+        // Simulate a bridge where the remote process exits immediately (EOF on first read)
+        var readCallCount = 0;
+        Func<CancellationToken, Task<string?>> readLine = ct =>
+        {
+            Interlocked.Increment(ref readCallCount);
+            return Task.FromResult<string?>(null); // immediate EOF
+        };
+        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
+
+        var bridge = new SessionBridge(readLine, writeLine, "immediate-exit-test");
+
+        var disconnectedTcs = new TaskCompletionSource<TransportDisconnectedEventArgs>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.Disconnected += (_, e) => disconnectedTcs.TrySetResult(e);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bridge.StartReading();
+
+        // Disconnect must fire quickly — well within the 500ms VerifyBridgeAliveAsync delay
+        var result = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 500,
+            $"Disconnect took {sw.ElapsedMilliseconds}ms — must be < 500ms for VerifyBridgeAliveAsync to detect it.");
+        Assert.Contains("immediate-exit-test", result.Reason);
+        Assert.True(readCallCount >= 1, "ReadLine should have been called at least once");
+
+        bridge.Dispose();
+    }
+
+    /// <summary>
+    /// Dispose is reachable from inside the read loop's own finally: Disconnected → connection →
+    /// manager → connection.Dispose → TeardownBridge → bridge.Dispose. Waiting on the read task
+    /// from within it could only expire, burning the full 2s on every EOF-driven disconnect.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_FromInsideTheDisconnectedHandler_DoesNotWaitOnItself()
+    {
+        Func<CancellationToken, Task<string?>> readLine = _ => Task.FromResult<string?>(null); // immediate EOF
+        Func<string, CancellationToken, Task> writeLine = (_, _) => Task.CompletedTask;
+        var bridge = new SessionBridge(readLine, writeLine, "self-dispose");
+
+        var disposeElapsed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.Disconnected += (_, _) =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bridge.Dispose();
+            disposeElapsed.TrySetResult(sw.Elapsed);
+        };
+
+        bridge.StartReading();
+        var elapsed = await disposeElapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(elapsed < TimeSpan.FromMilliseconds(1000),
+            $"Dispose from the Disconnected handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read loop");
     }
 }

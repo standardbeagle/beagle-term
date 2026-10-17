@@ -37,31 +37,33 @@ internal sealed class GuiRequestProgress : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _ticker;
 
-    private GuiRequestProgress(Action<string, object> send, string correlationId, string type)
+    private GuiRequestProgress(Action<string, object> send, string correlationId, string type, TimeProvider time)
     {
-        _ticker = TickAsync(send, correlationId, type, _cts.Token);
+        _ticker = TickAsync(send, correlationId, type, time, _cts.Token);
     }
 
     /// <summary>
     /// Starts heartbeating for a correlated request. Returns null for fire-and-forget messages —
-    /// nothing is waiting on a reply, so there is nothing to reassure.
+    /// nothing is waiting on a reply, so there is nothing to reassure. <paramref name="time"/> is
+    /// the clock the ticks are scheduled on (the system clock unless a test drives it).
     /// </summary>
-    public static GuiRequestProgress? Begin(Action<string, object> send, string? correlationId, string type)
-        => correlationId is null ? null : new GuiRequestProgress(send, correlationId, type);
+    public static GuiRequestProgress? Begin(Action<string, object> send, string? correlationId, string type,
+        TimeProvider? time = null)
+        => correlationId is null ? null : new GuiRequestProgress(send, correlationId, type, time ?? TimeProvider.System);
 
     private static async Task TickAsync(Action<string, object> send, string correlationId,
-        string type, CancellationToken ct)
+        string type, TimeProvider time, CancellationToken ct)
     {
         try
         {
-            var started = DateTime.UtcNow;
+            var started = time.GetUtcNow();
             var delay = FirstTick;
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(delay, ct).ConfigureAwait(false);
+                await Task.Delay(delay, time, ct).ConfigureAwait(false);
                 delay = Interval;
 
-                var elapsedMs = (long)(DateTime.UtcNow - started).TotalMilliseconds;
+                var elapsedMs = (long)(time.GetUtcNow() - started).TotalMilliseconds;
                 // Both spellings ride along: the frontend rpc module keys on correlationId, while
                 // call sites still using requestId (file:*, sm:children) match the same tick.
                 send("rpc:progress", new { correlationId, requestId = correlationId, type, elapsedMs });

@@ -225,6 +225,8 @@ public class LayoutHandlerTests : IDisposable
     public async Task Mutation_AgainstALockedDatabase_DoesNotHoldTheCaller_AndReportsTheFailure()
     {
         await Invoke("desktop:create", """{ "id": "d1", "name": "Main" }""");
+        // The give-up path, without the production 5s wait in front of it.
+        _store.OverrideBusyTimeoutForTests(1);
 
         using var holder = new Microsoft.Data.Sqlite.SqliteConnection(
             $"Data Source={Path.Combine(_tempDir, "sessions.db")};Pooling=False");
