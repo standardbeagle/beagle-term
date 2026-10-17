@@ -199,11 +199,30 @@ function Clear-OrphanedDeployLocks {
     }
 }
 
-function Get-RestartReason {
-    $cap = Get-BackendCapacity
-    if ($null -eq $cap) { return 'health endpoint unreachable' }
-    if ($cap.status -ne 'ok') { return "status=$($cap.status)" }
-    return "sessions=$($cap.sessions) handles=$($cap.processHandleCount)"
+function Get-RestartReason($Cap) {
+    if ($null -eq $Cap) { return 'health endpoint unreachable' }
+    if ($Cap.status -ne 'ok') { return "status=$($Cap.status)" }
+    $d = if ($Cap.daemon) { " daemon managers=$($Cap.daemon.sessionManagers) detached=$($Cap.daemon.detachedSessionManagers)" } else { ' daemon=?' }
+    return "sessions=$($Cap.sessions) handles=$($Cap.processHandleCount)$d"
+}
+
+# BEAGLE_E2E_RESTART=auto (opt-in; `always` is the default) restarts only when the numbers say the
+# backend has accumulated something: GUI sessions, or daemon session managers, above what they
+# were after the last restart by more than BEAGLE_E2E_RESTART_SLACK (4). The counts are what the
+# closeAllSessions fix was meant to hold flat; every batch records them (`capacityAfter` in
+# batches.jsonl) whichever mode runs, so the evidence for retiring the unconditional restart
+# accumulates on ordinary runs. Anything unknown — health unreachable, not ok, no daemon
+# counts — restarts, as before.
+$restartMode = if ($env:BEAGLE_E2E_RESTART -eq 'auto') { 'auto' } else { 'always' }
+$restartSlack = if ($env:BEAGLE_E2E_RESTART_SLACK) { [int]$env:BEAGLE_E2E_RESTART_SLACK } else { 4 }
+$script:capacityAtRestart = $null
+function Test-RestartNeeded($Cap) {
+    if ($restartMode -ne 'auto') { return $true }
+    $base = $script:capacityAtRestart
+    if ($null -eq $Cap -or $Cap.status -ne 'ok' -or $null -eq $Cap.daemon -or $null -eq $base -or $null -eq $base.daemon) { return $true }
+    if ([int]$Cap.sessions -gt [int]$base.sessions + $restartSlack) { return $true }
+    if ([int]$Cap.daemon.sessionManagers -gt [int]$base.daemon.sessionManagers + $restartSlack) { return $true }
+    return $false
 }
 
 # The frontend is restarted when it is DOWN or STALE, never on a schedule. It holds no session
@@ -219,7 +238,8 @@ function Get-RestartReason {
 #     probe) can be two different modules. The spec then drives or reads a store the app never
 #     sees, and fails the same way on every run until someone restarts the server by hand: two
 #     full runs failed exactly those two tests, both green on a fresh frontend. So a server
-#     started before the newest file under src/ (a merge, a checkout, an edit) is restarted.
+#     started before the newest script module under src/ (a merge, a checkout, an edit) is
+#     restarted (Get-FrontendSourceTime says which files count).
 #   * It may not be THIS tree's. Another checkout's dev server on :5273 answers 200 and serves
 #     that checkout's code; the run would test the wrong tree. That server is someone else's, so
 #     the run stops and says so rather than killing it.
@@ -233,8 +253,14 @@ function Get-FrontendListener {
     [pscustomobject]@{ Pid = [int]$conn.OwningProcess; CommandLine = "$($proc.CommandLine)"; Started = $proc.CreationDate }
 }
 
+# Only script modules count. A .svelte component accepts its own hot update, so an edit to one
+# stops there and never re-instantiates a store; a .ts/.js edit propagates up through its
+# importers to the stores, which is what splits the page's instance from a spec's import. Unit
+# tests are never loaded by the dev server. Restarting on every component or CSS edit cost a
+# targeted rerun ~10s for nothing.
 function Get-FrontendSourceTime {
-    (Get-ChildItem (Join-Path $frontendDir 'src') -Recurse -File -ErrorAction SilentlyContinue |
+    (Get-ChildItem (Join-Path $frontendDir 'src') -Recurse -File -Include '*.ts', '*.js', '*.mjs' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch '\.(test|spec)\.[mc]?[jt]s$' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1)?.LastWriteTime
 }
 
@@ -263,11 +289,50 @@ function Confirm-Frontend {
     Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden -WorkingDirectory $repo
     $deadline = (Get-Date).AddSeconds(120)
     do {
-        Start-Sleep -Seconds 3
+        Start-Sleep -Seconds 1
         $ok = Test-Url $frontendUrl
     } while (-not $ok -and (Get-Date) -lt $deadline)
     if ($ok) { return $null }
     return "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
+}
+
+# WSL shuts a distro down once no Windows process holds it open, and systemd stops Docker with it:
+# every fixture container exits at once (0, and 255 for the PTY one). The specs reach the
+# containers through forwarded ports, which do not count as holding the distro, and the runner's
+# own wsl.exe calls end between batches — so on a machine with nothing else open in the Docker
+# distro, the fixtures died a few seconds into every batch and each SSH/PTY spec after that
+# skipped. One idle process in the distro for the life of the run keeps it, and Docker, up.
+#
+# The dedicated E2E distro gets the same hold, for its session daemon rather than Docker. It has no
+# systemd, so nothing keeps it running but a client: the GUI's `--attach` relay is one, and a
+# backend restart ends it. Measured: 15 of 17 WSL connects in a run found no daemon
+# (needsDaemonStart with a matching version), the daemon reappearing as pid 78 after every restart
+# — a rebooted distro. Each of those connects paid a cold daemon start (~5.5s against ~1.2s), and
+# the specs never exercised what a user gets: a daemon that outlives the GUI.
+function Start-DockerDistroKeepAlive {
+    if (-not ($script:dockerKeepAlive -and -not $script:dockerKeepAlive.HasExited)) {
+        # The default distro: the one `wsl.exe docker ...` and the fixture setup run in.
+        $script:dockerKeepAlive = Start-Process wsl.exe -ArgumentList '--', 'sleep', 'infinity' `
+            -WindowStyle Hidden -PassThru
+    }
+    $distro = $env:BEAGLE_E2E_WSL_DISTRO
+    if ($distro -and $distro -ne 'default' -and
+        -not ($script:distroKeepAlive -and -not $script:distroKeepAlive.HasExited)) {
+        $script:distroKeepAlive = Start-Process wsl.exe -ArgumentList '-d', $distro, '--', 'sleep', 'infinity' `
+            -WindowStyle Hidden -PassThru
+    }
+    if (-not $script:keepAliveExitHooked) {
+        $null = Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Stop-DockerDistroKeepAlive }
+        $script:keepAliveExitHooked = $true
+    }
+}
+
+function Stop-DockerDistroKeepAlive {
+    foreach ($name in 'dockerKeepAlive', 'distroKeepAlive') {
+        $p = Get-Variable -Scope Script -Name $name -ValueOnly -ErrorAction SilentlyContinue
+        Set-Variable -Scope Script -Name $name -Value $null
+        if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
+    }
 }
 
 # ── Targeted run ─────────────────────────────────────────────────────────────────────────
@@ -286,9 +351,13 @@ if ($forward.Count -gt 0) {
         exit 2
     }
     Write-DistroNotice
+    # Held for the run only.
+    Start-DockerDistroKeepAlive
     Set-Location $playwrightDir
     & $pnpm exec playwright test --reporter=list @forward
-    exit $LASTEXITCODE
+    $exit = $LASTEXITCODE
+    Stop-DockerDistroKeepAlive
+    exit $exit
 }
 
 # ── Full run: supervised ─────────────────────────────────────────────────────────────────
@@ -499,26 +568,6 @@ function Initialize-Fixtures([bool]$Fresh) {
     return $true
 }
 
-# WSL shuts a distro down once no Windows process holds it open, and systemd stops Docker with it:
-# every fixture container exits at once (0, and 255 for the PTY one). The specs reach the
-# containers through forwarded ports, which do not count as holding the distro, and the runner's
-# own wsl.exe calls end between batches — so on a machine with nothing else open in the Docker
-# distro, the fixtures died a few seconds into every batch and each SSH/PTY spec after that
-# skipped. One idle process in the distro for the life of the run keeps it, and Docker, up.
-function Start-DockerDistroKeepAlive {
-    if ($script:dockerKeepAlive -and -not $script:dockerKeepAlive.HasExited) { return }
-    # The default distro: the one `wsl.exe docker ...` and the fixture setup run in.
-    $script:dockerKeepAlive = Start-Process wsl.exe -ArgumentList '--', 'sleep', 'infinity' `
-        -WindowStyle Hidden -PassThru
-    $null = Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Stop-DockerDistroKeepAlive }
-}
-
-function Stop-DockerDistroKeepAlive {
-    $p = $script:dockerKeepAlive
-    $script:dockerKeepAlive = $null
-    if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
-}
-
 # Whether every fixture container is answering. Each SSH port, and the PTY container running.
 function Test-FixturesUp {
     foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229) {
@@ -546,7 +595,8 @@ function Invoke-FixtureSetup {
     foreach ($fixture in @(@{ Name = 'SSH Docker'; Dir = $ssh }, @{ Name = 'Docker PTY'; Dir = $docker })) {
         Write-Host "[e2e] setting up the $($fixture.Name) fixture (once for this run)" -ForegroundColor Cyan
         $wslDir = ((& wsl.exe wslpath -a ($fixture.Dir -replace '\\', '/')) -join '').Trim()
-        & wsl.exe bash -lc "cd '$wslDir' && bash setup.sh"
+        # To the console, not the pipeline: Repair-FixturesIfDown's result is read by its caller.
+        & wsl.exe bash -lc "cd '$wslDir' && bash setup.sh" | Out-Host
         if ($LASTEXITCODE -ne 0) {
             if ($env:BEAGLE_E2E_ALLOW_FIXTURE_FAILURE -eq '1') {
                 Write-Host "[e2e] $($fixture.Name) fixture setup failed (exit $LASTEXITCODE); continuing because BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1" -ForegroundColor Yellow
@@ -592,7 +642,7 @@ function Get-TestTimings($Suite, [string]$File) {
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
-Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted between each; journal in $runDir" -ForegroundColor Cyan
+Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
 
 # A batch voided by its infrastructure is in the journal as evidence, not as a result: it is
 # not "done", so this run (or a resume) runs it again.
@@ -623,19 +673,26 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     if ($why = Confirm-Frontend) { Stop-Run "before batch ${n}: $why" }
     # Before the backend restart below: setup restarts the containers under any connection a
     # backend holds, and the backend this batch gets must come up against fixtures that are up.
-    [void](Repair-FixturesIfDown)
+    $fixturesRestarted = Repair-FixturesIfDown
 
     # Every batch starts on a fresh backend — the first one too: it follows fixture setup,
     # and whatever the backend was doing before this run is not this run's to inherit.
-    $why = if ($firstBatch) { 'start of run' } else { Get-RestartReason }
-    if (-not (Restart-Backend $why)) {
-        # Once more before giving up: a restart can lose a race with the port's last holder.
-        if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
-            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
+    # (Under BEAGLE_E2E_RESTART=auto, later batches only when the counts grew; see above.)
+    $cap = if ($firstBatch) { $null } else { Get-BackendCapacity }
+    if ($firstBatch -or $fixturesRestarted -or (Test-RestartNeeded $cap)) {
+        $why = if ($firstBatch) { 'start of run' } elseif ($fixturesRestarted) { 'fixtures were set up again' } else { Get-RestartReason $cap }
+        if (-not (Restart-Backend $why)) {
+            # Once more before giving up: a restart can lose a race with the port's last holder.
+            if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
+                Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
+            }
         }
+        Clear-OrphanedDeployLocks
+        $script:capacityAtRestart = Get-BackendCapacity
+    } else {
+        Write-Host "[e2e] backend kept (BEAGLE_E2E_RESTART=auto): $(Get-RestartReason $cap)" -ForegroundColor DarkGray
     }
     $firstBatch = $false
-    Clear-OrphanedDeployLocks
 
     Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free): $($batch -join ' ')" -ForegroundColor Cyan
     $json = Join-Path $runDir "batch-$n.json"
@@ -650,7 +707,8 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         batch = $n; specs = $batch; exitCode = $exit; minutes = $minutes
         passed = $null; failed = $null; skipped = $null; flaky = $null; didNotRun = 0
         freeGbStart = $freeStart; freeGbEnd = (Get-FreeGb); endedAt = (Get-Date).ToString('o'); failures = @()
-        infrastructure = $null
+        infrastructure = $null; restartMode = $restartMode
+        capacityAtRestart = $script:capacityAtRestart; capacityAfter = (Get-BackendCapacity)
     }
     # A server that is down at the end of a failing batch went down DURING it, and from that
     # point on the batch was measuring the outage. Its failures are not test results.
