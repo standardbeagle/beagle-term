@@ -504,6 +504,16 @@ public class WslSocketPollingTests
         Assert.Contains("await PollForSocketAsync(ct, userCt);", source);
     }
 
+    [Fact]
+    public void WslBootstrap_ProbesOnce_OnTheColdBootBudget()
+    {
+        // The warm-up call ran `dotnet --version` and the probe ran it again: one wsl.exe call and
+        // one dotnet start too many on every connect. The probe IS the first call now.
+        var source = File.ReadAllText(FindSource("WslConnection.cs"));
+        Assert.Contains("await ProbeWslAsync(ct, ColdBootTimeoutMs, \"start\")", source);
+        Assert.DoesNotContain("dotnet --version >/dev/null 2>&1; true", source);
+    }
+
     private static int CountOf(string text, string needle) => text.Split(needle).Length - 1;
 
     private static string FindSource(string fileName)
