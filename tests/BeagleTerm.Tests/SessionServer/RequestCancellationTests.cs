@@ -104,6 +104,13 @@ public class RequestCancellationTests
         // The user typed on: the completion is abandoned while still queued.
         abandon.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TimeSpan.FromSeconds(10)));
+        // The bridge sends $/cancelRequest fire-and-forget, after the caller has already seen its
+        // cancellation; released now, the blocker could finish before the daemon had read the
+        // cancel, and the completion would run (harmless in the product, a failure here — once in
+        // a gate run). The cancel took the write lock before the caller saw the throw, and the
+        // daemon handles it inline on its read loop, so an answer to a request written after it
+        // proves it was processed.
+        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(10))).IsError);
 
         // The request the user actually wants, on the same chain.
         var next = h.Bridge.SendRequestAsync("sm.listProcesses", new { sessionId = sm });
