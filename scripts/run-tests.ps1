@@ -319,10 +319,19 @@ function Get-RunTimings {
             $name = [string]$r.testName
             # Class = the name up to the method: strip a theory's "(args)" first, then the method.
             $bare = ($name -split '\(', 2)[0]
+            # vstest stamps startTime/endTime when it RECORDS the result (they differ by ticks), so
+            # the real start is endTime - duration.
+            $duration = [TimeSpan]::Parse($r.duration)
+            $start = $null; $end = $null
+            if ($r.endTime) {
+                $end = [DateTimeOffset]::Parse($r.endTime); $start = $end - $duration
+            }
             $tests += [pscustomobject]@{
                 test  = $name
                 group = $bare.Substring(0, [Math]::Max(0, $bare.LastIndexOf('.')))
-                ms    = [int][TimeSpan]::Parse($r.duration).TotalMilliseconds
+                ms    = [int]$duration.TotalMilliseconds
+                start = $start
+                end   = $end
             }
         }
     } else {
@@ -342,6 +351,34 @@ function Get-RunTimings {
     $groups = $tests | Group-Object group | ForEach-Object {
         [ordered]@{ name = $_.Name; ms = [int](($_.Group | Measure-Object ms -Sum).Sum); count = $_.Count }
     } | Sort-Object { $_.ms } -Descending
+    # The test phase alone (first test start -> last test end), so build time and test time can be
+    # told apart in wallMs, and the SERIAL TAIL: how long the run spent with at most one test in
+    # flight at its end — xUnit runs DisableParallelization collections after every parallel one,
+    # one at a time, so this is the part of the run no core count shortens.
+    $testWallMs = $null; $serialTailMs = $null; $tail = @()
+    $timed = @($tests | Where-Object { $_.start -and $_.end })
+    if ($timed.Count -gt 0) {
+        $t0 = ($timed | Measure-Object { $_.start.UtcTicks } -Minimum).Minimum
+        $t1 = ($timed | Measure-Object { $_.end.UtcTicks } -Maximum).Maximum
+        $testWallMs = [int](($t1 - $t0) / 10000)
+        # The tail begins where two tests last overlapped for a meaningful stretch (50ms): a start
+        # reconstructed as endTime - duration can graze its neighbour by a few ms in a serial run.
+        $lastOverlap = $t0
+        $events = foreach ($x in $timed) { [pscustomobject]@{ t = $x.start.UtcTicks; d = 1 }; [pscustomobject]@{ t = $x.end.UtcTicks; d = -1 } }
+        $live = 0; $since = $null
+        foreach ($e in ($events | Sort-Object t, d)) {
+            $live += $e.d
+            if ($live -ge 2) { if ($null -eq $since) { $since = $e.t } }
+            elseif ($null -ne $since) {
+                if (($e.t - $since) -ge 500000) { $lastOverlap = $e.t }
+                $since = $null
+            }
+        }
+        $serialTailMs = [int](($t1 - $lastOverlap) / 10000)
+        $tail = @($timed | Where-Object { $_.start.UtcTicks -ge $lastOverlap } | Group-Object group | ForEach-Object {
+            [ordered]@{ name = $_.Name; ms = [int](($_.Group | Measure-Object ms -Sum).Sum); count = $_.Count }
+        } | Sort-Object { $_.ms } -Descending | Select-Object -First 15)
+    }
     return [ordered]@{
         runId     = $runId
         at        = $startedAt.ToString('o')
@@ -353,6 +390,9 @@ function Get-RunTimings {
         wallMs    = [int]($finishedAt - $startedAt).TotalMilliseconds
         testCount = $tests.Count
         sumMs     = [int](($tests | Measure-Object ms -Sum).Sum)
+        testWallMs   = $testWallMs
+        serialTailMs = $serialTailMs
+        tail      = $tail
         slowest   = @($tests | Sort-Object ms -Descending | Select-Object -First 40 | ForEach-Object { [ordered]@{ test = $_.test; ms = $_.ms } })
         groups    = @($groups | Select-Object -First 40)
     }
