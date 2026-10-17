@@ -15,7 +15,7 @@ public class LayoutServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-layout-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "sessions.db");
-        _store = new SessionStore(_dbPath);
+        _store = new SessionStore(TempStore.Migrated(_dbPath));
     }
 
     public void Dispose()

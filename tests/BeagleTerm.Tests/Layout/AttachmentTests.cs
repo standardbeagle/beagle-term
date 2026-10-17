@@ -13,7 +13,7 @@ public sealed class AttachmentTests : IDisposable
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-attach-{Guid.NewGuid():N}.db");
     private readonly SessionStore _store;
 
-    public AttachmentTests() => _store = new SessionStore(_dbPath);
+    public AttachmentTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
 
     public void Dispose()
     {

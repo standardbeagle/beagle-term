@@ -28,7 +28,7 @@ public class ProfileMessageHandlerTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         var dbPath = Path.Combine(_tempDir, "sessions.db");
-        _store = new SessionStore(dbPath);
+        _store = new SessionStore(TempStore.Migrated(dbPath));
         _profileService = new ConnectionProfileService(_store);
         _transport = new RecordingTransport();
         _jsonOptions = new JsonSerializerOptions
