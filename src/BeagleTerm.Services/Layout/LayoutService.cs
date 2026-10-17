@@ -686,8 +686,12 @@ public sealed class LayoutService
             var remembered = _activeDesktopId;
             string? storedActive = null;
 
+            // One snapshot read, three statements, however many desktops there are. This used to
+            // be 3N+1 queries (each desktop's processes, layout blob and attachments separately)
+            // and it runs before EVERY mutation.
+            var rows = _store.ReadLayoutRows();
             _desktops.Clear();
-            foreach (var d in _store.GetAllDesktops())
+            foreach (var (d, layoutJson) in rows.Desktops)
             {
                 var entry = new DesktopEntry
                 {
@@ -697,15 +701,15 @@ public sealed class LayoutService
                     DetachedAt = d.DetachedAt,
                     StoredIsActive = d.IsActive,
                 };
-                foreach (var p in _store.GetProcessesForDesktop(d.Id))
+                foreach (var p in rows.Processes[d.Id])
                 {
                     entry.Processes.Add(p);
                     if (p.IsForeground) entry.ForegroundProcessId = p.Id;
                 }
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
-                entry.Layout = LayoutJson.Deserialize(_store.GetDesktopLayoutJson(d.Id));
-                foreach (var attachment in _store.GetDesktopAttachments(d.Id))
+                entry.Layout = LayoutJson.Deserialize(layoutJson);
+                foreach (var attachment in rows.Attachments[d.Id])
                     entry.Attachments[attachment.AttachmentId] = attachment;
                 _desktops.Add(entry);
 

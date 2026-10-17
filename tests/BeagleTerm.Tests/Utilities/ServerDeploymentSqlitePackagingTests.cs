@@ -34,23 +34,32 @@ public sealed class ServerDeploymentSqlitePackagingTests
     public void ServerDeployment_SelectsFdVsSc_FromRuntimeVersionOnly(string versionOutput, bool expectFd)
         => Assert.Equal(expectFd, ServerDeployment.IsDotNetCompatible(versionOutput));
 
-    [SkippableFact]
+    [Fact]
     public void ServerDeployment_SqliteDependencyChange_FlipsHash_ButNotSelectionRules()
     {
-        // Hash the REAL built SC payload, then the same payload with only its native SQLite asset
-        // changed (a bumped dependency). Hashing two hand-made byte arrays proved nothing about
-        // whether the payload hash actually covers libe_sqlite3.so.
+        // The property under test is that the payload hash COVERS the native SQLite asset, so a
+        // bumped dependency redeploys. It used to copy the whole 140 MB SC payload and hash it
+        // twice (16-23 s, the fast gate's slowest test) to prove that about one 1.6 MB file. A
+        // small payload holding the real libe_sqlite3.so proves the same thing: the hash is a
+        // manifest over every file, so the other files only add bytes, not coverage. That the
+        // real payload's manifest INCLUDES the asset is asserted separately, by enumeration alone
+        // (EmbeddedLinuxLayout_HashManifest_CoversNativeSqliteAsset).
         var layout = FindEmbeddedLinuxLayout(frameworkDependent: false);
-        Skip.If(layout is null,
-            "No built session-server layout found (run scripts/build.sh or build the BeagleTerm app first).");
+        var realNative = layout is null ? null : Path.Combine(layout, LinuxNativeAsset);
 
         var copy = Path.Combine(Path.GetTempPath(), $"beagle-sqlite-hash-{Guid.NewGuid():N}");
         try
         {
-            CopyDirectory(layout!, copy);
+            Directory.CreateDirectory(copy);
+            File.WriteAllBytes(Path.Combine(copy, "BeagleTerm.SessionServer"), [0x7F, 0x45, 0x4C, 0x46]);
+            File.WriteAllText(Path.Combine(copy, "BeagleTerm.SessionServer.dll"), "server");
+            File.WriteAllText(Path.Combine(copy, ManagedProvider), "managed-provider");
+            var native = Path.Combine(copy, LinuxNativeAsset);
+            if (realNative is not null && File.Exists(realNative)) File.Copy(realNative, native);
+            else File.WriteAllBytes(native, [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
+
             var before = ServerVersionHash.ComputeDirectory(copy);
 
-            var native = Path.Combine(copy, LinuxNativeAsset);
             var bytes = File.ReadAllBytes(native);
             bytes[^1] ^= 0xFF;
             File.WriteAllBytes(native, bytes);
@@ -73,6 +82,103 @@ public sealed class ServerDeploymentSqlitePackagingTests
         {
             try { Directory.Delete(copy, recursive: true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// The other half of the SQLite redeploy guarantee, on the REAL built payloads: the asset is
+    /// in the manifest the hash is computed over (not excluded the way <c>*.pdb</c> is).
+    /// Enumeration only — no bytes are read.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmbeddedLinuxLayout_HashManifest_CoversNativeSqliteAsset(bool frameworkDependent)
+    {
+        var layout = FindEmbeddedLinuxLayout(frameworkDependent);
+        Skip.If(layout is null,
+            "No built session-server layout found (run scripts/build.sh or build the BeagleTerm app first).");
+
+        Assert.Contains(ServerVersionHash.EnumerateManifestFiles(layout!),
+            f => f.Relative == LinuxNativeAsset);
+    }
+
+    /// <summary>
+    /// A dev build writes the <c>.hash</c> sidecars that release builds ship (BeagleTerm.csproj's
+    /// PublishSessionServer), so <see cref="ServerDeployment.ResolveLocalVersionHash"/> resolves
+    /// from the sidecar instead of hashing the payload on every connect. That is only safe while
+    /// the sidecar is exactly what <see cref="ServerVersionHash.ComputeDirectory"/> computes: a
+    /// sidecar that disagreed would make every connect redeploy, or none. Checked on the FD
+    /// payload only: both sidecars come from the same target and the same CLI call, and the SC
+    /// payload is 140 MB of freshly written files that a cold disk cache (and the virus scanner)
+    /// made cost 13 s right after a build.
+    /// </summary>
+    [SkippableFact]
+    public void BuiltHashSidecar_EqualsTheComputedPayloadHash()
+    {
+        var layout = FindEmbeddedLinuxLayout(frameworkDependent: true);
+        var sidecar = layout is null ? null : layout + ".hash";
+        Skip.If(sidecar is null || !File.Exists(sidecar),
+            "No built session-server payload with a .hash sidecar (build the BeagleTerm app first).");
+
+        Assert.Equal(ServerVersionHash.ComputeDirectory(layout!), File.ReadAllText(sidecar!).Trim());
+    }
+
+    [Fact]
+    public void PublishSessionServerTarget_WritesSidecars_ThroughTheOneHashImplementation()
+    {
+        var csproj = File.ReadAllText(RepoRelative("src/BeagleTerm/BeagleTerm.csproj"));
+
+        Assert.Contains("--hash-dir", csproj);
+        Assert.Contains("linux-x64.hash", csproj);
+        Assert.Contains("linux-x64-fd.hash", csproj);
+    }
+
+    /// <summary>
+    /// Without a sidecar, the fallback hash is computed once per payload per process: a second
+    /// connect must not re-read the payload. Proven by holding a payload file open exclusively —
+    /// a re-hash would have to open it and fail.
+    /// </summary>
+    [Fact]
+    public void ResolveLocalVersionHash_WithoutSidecar_DoesNotReReadAnUnchangedPayload()
+    {
+        var rid = NewRid();
+        var dir = CreateEmbeddedLayout(rid, frameworkDependent: true, [1, 2, 3, 4], hashFileContent: null);
+        try
+        {
+            var first = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: true);
+            Assert.Equal(ServerVersionHash.ComputeDirectory(dir), first);
+
+            using (new FileStream(Path.Combine(dir, "BeagleTerm.SessionServer.dll"),
+                       FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var second = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: true);
+                Assert.Equal(first, second);
+            }
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    /// <summary>The memo must never answer a CHANGED payload with the old hash.</summary>
+    [Fact]
+    public void ResolveLocalVersionHash_WithoutSidecar_RecomputesWhenThePayloadChanges()
+    {
+        var rid = NewRid();
+        var dir = CreateEmbeddedLayout(rid, frameworkDependent: false, [1, 2, 3, 4], hashFileContent: null);
+        try
+        {
+            var first = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: false);
+
+            File.WriteAllBytes(Path.Combine(dir, "BeagleTerm.SessionServer.dll"), [1, 2, 3, 4, 5]);
+            var afterRewrite = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: false);
+            Assert.NotEqual(first, afterRewrite);
+            Assert.Equal(ServerVersionHash.ComputeDirectory(dir), afterRewrite);
+
+            File.WriteAllText(Path.Combine(dir, "BeagleTerm.Core.dll"), "added");
+            var afterAdd = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: false);
+            Assert.NotEqual(afterRewrite, afterAdd);
+            Assert.Equal(ServerVersionHash.ComputeDirectory(dir), afterAdd);
+        }
+        finally { CleanupRid(rid); }
     }
 
     // ── Real embedded layouts carry the managed provider + native linux-x64 asset ──
@@ -230,15 +336,6 @@ public sealed class ServerDeploymentSqlitePackagingTests
 
     // ── helpers ──
 
-    private static void CopyDirectory(string source, string destination)
-    {
-        foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, dir)));
-        Directory.CreateDirectory(destination);
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-            File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
-    }
-
     private static string NewRid() => $"testrid-{Guid.NewGuid():N}";
 
     private static string SessionServerRoot => Path.Combine(AppContext.BaseDirectory, "session-server");
@@ -283,7 +380,7 @@ public sealed class ServerDeploymentSqlitePackagingTests
             if (Directory.Exists(candidate) &&
                 File.Exists(Path.Combine(candidate, ManagedProvider)))
             {
-                return candidate;
+                return Path.GetFullPath(candidate);
             }
         }
         return null;
@@ -301,7 +398,9 @@ public sealed class ServerDeploymentSqlitePackagingTests
         var dir = AppContext.BaseDirectory;
         while (dir is not null)
         {
-            if (Directory.Exists(Path.Combine(dir, ".git"))) return dir;
+            // A worktree's .git is a FILE. Testing for a directory walked a worktree's tests up
+            // into the main checkout and examined that checkout's build instead of their own.
+            if (Path.Exists(Path.Combine(dir, ".git"))) return dir;
             dir = Directory.GetParent(dir)?.FullName;
         }
         return null;
