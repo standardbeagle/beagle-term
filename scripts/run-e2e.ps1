@@ -688,6 +688,17 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         # Retention by outcome, as for the unit tiers: a green batch's report is noise, a red
         # one's is the evidence.
         if ($exit -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
+        else {
+            # The report names each failure's page snapshot (error-context.md) under playwright's
+            # own output dir, which the NEXT playwright process empties, the following batch or any
+            # rerun. A failure that would not reproduce alone (slash-commands-wsl's /edit, first
+            # spec after a backend restart) had lost its snapshot by the time anyone looked.
+            $artifacts = Join-Path $playwrightDir 'test-results'
+            if (Test-Path $artifacts) {
+                try { Copy-Item $artifacts (Join-Path $runDir "batch-$n-artifacts") -Recurse -Force -ErrorAction Stop }
+                catch { Write-Host "[e2e] could not keep batch $n's failure artifacts: $($_.Exception.Message)" -ForegroundColor DarkGray }
+            }
+        }
     } elseif ($exit -ne 0) {
         # No report at all: playwright itself did not get as far as running tests.
         Stop-Run "playwright exited $exit in batch $n without writing a report (config, global setup or a crash) - nothing in this batch ran"

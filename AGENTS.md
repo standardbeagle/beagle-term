@@ -99,7 +99,8 @@ stops the run instead), backend restarted and healthy. Targeted runs (`e2e1`) ge
 frontend check. It sets the fixtures up **once**, before batch 1, and a setup
 failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
 under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
-every failing batch) and appends failed tests to `test-results/e2e/failures.jsonl`, so
+every failing batch, and its page snapshots in `batch-<n>-artifacts/` — the next playwright
+process empties its own output dir) and appends failed tests to `test-results/e2e/failures.jsonl`, so
 `tman e2e status` can say what a killed run did and `tman e2e resume` can carry it on. And it
 separates **stopped** from **failed**: exit 2 means the infrastructure ended the run and no
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
