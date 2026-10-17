@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using BeagleTerm.Pty.Transport;
 using Tmds.Ssh;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Pty;
@@ -198,7 +199,8 @@ public sealed class SshConfigPreprocessorTests : IDisposable
 /// <summary>
 /// The same, through Tmds.Ssh itself: a connect resolves a config that uses <c>Match exec</c>
 /// instead of throwing on it, and the block applies exactly when the command exits 0. Driven
-/// against closed loopback ports, so the error says which port the config chose.
+/// against loopback ports that reset every connection (<see cref="RejectingLoopbackPort"/>), so the
+/// error says which port the config chose.
 /// </summary>
 [Collection("ProcessEnvironment")] // sets BEAGLETERM_SSH_CONFIG
 public sealed class SshConfigMatchExecConnectTests : IDisposable
@@ -210,13 +212,16 @@ public sealed class SshConfigMatchExecConnectTests : IDisposable
     {
         Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, _oldConfig);
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        foreach (var port in _ports) port.Dispose();
     }
 
-    private static int ClosedPort()
+    private readonly List<RejectingLoopbackPort> _ports = [];
+
+    private int ClosedPort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port; // closed again on dispose
+        var port = new RejectingLoopbackPort();
+        _ports.Add(port);
+        return port.Port;
     }
 
     [Theory]

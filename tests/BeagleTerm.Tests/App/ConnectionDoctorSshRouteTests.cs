@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
@@ -10,8 +11,8 @@ namespace BeagleTerm.Tests.App;
 /// (<see cref="SshSettingsBuilder.CreateClientAsync"/>), so <c>~/.ssh/config</c> applies — HostName,
 /// ProxyJump, <c>Match exec</c> through <see cref="SshConfigPreprocessor"/>. It used to build its
 /// own <c>user@host:port</c> settings with no config at all, so for an alias it resolved a name
-/// that is not a host. Driven against a closed loopback port, so the failure says where the doctor
-/// went.
+/// that is not a host. Driven against a loopback port that resets every connection
+/// (<see cref="RejectingLoopbackPort"/>), so the failure says where the doctor went.
 /// </summary>
 [Collection("ProcessEnvironment")] // sets BEAGLETERM_SSH_CONFIG
 public sealed class ConnectionDoctorSshRouteTests : IDisposable
@@ -23,13 +24,16 @@ public sealed class ConnectionDoctorSshRouteTests : IDisposable
     {
         Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, _oldConfig);
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        foreach (var port in _ports) port.Dispose();
     }
 
-    private static int ClosedPort()
+    private readonly List<RejectingLoopbackPort> _ports = [];
+
+    private int ClosedPort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port; // closed again on dispose
+        var port = new RejectingLoopbackPort();
+        _ports.Add(port);
+        return port.Port;
     }
 
     [Theory]
