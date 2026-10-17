@@ -141,8 +141,6 @@ function createDesktopStore() {
   );
   const executions = $derived(foregroundState?.executions ?? []);
   const activeExecutionIds = $derived(foregroundState?.activeExecutionIds ?? []);
-  // Submitted, not yet started (no `sm:exec:started`): not in activeExecutionIds until it is.
-  const pendingCommandIds = $derived(foregroundState?.pendingCommandQueue ?? []);
   const isExecuting = $derived(activeExecutionIds.length > 0);
   const isSessionReady = $derived(activeSessionId !== null);
   const currentExecution = $derived(
@@ -1391,7 +1389,6 @@ function createDesktopStore() {
     executionsForDesktop,
     get isExecuting() { return isExecuting; },
     get activeExecutionIds() { return activeExecutionIds; },
-    get pendingCommandIds() { return pendingCommandIds; },
     get isSessionReady() { return isSessionReady; },
     get currentExecution() { return currentExecution; },
     get history() { return history; },

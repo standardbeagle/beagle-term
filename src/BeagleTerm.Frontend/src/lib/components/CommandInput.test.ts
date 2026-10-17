@@ -28,15 +28,6 @@ describe('getPlaceholder', () => {
     );
   });
 
-  it('a submitted command that has not started yet reads as running, not idle', () => {
-    expect(getPlaceholder(true, null, 0, 1)).toBe(
-      'Running... (type to queue, Ctrl+C to cancel)',
-    );
-    expect(getPlaceholder(true, null, 1, 2)).toBe(
-      'Running 3 commands... (type to queue more)',
-    );
-  });
-
   it('ignores connectionStatus when session is ready', () => {
     expect(getPlaceholder(true, 'Deploying session server...', 0)).toBe(
       'Enter command...',
