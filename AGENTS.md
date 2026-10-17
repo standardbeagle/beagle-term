@@ -799,6 +799,18 @@ concurrently costs ~4.8s and captures almost none of the benefit. Cold `sm.conne
 `PowerShellHost.StageLogger` prints the per-stage breakdown to the daemon log — use it rather than
 guessing, since an in-test measurement of the same code reports a fraction of the real cost.
 
+The prewarm then warms completion (`PowerShellHost.WarmCompletions`, outside the gate, Lowest
+priority): the first command-name Tab in a process analyses every module on the path and overran
+the engine's 2s budget (3.4s, no native completions); after it a session's first `Get-Proc` is
+~65-125ms. Never "fix" that by raising `CompletionTimeoutMs` — it bounds how long Tab holds the
+runspace ahead of the next command. Every connect after the first adopts a **spare host**
+(`SpareHostPool`, one at most, real daemon only): built after a connect got its host and only
+when no other connect is getting one (a restore burst builds exactly as before), handed out only
+to an identical `SpareHostSpec` (PATH env + `defaultPsBashRc`) and an unchanged `~/.psbashrc`
+fingerprint, otherwise discarded. A connect that finds it still building waits for it rather than
+building fresh — it holds the gate, so a fresh build would wait for it anyway. Measured second
+`sm.connect`: 1.0-1.7s → 4-9ms (`SpareHostProbe`). `BEAGLE_SPARE_HOST=off` switches it off.
+
 **The runspace runs one pipeline, and every read is a pipeline.** Completions, `Get-ChildItem` for
 the file tree, `Env:`, `Set-Location`, the `Get-Command` behind PTY routing — each is a pipeline
 on the session's one runspace, and only `ExecuteAsync` took the exec gate. The dispatcher's
