@@ -88,6 +88,22 @@ test.describe('/acp command', () => {
     ).toContainText(/second question/i, { timeout: 30_000 });
   });
 
+  // The markdown renderer (marked + KaTeX) is not in the startup bundle: AiChat loads it on first
+  // use and shows plain text until it lands. A reply must still end up formatted — bold as
+  // <strong>, inline math through KaTeX — or the lazy load has silently become "never".
+  test('a reply renders markdown and math once the lazy renderer loads', async ({ localPage: page }) => {
+    await openAcp(page);
+
+    await acpChatInput(page).fill('**boldword** and $x^2$');
+    await acpChatInput(page).press('Enter');
+
+    const reply = acpChatMessages(page).locator('.message.assistant .message-content').last();
+    await expect(reply.locator('strong'), 'bold in the reply did not render as markdown')
+      .toHaveText('boldword', { timeout: 30_000 });
+    await expect(reply.locator('.katex').first(), 'inline math in the reply did not render through KaTeX')
+      .toBeVisible({ timeout: 10_000 });
+  });
+
   // The point of `/acp <cli>`: the text after the command names the CLI the pipe attaches to.
   // It used to be parsed as an initial *prompt* and dropped at three separate frontend layers,
   // so `/acp opencode` silently ran the default agent and sent it the word "opencode".
