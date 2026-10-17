@@ -35,6 +35,9 @@ tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwri
 #   start the backend with BEAGLE_E2E_FAIL_RESTORE=3 (fails the first 3 desktop:restore
 #   requests, then recovers), then BEAGLE_E2E_FAIL_RESTORE=3 tman e2e1 ... -g "failed desktop:restore"
 
+tman affected                                  # the edit-run loop: unit tests that mention what changed
+                                               # (uncommitted, else last commit; -Since <ref>, -List, or files)
+tman timings                                   # where test time went: slowest groups/tests/specs of the last runs
 tman testf "FullyQualifiedName~FileTree"       # focused unit filter (no --)
 tman unlock                                    # free Debug DLL locks
 tman stop-daemon                               # stop the persistent local SessionServer
