@@ -143,7 +143,13 @@
   }
 </script>
 
-<div class="execution-block" class:fullscreen={isFullscreen} class:recovered={!!execution.recovered}>
+<!-- data-execution-id: a `pending-…` id means the daemon has not started the command yet. -->
+<div
+  class="execution-block"
+  class:fullscreen={isFullscreen}
+  class:recovered={!!execution.recovered}
+  data-execution-id={execution.id}
+>
   <div class="command-header">
     <button
       type="button"

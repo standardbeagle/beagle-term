@@ -284,18 +284,28 @@ export const autocompleteInput = (page: Page): Locator =>
 
 /**
  * Helper to run a command and wait for completion.
- * Fills the textarea, presses Enter, waits for a new execution to appear,
- * then waits for the textarea to be re-enabled (command finished).
+ * Fills the textarea, presses Enter, waits for a new execution to appear, waits for the daemon
+ * to have STARTED it, then waits for the session to read idle again (command finished).
  */
 export async function runCommand(page: Page, command: string): Promise<void> {
   const ta = textarea(page);
+  const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const execsBefore = await page.locator(`${active}.execution-block`).count();
+  const pendingBefore = await pending.count();
   await ta.fill(command);
   await ta.press("Enter");
-  // Wait for the new execution to appear (command submitted and started)
+  // Wait for the new execution to appear (command submitted)
   await expect(page.locator(`${active}.execution-block`)).toHaveCount(execsBefore + 1, {
     timeout: 15_000,
   });
+  // ...and for the daemon to have started it. A submitted command is a `pending-…` block until
+  // `sm:exec:started`, and the placeholder below still reads "Enter command" in that window — so
+  // on a cold session this helper returned before the command ran: `Set-Location` then `/acp`
+  // started the agent in $HOME, `Set-Content` then `/edit` opened an empty file. Counted against
+  // `pendingBefore` so a block an earlier test left pending cannot hang this one.
+  await expect
+    .poll(() => pending.count(), { timeout: 30_000, message: `"${command}" was never started by the daemon` })
+    .toBeLessThanOrEqual(pendingBefore);
   // Wait for command to complete — the textarea stays enabled during execution
   // (allowing command queueing), so we check the placeholder instead.
   // "Enter command" means the session is idle; "Running" means still executing.
