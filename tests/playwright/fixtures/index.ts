@@ -1266,10 +1266,13 @@ export async function setupSshWorkspaceSession(
   sshAvailable: boolean;
   workspaceServerDeployed: boolean;
   connected: boolean;
+  /** Why the connect failed. A failed connect is a FAILURE for the caller, never a skip. */
+  connectError?: string;
 }> {
   const sshAvailable = await checkSshFixture();
   let workspaceServerDeployed = false;
   let connected = false;
+  let connectError: string | undefined;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
 
@@ -1278,18 +1281,18 @@ export async function setupSshWorkspaceSession(
   }
 
   if (sshAvailable && workspaceServerDeployed) {
+    // A fresh page restores every desktop earlier specs left in the E2E database and reconnects
+    // them beside this one — an unreachable host among them included — so start from none, as
+    // gotoAppWithConnection does. waitForSession carries the remote cold-connect budget; the
+    // hard 20s race here was below it.
+    await closeAllSessions();
     context = await browser.newContext();
     page = await context.newPage();
     try {
-      await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("workspace connection timeout")), 20_000)
-        ),
-      ]);
+      await waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`);
       connected = true;
-    } catch {
-      connected = false;
+    } catch (err) {
+      connectError = (err as Error).message.split("\n")[0];
       await context.close();
       context = undefined;
       page = undefined;
@@ -1302,6 +1305,7 @@ export async function setupSshWorkspaceSession(
     sshAvailable,
     workspaceServerDeployed,
     connected,
+    connectError,
   };
 }
 
