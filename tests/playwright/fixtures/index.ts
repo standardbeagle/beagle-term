@@ -954,8 +954,16 @@ export async function checkWslClaudeCli(): Promise<boolean> {
   if (process.platform !== "win32") return false;
   try {
     const { execSync } = await import("child_process");
-    execSync(`${wslCommand()} which claude`, { stdio: "pipe" });
-    return true;
+    // An interactive shell, as checkWslAcpAgent does: the CLI's installer puts ~/.local/bin on PATH
+    // in ~/.bashrc, which a plain `wsl which claude` never reads — so the probe skipped exactly the
+    // install that made /claude on WSL fail (the daemon not finding it), and the specs that guard
+    // that fix never ran.
+    const out = execSync(`${wslCommand()} bash -ic "command -v claude"`, {
+      stdio: "pipe",
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    return out.trim().length > 0;
   } catch {
     return false;
   }

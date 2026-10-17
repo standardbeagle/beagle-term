@@ -13,6 +13,7 @@
 #                        a runtime-only install cannot answer, so with the runtime alone
 #                        ServerDeployment picks SC and the FD path loses its WSL cover.
 #   htop rsync git sqlite3 procps   the PTY, drop-upload, git and db specs, and pkill itself
+#   nodejs + a `claude` stand-in    the /claude-over-WSL specs (see below)
 #
 # The user gets an unusual uid on purpose. WSLg mounts one runtime directory per uid
 # (/run/user/<uid>) that every distro can see, and the daemon's socket lives under it, so two
@@ -23,13 +24,14 @@ set -euo pipefail
 
 E2E_USER="${1:?user name}"
 E2E_UID="${2:?uid}"
+MOCK_CLAUDE="${3:-}"   # path (in this distro) of tests/playwright/fixtures/mock-claude.js
 
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
     ca-certificates curl wget sudo procps psmisc less locales tar gzip \
-    htop rsync git sqlite3 dotnet-sdk-10.0
+    htop rsync git sqlite3 dotnet-sdk-10.0 nodejs
 
 if ! command -v pwsh >/dev/null 2>&1; then
     . /etc/os-release
@@ -62,6 +64,28 @@ install -d -o "$E2E_USER" -g "$E2E_USER" "$E2E_HOME/projects" "$E2E_HOME/notes"
     echo "BeagleTerm E2E distro. Safe to delete: tman e2e-distro rebuilds it." > "$E2E_HOME/README.txt"
     chown "$E2E_USER:$E2E_USER" "$E2E_HOME/README.txt"
 }
+
+# A `claude` installed the way the real one is on a developer's distro: ~/.local/bin, put on PATH
+# by ~/.bashrc — the interactive shell's PATH, not the daemon's. That is what made /claude on WSL
+# fail with "No such file or directory" (the daemon is started non-interactively), so the stand-in
+# goes exactly there and nowhere a non-interactive PATH would find it. It is the repo's
+# stream-json mock, copied in (a re-provision refreshes it), run by the distro's own node: the
+# Windows-side mock cannot be reached from a WSL-hosted session server.
+if [ -n "$MOCK_CLAUDE" ]; then
+    install -d -o "$E2E_USER" -g "$E2E_USER" "$E2E_HOME/.local" "$E2E_HOME/.local/bin" \
+        "$E2E_HOME/.local/share" "$E2E_HOME/.local/share/beagle-e2e"
+    install -m 0644 -o "$E2E_USER" -g "$E2E_USER" "$MOCK_CLAUDE" "$E2E_HOME/.local/share/beagle-e2e/mock-claude.js"
+    cat > "$E2E_HOME/.local/bin/claude" <<'EOF'
+#!/bin/sh
+exec node "$HOME/.local/share/beagle-e2e/mock-claude.js" "$@"
+EOF
+    chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.local/bin/claude"
+    chmod 0755 "$E2E_HOME/.local/bin/claude"
+    marker='# beagle-e2e: claude stand-in (interactive PATH only)'
+    grep -qF "$marker" "$E2E_HOME/.bashrc" 2>/dev/null || \
+        printf '\n%s\nexport PATH="$HOME/.local/bin:$PATH"\n' "$marker" >> "$E2E_HOME/.bashrc"
+    chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.bashrc"
+fi
 
 echo "$E2E_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/$E2E_USER"
 chmod 0440 "/etc/sudoers.d/$E2E_USER"
