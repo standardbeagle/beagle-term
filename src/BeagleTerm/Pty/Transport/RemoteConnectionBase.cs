@@ -919,12 +919,32 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// follows binds a fresh socket. By PID, never <c>pkill -f</c>: the script that runs this also
     /// carries the daemon's command line, and a pattern kill would match the shell running it.
     /// Requires <see cref="RemoteSocketPathPrologue"/> to have run first.
+    /// <para>
+    /// Then it waits for the signalled daemon to EXIT (<see cref="AwaitPidExitScript"/>), not for a
+    /// fixed 0.3s: a daemon's graceful shutdown deletes its socket path on the way out, and one that
+    /// outlived a fixed sleep could unlink the socket its successor had just bound at the same path.
+    /// Waiting for the exit is both faster (a daemon gone in 50ms costs 50ms) and the actual
+    /// condition. Nothing signalled, nothing to wait for.
+    /// </para>
     /// </summary>
     internal const string KillDaemonByPidFileScript =
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-        "sleep 0.3";
+        "if [ -n \"$_PID\" ]; then " + AwaitPidExitScript + "; fi";
+
+    /// <summary>
+    /// Waits, in 50ms steps and for at most 40 of them (2s), while <c>$_PID</c> is still a running
+    /// process. A zombie counts as gone: it has run its exit path, and a host whose pid 1 does not
+    /// reap (a bare container) would otherwise hold every kill to the full cap. A pid this user
+    /// cannot signal (reused by another user's process) ends the wait at once. Bounded: a daemon
+    /// that ignores SIGTERM costs the cap, never a hang. The cap is above the 0.3s fixed sleep this
+    /// replaced on purpose — that sleep was never a measure of how long a shutdown takes.
+    /// </summary>
+    internal const string AwaitPidExitScript =
+        "_w=0; while [ $_w -lt 40 ] && kill -0 \"$_PID\" 2>/dev/null && " +
+        "! grep -q '^State:[[:space:]]*Z' \"/proc/$_PID/status\" 2>/dev/null; " +
+        "do sleep 0.05; _w=$((_w+1)); done";
 
     /// <summary>
     /// This instance's install directory under the remote user's home, on every transport:

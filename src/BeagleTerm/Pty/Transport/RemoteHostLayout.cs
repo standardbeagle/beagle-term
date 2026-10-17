@@ -124,16 +124,29 @@ internal sealed class RemoteHostLayout
     /// substring of <c>.beagle-term-dev/</c>), and in the bracket form (<c>[.]beagle-term/…</c>):
     /// the daemon's cmdline has a literal dot there, this shell's own cmdline has <c>]</c>, so the
     /// pattern can never match the shell running it.
+    /// <para>
+    /// Then it waits until no such daemon is left (<c>pgrep</c> with the SAME bracket patterns, so
+    /// the wait cannot find this shell either), in 50ms steps for at most 2s, rather than a fixed
+    /// 0.3s: a daemon shutting down deletes its socket path on the way out, and one still exiting
+    /// when its successor binds would unlink the new socket. As with
+    /// <see cref="RemoteConnectionBase.AwaitPidExitScript"/>, a zombie does not count (its
+    /// <c>cmdline</c> is empty, so <c>pgrep -f</c> cannot match it), and a daemon that ignores
+    /// SIGTERM costs the cap, never a hang. No <c>pgrep</c> on the host: no wait.
+    /// </para>
     /// </summary>
     public string KillOrphanDaemonsScript
     {
         get
         {
             var dir = BracketDots(ServerDirName.TrimStart('.'));
+            var server = $"'[.]{dir}/workspace-server --daemon'";
+            var dll = $"'[.]{dir}/BeagleTerm[.]SessionServer[.]dll --daemon'";
             return
-                $"pkill -f '[.]{dir}/workspace-server --daemon' 2>/dev/null; " +
-                $"pkill -f '[.]{dir}/BeagleTerm[.]SessionServer[.]dll --daemon' 2>/dev/null; " +
-                "sleep 0.3; exit 0";
+                $"pkill -f {server} 2>/dev/null; " +
+                $"pkill -f {dll} 2>/dev/null; " +
+                "_w=0; while [ $_w -lt 40 ] && " +
+                $"{{ pgrep -f {server} >/dev/null 2>&1 || pgrep -f {dll} >/dev/null 2>&1; }}; " +
+                "do sleep 0.05; _w=$((_w+1)); done; exit 0";
         }
     }
 
