@@ -87,7 +87,7 @@ public class RequestCancellationTests
             if (request.Method == "sm.status")
             {
                 blockerEntered.TrySetResult();
-                await release.Task;
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
             }
         };
 
@@ -132,7 +132,7 @@ public class RequestCancellationTests
             if (request.Method == "sm.status")
             {
                 blockerEntered.TrySetResult();
-                await release.Task;
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
             }
         };
 
