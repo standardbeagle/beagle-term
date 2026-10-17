@@ -956,7 +956,13 @@ connection singletons need a serial collection or a bound — gated, with a shri
   out rather than importing the module that drags in the terminal.
 - **Vitest runs on `vmThreads`, four workers** (`vite.config.ts`): a VM context per file keeps
   store singletons per-file (`isolate: false` breaks ~20 files) while reusing the worker and its
-  environment, ~26s → ~17s. It peaks near 2GB instead of 1.1GB; that is the trade.
+  environment, ~26s → ~17s. It peaks near 2GB instead of 1.1GB; that is the trade. The reused
+  worker also means **a timer a file leaves pending fires during the NEXT file**: a `request()`
+  deadline from a file whose `messages` mock lacked `discardQueued` threw seven unhandled errors
+  attributed to `file-editor.test.ts`, every test green and the run exit 1. Read "This error
+  originated in X" as "X was running", not "X is at fault"; a `messages` mock must carry every
+  export `rpc.ts` calls (`send`, `on`, `onConnectionChange`, `discardQueued`) if the code under
+  test can reach `rpc.ts`.
 
 <!-- agnt:begin (managed by `agnt run` — do not edit inside this block) -->
 agnt MCP server = browser superpowers for AI coding agents. Tools below live on the `agnt` MCP server. Call as MCP tools directly. NOT shell. NOT `agnt <tool>` CLI.
