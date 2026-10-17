@@ -47,7 +47,10 @@ public sealed class ServerDeploymentSqlitePackagingTests
         var copy = Path.Combine(Path.GetTempPath(), $"beagle-sqlite-hash-{Guid.NewGuid():N}");
         try
         {
-            CopyDirectory(layout!, copy);
+            // Every file but the native asset is hard-linked, not copied: the payload is ~560
+            // files / ~140 MB, and copying it was ~30s of every gate. The hash reads the same
+            // bytes either way. The native asset is a real copy, since it is the one mutated.
+            LinkDirectory(layout!, copy, realCopy: LinuxNativeAsset);
             var before = ServerVersionHash.ComputeDirectory(copy);
 
             var native = Path.Combine(copy, LinuxNativeAsset);
@@ -55,6 +58,8 @@ public sealed class ServerDeploymentSqlitePackagingTests
             bytes[^1] ^= 0xFF;
             File.WriteAllBytes(native, bytes);
             var after = ServerVersionHash.ComputeDirectory(copy);
+            // The mutation landed in the copy only — a link here would have corrupted the build.
+            Assert.NotEqual(bytes[^1], File.ReadAllBytes(Path.Combine(layout!, LinuxNativeAsset))[^1]);
 
             Assert.NotNull(before);
             Assert.NotEqual(before, after);
@@ -230,14 +235,45 @@ public sealed class ServerDeploymentSqlitePackagingTests
 
     // ── helpers ──
 
-    private static void CopyDirectory(string source, string destination)
+    /// <summary>
+    /// Mirrors <paramref name="source"/> into <paramref name="destination"/> with hard links
+    /// (falling back to a copy where a link cannot be made, e.g. across volumes), except the file
+    /// named <paramref name="realCopy"/>, which is always copied so it can be changed safely.
+    /// </summary>
+    private static void LinkDirectory(string source, string destination, string realCopy)
     {
         foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
             Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, dir)));
         Directory.CreateDirectory(destination);
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-            File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
+        {
+            var relative = Path.GetRelativePath(source, file);
+            var target = Path.Combine(destination, relative);
+            if (relative == realCopy || !TryHardLink(file, target))
+                File.Copy(file, target);
+        }
     }
+
+    private static bool TryHardLink(string existing, string link)
+    {
+        try
+        {
+            return OperatingSystem.IsWindows()
+                ? CreateHardLinkW(link, existing, IntPtr.Zero)
+                : HardLinkUnix(existing, link) == 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int HardLinkUnix(string oldpath, string newpath);
 
     private static string NewRid() => $"testrid-{Guid.NewGuid():N}";
 
@@ -301,7 +337,10 @@ public sealed class ServerDeploymentSqlitePackagingTests
         var dir = AppContext.BaseDirectory;
         while (dir is not null)
         {
-            if (Directory.Exists(Path.Combine(dir, ".git"))) return dir;
+            // A worktree's .git is a FILE; testing only for a directory resolved a worktree to the
+            // main checkout and tested ITS build instead of this one.
+            var dotGit = Path.Combine(dir, ".git");
+            if (Directory.Exists(dotGit) || File.Exists(dotGit)) return dir;
             dir = Directory.GetParent(dir)?.FullName;
         }
         return null;
