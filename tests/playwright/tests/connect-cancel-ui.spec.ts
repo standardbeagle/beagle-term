@@ -1,28 +1,47 @@
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand, assertTextOutput, newTabButton, closeAllSessions } from '../fixtures';
+import { startSshTarpit, type SshTarpit } from '../fixtures/ssh-tarpit';
 
 // A tab stuck on "Connecting..." must be something the user can end, from the tab itself, and
 // ending it must clean up: the tab goes at once, nothing comes back when the abandoned connect
 // finally fails, and no "Connection failed" toast arrives for a tab the user already closed.
 //
-// The host is RFC 5737 TEST-NET-2, which no network routes: the connect hangs until its deadline,
-// exactly the "Connecting... forever" a real unreachable host produces. No fixture needed.
-const UNREACHABLE = 'beagle@198.51.100.42';
+// The host is a local tarpit (fixtures/ssh-tarpit.ts): it accepts the TCP connect and never
+// speaks, so the connect sits in the SSH handshake for the backend's full handshake budget (15s,
+// WorkspaceConnection.SshAuthTimeoutMs) — the "Connecting... forever" a host that answers and
+// then hangs produces. A TEST-NET address no longer does: an unanswered TCP connect now fails as
+// HostUnreachable at its own 5s budget, and these tests would race that failure instead of
+// cancelling a connect. No backend setting is changed; E2E runs the production budgets.
+/** WorkspaceConnection.SshAuthTimeoutMs: how long the tarpit can hold a connect in the handshake. */
+const HANDSHAKE_BUDGET_MS = 15_000;
 
 test.describe.configure({ mode: 'serial' });
 
+let tarpit: SshTarpit;
+
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
+  // One per test: a fresh port is a fresh connection key, so nothing a previous test abandoned
+  // can be mistaken for this test's connect.
+  tarpit = await startSshTarpit();
+});
+
+test.afterEach(async () => {
+  await tarpit?.close();
 });
 
 test('a tab stuck connecting can be cancelled from its menu, and stays gone', async ({ localPage: page }) => {
   test.setTimeout(120_000);
 
-  await textarea(page).fill(`/workspace ${UNREACHABLE}`);
+  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
   await textarea(page).press('Enter');
 
-  const tab = page.locator('.process-taskbar .process-tab', { hasText: '198.51.100.42' });
+  const tab = page.locator('.process-taskbar .process-tab', { hasText: '127.0.0.1' });
   await expect(tab, 'the connecting tab never appeared').toHaveCount(1, { timeout: 10_000 });
+  // The connect has reached the host and is waiting in the handshake: what is cancelled below is
+  // a live connect, not one that has not started or has already failed.
+  await expect.poll(() => tarpit.accepted(), { timeout: 10_000, message: 'the connect never reached the host' })
+    .toBeGreaterThan(0);
 
   await tab.click({ button: 'right' });
   const cancel = page.locator('.context-menu .context-menu-item', { hasText: 'Cancel connection and close' });
@@ -31,9 +50,16 @@ test('a tab stuck connecting can be cancelled from its menu, and stays gone', as
 
   await expect(tab, 'Cancel did not close the connecting tab').toHaveCount(0, { timeout: 5_000 });
 
-  // Outlive the abandoned connect's own deadline: it must neither resurrect the tab nor report a
-  // failure the user did not ask about.
-  await page.waitForTimeout(40_000);
+  // Outlive the abandoned connect. Closing the tab abandons it (ProcessTaskbar): the backend runs
+  // it to its end, which against the tarpit is the handshake deadline, and the host sees the
+  // socket close then. That is the moment a failure would be reported, so it is what the checks
+  // below wait past. (The host is dialled once more after it: a failed bootstrap starts the
+  // backend's background doctor — WorkspaceMessageHandler.OnManagerBootstrapFailed — whose probe
+  // is not a reconnect and puts nothing on screen. So the accept count is not asserted.)
+  await tarpit.idle(HANDSHAKE_BUDGET_MS + 10_000);
+  // A deliberate window, not a stand-in for a signal: what is asserted is that NOTHING arrives
+  // after the connect ended — no resurrected tab, no failure toast for a tab already closed.
+  await page.waitForTimeout(2_000);
   await expect(tab).toHaveCount(0);
   await expect(page.getByText('Connection failed')).toHaveCount(0);
 
@@ -44,11 +70,10 @@ test('a tab stuck connecting can be cancelled from its menu, and stays gone', as
 
 test('a saved connection stuck connecting can be cancelled from the picker, whether or not the backend confirms', async ({ localPage: page }) => {
   test.setTimeout(150_000);
-  const host = '198.51.100.44';
   type Socketed = { __beagleBackendSocket: WebSocket; __beagleOrigSend?: WebSocket['send'] };
 
-  // A saved profile for an unroutable host, through the app's own backend socket.
-  const profileId = await page.evaluate(async (hostname) => {
+  // A saved profile for the tarpit, through the app's own backend socket.
+  const profileId = await page.evaluate(async (port) => {
     const socket = (window as unknown as Socketed).__beagleBackendSocket;
     const correlationId = `e2e-picker-${Date.now()}`;
     return new Promise<string>((resolve, reject) => {
@@ -61,10 +86,10 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
       };
       socket.addEventListener('message', onMessage);
       socket.send(JSON.stringify({ type: 'profile:create', payload: { correlationId,
-        profile: { name: '__e2e_picker_cancel__', transportKind: 'ssh', hostname, port: 22, username: 'beagle' } } }));
+        profile: { name: '__e2e_picker_cancel__', transportKind: 'ssh', hostname: '127.0.0.1', port, username: 'beagle' } } }));
       setTimeout(() => reject(new Error('profile:create got no answer')), 10_000);
     });
-  }, host);
+  }, tarpit.port);
 
   const item = page.locator(`.picker-popover [data-profile-id="${profileId}"]`);
   const openPicker = async () => {
@@ -80,13 +105,18 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
     if (box) await backdrop.click({ position: { x: box.width - 5, y: box.height - 5 } });
     await expect(backdrop).toHaveCount(0, { timeout: 5_000 });
   };
-  /** Connects the profile from the picker and reopens it on the Connecting badge. */
-  const startConnect = async () => {
+  /**
+   * Connects the profile from the picker and reopens it on the Connecting badge. Returns when the
+   * connect started, which bounds how long the tarpit can still hold it.
+   */
+  const startConnect = async (): Promise<number> => {
     await openPicker();
+    const started = Date.now();
     await item.click();
     await openPicker();
     await expect(item, 'the picker never showed the connect in progress')
       .toHaveAttribute('data-connection-state', /connecting|reconnecting/, { timeout: 15_000 });
+    return started;
   };
 
   try {
@@ -99,7 +129,10 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 
     // 2. Cancel that never reaches the backend (a bridge that has stopped answering): the
     //    user's Cancel still ends the badge, on its own, and says the host did not confirm.
-    await startConnect();
+    //    The local fallback is CANCEL_CONFIRM_MS (10s, stores/connection.svelte.ts) after the
+    //    click, and the backend's own failure is the handshake budget (15s) after the connect
+    //    began; the reason must read `cancelled`, so the fallback has to land first.
+    const started = await startConnect();
     await page.evaluate(() => {
       const w = window as unknown as Socketed;
       const socket = w.__beagleBackendSocket;
@@ -111,9 +144,14 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
       };
     });
     try {
+      const clicked = Date.now();
       await item.getByTestId('connection-cancel').click();
       await expect(item, 'an unconfirmed Cancel left the badge on Connecting for good')
         .toHaveAttribute('data-failure-reason', 'cancelled', { timeout: 15_000 });
+      // The margin this step runs on: how far ahead of the backend's own failure the local
+      // fallback landed. Printed so a squeeze shows in the log before it shows as a flake.
+      console.log(`[connect-cancel-ui] unconfirmed cancel: clicked ${clicked - started}ms into the connect, ` +
+        `settled at ${Date.now() - started}ms; backend failure due at ~${HANDSHAKE_BUDGET_MS}ms`);
       await expect(item).toHaveAttribute('data-connection-state', 'failed');
     } finally {
       await page.evaluate(() => {
@@ -139,14 +177,14 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
       const socket = (window as unknown as Socketed).__beagleBackendSocket;
       socket.send(JSON.stringify({ type: 'profile:delete', payload: { id, correlationId: `e2e-del-${Date.now()}` } }));
     }, profileId).catch(() => {});
-    // The connects made desktops on an unroutable host; leave none for the specs that follow.
+    // The connects made desktops on the tarpit host; leave none for the specs that follow.
     await closeAllSessions();
   }
 });
 
 test('every tab offers Close from its menu', async ({ localPage: page }) => {
   // Two processes so the taskbar shows; the second is local and connects at once.
-  await textarea(page).fill('/workspace beagle@198.51.100.43');
+  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
   await textarea(page).press('Enter');
   const local = page.locator('.process-taskbar .process-tab').first();
   await expect(local).toBeVisible({ timeout: 10_000 });
@@ -156,7 +194,7 @@ test('every tab offers Close from its menu', async ({ localPage: page }) => {
   await page.locator('.context-menu-backdrop').click({ position: { x: 2, y: 2 } });
 
   // Leave nothing connecting behind for the next spec.
-  const stuck = page.locator('.process-taskbar .process-tab', { hasText: '198.51.100.43' });
+  const stuck = page.locator('.process-taskbar .process-tab', { hasText: '127.0.0.1' });
   await stuck.click({ button: 'right' });
   await page.locator('.context-menu .context-menu-item', { hasText: 'Cancel connection and close' }).click();
   await expect(stuck).toHaveCount(0, { timeout: 5_000 });
