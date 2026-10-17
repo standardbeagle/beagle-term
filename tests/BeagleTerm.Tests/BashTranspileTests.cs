@@ -1,14 +1,71 @@
 using Xunit;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Tests.PowerShell;
 
 namespace BeagleTerm.Tests;
 
-public class BashTranspileTests : IDisposable
+/// <summary>
+/// The transpiler as a pure function, no runspace. Kept out of <see cref="BashTranspileTests"/>
+/// so these do not wait on (or pay for) a <see cref="PowerShellHost"/> they never touch.
+/// </summary>
+public class BashTranspileStaticTests
 {
-    private readonly PowerShellHost _host = new("BashTranspileTest");
+    [Theory]
+    [InlineData("ls /tmp | Select-Object -First 3", "Invoke-BashLs /tmp | Select-Object -First 3")]
+    [InlineData("ls | Sort-Object Name", "Invoke-BashLs | Sort-Object Name")]
+    [InlineData("ls | Format-Table", "Invoke-BashLs | Format-Table")]
+    [InlineData("ls | ConvertTo-Json", "Invoke-BashLs | ConvertTo-Json")]
+    public void AnObjectCmdletAfterABashCommand_IsHandedTheObjects_NotTheirText(
+        string command, string expected)
+    {
+        // The transpiler flattens to text in front of anything it does not implement
+        // (`| ForEach-Object { Get-BashText $_ } |`). In front of a cmdlet that shapes objects
+        // that turned `ls /tmp | Select-Object -First 3` into three plain lines while
+        // `ls /tmp | Where-Object { $true }` (not valid bash, never transpiled) kept the table.
+        Assert.Equal(expected, PowerShellHost.TranspileBashStatic(command));
+    }
 
-    public void Dispose() => _host.Dispose();
+    [Theory]
+    [InlineData("ls | Select-String foo")]
+    [InlineData("ls | Out-File listing.txt")]
+    public void ATextCmdletAfterABashCommand_StillGetsTheBashText(string command)
+    {
+        // For a cmdlet that reads text the bash rendering IS the right input.
+        var result = PowerShellHost.TranspileBashStatic(command);
+        Assert.NotNull(result);
+        Assert.Contains("Get-BashText", result);
+    }
+
+    [Fact]
+    public void ObjectCmdletMatch_IsAWholeName_NotAPrefix()
+    {
+        // `Select-ObjectFoo` is somebody's own command; nothing is known about what it reads.
+        const string transpiled = "Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-ObjectFoo";
+        Assert.Equal(transpiled, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
+    }
+
+    [Fact]
+    public void TranspileBashStatic_WorksWithoutInstance()
+    {
+        // Static method always performs transpilation regardless of module status
+        var result = PowerShellHost.TranspileBashStatic("echo hello | grep hello");
+        Assert.NotNull(result);
+        Assert.Contains("Invoke-BashGrep", result);
+    }
+}
+
+/// <summary>
+/// The host's side of bash transpilation: the module-loaded gate on
+/// <see cref="PowerShellHost.TryTranspileBash"/> and running what the transpiler produced. One
+/// host for the class (<see cref="SharedPowerShellHostFixture"/>): every test only runs commands
+/// and reads their own output.
+/// </summary>
+public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
+{
+    private readonly PowerShellHost _host;
+
+    public BashTranspileTests(SharedPowerShellHostFixture fixture) => _host = fixture.Host;
 
     [Fact]
     public void TryTranspileBash_BashPipeline_ReturnsTranspiled()
@@ -42,40 +99,6 @@ public class BashTranspileTests : IDisposable
         var result = _host.TryTranspileBash("ls -la | head -n 5");
         Assert.NotNull(result);
         Assert.Contains("Invoke-BashHead", result);
-    }
-
-    [Theory]
-    [InlineData("ls /tmp | Select-Object -First 3", "Invoke-BashLs /tmp | Select-Object -First 3")]
-    [InlineData("ls | Sort-Object Name", "Invoke-BashLs | Sort-Object Name")]
-    [InlineData("ls | Format-Table", "Invoke-BashLs | Format-Table")]
-    [InlineData("ls | ConvertTo-Json", "Invoke-BashLs | ConvertTo-Json")]
-    public void AnObjectCmdletAfterABashCommand_IsHandedTheObjects_NotTheirText(
-        string command, string expected)
-    {
-        // The transpiler flattens to text in front of anything it does not implement
-        // (`| ForEach-Object { Get-BashText $_ } |`). In front of a cmdlet that shapes objects
-        // that turned `ls /tmp | Select-Object -First 3` into three plain lines while
-        // `ls /tmp | Where-Object { $true }` (not valid bash, never transpiled) kept the table.
-        Assert.Equal(expected, PowerShellHost.TranspileBashStatic(command));
-    }
-
-    [Theory]
-    [InlineData("ls | Select-String foo")]
-    [InlineData("ls | Out-File listing.txt")]
-    public void ATextCmdletAfterABashCommand_StillGetsTheBashText(string command)
-    {
-        // For a cmdlet that reads text the bash rendering IS the right input.
-        var result = PowerShellHost.TranspileBashStatic(command);
-        Assert.NotNull(result);
-        Assert.Contains("Get-BashText", result);
-    }
-
-    [Fact]
-    public void ObjectCmdletMatch_IsAWholeName_NotAPrefix()
-    {
-        // `Select-ObjectFoo` is somebody's own command; nothing is known about what it reads.
-        const string transpiled = "Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-ObjectFoo";
-        Assert.Equal(transpiled, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
     }
 
     [SkippableFact]
@@ -139,15 +162,6 @@ public class BashTranspileTests : IDisposable
             var result = _host.TryTranspileBash("echo hello | grep hello");
             Assert.Null(result);
         }
-    }
-
-    [Fact]
-    public void TranspileBashStatic_WorksWithoutInstance()
-    {
-        // Static method always performs transpilation regardless of module status
-        var result = PowerShellHost.TranspileBashStatic("echo hello | grep hello");
-        Assert.NotNull(result);
-        Assert.Contains("Invoke-BashGrep", result);
     }
 
     [Fact]
