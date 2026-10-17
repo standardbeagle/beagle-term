@@ -1,8 +1,9 @@
-import { Terminal } from '@xterm/xterm';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
-import { SerializeAddon } from '@xterm/addon-serialize';
+// Types only: the emulator itself is a lazily loaded chunk (`$lib/terminal/xterm-loader`), handed
+// to createPtyInstance by a caller that has awaited it. A runtime import here would put xterm back
+// in the entry bundle.
+import type { Terminal } from '@xterm/xterm';
+import type { SerializeAddon } from '@xterm/addon-serialize';
+import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
 
@@ -41,9 +42,11 @@ export function exposeTerminalForTests(terminal: Terminal): () => void {
 }
 
 export function createPtyInstance(
+  xterm: XtermModule,
   container: HTMLElement,
   keyEventHandler?: (event: KeyboardEvent) => boolean
 ): PtyInstance {
+  const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon } = xterm;
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
