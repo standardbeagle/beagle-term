@@ -20,10 +20,23 @@ import {
   checkWslFixture,
   checkWslClaudeCli,
   focusXterm,
+  readXtermContent,
   cmEditor,
   cmContent,
   isWindows,
 } from '../fixtures';
+
+/**
+ * Runs a clean-up command and waits for its own block to succeed, so the file is gone before the
+ * next test (was a 500ms sleep that confirmed nothing).
+ */
+async function runCleanup(p: Page, command: string): Promise<void> {
+  await textarea(p).fill(command);
+  await textarea(p).press('Enter');
+  const block = p.locator('.desktop-content:not(.hidden) .execution-block').last();
+  await expect(block).toContainText('Remove-Item', { timeout: 30_000 });
+  await expect(block.locator('.badge.success')).toBeVisible({ timeout: 30_000 });
+}
 
 // All top-level describes run serially; each manages its own context/page.
 test.describe.configure({ mode: 'serial' });
@@ -180,9 +193,7 @@ test.describe('slash commands from WSL session', () => {
     await expect(fileEditor(wslPage)).not.toBeVisible({ timeout: 5000 });
 
     // Clean up
-    await textarea(wslPage).fill('Remove-Item -Force /tmp/beagle-e2e-read.txt -ErrorAction SilentlyContinue');
-    await textarea(wslPage).press('Enter');
-    await wslPage.waitForTimeout(500);
+    await runCleanup(wslPage, 'Remove-Item -Force /tmp/beagle-e2e-read.txt -ErrorAction SilentlyContinue');
   });
 
   test('/edit save writes to remote file via session bridge', async () => {
@@ -211,9 +222,7 @@ test.describe('slash commands from WSL session', () => {
     await expect(executionOutput(wslPage).last()).toContainText('Modified remote content');
 
     // Clean up
-    await textarea(wslPage).fill('Remove-Item -Force /tmp/beagle-e2e-write.txt -ErrorAction SilentlyContinue');
-    await textarea(wslPage).press('Enter');
-    await wslPage.waitForTimeout(500);
+    await runCleanup(wslPage, 'Remove-Item -Force /tmp/beagle-e2e-write.txt -ErrorAction SilentlyContinue');
   });
 
   test('/x bash opens PTY from WSL session', async () => {
@@ -223,12 +232,16 @@ test.describe('slash commands from WSL session', () => {
 
     await expect(xtermContainer(wslPage)).toBeVisible({ timeout: 20_000 });
 
-    // Wait for bash $ prompt
-    await wslPage.waitForTimeout(1500);
+    // bash has drawn its prompt (was a 1.5s sleep). The prompt's text is the distro's own, so this
+    // waits for any output rather than for a particular character.
+    await expect.poll(() => readXtermContent(wslPage), { timeout: 20_000, message: 'bash drew nothing' })
+      .not.toBe('');
     await focusXterm(wslPage);
-    await wslPage.keyboard.type('echo hello-from-wsl-pty');
+    // A computed marker: only bash, not the echo of the typed line, can print 42 (was a 500ms
+    // sleep, after which nothing was checked).
+    await wslPage.keyboard.type('echo "hello-from-wsl-pty-$((40+2))"');
     await wslPage.keyboard.press('Enter');
-    await wslPage.waitForTimeout(500);
+    await expect(xtermContainer(wslPage)).toContainText('hello-from-wsl-pty-42', { timeout: 10_000 });
 
     await wslPage.keyboard.type('exit');
     await wslPage.keyboard.press('Enter');
