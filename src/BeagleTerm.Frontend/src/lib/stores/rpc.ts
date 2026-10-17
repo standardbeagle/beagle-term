@@ -235,11 +235,18 @@ export function tryRequest<TResult = unknown>(
     let settled = false;
     const unsubscribes: Array<() => void> = [];
 
+    let sent = false;
     const onAbort = () => {
+      const abandoned = sent && !settled;
       settle({
         ok: false,
         error: new RpcError('aborted', method, correlationId, `${method}: aborted by caller`)
       });
+      // Settling here is local. Tell the backend too, so a handler that can stop early does: a
+      // superseded completion used to run to the end on the daemon, holding the session's
+      // runspace and chain ahead of the command typed next. Fire-and-forget; an id the backend
+      // no longer holds is ignored.
+      if (abandoned) send('rpc:cancel', { correlationId });
     };
 
     function settle(outcome: RpcOutcome<unknown>): void {
@@ -329,6 +336,7 @@ export function tryRequest<TResult = unknown>(
 
     // Sent under both spellings so handlers that still read `requestId` keep working unchanged.
     send(method, { ...payload, correlationId, requestId: correlationId });
+    sent = true;
   });
 }
 

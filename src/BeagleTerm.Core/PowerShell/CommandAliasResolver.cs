@@ -248,33 +248,48 @@ public static class CommandAliasResolver
     public static PtyRoutingDecision ResolveForPty(
         string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
-        if (!ShouldUsePty(command, runspace))
-            return new PtyRoutingDecision(false, null);
-
-        return new PtyRoutingDecision(true, ExpandCommand(command, runspace));
-    }
-
-    /// <summary>
-    /// Expands a single simple invocation whose head is an alias/wrapper function into the
-    /// underlying command line, preserving both the flags the wrapper pins on and the
-    /// arguments the user typed. Returns null when there is nothing to expand (already a
-    /// concrete command, a pipeline, or anything else not safely rewritable).
-    /// </summary>
-    private static string? ExpandCommand(
-        string command, System.Management.Automation.Runspaces.Runspace runspace)
-    {
         var trimmed = command.Trim();
-        if (trimmed.Length == 0) return null;
-        // Pipelines and multi-statement input are not ours to rewrite.
-        if (trimmed.IndexOfAny(['|', '\n', '\r', ';']) >= 0) return null;
 
+        // Pipelines and multi-statement input: routed segment by segment, never rewritten.
+        if (trimmed.Length == 0 || trimmed.IndexOfAny(['|', '\n', '\r', ';']) >= 0)
+            return new PtyRoutingDecision(ShouldUsePty(command, runspace), null);
+
+        // A single simple invocation — the common case. ONE Get-Command of its head serves both
+        // the routing decision and the expansion. They used to be two lookups of the same name,
+        // and a Get-Command for an application searches PATH, on the session's runspace, before
+        // the command can start. Same rules as ShouldUsePty's per-segment loop.
         var spaceIdx = trimmed.IndexOfAny([' ', '\t']);
         var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
         var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
 
-        if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token)) return null;
+        if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token))
+            return new PtyRoutingDecision(false, null);
 
-        var info = LookupCommand(token, runspace);
+        var found = FindCommand(token, runspace);
+        // Not found by Get-Command — route to PTY: the shell has its own PATH. Nothing to expand.
+        if (found.Count == 0) return new PtyRoutingDecision(true, null);
+        if (found[0].BaseObject is not System.Management.Automation.CommandInfo info)
+            return new PtyRoutingDecision(false, null);
+
+        var underlying = ResolveToUnderlyingCommand(info, runspace);
+        var runsNative = underlying.CommandType is System.Management.Automation.CommandTypes.Application
+            or System.Management.Automation.CommandTypes.ExternalScript;
+        if (!runsNative || IsNonInteractiveShellInvocation(trimmed, token))
+            return new PtyRoutingDecision(false, null);
+
+        return new PtyRoutingDecision(true, ExpandCommand(info, userArgs, runspace));
+    }
+
+    /// <summary>
+    /// Expands a single simple invocation whose head (<paramref name="info"/>, already looked
+    /// up) is an alias/wrapper function into the underlying command line, preserving both the
+    /// flags the wrapper pins on and the arguments the user typed. Returns null when there is
+    /// nothing to expand (already a concrete command, or anything not safely rewritable).
+    /// </summary>
+    private static string? ExpandCommand(
+        System.Management.Automation.CommandInfo? info, string userArgs,
+        System.Management.Automation.Runspaces.Runspace runspace)
+    {
         if (info is null) return null;
 
         // Already concrete — nothing to rewrite.
@@ -356,13 +371,7 @@ public static class CommandAliasResolver
 
             // Ask the runspace — aliases, functions, cmdlets, and applications
             // are all registered here (including our injected native aliases).
-            using var ps = System.Management.Automation.PowerShell.Create();
-            ps.Runspace = runspace;
-            ps.AddCommand("Get-Command")
-              .AddParameter("Name", token)
-              .AddParameter("ErrorAction", "SilentlyContinue");
-
-            var result = ps.Invoke();
+            var result = FindCommand(token, runspace);
             if (result.Count == 0)
             {
                 // Command not found by Get-Command — route to PTY.
@@ -382,7 +391,7 @@ public static class CommandAliasResolver
             // (`cdsp` = `claude --dangerously-skip-permissions`) resolved to Alias/Function
             // and did not — so the CLI ran with no TTY, and a TUI that needs one either
             // failed outright or demanded a non-interactive flag (`--print`).
-            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, ps.Runspace);
+            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, runspace);
 
             // Application or ExternalScript → PTY (unless it's a shell -c one-shot)
             if (cmdInfo.CommandType == System.Management.Automation.CommandTypes.Application ||
@@ -458,16 +467,22 @@ public static class CommandAliasResolver
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
 
+        var result = FindCommand(name, runspace);
+        return result.Count > 0
+            ? result[0].BaseObject as System.Management.Automation.CommandInfo
+            : null;
+    }
+
+    /// <summary><c>Get-Command -Name <paramref name="name"/></c> on the runspace; empty when not found.</summary>
+    private static System.Collections.ObjectModel.Collection<System.Management.Automation.PSObject> FindCommand(
+        string name, System.Management.Automation.Runspaces.Runspace runspace)
+    {
         using var ps = System.Management.Automation.PowerShell.Create();
         ps.Runspace = runspace;
         ps.AddCommand("Get-Command")
           .AddParameter("Name", name)
           .AddParameter("ErrorAction", "SilentlyContinue");
-
-        var result = ps.Invoke();
-        return result.Count > 0
-            ? result[0].BaseObject as System.Management.Automation.CommandInfo
-            : null;
+        return ps.Invoke();
     }
 
     /// <summary>

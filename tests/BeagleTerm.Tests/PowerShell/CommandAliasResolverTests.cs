@@ -312,6 +312,27 @@ public class CommandAliasResolverTests
         Assert.Null(decision.ExpandedCommand); // already concrete — nothing to rewrite
     }
 
+    /// <summary>
+    /// Routing a native command used to look its head up twice — once to decide PTY, again to
+    /// decide the expansion — and a Get-Command for an application searches PATH (~5 ms each on
+    /// Windows, more on a long PATH), on the session's runspace, before every such command. One
+    /// lookup now serves both. Counted by shadowing Get-Command with a counting function, which
+    /// the resolver's AddCommand("Get-Command") resolves to just as a user's override would.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveForPty_PlainExecutable_LooksTheCommandUpOnce(bool withArgs)
+    {
+        using var rs = CreateRunspace();
+        Run(rs, "$global:btGcmCount = 0; function global:Get-Command { $global:btGcmCount++; Microsoft.PowerShell.Core\\Get-Command @args }");
+
+        var decision = CommandAliasResolver.ResolveForPty(withArgs ? $"{NativeExe} --flag" : NativeExe, rs);
+
+        Assert.True(decision.UsePty);
+        Assert.Equal(1, Convert.ToInt32(rs.SessionStateProxy.GetVariable("btGcmCount")));
+    }
+
     [Fact]
     public void ResolveForPty_ComputedArguments_RefusesToExpand()
     {

@@ -834,6 +834,9 @@ public sealed class SessionServer : IAsyncDisposable
         //    admitted but never STARTED (still queued behind another on its chain, or waiting for
         //    a slot) is dropped when the client goes away.
         using var disconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A third, narrower token: one request the client has abandoned ($/cancelRequest). Only
+        // side-effect-free reads get one; see ClientRequestCancellations.
+        var cancellations = new ClientRequestCancellations();
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -849,6 +852,14 @@ public sealed class SessionServer : IAsyncDisposable
                     // Reply with a JSON-RPC parse error and keep serving this client.
                     await client.WriteErrorAsync(null, JsonRpcProtocol.ParseError,
                         "Parse error", cancellationToken);
+                    continue;
+                }
+
+                // Handled on the read loop itself, never queued: a cancel that waited on the chain
+                // of the request it cancels would arrive after that request had already run.
+                if (request.Method == ClientRequestCancellations.CancelMethod)
+                {
+                    cancellations.Cancel(request);
                     continue;
                 }
 
@@ -870,22 +881,34 @@ public sealed class SessionServer : IAsyncDisposable
                 // holds if the daemon is never silent while it owes an answer. The heartbeat dies
                 // with the connection (disconnect token): nobody is listening after a disconnect.
                 var progress = RequestProgress.Begin(client, request, disconnect.Token);
-                var handlerToken = cancellationToken;
+                var abandon = cancellations.Begin(request, cancellationToken);
+                var handlerToken = abandon?.Token ?? cancellationToken;
+                Func<ValueTask>? cleanup = progress is null && abandon is null ? null : async () =>
+                {
+                    cancellations.End(request, abandon);
+                    if (progress is not null) await progress.DisposeAsync();
+                };
                 try
                 {
                     // A request the scheduler has no room for is ANSWERED (a scrubbed busy error
                     // echoing its id) and the loop goes on reading. It used to surface as an
                     // exception that ended this loop, which disconnected the client — and with it
                     // released every session it held — because one stream was backed up.
+                    //
+                    // An abandoned request is skipped when it reaches the head of its chain rather
+                    // than dropped from the chain: the requests behind it still wait for the ones
+                    // ahead of it, so cancelling cannot reorder a stream.
                     await scheduler.RunAsync(orderingKey,
-                        () => DispatchAsync(client, request, handlerToken, progress), disconnect.Token,
-                        progress is null ? null : () => progress.DisposeAsync(), line.Length,
+                        () => abandon is { IsCancellationRequested: true }
+                            ? Task.CompletedTask
+                            : DispatchAsync(client, request, handlerToken, progress),
+                        disconnect.Token, cleanup, line.Length,
                         onBusy: () => ReplyBusyAsync(client, request, disconnect.Token),
                         bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method));
                 }
                 catch
                 {
-                    if (progress is not null) await progress.DisposeAsync();
+                    if (cleanup is not null) await cleanup();
                     throw;
                 }
             }
@@ -1752,12 +1775,17 @@ internal sealed class ServerClient : IAsyncDisposable
             // the socket write blocked once its buffer fills. Without a timeout that write — and
             // thus _writeLock — never returns, freezing the PTY output pump forever even after
             // the GUI reattaches. On timeout, treat the client as dead so it gets reaped.
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(SendTimeout);
+            //
+            // The caller's token governs the wait for the lock, never the write itself: a frame
+            // that has started is written whole. A handler token can now be one request's
+            // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
+            // line on a connection that stays open — every later frame unparseable.
+            using var timeoutCts = new CancellationTokenSource(SendTimeout);
             await _writer.WriteLineAsync(line.AsMemory(), timeoutCts.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (lockTaken)
         {
+            // Only the send timeout can cancel once the lock is held.
             MarkFaulted();
         }
         catch (IOException)

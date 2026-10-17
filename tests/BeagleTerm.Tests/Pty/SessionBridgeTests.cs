@@ -935,4 +935,65 @@ public class SessionBridgeTests
         var ex = await Assert.ThrowsAnyAsync<Exception>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.IsType<IOException>(ex);
     }
+
+    /// <summary>
+    /// A caller that gives up on a request tells the daemon, so a cancellable read (a superseded
+    /// completion) stops holding the session's chain and runspace. Without this the abort ended at
+    /// the GUI and the daemon ran the request to the end.
+    /// </summary>
+    [Fact]
+    public async Task SendRequestAsync_CallerCancels_SendsCancelRequestForThatId()
+    {
+        var (bridge, _, remoteReader) = CreateTestBridge();
+        bridge.StartReading();
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            var request = bridge.SendRequestAsync("sm.getCompletions", new { input = "Get-Chi" }, cts.Token);
+
+            var sent = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var id = JsonDocument.Parse(sent!).RootElement.GetProperty("id").GetInt64();
+
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TimeSpan.FromSeconds(10)));
+
+            var cancel = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            using var doc = JsonDocument.Parse(cancel!);
+            Assert.Equal(SessionBridge.CancelRequestMethod, doc.RootElement.GetProperty("method").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("id", out _), "a cancel is a notification");
+            Assert.Equal(id, doc.RootElement.GetProperty("params").GetProperty("id").GetInt64());
+        }
+        finally
+        {
+            bridge.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Our own silence deadline is not the caller giving up: it says the daemon is unresponsive,
+    /// not that the work is unwanted, and sends nothing.
+    /// </summary>
+    [Fact]
+    public async Task SendRequestAsync_SilenceTimeout_SendsNoCancel()
+    {
+        var (bridge, _, remoteReader) = CreateTestBridge();
+        bridge.RequestTimeout = TimeSpan.FromMilliseconds(200);
+        bridge.StartReading();
+        try
+        {
+            var request = bridge.SendRequestAsync("sm.getCompletions", new { input = "Get-Chi" });
+            await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.ThrowsAnyAsync<Exception>(() => request.WaitAsync(TimeSpan.FromSeconds(10)));
+
+            // The next line on the wire is the next message, not a cancel.
+            bridge.RequestTimeout = TimeSpan.FromSeconds(30);
+            await bridge.SendNotificationAsync("probe.next").WaitAsync(TimeSpan.FromSeconds(10));
+            var next = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("probe.next", JsonDocument.Parse(next!).RootElement.GetProperty("method").GetString());
+        }
+        finally
+        {
+            bridge.Dispose();
+        }
+    }
 }

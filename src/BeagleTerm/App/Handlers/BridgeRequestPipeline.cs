@@ -80,6 +80,12 @@ internal sealed class BridgeRequestPipeline
         {
             return BridgeReply.From(await bridge.SendRequestAsync(rpcMethod, rpcParams, ct));
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller abandoned the request (rpc:cancel): nobody is waiting on an answer, so
+            // there is nothing to send. The bridge has already told the daemon.
+            return BridgeReply.AnsweredReply;
+        }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[{_logPrefix}] {rpcMethod} failed on the bridge: {ex}");
@@ -90,10 +96,10 @@ internal sealed class BridgeRequestPipeline
 
     /// <summary><see cref="AcquireAsync"/> then <see cref="CallAsync"/>.</summary>
     public async Task<BridgeReply> SendAsync(string? sessionManagerId, string rpcMethod, object? rpcParams,
-        ReplyScope scope)
+        ReplyScope scope, CancellationToken ct = default)
     {
         var bridge = await AcquireAsync(sessionManagerId, scope);
-        return bridge is null ? BridgeReply.AnsweredReply : await CallAsync(bridge, rpcMethod, rpcParams, scope);
+        return bridge is null ? BridgeReply.AnsweredReply : await CallAsync(bridge, rpcMethod, rpcParams, scope, ct);
     }
 }
 
