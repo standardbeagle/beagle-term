@@ -200,6 +200,8 @@ public static class CommandAliasResolver
     /// </summary>
     public static bool? TryResolveWithoutRunspace(string command)
     {
+        if (IsCompoundCommandLine(command)) return false;
+
         var segments = command.Split(['|', '\n', '\r']);
 
         foreach (var segment in segments)
@@ -227,9 +229,46 @@ public static class CommandAliasResolver
     }
 
     /// <summary>
-    /// Determines whether a command should run in PTY mode or PS SDK.
-    /// Uses Get-Command in the runspace as the source of truth.
+    /// A command line a PTY cannot run: more than one command — a pipeline, <c>;</c>,
+    /// <c>&amp;&amp;</c>/<c>||</c>, a line break, <c>&amp;</c> — or a redirection. Such a line
+    /// always runs in the PowerShell session, whatever its segments are.
+    ///
+    /// <para>
+    /// A PTY execs one program with argv; nothing on that path is a shell. Routing a pipeline
+    /// to it because one segment was native (the old per-segment rule) handed the whole line
+    /// over as arguments: <c>echo piped-payload | node cli.js --print</c> became
+    /// <c>C:\Users\…\echo "piped-payload" "|" "node" …</c>, "could not start terminal process",
+    /// and <c>git log | Select-Object -First 3</c> ran git with <c>|</c> as an argument. The
+    /// session runs a pipeline properly, and its native stages get a stdin that reaches EOF.
+    /// A TUI at the end of a pipeline (<c>git log | less</c>) gets no terminal there — it never
+    /// got one: it got a failed spawn.
+    /// </para>
+    /// <para>
+    /// Decided by the PowerShell tokenizer, never by searching the text: a quoted <c>;</c> or
+    /// <c>|</c> is an argument, and <c>claude "fix it; then test"</c> is one TUI invocation that
+    /// must keep its terminal. Bash-mode lines quote the same way for these operators.
+    /// </para>
     /// </summary>
+    public static bool IsCompoundCommandLine(string command)
+    {
+        SmaLang.Parser.ParseInput(command.Trim(), out var tokens, out _);
+        foreach (var token in tokens)
+        {
+            if (token is SmaLang.RedirectionToken) return true;
+            switch (token.Kind)
+            {
+                case SmaLang.TokenKind.Pipe:
+                case SmaLang.TokenKind.Semi:
+                case SmaLang.TokenKind.NewLine:
+                case SmaLang.TokenKind.AndAnd:
+                case SmaLang.TokenKind.OrOr:
+                case SmaLang.TokenKind.Ampersand:
+                    return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// PTY routing decision plus, when the typed command was an alias or a thin wrapper
     /// function, the command line it actually expands to.
@@ -250,9 +289,9 @@ public static class CommandAliasResolver
     {
         var trimmed = command.Trim();
 
-        // Pipelines and multi-statement input: routed segment by segment, never rewritten.
-        if (trimmed.Length == 0 || trimmed.IndexOfAny(['|', '\n', '\r', ';']) >= 0)
-            return new PtyRoutingDecision(ShouldUsePty(command, runspace), null);
+        // Pipelines and multi-statement input run in the session: a PTY cannot run them.
+        if (trimmed.Length == 0 || IsCompoundCommandLine(trimmed))
+            return new PtyRoutingDecision(false, null);
 
         // A single simple invocation — the common case. ONE Get-Command of its head serves both
         // the routing decision and the expansion. They used to be two lookups of the same name,
@@ -353,6 +392,8 @@ public static class CommandAliasResolver
 
     public static bool ShouldUsePty(string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
+        if (IsCompoundCommandLine(command)) return false;
+
         var segments = command.Split(['|', '\n', '\r']);
 
         foreach (var segment in segments)
