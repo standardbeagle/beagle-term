@@ -14,7 +14,7 @@
 // port 5280 and locking Debug DLLs.
 //
 // Everyday:
-//   tman gate                  # THE per-change gate: fast unit tier (~45s)
+//   tman gate                  # THE per-change gate: fast unit tier (~4000 tests, ~55-65s of test phase + build)
 //   tman build                 # supervised solution build
 //   tman check                 # svelte-check on the frontend
 //   tman dev                   # backend + frontend singletons (see note below)
@@ -55,7 +55,7 @@ alias "build" {
     max-time "12m"
 }
 
-// THE per-change gate (AGENTS.md): ~45s, ~2056 tests. Excludes Live/SSH/Integration
+// THE per-change gate (AGENTS.md): ~4000 tests, ~55-65s of test phase + build. Excludes Live/SSH/Integration
 // infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
 // .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
 // The namespace exclusions are for the SDK/infra-backed suites that live there. A pure-logic
