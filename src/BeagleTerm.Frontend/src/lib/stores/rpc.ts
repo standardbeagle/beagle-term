@@ -35,6 +35,35 @@ import { send, on, onConnectionChange, discardQueued } from '$lib/stores/message
 /** Silence budget before a request is declared dead. Restarted by every progress tick. */
 export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
 
+/**
+ * The shortest deadline {@link scaledSilenceMs} will produce. Above the GUI heartbeat's widest gap
+ * (`GuiRequestProgress`: first tick at 1s, then every 2s), so a request that is being answered
+ * slowly still outlives a shortened deadline — only a truly silent one fails early.
+ */
+export const MIN_SCALED_SILENCE_MS = 2_500;
+
+/**
+ * Test-only: the silence budget to arm for `ms`, shortened when an E2E spec has asked for it.
+ *
+ * The specs that prove a silent request ends in an error (stalled-requests.spec.ts) otherwise sit
+ * out each production budget in full — 10s to 30s apiece, minutes per run — to watch a timer
+ * fire. A spec sets `window.__beagleTestSilenceScale` (0 < scale < 1) for the window it is
+ * testing and deletes it after; every deadline armed meanwhile, through {@link tryRequest} or
+ * {@link silenceDeadline}, is that fraction of its budget, never below
+ * {@link MIN_SCALED_SILENCE_MS}.
+ *
+ * Unreachable in a production build: `import.meta.env.DEV` is a compile-time `false` there, so
+ * this is `return ms` and the override is dead code. In a dev build it does nothing until a test
+ * sets the property explicitly, and it can only shorten a budget — never lengthen or remove one.
+ * The production defaults themselves are unchanged, and pinned in rpc.test.ts.
+ */
+export function scaledSilenceMs(ms: number): number {
+  if (!import.meta.env.DEV) return ms;
+  const scale = (globalThis as { __beagleTestSilenceScale?: unknown }).__beagleTestSilenceScale;
+  if (typeof scale !== 'number' || !(scale > 0) || !(scale < 1)) return ms;
+  return Math.max(Math.round(ms * scale), Math.min(ms, MIN_SCALED_SILENCE_MS));
+}
+
 /** Emitted by the GUI for every correlated request that is still being handled. */
 const GENERIC_PROGRESS_TYPE = 'rpc:progress';
 
@@ -216,7 +245,7 @@ export function tryRequest<TResult = unknown>(
   options: RpcOptions = {}
 ): Promise<RpcOutcome<TResult>> {
   const correlationId = crypto.randomUUID();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  const timeoutMs = scaledSilenceMs(options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
   const resultTypes = new Set(options.resultTypes ?? [`${method}:result`]);
   const errorTypes = new Set(options.errorTypes ?? [`${method}:error`]);
   const progressTypes = new Set([
@@ -362,6 +391,7 @@ export function silenceDeadline(
   onSilence: () => void,
   extraProgressTypes: readonly string[] = []
 ): () => void {
+  timeoutMs = scaledSilenceMs(timeoutMs);
   let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(onSilence, timeoutMs);
 
   const restart = () => {
