@@ -63,20 +63,7 @@ public sealed class NetworkService
         string? process = null,
         CancellationToken ct = default)
     {
-        var tcpTask = ProcessRunner.RunAsync("ss", "-tlnp", ct);
-        var udpTask = ProcessRunner.RunAsync("ss", "-ulnp", ct);
-
-        await Task.WhenAll(tcpTask, udpTask).ConfigureAwait(false);
-
-        var listeners = new List<ListenerEntry>();
-
-        var (tcpOut, _, tcpExit) = tcpTask.Result;
-        if (tcpExit == 0 && !string.IsNullOrWhiteSpace(tcpOut))
-            listeners.AddRange(ParseSsListeners(tcpOut, isTcp: true));
-
-        var (udpOut, _, udpExit) = udpTask.Result;
-        if (udpExit == 0 && !string.IsNullOrWhiteSpace(udpOut))
-            listeners.AddRange(ParseSsListeners(udpOut, isTcp: false));
+        var listeners = await ListListenersAsync(ct).ConfigureAwait(false);
 
         if (port.HasValue)
             listeners = listeners.Where(e => e.Port == port.Value).ToList();
@@ -90,6 +77,47 @@ public sealed class NetworkService
                 e.ProcessName?.Contains(process, StringComparison.OrdinalIgnoreCase) ?? false).ToList();
 
         return listeners.ToArray();
+    }
+
+    /// <summary>
+    /// Every listening socket: from <c>ss</c>, which also names the owning process; on Linux,
+    /// from <c>/proc/net</c> when <c>ss</c> cannot run.
+    ///
+    /// <para>
+    /// <c>ss</c> is iproute2, which minimal hosts and container images routinely lack. Without it
+    /// <c>Process.Start</c> threw, the port watcher's snapshot caught that as "no listeners", and
+    /// remote port detection never reported anything on such a host — silently. The kernel's own
+    /// tables are always there; they cannot name the process, which is all the fallback loses.
+    /// </para>
+    /// </summary>
+    private static async Task<List<ListenerEntry>> ListListenersAsync(CancellationToken ct)
+    {
+        var listeners = new List<ListenerEntry>();
+        try
+        {
+            var tcpTask = ProcessRunner.RunAsync("ss", "-tlnp", ct);
+            var udpTask = ProcessRunner.RunAsync("ss", "-ulnp", ct);
+            await Task.WhenAll(tcpTask, udpTask).ConfigureAwait(false);
+
+            var (tcpOut, _, tcpExit) = tcpTask.Result;
+            var (udpOut, _, udpExit) = udpTask.Result;
+            if (tcpExit == 0 || !OperatingSystem.IsLinux())
+            {
+                if (tcpExit == 0 && !string.IsNullOrWhiteSpace(tcpOut))
+                    listeners.AddRange(ParseSsListeners(tcpOut, isTcp: true));
+                if (udpExit == 0 && !string.IsNullOrWhiteSpace(udpOut))
+                    listeners.AddRange(ParseSsListeners(udpOut, isTcp: false));
+                return listeners;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && OperatingSystem.IsLinux())
+        {
+            // ss is not installed (or would not start): read the kernel tables below.
+        }
+
+        listeners.AddRange(ProcNetListeners.Read()
+            .Select(e => e with { ServiceName = GetWellKnownServiceName(e.Port) }));
+        return listeners;
     }
 
     /// <summary>

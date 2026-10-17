@@ -653,13 +653,6 @@ test.describe('user-started port forward survives a reload', () => {
   test.beforeEach(() => {
     // Visible skip, never a silent pass (e2e rule).
     test.skip(!sshReady, 'SSH fixture / workspace server unavailable');
-    // Rides the same remote listener detection that ports-drawer.spec.ts documents as opt-in
-    // and not yet observed passing — the persistence half cannot be greener than the
-    // detection it depends on. Run with BEAGLE_PORTS_REMOTE_E2E=1 to work on both.
-    test.skip(
-      process.env.BEAGLE_PORTS_REMOTE_E2E !== '1',
-      'remote port detection is opt-in and not yet passing — see ports-drawer.spec.ts'
-    );
   });
 
   test('a forward started by hand is re-established after reload without asking again', async ({ browser }) => {
