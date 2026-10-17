@@ -22,13 +22,19 @@ namespace BeagleTerm.Tests.PowerShell;
 /// 3. A nested PSCustomObject's `BaseObject.ToString()` is the EMPTY STRING (not null), so
 ///    the `?? ps.ToString()` fallback never fired and the value rendered as `@{outer=}` —
 ///    invisible, even though `$o.outer.inner` returned it fine.
+///
+/// One host for the class (<see cref="SharedPowerShellHostFixture"/>): every test asserts only on
+/// the output of commands it ran itself, and none sets a variable, location or module another
+/// reads. The cancellation tests stay on it on purpose — a cancelled command is awaited until its
+/// pipeline has stopped, and the format renderer carrying nothing over to the next command is
+/// itself a claim here (<see cref="FormatTable_CancelledMidTable_KeepsItsRowsAndTheNextTableStillRenders"/>).
 /// </summary>
 [Collection("PsRunspaceSerial")]
-public class NullAndFormatOutputTests : IDisposable
+public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixture>
 {
-    private readonly PowerShellHost _host = new("NullFormatOutputTests");
+    private readonly PowerShellHost _host;
 
-    public void Dispose() => _host.Dispose();
+    public NullAndFormatOutputTests(SharedPowerShellHostFixture fixture) => _host = fixture.Host;
 
     private async Task<(List<OutputBlock> Outputs, List<ObjectData> Objects, List<string> Errors)> Run(string command)
     {
@@ -146,10 +152,11 @@ public class NullAndFormatOutputTests : IDisposable
         var waitForGate = $"while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 20 }}";
         var outputs = new List<OutputBlock>();
         var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? run = null;
 
         try
         {
-            var run = _host.ExecuteAsync(command(waitForGate),
+            run = _host.ExecuteAsync(command(waitForGate),
                 o =>
                 {
                     lock (outputs) outputs.Add(o);
@@ -170,6 +177,13 @@ public class NullAndFormatOutputTests : IDisposable
         }
         finally
         {
+            // The host is shared by the class: a failed assertion above must not leave its
+            // runspace spinning on the gate under every test that follows.
+            if (run is { IsCompleted: false })
+            {
+                File.WriteAllText(gate, "");
+                try { await run.WaitAsync(TimeSpan.FromSeconds(30)); } catch { }
+            }
             File.Delete(gate);
         }
     }
