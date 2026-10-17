@@ -119,6 +119,11 @@ export async function waitForLayoutPersisted(
   }
 }
 
+/** How many attachments of `kind` the layout records, across every desktop. */
+export function countAttachments(desktops: PersistedDesktop[], kind: string): number {
+  return desktops.reduce((n, d) => n + (d.attachments ?? []).filter((a) => a.kind === kind).length, 0);
+}
+
 /**
  * Waits for the page's restore to settle: the layout has arrived (or been given up on) and every
  * connect and liveness list it started has answered, failed or timed out. Call it after a
