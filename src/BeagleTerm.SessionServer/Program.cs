@@ -470,6 +470,20 @@ static void WarmPowerShellInBackground()
                     converters: BeagleServices.Converters,
                     services: BeagleServices.Registrations));
             ServerLog.Log($"PowerShell prewarm completed in {sw.ElapsedMilliseconds}ms", "prewarm");
+
+            // Then the first Tab's cost, which is also process-wide: the first command-name
+            // completion analyses every module on the path, and on a cold daemon it overran the
+            // completion engine's 2s budget, so the user's first Tab came back with no native
+            // completions (measured: 3374ms, none). Paid here instead (~2.8s), after which a
+            // session host's first Get-Proc answers in ~65ms (SpareHostProbe).
+            //
+            // OUTSIDE the construction gate, deliberately: inside it, the first sm.connect would
+            // wait for this too, trading the first prompt for the first Tab. At Lowest priority
+            // and with nothing waiting on it, it only soaks up CPU the session build leaves idle
+            // (SpareHostProbe.SessionBuild_DuringCompletionWarmup measures the overlap).
+            sw.Restart();
+            var warmed = host.WarmCompletions(PowerShellWarmup.MaxWait);
+            ServerLog.Log($"completion warm-up completed in {sw.ElapsedMilliseconds}ms ({warmed})", "prewarm");
         }
         catch (Exception ex)
         {

@@ -312,6 +312,35 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// Runs one command-name completion (<c>Get-Proc</c>) and one parameter completion
+    /// (<c>Get-ChildItem -</c>) to completion, so the user's first Tab is not the one that pays
+    /// for command discovery.
+    ///
+    /// <para>
+    /// The first command-name completion in a process analyses every module on the path (the
+    /// module analysis cache is process-wide), and on a cold daemon that overran the 2s budget a
+    /// real completion has (<c>PowerShellCompletionEngine.CompletionTimeoutMs</c>): the reply came
+    /// back with no native completions at all. That budget is right — it bounds how long Tab can
+    /// hold the runspace ahead of the user's next command — so the cost is paid here instead,
+    /// under <paramref name="budget"/>, on a host no session is using yet. Never call this on a
+    /// host a session is using: it runs pipelines on the runspace.
+    /// </para>
+    /// </summary>
+    /// <returns>A one-line timing summary for the caller's log.</returns>
+    public string WarmCompletions(TimeSpan budget)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var command = _completionEngine.WarmNative("Get-Proc", 8, budget);
+        var commandMs = sw.ElapsedMilliseconds;
+        sw.Restart();
+        var parameter = _completionEngine.WarmNative("Get-ChildItem -", 15, budget);
+        var parameterMs = sw.ElapsedMilliseconds;
+        return $"command={commandMs}ms{(command ? "" : " (no matches)")} " +
+            $"parameter={parameterMs}ms{(parameter ? "" : " (no matches)")}";
+    }
+
+    /// <summary>
     /// Checks whether the cursor is at a trailing-pipe position.
     /// </summary>
     internal static bool IsAtPipePosition(string input, int cursorPosition)

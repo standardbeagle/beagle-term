@@ -190,6 +190,31 @@ internal sealed class PowerShellCompletionEngine
         return false;
     }
 
+    /// <summary>
+    /// Runs one native completion with <paramref name="budget"/> instead of
+    /// <see cref="CompletionTimeoutMs"/>, for <see cref="PowerShellHost.WarmCompletions"/>. A
+    /// warm-up stopped at the user-facing budget would stop the very analysis it exists to finish.
+    /// True when TabExpansion2 answered with at least one match.
+    /// </summary>
+    internal bool WarmNative(string input, int cursorPosition, TimeSpan budget)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddCommand("TabExpansion2")
+          .AddParameter("inputScript", input)
+          .AddParameter("cursorColumn", cursorPosition);
+        var asyncResult = ps.BeginInvoke();
+        if (!asyncResult.AsyncWaitHandle.WaitOne(budget))
+        {
+            try { ps.Stop(); } catch { }
+            return false;
+        }
+        var results = ps.EndInvoke(asyncResult);
+        return results.Count > 0
+            && results[0].BaseObject is CommandCompletion completion
+            && completion.CompletionMatches.Count > 0;
+    }
+
     private TabCompletionResult? GetNativeCompletions(string input, int cursorPosition,
         CancellationToken cancellationToken)
     {
