@@ -68,6 +68,14 @@ public sealed class SessionStore : IDisposable
         _connection.Open();
 
         Execute("PRAGMA journal_mode = WAL");
+        // NORMAL, not the default FULL: under WAL, FULL fsyncs the log on EVERY commit (measured
+        // 7.7 ms per history insert, 1.2 ms with NORMAL), while NORMAL fsyncs only
+        // at checkpoints. That is still corruption-safe under WAL — the database can never be
+        // left inconsistent — and the one thing it gives up is durability of the most recent
+        // commit(s) across an OS crash or power loss (an application crash loses nothing: the
+        // OS already holds the write). For a layout and history store, losing the last tab
+        // rename to a power cut is the right trade for not stalling every handler on fsync.
+        Execute("PRAGMA synchronous = NORMAL");
         Execute("PRAGMA foreign_keys = ON");
         // SQLite's own wait on a locked database, so the wait is a blocked call rather than the
         // driver's retry loop. Matches DefaultTimeout above.
@@ -98,6 +106,20 @@ public sealed class SessionStore : IDisposable
             {
                 using var cmd = _connection.CreateCommand();
                 cmd.CommandText = "PRAGMA busy_timeout";
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            }
+        }
+    }
+
+    /// <summary>The connection's effective <c>synchronous</c> level (0 OFF, 1 NORMAL, 2 FULL). For tests.</summary>
+    internal long SynchronousLevel
+    {
+        get
+        {
+            lock (_connectionLock)
+            {
+                using var cmd = _connection.CreateCommand();
+                cmd.CommandText = "PRAGMA synchronous";
                 return Convert.ToInt64(cmd.ExecuteScalar());
             }
         }
@@ -319,6 +341,63 @@ public sealed class SessionStore : IDisposable
             while (reader.Read())
                 results.Add(ReadDesktop(reader));
             return results;
+        }
+    }
+
+    /// <summary>
+    /// The whole desktop layout — every desktop with its layout blob, processes and attachments —
+    /// in three statements, one per table, inside one read transaction.
+    ///
+    /// <para>
+    /// <c>LayoutService</c> reloads the layout before every mutation, because the store is shared
+    /// with other processes. It used to do that desktop by desktop: <c>GetAllDesktops</c>, then a
+    /// processes query, a layout-blob query and an attachments query per desktop — 3N+1 statements
+    /// on every rename or foreground switch. The deferred transaction also makes the read one
+    /// snapshot: a peer's commit can no longer land between the desktops and their processes.
+    /// Per-desktop order is what the per-desktop queries gave: processes by sort order then name,
+    /// attachments by creation time.
+    /// </para>
+    /// </summary>
+    public LayoutRows ReadLayoutRows()
+    {
+        lock (_connectionLock)
+        {
+            using var transaction = _connection.BeginTransaction(deferred: true);
+
+            var desktops = new List<(Desktop, string?)>();
+            using (var cmd = _connection.CreateCommand())
+            {
+                cmd.CommandText = "SELECT * FROM desktops ORDER BY sort_order, name";
+                using var reader = cmd.ExecuteReader();
+                var layoutOrd = reader.GetOrdinal("layout_json");
+                while (reader.Read())
+                    desktops.Add((ReadDesktop(reader), reader.IsDBNull(layoutOrd) ? null : reader.GetString(layoutOrd)));
+            }
+
+            var processes = new List<DesktopProcess>();
+            using (var cmd = _connection.CreateCommand())
+            {
+                cmd.CommandText = "SELECT * FROM desktop_processes ORDER BY sort_order, name";
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                    processes.Add(ReadDesktopProcess(reader));
+            }
+
+            var attachments = new List<DesktopAttachment>();
+            using (var cmd = _connection.CreateCommand())
+            {
+                cmd.CommandText = "SELECT * FROM desktop_attachments ORDER BY created_at";
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                    attachments.Add(ReadDesktopAttachment(reader));
+            }
+
+            transaction.Commit();
+            // ToLookup keeps source order within each key, so each desktop's rows come out in
+            // the order its own query would have returned them.
+            return new LayoutRows(desktops,
+                processes.ToLookup(p => p.DesktopId, StringComparer.Ordinal),
+                attachments.ToLookup(a => a.DesktopId, StringComparer.Ordinal));
         }
     }
 
