@@ -1,6 +1,8 @@
 <script lang="ts">
   import Terminal from '$lib/components/Terminal.svelte';
-  import FileEditor from '$lib/components/FileEditor.svelte';
+  // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
+  import { loadFileEditor } from '$lib/components/lazy-components';
+  import { describeLoadError } from '$lib/utils/lazy-module';
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
@@ -400,16 +402,28 @@
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
   <div class="overlay-layer editor-layer">
-    {#key `${overlay.editorOwnerProcessId}:${overlay.editingFilePath}`}
-    <FileEditor
-      filePath={overlay.editingFilePath}
-      sessionId={editorSessionId}
-      savedContent={overlay.editorContent}
-      savedDirty={overlay.editorDirty}
-      onClose={() => overlayManager.closeEditor(overlay)}
-      onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
-    />
-    {/key}
+    <!-- The draft lives on the overlay (editorContent/editorDirty), not in the component, so the
+         editor mounting a moment later on its first open loses nothing. Once loaded the module
+         is cached and the await resolves before a pending state is ever shown. -->
+    {#await loadFileEditor()}
+      <div class="lazy-state" role="status">Loading editor…</div>
+    {:then { default: FileEditor }}
+      {#key `${overlay.editorOwnerProcessId}:${overlay.editingFilePath}`}
+      <FileEditor
+        filePath={overlay.editingFilePath}
+        sessionId={editorSessionId}
+        savedContent={overlay.editorContent}
+        savedDirty={overlay.editorDirty}
+        onClose={() => overlayManager.closeEditor(overlay)}
+        onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
+      />
+      {/key}
+    {:catch error}
+      <div class="lazy-state lazy-error" role="alert">
+        <span>Could not load the editor: {describeLoadError(error)}</span>
+        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeEditor(overlay)}>Close</button>
+      </div>
+    {/await}
   </div>
 {/if}
 
@@ -670,6 +684,23 @@
 
   .editor-layer {
     z-index: 2;
+  }
+
+  /* Stand-in while a lazily loaded overlay's module arrives, or the reason it did not. */
+  .lazy-state {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-sm, 8px);
+    background-color: var(--bg-primary);
+    color: var(--fg-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+  }
+
+  .lazy-error {
+    color: var(--intent-error);
   }
 
   .viewer-layer {
