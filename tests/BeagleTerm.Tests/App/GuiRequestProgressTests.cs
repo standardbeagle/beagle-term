@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
@@ -9,10 +10,29 @@ namespace BeagleTerm.Tests.App;
 /// The GUI→frontend half of "a request that is slow must never be reported as a request that is
 /// dead". The daemon→GUI half already had this (<c>SessionServer.RequestProgress</c>); without the
 /// twin, the frontend would fail a request underneath a bridge that was waiting patiently.
+///
+/// <para>
+/// Driven on a <see cref="FakeTimeProvider"/>: the ticks are scheduled on the clock the tests
+/// advance, so "no tick before a second", "a tick after it" and "none after dispose" are exact
+/// statements rather than real-time sleeps that had to sit in the serial TimingSensitive tail.
+/// </para>
 /// </summary>
-[Collection("TimingSensitive")]
 public sealed class GuiRequestProgressTests
 {
+    private readonly FakeTimeProvider _clock = new();
+    private readonly ConcurrentQueue<(string Type, object Payload)> _sent = new();
+
+    private GuiRequestProgress Begin(string type = "demo:thing")
+        => GuiRequestProgress.Begin((t, payload) => _sent.Enqueue((t, payload)), "c-1", type, _clock)!;
+
+    /// <summary>The ticker's continuation can land on another thread; wait (bounded) for it.</summary>
+    private async Task WaitForTicksAsync(int count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (_sent.Count < count && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.True(_sent.Count >= count, $"expected {count} tick(s), saw {_sent.Count}");
+    }
+
     /// <summary>
     /// Fire-and-forget messages — every keystroke on the PTY input path — must cost nothing here.
     /// Nobody is awaiting a reply, so there is no deadline to reassure.
@@ -28,26 +48,28 @@ public sealed class GuiRequestProgressTests
     [Fact]
     public async Task ShortRequest_EmitsNoHeartbeat()
     {
-        var sent = new ConcurrentQueue<(string Type, object Payload)>();
-        await using (GuiRequestProgress.Begin((type, payload) => sent.Enqueue((type, payload)), "c-1", "demo:thing"))
+        await using (Begin())
         {
-            await Task.Delay(50);
+            _clock.Advance(TimeSpan.FromMilliseconds(999));
+            await Task.Delay(50); // give a (wrongly) due tick the chance to land
         }
 
-        Assert.Empty(sent);
+        Assert.Empty(_sent);
     }
 
     [Fact]
     public async Task LongRequest_HeartbeatsUnderBothIdSpellings()
     {
-        var sent = new ConcurrentQueue<(string Type, object Payload)>();
-        await using (GuiRequestProgress.Begin((type, payload) => sent.Enqueue((type, payload)), "c-1", "sm:connect"))
+        await using (Begin("sm:connect"))
         {
-            await Task.Delay(1_600);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            await WaitForTicksAsync(1);
+            // Thereafter every two seconds.
+            _clock.Advance(TimeSpan.FromSeconds(2));
+            await WaitForTicksAsync(2);
         }
 
-        Assert.NotEmpty(sent);
-        var (type, payload) = sent.First();
+        var (type, payload) = _sent.First();
         Assert.Equal("rpc:progress", type);
 
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload));
@@ -55,7 +77,7 @@ public sealed class GuiRequestProgressTests
         Assert.Equal("c-1", json.RootElement.GetProperty("correlationId").GetString());
         Assert.Equal("c-1", json.RootElement.GetProperty("requestId").GetString());
         Assert.Equal("sm:connect", json.RootElement.GetProperty("type").GetString());
-        Assert.True(json.RootElement.GetProperty("elapsedMs").GetInt64() >= 0);
+        Assert.Equal(1000, json.RootElement.GetProperty("elapsedMs").GetInt64());
     }
 
     /// <summary>
@@ -65,14 +87,15 @@ public sealed class GuiRequestProgressTests
     [Fact]
     public async Task Dispose_StopsTheTicker()
     {
-        var sent = new ConcurrentQueue<(string Type, object Payload)>();
-        var progress = GuiRequestProgress.Begin((type, payload) => sent.Enqueue((type, payload)), "c-1", "demo:thing");
-        await Task.Delay(1_400);
-        await progress!.DisposeAsync();
+        var progress = Begin();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await WaitForTicksAsync(1);
+        await progress.DisposeAsync();
 
-        var countAtDispose = sent.Count;
-        await Task.Delay(1_000);
-        Assert.Equal(countAtDispose, sent.Count);
+        var countAtDispose = _sent.Count;
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        await Task.Delay(50);
+        Assert.Equal(countAtDispose, _sent.Count);
     }
 
     /// <summary>
@@ -81,8 +104,15 @@ public sealed class GuiRequestProgressTests
     [Fact]
     public async Task ThrowingSend_DoesNotEscape()
     {
-        await using var progress = GuiRequestProgress.Begin(
-            (_, _) => throw new InvalidOperationException("transport is gone"), "c-1", "demo:thing");
-        await Task.Delay(1_400);
+        var attempts = 0;
+        var progress = GuiRequestProgress.Begin(
+            (_, _) => { Interlocked.Increment(ref attempts); throw new InvalidOperationException("transport is gone"); },
+            "c-1", "demo:thing", _clock)!;
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Volatile.Read(ref attempts) == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.Equal(1, Volatile.Read(ref attempts)); // the throwing send really ran
+
+        await progress.DisposeAsync(); // and neither it nor dispose rethrows
     }
 }
