@@ -65,7 +65,13 @@ finally {
                 break
             }
             catch {
-                if ($attempt -eq 6) { throw }
+                if ($attempt -eq 6) {
+                    # Never throw from here: it would turn a passed verification into exit 1 (seen:
+                    # 211 passed, exit 1) or, worse, replace a real failure's exception with this
+                    # one. A directory under %TEMP% left behind is a warning, not a verdict.
+                    Write-Warning "could not remove $verificationRoot (still in use): $($_.Exception.Message)"
+                    break
+                }
                 Start-Sleep -Seconds 5
             }
         }

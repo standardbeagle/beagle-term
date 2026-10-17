@@ -36,17 +36,28 @@ internal sealed class FakeBridge : ISessionBridge
     public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)
     {
-        SentRequests.Add((method, @params));
-        SentTokens.Add(ct);
+        lock (_sync)
+        {
+            SentRequests.Add((method, @params));
+            SentTokens.Add(ct);
+        }
 
         if (RequestGate != null)
             await RequestGate.Task;
 
-        if (ResponseQueue.Count > 0)
-            return ResponseQueue.Dequeue();
+        // Requests released by one gate resume on whatever threads the pool gives them: inline one
+        // at a time usually, concurrently under load. An unlocked Count-then-Dequeue then handed
+        // BOTH the head reply ([True, True] where one True and one False were queued).
+        lock (_sync)
+        {
+            if (ResponseQueue.Count > 0)
+                return ResponseQueue.Dequeue();
+        }
 
         return new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null);
     }
+
+    private readonly Lock _sync = new();
 
     public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
     {
@@ -484,8 +495,8 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task ResolvePty_OnASlowBridge_ReturnsToTheCaller_AndConcurrentResolvesHoldNoThread()
     {
-        // Continuations run inline on release, one at a time (FakeBridge's queue is not
-        // thread-safe) — but not necessarily in the order the requests were sent.
+        // Released requests resume in no fixed order, and under load concurrently; FakeBridge
+        // hands out its queued replies under a lock.
         var gate = new TaskCompletionSource();
         _manager.Bridge.RequestGate = gate;
         _manager.Bridge.ResponseQueue.Enqueue(
