@@ -409,4 +409,80 @@ public class CommandAliasResolverTests
         Assert.NotNull(decision.ExpandedCommand);
         Assert.Contains("--flag", decision.ExpandedCommand);
     }
+    // ── A shell the session shadows ─────────────────────────────────────────────────────────
+    //
+    // ps-bash defines its own `bash` (Invoke-BashBash: a nested, non-interactive transpile for
+    // `bash -c` / `bash file`), so Get-Command answers with that instead of /usr/bin/bash. A bare
+    // `bash` on a WSL or SSH session therefore ran in the session and failed with "bash: ps-bash
+    // executable not found". The shadow here is a cmdlet alias — the same shape, no ps-bash needed.
+
+    /// <summary>A shell binary this host really has, or null (the test then skips, visibly).</summary>
+    private static string? HostShell(System.Management.Automation.Runspaces.Runspace rs)
+    {
+        foreach (var name in new[] { "bash", "sh", "zsh" })
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = rs;
+            ps.AddCommand("Get-Command").AddParameter("Name", name)
+              .AddParameter("CommandType", System.Management.Automation.CommandTypes.Application)
+              .AddParameter("ErrorAction", "SilentlyContinue");
+            if (ps.Invoke().Count > 0) return name;
+        }
+        return null;
+    }
+
+    [SkippableTheory]
+    [InlineData("")]
+    [InlineData(" -l")]
+    [InlineData(" --norc --noprofile")]
+    public void ResolveForPty_ShadowedShell_InteractiveInvocationGetsATerminal(string flags)
+    {
+        using var rs = CreateRunspace();
+        var shell = HostShell(rs);
+        Skip.If(shell is null, "no bash/sh/zsh executable on this host");
+        Run(rs, $"Set-Alias -Name {shell} -Value Get-ChildItem -Force");
+
+        var decision = CommandAliasResolver.ResolveForPty(shell + flags, rs);
+        Assert.True(decision.UsePty, $"'{shell}{flags}' asks for an interactive shell; the shadow must not keep it in the session");
+        Assert.Null(decision.ExpandedCommand);
+        Assert.True(CommandAliasResolver.ShouldUsePty(shell + flags, rs));
+    }
+
+    [SkippableTheory]
+    [InlineData(" -c \"echo hi\"")]
+    [InlineData(" -lc \"echo hi\"")]
+    [InlineData(" script.sh")]
+    [InlineData(" --rcfile x")]
+    public void ResolveForPty_ShadowedShell_ScriptOrOneShotStaysWithTheShadow(string args)
+    {
+        using var rs = CreateRunspace();
+        var shell = HostShell(rs);
+        Skip.If(shell is null, "no bash/sh/zsh executable on this host");
+        Run(rs, $"Set-Alias -Name {shell} -Value Get-ChildItem -Force");
+
+        Assert.False(CommandAliasResolver.ResolveForPty(shell + args, rs).UsePty,
+            "a script or -c invocation is what the shadow serves; it must keep resolving there");
+        Assert.False(CommandAliasResolver.ShouldUsePty(shell + args, rs));
+    }
+
+    [SkippableFact]
+    public void ResolveForPty_ShadowedShellNameWithNoRealShell_StaysWithTheShadow()
+    {
+        using var rs = CreateRunspace();
+        // `fish` stands in for a shell name the host does not have: only the shadow exists.
+        Skip.If(HostShellNamed(rs, "fish"), "this host has fish");
+        Run(rs, "Set-Alias -Name fish -Value Get-ChildItem -Force");
+
+        Assert.False(CommandAliasResolver.ResolveForPty("fish", rs).UsePty);
+    }
+
+    private static bool HostShellNamed(System.Management.Automation.Runspaces.Runspace rs, string name)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = rs;
+        ps.AddCommand("Get-Command").AddParameter("Name", name)
+          .AddParameter("CommandType", System.Management.Automation.CommandTypes.Application)
+          .AddParameter("ErrorAction", "SilentlyContinue");
+        return ps.Invoke().Count > 0;
+    }
 }

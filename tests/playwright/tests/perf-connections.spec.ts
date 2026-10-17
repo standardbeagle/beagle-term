@@ -177,6 +177,12 @@ test.describe("connection performance", () => {
       snapshot,
       note: echoNote,
     });
+    // Recorded first, so the report keeps the row; then failed. As a note alone this hid a real
+    // bug on every run: a bare `bash` on WSL and SSH ran in the session (ps-bash's shadowing
+    // `bash`) and failed with "ps-bash executable not found" instead of opening a terminal.
+    if (echoNote?.startsWith("could not start")) {
+      throw new Error(`[perf] ${transport}: ${echoNote}`);
+    }
   }
 
   test("local", async ({ page }) => {

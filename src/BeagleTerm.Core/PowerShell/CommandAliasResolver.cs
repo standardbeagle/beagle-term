@@ -163,6 +163,52 @@ public static class CommandAliasResolver
     }
 
     /// <summary>
+    /// A shell started for interactive use — bare <c>bash</c>, <c>bash -l</c>, <c>zsh -i</c>: a
+    /// shell binary followed by flags only, none of them a <c>-c</c> one-shot. A non-flag operand
+    /// (<c>bash script.sh</c>) runs a script, not a session, and is not one.
+    /// </summary>
+    private static bool IsInteractiveShellInvocation(string trimmedSegment, string token)
+    {
+        if (!ShellBinaries.Contains(Path.GetFileNameWithoutExtension(token)))
+            return false;
+        if (IsNonInteractiveShellInvocation(trimmedSegment, token))
+            return false;
+        foreach (var part in trimmedSegment[token.Length..].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part[0] != '-') return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// An interactive shell invocation (<see cref="IsInteractiveShellInvocation"/>) whose name the
+    /// session resolves to something other than the shell, while the host does have the real one.
+    ///
+    /// <para>
+    /// ps-bash shadows the shell names with its own <c>bash</c> — <c>Invoke-BashBash</c>, a nested
+    /// non-interactive transpile that serves <c>bash -c</c> and <c>bash file</c> — so Get-Command
+    /// answers with that, and a bare <c>bash</c> ran in the session: on a WSL or SSH host it failed
+    /// outright ("bash: ps-bash executable not found", the remote has no ps-bash executable), and
+    /// nowhere could it be the interactive shell that was asked for. When the host has the real
+    /// shell, an interactive invocation of it gets a terminal, exactly as an unshadowed
+    /// application does; script and <c>-c</c> invocations keep what the session resolves.
+    /// </para>
+    /// </summary>
+    private static bool IsShadowedInteractiveShell(
+        string trimmedSegment, string token, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        if (!IsInteractiveShellInvocation(trimmedSegment, token))
+            return false;
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = runspace;
+        ps.AddCommand("Get-Command")
+          .AddParameter("Name", token)
+          .AddParameter("CommandType", System.Management.Automation.CommandTypes.Application)
+          .AddParameter("ErrorAction", "SilentlyContinue");
+        return ps.Invoke().Count > 0;
+    }
+
+    /// <summary>
     /// Detects tokens that are PowerShell syntax (not command names).
     /// These should always route to PS SDK, never to PTY or Get-Command.
     /// </summary>
@@ -313,7 +359,14 @@ public static class CommandAliasResolver
         var underlying = ResolveToUnderlyingCommand(info, runspace);
         var runsNative = underlying.CommandType is System.Management.Automation.CommandTypes.Application
             or System.Management.Automation.CommandTypes.ExternalScript;
-        if (!runsNative || IsNonInteractiveShellInvocation(trimmed, token))
+        if (!runsNative)
+        {
+            // A shadowed interactive shell still gets its terminal; see IsShadowedInteractiveShell.
+            return IsShadowedInteractiveShell(trimmed, token, runspace)
+                ? new PtyRoutingDecision(true, null)
+                : new PtyRoutingDecision(false, null);
+        }
+        if (IsNonInteractiveShellInvocation(trimmed, token))
             return new PtyRoutingDecision(false, null);
 
         return new PtyRoutingDecision(true, ExpandCommand(info, userArgs, runspace));
@@ -443,7 +496,10 @@ public static class CommandAliasResolver
                 return true;
             }
 
-            // Cmdlet, Function, Script, Filter, Configuration → PS SDK
+            // Cmdlet, Function, Script, Filter, Configuration → PS SDK — except a shadowed
+            // interactive shell (IsShadowedInteractiveShell), which is a request for a terminal.
+            if (IsShadowedInteractiveShell(trimmed, token, runspace))
+                return true;
         }
 
         return false;
