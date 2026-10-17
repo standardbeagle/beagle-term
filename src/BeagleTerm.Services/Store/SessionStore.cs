@@ -103,6 +103,22 @@ public sealed class SessionStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Shortens the locked-database wait (both SQLite's <c>busy_timeout</c> and the driver's
+    /// command timeout) for a test that drives the give-up path, so it does not spend the
+    /// production <see cref="BusyTimeoutSeconds"/> on a lock it holds on purpose.
+    /// </summary>
+    internal void OverrideBusyTimeoutForTests(int seconds)
+    {
+        lock (_connectionLock)
+        {
+            _connection.DefaultTimeout = seconds;
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = $"PRAGMA busy_timeout = {seconds * 1000}";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>The newest schema version this binary knows how to read and write.</summary>
     public static int LatestSchemaVersion => Migrations[^1].Version;
 

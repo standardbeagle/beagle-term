@@ -86,6 +86,10 @@ public sealed class AgentSessionResolutionTests : IDisposable
     [InlineData("acp:attach")]
     public async Task Acp_UnknownSessionManager_FailsOnAcpErrorInsteadOfSpawningLocally(string method)
     {
+        // Short, not zero: the wait loop still runs (and still ends in an error rather than the
+        // local channel), without spending the production 5s on an id that never registers.
+        _acpHandler.ContextWait = TimeSpan.FromMilliseconds(150);
+
         var (type, payload) = await SingleReplyFor(method, """
         { "sessionManagerId": "sm-gone", "sessionId": "acp-1", "correlationId": "corr-a1", "agent": "opencode" }
         """);
