@@ -14,7 +14,7 @@ public class ConnectionProfileServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         var dbPath = Path.Combine(_tempDir, "sessions.db");
-        _store = new SessionStore(dbPath);
+        _store = new SessionStore(TempStore.Migrated(dbPath));
         _service = new ConnectionProfileService(_store);
     }
 

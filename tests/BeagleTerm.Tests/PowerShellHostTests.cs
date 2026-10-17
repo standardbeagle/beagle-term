@@ -1,15 +1,24 @@
 using Xunit;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Tests.PowerShell;
 
 namespace BeagleTerm.Tests;
 
+/// <summary>
+/// Shares one host across the class (<see cref="SharedPowerShellHostFixture"/>).
+/// Every test on <c>_host</c> reads only what its own commands just set (<c>$__LastResult</c> and
+/// <c>$__LastObjects</c> are replaced by every command) or nothing at all. Kept on their own host:
+/// the two cancellation tests (a stopped pipeline is the thing under test, and one that did not
+/// stop would take every later test with it) and the two <c>$__History</c> tests (history
+/// accumulates across commands, and they assert its exact length).
+/// </summary>
 [Collection("PsRunspaceSerial")]
-public class PowerShellHostTests : IDisposable
+public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
 {
-    private readonly PowerShellHost _host = new("TestSession");
+    private readonly PowerShellHost _host;
 
-    public void Dispose() => _host.Dispose();
+    public PowerShellHostTests(SharedPowerShellHostFixture fixture) => _host = fixture.Host;
 
     [Fact]
     public async Task ExecuteAsync_SimpleCommand_ReturnsOutput()
@@ -72,7 +81,7 @@ public class PowerShellHostTests : IDisposable
     public async Task ExecuteAsync_CanBeCancelled()
     {
         // This test needs its own host since cancellation may leave it in a bad state
-        using var host = new PowerShellHost("CancelTest");
+        using var host = new PowerShellHost("CancelTest", noPsBashProfile: true);
         var outputs = new List<OutputBlock>();
         var objects = new List<ObjectData>();
         var errors = new List<string>();
@@ -95,7 +104,7 @@ public class PowerShellHostTests : IDisposable
     [Fact]
     public async Task ExecuteAsync_CancelledWhileRunning_StopsThePipelinePromptly()
     {
-        using var host = new PowerShellHost("CancelPromptTest");
+        using var host = new PowerShellHost("CancelPromptTest", noPsBashProfile: true);
         using var cts = new CancellationTokenSource();
         var outputs = new List<string>();
 
@@ -184,14 +193,16 @@ public class PowerShellHostTests : IDisposable
     [Fact]
     public async Task ExecuteAsync_History_KeepsRecentSmallResults()
     {
+        // Its own host: $__History accumulates across commands and this asserts its exact length.
+        using var host = new PowerShellHost("HistoryCountTest", noPsBashProfile: true);
         for (int i = 0; i < 12; i++)
         {
-            await _host.ExecuteAsync(
+            await host.ExecuteAsync(
                 $"1..{i + 1} | ForEach-Object {{ [pscustomobject]@{{ n = $_ }} }}",
                 _ => { }, _ => { }, _ => { });
         }
 
-        var history = _host.GetVariable("__History") as ObjectData[][];
+        var history = host.GetVariable("__History") as ObjectData[][];
         Assert.NotNull(history);
         Assert.Equal(10, history.Length);
     }
@@ -199,14 +210,16 @@ public class PowerShellHostTests : IDisposable
     [Fact]
     public async Task ExecuteAsync_History_IsByteBounded()
     {
+        // Its own host: $__History accumulates across commands and this asserts its length.
+        using var host = new PowerShellHost("HistoryBytesTest", noPsBashProfile: true);
         for (int i = 0; i < 3; i++)
         {
-            await _host.ExecuteAsync(
+            await host.ExecuteAsync(
                 "1..1000 | ForEach-Object { [pscustomobject]@{ payload = ('x' * 2000); n = $_ } }",
                 _ => { }, _ => { }, _ => { });
         }
 
-        var history = _host.GetVariable("__History") as ObjectData[][];
+        var history = host.GetVariable("__History") as ObjectData[][];
         Assert.NotNull(history);
         Assert.True(history.Length < 3,
             $"history retained {history.Length} large entries; expected byte-bounded eviction");
@@ -273,7 +286,7 @@ public class PowerShellHostTests : IDisposable
 [Collection("TimingSensitive")]
 public class PowerShellHostLatencyTests : IDisposable
 {
-    private readonly PowerShellHost _host = new("LatencyTests");
+    private readonly PowerShellHost _host = new("LatencyTests", noPsBashProfile: true);
 
     public void Dispose() => _host.Dispose();
 
@@ -418,10 +431,14 @@ public class SessionTests
 /// reason that is about the box, not about what completion returns. These tests assert content;
 /// the cold-start latency is a product question, not theirs.
 /// </para>
+/// <para>
+/// The developer's <c>~/.psbashrc</c> is not sourced (<c>noPsBashProfile</c>): a function or alias
+/// it defines is a completion candidate, so it made these results depend on whose machine ran them.
+/// </para>
 /// </summary>
 public sealed class CompletionHostFixture : IAsyncLifetime
 {
-    public PowerShellHost Host { get; } = new("TestCompletions");
+    public PowerShellHost Host { get; } = new("TestCompletions", noPsBashProfile: true);
 
     public Task InitializeAsync() => Host.ExecuteAsync(
             "Get-Command -Name Get-Proc* -ErrorAction SilentlyContinue | Out-Null",

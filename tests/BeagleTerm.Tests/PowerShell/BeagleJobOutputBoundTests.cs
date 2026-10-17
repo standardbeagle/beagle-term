@@ -197,7 +197,7 @@ public class ReceiveJobTruncationWarningTests
     public async Task ReceiveJob_WhenOutputWasDropped_WarnsThatOutputIsIncomplete()
     {
         var jobManager = new BeagleJobManager();
-        using var host = new PowerShellHost("job-truncation", jobManager);
+        using var host = new PowerShellHost("job-truncation", jobManager, noPsBashProfile: true);
 
         var job = jobManager.StartJob("Start-Sleep -Milliseconds 1", name: "capped");
         for (int i = 0; i < BeagleJob.MaxRetainedPerStream + 5; i++)
