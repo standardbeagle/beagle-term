@@ -155,8 +155,13 @@ internal sealed class SessionManagerInstance : IDisposable
 
     public SessionManagerInstance(string sessionId, string clientId,
         ConnectionKind connectionKind = ConnectionKind.Local, string? connectionUri = null,
-        string? defaultPsBashRc = null)
+        string? defaultPsBashRc = null, SpareHost? spare = null)
     {
+        // A spare was built for an id it minted itself (its host is named after it); a manager
+        // under a different id would report one name in session.list and log another.
+        if (spare is not null && spare.SessionId != sessionId)
+            throw new ArgumentException("A spare host must be adopted under the id it was built for", nameof(spare));
+
         Id = sessionId;
         ClientId = clientId;
         ConnectionKind = connectionKind;
@@ -181,21 +186,34 @@ internal sealed class SessionManagerInstance : IDisposable
         InitializeShellConfig();
         var shellMs = Split();
 
-        var env = new Dictionary<string, string>();
-        if (ShellConfig.ExtractedPath != null) env["PATH"] = ShellConfig.ExtractedPath;
-
-        _jobManager = new BeagleJobManager(() => Cwd);
-        var jobMs = Split();
-
-        // Serialized against the daemon's background prewarm: see PowerShellWarmup. Building
-        // concurrently with another host costs ~4.8s where building after one costs ~1.7s.
-        _host = PowerShellWarmup.Serialize("session", () =>
-            new PowerShellHost($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
-                _jobManager,
-                converters: BeagleServices.Converters,
-                services: BeagleServices.Registrations,
-                environmentVariables: env.Count > 0 ? env : null,
-                defaultPsBashRcContent: defaultPsBashRc));
+        if (spare is not null)
+        {
+            // Built ahead of time by SpareHostPool with exactly the arguments the branch below
+            // would pass (SpareHostSpec); the caller checked the match. Its job manager reported
+            // no working directory until now — the same as this manager's own does while it is
+            // being constructed, when Cwd is still null.
+            _jobManager = spare.JobManager;
+            spare.BindWorkingDirectory(() => Cwd);
+            _host = spare.Host;
+        }
+        else
+        {
+            _jobManager = new BeagleJobManager(() => Cwd);
+            try
+            {
+                // Serialized against the daemon's background prewarm: see PowerShellWarmup.
+                // Building concurrently with another host costs ~4.8s where building after one
+                // costs ~1.7s.
+                _host = PowerShellWarmup.Serialize("session", () =>
+                    CreateHost(sessionId, _jobManager, HostEnvironment(), defaultPsBashRc));
+            }
+            catch
+            {
+                // Its poll loop runs until disposed, and no caller holds this instance.
+                try { _jobManager.Dispose(); } catch { }
+                throw;
+            }
+        }
         var hostMs = Split();
 
         // A failure past this point (cwd read, console construction) must not strand the
@@ -217,14 +235,49 @@ internal sealed class SessionManagerInstance : IDisposable
         ServerLog.Log(
             $"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} constructed in " +
             $"{sw.ElapsedMilliseconds}ms " +
-            $"(shell={shellMs} job={jobMs} pshost={hostMs} cwd={cwdMs} console={consoleMs})");
+            $"(shell={shellMs} pshost={hostMs}{(spare is not null ? " spare" : "")} " +
+            $"cwd={cwdMs} console={consoleMs})");
         }
         catch
         {
             try { _host.Dispose(); } catch { }
+            try { _jobManager.Dispose(); } catch { }
             throw;
         }
     }
+
+    /// <summary>
+    /// The environment every session host is built with: the login shell's PATH. A property of
+    /// the daemon, not of a session (see <see cref="SharedShellConfig"/>), so a spare built from
+    /// it earlier is built from what a session built now would get.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? HostEnvironment()
+    {
+        var path = SharedShellConfig.Value.ExtractedPath;
+        return path is null ? null : new Dictionary<string, string> { ["PATH"] = path };
+    }
+
+    /// <summary>
+    /// Whether <see cref="HostEnvironment"/> is already known. Resolving it the first time spawns
+    /// the login shell (seconds on WSL), so a caller that only wants to ASK about a spare checks
+    /// this first rather than blocking a dispatch thread on it — no spare can exist before it.
+    /// </summary>
+    internal static bool HostEnvironmentResolved => SharedShellConfig.IsValueCreated;
+
+    /// <summary>
+    /// Builds a session's PowerShell host. The one set of constructor arguments, shared by a
+    /// manager building its own and by <see cref="SpareHostPool{TSpare}"/> building one ahead of time —
+    /// a spare is only ever adoptable because both go through here. Not serialized: callers wrap
+    /// it in <see cref="PowerShellWarmup.Serialize{T}"/>.
+    /// </summary>
+    internal static PowerShellHost CreateHost(string sessionId, BeagleJobManager jobManager,
+        IReadOnlyDictionary<string, string>? environment, string? defaultPsBashRc) =>
+        new($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
+            jobManager,
+            converters: BeagleServices.Converters,
+            services: BeagleServices.Registrations,
+            environmentVariables: environment,
+            defaultPsBashRcContent: defaultPsBashRc);
 
     /// <summary>
     /// Detects the login shell, extracts PATH from it, and stores the result as ShellConfig.

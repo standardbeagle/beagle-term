@@ -35,6 +35,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // One cold host build at a time, waited for asynchronously (see ConnectUnderKeyAsync).
     private readonly SemaphoreSlim _buildTurn = new(1, 1);
 
+    /// <summary>
+    /// The daemon's ready-built host, adopted by the next connect that matches it. Null (every
+    /// in-process test server, or <c>BEAGLE_SPARE_HOST=off</c>): every connect builds its own.
+    /// Set once by <see cref="SessionServer.EnableSpareHosts"/>, before the server accepts.
+    /// </summary>
+    internal SpareHostPool<SpareHost>? SpareHosts { get; set; }
+
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
@@ -184,40 +191,76 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         // Create new session manager
-        var sessionId = Guid.NewGuid().ToString("N");
         var requestedCwd = request.GetStringParam("requestedCwd");
         // Default .psbashrc content the GUI resolved for a machine lacking its own (may be null).
         var defaultPsBashRc = request.GetStringParam("defaultPsBashRc");
         string? warning = null;
 
         SessionManagerInstance sm;
-        // Connects for different keys now run concurrently (DispatchOrdering keys them per
-        // reattach key), but host construction is serialized anyway (PowerShellWarmup) — and it
-        // waits there on a BLOCKED thread. A restore of many desktops would park one pool thread
-        // per desktop on that wait. Queue for the turn here, asynchronously, so a cold build
-        // holds a thread only while it is actually building. Bounded like PowerShellWarmup's own
-        // wait: a wedged build degrades the next one to "unserialized", never to "stuck".
-        var buildTurn = await _buildTurn.WaitAsync(PowerShellWarmup.MaxWait, cancellationToken);
+        // While this connect is getting a host, no spare build starts (SpareHostPool): one
+        // started now would take the construction gate ahead of us, or of the next desktop in a
+        // restore. Ended as soon as the manager exists, with the spec the next spare should match.
+        var spares = SpareHosts;
+        var demand = spares?.BeginDemand();
+        SpareHostSpec? spec = null;
         try
         {
-            try
+            SpareHost? spare = null;
+            // No spare can exist before the host environment is known (spares are built from a
+            // spec a connect recorded), and resolving it spawns the login shell — so a connect
+            // that would have to resolve it does not stop to ask.
+            if (spares is not null && SessionManagerInstance.HostEnvironmentResolved)
             {
-                sm = new SessionManagerInstance(sessionId, client.Id, connectionKind, connectionUri, defaultPsBashRc);
+                spec = new SpareHostSpec(SessionManagerInstance.HostEnvironment(), defaultPsBashRc);
+                spare = await spares.TryTakeAsync(spec, PowerShellWarmup.MaxWait, cancellationToken);
             }
-            finally
+
+            if (spare is not null)
             {
-                if (buildTurn) _buildTurn.Release();
+                // Adopted under the id it was built for (its host is named after it). A throw
+                // past adoption disposes the spare with the manager, as for a host of its own.
+                sm = new SessionManagerInstance(spare.SessionId, client.Id, connectionKind,
+                    connectionUri, defaultPsBashRc, spare);
+            }
+            else
+            {
+                // Connects for different keys now run concurrently (DispatchOrdering keys them per
+                // reattach key), but host construction is serialized anyway (PowerShellWarmup) —
+                // and it waits there on a BLOCKED thread. A restore of many desktops would park one
+                // pool thread per desktop on that wait. Queue for the turn here, asynchronously, so
+                // a cold build holds a thread only while it is actually building. Bounded like
+                // PowerShellWarmup's own wait: a wedged build degrades the next one to
+                // "unserialized", never to "stuck".
+                var buildTurn = await _buildTurn.WaitAsync(PowerShellWarmup.MaxWait, cancellationToken);
+                try
+                {
+                    sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), client.Id,
+                        connectionKind, connectionUri, defaultPsBashRc);
+                }
+                finally
+                {
+                    if (buildTurn) _buildTurn.Release();
+                }
             }
             sm.BindNotificationClient(client);
+            spec ??= spares is null ? null : new SpareHostSpec(SessionManagerInstance.HostEnvironment(), defaultPsBashRc);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            demand?.End(null);
             // A runspace construction failure carries host paths and module names; log it, and
             // answer with the allowlisted opaque error (security rule 3).
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex,
                 cancellationToken);
             return;
         }
+        finally
+        {
+            // Idempotent: the failure path ended it already, without a spec; a cancelled wait
+            // ends it here. Success records what the next spare should be built for.
+            demand?.End(spec);
+        }
+        var sessionId = sm.Id;
 
         // Apply requested CWD if provided. A throw here (e.g. RunspaceBusyException from a
         // session whose first command is already running) must dispose the manager — it is

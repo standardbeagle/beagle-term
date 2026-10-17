@@ -634,6 +634,32 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// The <c>~/.psbashrc</c> a host constructed with <paramref name="environmentVariables"/>
+    /// sources. Public so a caller that keeps a built host for later (the daemon's spare host)
+    /// can tell whether the file has changed since — the one place this is decided.
+    /// </summary>
+    public static string ResolvePsBashRcPath(IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        // Home resolution mirrors ps-bash: PSBASH_HOME overrides the real user profile so
+        // the rc can be isolated (tests, sandboxes) without touching ~. Prefer the session's
+        // injected environment over the process env — that keeps parallel sessions/tests from
+        // racing on a shared process-level variable.
+        string home;
+        if (environmentVariables != null
+            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
+            && !string.IsNullOrEmpty(injectedHome))
+        {
+            home = injectedHome;
+        }
+        else
+        {
+            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+        return Path.Combine(home, ".psbashrc");
+    }
+
+    /// <summary>
     /// Locates and sources <c>~/.psbashrc</c> into the runspace at startup. The file is
     /// bash (the same dialect ps-bash transpiles): comment/blank lines are dropped, the
     /// remainder is transpiled as one block via <see cref="BashTranspiler"/> and executed
@@ -657,26 +683,9 @@ public sealed class PowerShellHost : IDisposable
         if (!_psBashModuleLoaded)
             return;
 
-        // Home resolution mirrors ps-bash: PSBASH_HOME overrides the real user profile so
-        // the rc can be isolated (tests, sandboxes) without touching ~. Prefer the session's
-        // injected environment over the process env — that keeps parallel sessions/tests from
-        // racing on a shared process-level variable.
-        string home;
-        if (environmentVariables != null
-            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
-            && !string.IsNullOrEmpty(injectedHome))
-        {
-            home = injectedHome;
-        }
-        else
-        {
-            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
-                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        }
-
         // The target machine's own file always takes precedence; the configured default is
         // used only when this machine has no ~/.psbashrc.
-        var rcPath = Path.Combine(home, ".psbashrc");
+        var rcPath = ResolvePsBashRcPath(environmentVariables);
         string content;
         string label;
         if (File.Exists(rcPath))
