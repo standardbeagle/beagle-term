@@ -179,6 +179,42 @@ public sealed class RemoteHostLayoutWslTests
         Assert.Contains("SCRIPT=DONE", output);
     }
 
+    [SkippableFact]
+    public async Task DaemonStart_ReportsTheBindAsItsLastLine_WhichIsWhatAWslStartTrusts()
+    {
+        // A WSL start no longer polls behind the start script when the script says RUNNING, so the
+        // report itself is load-bearing: run the real script against a fake daemon that binds the
+        // real socket path late, and read its output the way WslConnection does.
+        await SkipUnlessWslAsync();
+        var instance = ThrowawayInstance();
+        var layout = RemoteHostLayout.For(instance);
+        string start;
+        using (RemoteHostLayout.UseForTest(instance))
+            start = RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", 10);
+
+        var output = await RunInTempHomeAsync(
+            "command -v python3 >/dev/null 2>&1 || { echo NOPY; exit 0; }; " +
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            "echo \"$SOCK\" > \"$HOME/sockpath\"; " +
+            $"D=\"$HOME/{layout.ServerDirName}\"; mkdir -p \"$D\"; " +
+            // The fake: binds the socket 0.4s after launch (python3 as its child, so this sh with
+            // the daemon's path in its cmdline stays alive for the start's liveness scan).
+            "printf '%s\\n' '#!/bin/sh' 'echo $$ > \"$HOME/fakepid\"' 'sleep 0.4' " +
+            "'python3 -c \"import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(15)\" \"$(cat \"$HOME/sockpath\")\"' " +
+            "> \"$D/workspace-server\"; chmod +x \"$D/workspace-server\"; " +
+            "_s=$(date +%s%N); echo 'REPORT<<'; ( " + layout.SocketPathPrologue + "; " + start + " ); echo '>>REPORT'; " +
+            "echo \"ELAPSED_MS=$(( ($(date +%s%N) - _s) / 1000000 ))\"; " +
+            // By the pid the fake recorded: this shell's own cmdline carries the start script, so a
+            // pattern naming the daemon's path would match the test itself.
+            "_DP=$(cat \"$HOME/fakepid\" 2>/dev/null); " +
+            "[ -n \"$_DP\" ] && { pkill -P $_DP; kill $_DP; } 2>/dev/null; true");
+
+        Skip.If(output.Contains("NOPY"), "no python3 in the distro to bind a Unix socket");
+        var from = output.IndexOf("REPORT<<", StringComparison.Ordinal) + "REPORT<<".Length;
+        var report = output[from..output.IndexOf(">>REPORT", StringComparison.Ordinal)];
+        Assert.True(RemoteConnectionBase.DaemonStartReportedRunning(report), report);
+    }
+
     [SkippableTheory]
     [InlineData("default", 0)]
     [InlineData("dev", 0)]

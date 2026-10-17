@@ -1022,7 +1022,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
             "fi; " +
             $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
-            "_i=0; _ng=0; " +
+            // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
+            // tick made it wait up to a quarter second past the bind. That second is the loop's
+            // first four ticks (_i starts at 4), so the budget is unchanged, and the liveness scan
+            // below first runs at ~1s — a crash still ends the wait after five absent scans.
+            "_f=0; while [ $_f -lt 20 ] && [ ! -S \"$SOCK\" ]; do sleep 0.05; _f=$((_f+1)); done; " +
+            "_i=4; _ng=0; " +
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
             // The liveness scan, throttled to every 4th 250ms tick.
@@ -1057,6 +1062,22 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// Reads a <see cref="DaemonStartScript"/> report: null when the socket bound, else what to
     /// say about why it did not — the log's head when there was one.
     /// </summary>
+    /// <summary>
+    /// Whether a <see cref="DaemonStartScript"/> report says, unambiguously, that the socket bound:
+    /// its last line is exactly <see cref="DaemonStartedMarker"/> and nothing in it is a failure
+    /// report. Stricter than <see cref="DaemonStartFailure"/> (which reads a trailing marker as
+    /// success), because a caller uses this to SKIP verifying the bind: anything else — no output, a
+    /// failure, a log head that happens to end in the marker — is "not proven", and the caller
+    /// verifies as it always did.
+    /// </summary>
+    internal static bool DaemonStartReportedRunning(string? output)
+    {
+        if (string.IsNullOrEmpty(output) ||
+            output.Contains(DaemonStartFailedMarker, StringComparison.Ordinal)) return false;
+        var last = output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
+        return string.Equals(last, DaemonStartedMarker, StringComparison.Ordinal);
+    }
+
     internal static string? DaemonStartFailure(string output, int waitSeconds)
     {
         var result = output.Trim();

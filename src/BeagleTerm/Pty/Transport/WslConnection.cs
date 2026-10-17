@@ -97,9 +97,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     /// <summary>
     /// Timeout for the daemon-start + socket-wait stage.
-    /// The shell script starts the daemon and exits immediately; socket polling
-    /// is done in .NET (<see cref="PollForSocketAsync"/>) so it is fully subject
-    /// to <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
+    /// The shell script starts the daemon and waits in-shell (up to
+    /// <see cref="DaemonSocketWaitSeconds"/>) for the socket; when it does not report the bind,
+    /// .NET polls for it (<see cref="PollForSocketAsync"/>), fully subject to
+    /// <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
     /// on loaded machines and slow WSL 2 I/O. The outer ConnectTimeout (180s) on
     /// WslConnectionManager is the hard ceiling; each stage must fit within it.
     /// </summary>
@@ -554,8 +555,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// The shared daemon start (<see cref="RemoteConnectionBase.DaemonStartScript"/>) for this
     /// distro: the probed <c>setsid</c> (quoted: it came back from the host), the FD or SC
     /// command, and WSL's 30s in-shell budget — the wait that keeps the WSL2 instance alive
-    /// through dotnet's cold start. Its report is not read here: <see cref="PollForSocketAsync"/>
-    /// verifies the bind from .NET and stays cancellable.
+    /// through dotnet's cold start. Its report is read by <see cref="AwaitSocketAfterStartAsync"/>,
+    /// which falls back to <see cref="PollForSocketAsync"/> unless the socket is reported bound.
     /// </summary>
     private string BuildDaemonStart()
     {
@@ -670,14 +671,38 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         {
             // The start backgrounds the daemon and then blocks in-shell until the socket binds —
             // this keeps the WSL2 instance alive through dotnet's cold start (see
-            // DaemonStartScript). PollForSocketAsync then verifies the bind from .NET and stays
-            // cancellation-responsive.
+            // DaemonStartScript).
             using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
+            var report = await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
                 DaemonStartTimeoutMs, "daemon-start");
-            await PollForSocketAsync(daemonCts.Token, ct);
+            await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
         }
+    }
+
+    /// <summary>
+    /// After a <see cref="DaemonStartScript"/>: done if the script itself saw the socket bind, else
+    /// <see cref="PollForSocketAsync"/>.
+    ///
+    /// <para>
+    /// The script's own <c>[ -S "$SOCK" ]</c> on the prologue's socket path is the very test the
+    /// poll makes, already passed, so a <see cref="DaemonStartedMarker"/> report needs no second
+    /// look. Skipping it saves the poll's 800ms initial delay and a <c>wsl.exe</c> round trip on
+    /// every cold start. Anything less than an unambiguous report (a failure, no output, a stray
+    /// line) takes the poll exactly as before — it is what tells a daemon still starting from one
+    /// that died, and what reads the crash log.
+    /// </para>
+    /// </summary>
+    private async Task AwaitSocketAfterStartAsync(string report, CancellationToken ct, CancellationToken userCt)
+    {
+        if (DaemonStartReportedRunning(report))
+        {
+            DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");
+            return;
+        }
+        DiagnosticLog.Log($"WSL daemon start did not report a bound socket on {Host} " +
+            $"({DaemonStartFailure(report, DaemonSocketWaitSeconds)}); polling for it");
+        await PollForSocketAsync(ct, userCt);
     }
 
     /// <summary>
@@ -734,13 +759,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private async Task ForceStartDaemonAsync(CancellationToken ct)
     {
         // Kill the existing daemon, start a fresh one. The start blocks in-shell until the socket
-        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript);
-        // PollForSocketAsync then verifies from .NET and stays cancellation-aware.
+        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript); its
+        // report is read, and polled behind only when it does not say the socket bound.
         using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
-        await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
+        var report = await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
             daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-        await PollForSocketAsync(daemonCts.Token, ct);
+        await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
     }
 
     /// <summary>
