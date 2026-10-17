@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 /**
  * Signals for the two things the suite used to wait out with fixed sleeps around a reload:
@@ -12,6 +12,34 @@ import type { Page } from '@playwright/test';
  *    `window.__beagleRestoreSettled` (stores/restore-settled.ts) — true once the layout request
  *    and every connect and liveness list the restore started have settled.
  */
+
+/**
+ * Exposes the app's backend WebSocket as `window.__beagleBackendSocket` on every document `target`
+ * loads: the socket whose first Beagle message is `config:trace`, never Vite's. Install it before
+ * the first navigation. The shared worker page has it already (fixtures/shared.ts); a spec that
+ * makes its own context installs it on its page.
+ */
+export async function installBackendSocketSeam(target: Page | BrowserContext): Promise<void> {
+  await target.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    class CapturingWebSocket extends NativeWebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener('message', (event) => {
+          try {
+            const message = JSON.parse(String(event.data)) as { type?: string };
+            if (message.type === 'config:trace') {
+              (window as unknown as { __beagleBackendSocket?: WebSocket }).__beagleBackendSocket = this;
+            }
+          } catch {
+            // Vite HMR traffic is not a Beagle message and must not claim the socket.
+          }
+        });
+      }
+    }
+    window.WebSocket = CapturingWebSocket;
+  });
+}
 
 /** The wire shape of one desktop in `desktop:restored`, as far as the specs read it. */
 export interface PersistedDesktop {
@@ -30,7 +58,13 @@ export interface PersistedDesktop {
     daemonProcessId?: string | null;
     isForeground?: boolean;
   }>;
-  attachments?: Array<{ id: string; kind?: string; ownerProcessId?: string | null }>;
+  attachments?: Array<{
+    id: string;
+    kind?: string;
+    ownerProcessId?: string | null;
+    /** Kind-specific state, parsed (an editor's `{ path, draft? }`, a widget's binding). */
+    payload?: Record<string, unknown> | null;
+  }>;
 }
 
 /**
@@ -41,7 +75,7 @@ export interface PersistedDesktop {
 export async function persistedLayout(page: Page, timeoutMs = 10_000): Promise<PersistedDesktop[]> {
   return page.evaluate(async (budget) => {
     const socket = (window as unknown as { __beagleBackendSocket?: WebSocket }).__beagleBackendSocket;
-    if (!socket) throw new Error('backend socket seam missing');
+    if (!socket) throw new Error('backend socket seam missing: installBackendSocketSeam(page) before the first goto');
     const correlationId = `e2e-layout-${crypto.randomUUID()}`;
     return new Promise<PersistedDesktop[]>((resolve, reject) => {
       const timer = setTimeout(() => {

@@ -18,6 +18,7 @@ import {
   checkWorkspaceServer,
   clickNewDesktop,
 } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled, type PersistedDesktop } from '../fixtures/layout-signals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -49,8 +50,8 @@ import { tmpdir } from 'node:os';
  * because the engine lives in the GUI backend process — the restart case is pinned by
  * WatchRulePersistenceTests instead.
  *
- * Follows the desktop-persistence pattern: set up with ?auto-session, wait out the debounced
- * layout save, reload to "/" so restoration runs, assert the DOM. Fresh BrowserContext per test
+ * Follows the desktop-persistence pattern: set up with ?auto-session, wait until the backend
+ * holds the layout (waitForLayoutPersisted), reload to "/" so restoration runs, assert the DOM. Fresh BrowserContext per test
  * because a worker-scoped page cannot be reloaded independently.
  */
 
@@ -74,15 +75,38 @@ async function setupSession(page: Page): Promise<void> {
   });
 }
 
-/** The debounced layout save (500ms) plus margin — the desktop-persistence convention. */
-async function waitForLayoutSave(page: Page): Promise<void> {
-  await page.waitForTimeout(800);
+/**
+ * Waits until the backend has applied every layout command the page has sent (and, with `check`,
+ * until the persisted layout satisfies it). It used to be an 800ms sleep sized for a debounce that
+ * no longer exists.
+ */
+async function waitForLayoutSave(page: Page, check?: (desktops: PersistedDesktop[]) => boolean): Promise<void> {
+  await waitForLayoutPersisted(page, check);
+}
+
+/** The recorded editor attachment's draft, if any desktop has one. */
+function editorDraft(desktops: PersistedDesktop[]): string | undefined {
+  for (const d of desktops) {
+    for (const a of d.attachments ?? []) {
+      if (a.kind === 'editor') {
+        const draft = a.payload?.draft;
+        return typeof draft === 'string' ? draft : undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Whether any desktop still records an attachment of `kind`. */
+function hasAttachment(desktops: PersistedDesktop[], kind: string): boolean {
+  return desktops.some((d) => (d.attachments ?? []).some((a) => a.kind === kind));
 }
 
 test.describe('persistence across reload', () => {
   test('execution transcript is rebuilt: commands, output, and room for new work', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `transcript-${Date.now()}`;
 
     try {
@@ -125,6 +149,7 @@ test.describe('persistence across reload', () => {
     // would show each command twice after the second reload — and pass the single-reload test.
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `twice-${Date.now()}`;
 
     try {
@@ -159,6 +184,7 @@ test.describe('persistence across reload', () => {
     // pass a text-only assertion while losing what rich output exists for.
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await setupSession(page);
@@ -181,6 +207,7 @@ test.describe('persistence across reload', () => {
   test('a failed command restores with its error, not as silent success', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     // A failing CMDLET, deliberately: a bare unknown word is classified as a native command
     // and goes down process.spawn, which never touches the console history this test is about.
     // No quotes or backslashes in the command — both fight Playwright's :text-is() escaping.
@@ -214,6 +241,7 @@ test.describe('persistence across reload', () => {
     test.setTimeout(120_000);
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const stamp = Date.now();
 
     try {
@@ -259,6 +287,7 @@ test.describe('persistence across reload', () => {
     test.setTimeout(120_000);
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const claudeInput = page.locator(`${active}.claude-layer .input-area textarea`);
     const claudeMessages = page.locator(`${active}.claude-layer .messages`);
 
@@ -328,6 +357,7 @@ test.describe('persistence across reload', () => {
     test.skip(!process.env.BEAGLE_COPILOT_PATH, 'Copilot mock not wired (set BEAGLE_COPILOT_PATH on the backend)');
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const pilotInput = page.locator(`${active}.copilot-layer .input-area textarea`);
     const pilotMessages = page.locator(`${active}.copilot-layer .messages`);
 
@@ -398,6 +428,7 @@ test.describe('persistence across reload', () => {
     test('reopens with the unsaved draft as the buffer — a reload is not data loss', async ({ browser }) => {
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -414,8 +445,8 @@ test.describe('persistence across reload', () => {
         await page.keyboard.type('unsaved draft line');
         await expect(page.locator(`${active}.modified-indicator`)).toBeVisible({ timeout: 5_000 });
 
-        // Draft persistence debounces at 1s; the layout save at 500ms. Wait out both.
-        await page.waitForTimeout(2_000);
+        // Draft persistence debounces (1s, overlay-manager): wait until the backend holds the draft.
+        await waitForLayoutSave(page, (ds) => editorDraft(ds)?.includes('unsaved draft line') === true);
 
         await page.goto('/');
         await waitForRestoredSession(page);
@@ -438,6 +469,7 @@ test.describe('persistence across reload', () => {
     test('reopens clean after a save — the stale draft does not resurrect', async ({ browser }) => {
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -451,7 +483,7 @@ test.describe('persistence across reload', () => {
         await page.keyboard.type('now saved');
         // Let the draft persist first, THEN save: the save's re-record must drop the draft,
         // or the reload would mark freshly-saved work as unsaved.
-        await page.waitForTimeout(1_500);
+        await waitForLayoutSave(page, (ds) => editorDraft(ds)?.includes('now saved') === true);
         await editorSaveBtn(page).click();
         await expect(page.locator(`${active}.modified-indicator`)).toBeHidden({ timeout: 10_000 });
         await waitForLayoutSave(page);
@@ -474,6 +506,7 @@ test.describe('persistence across reload', () => {
       test.setTimeout(120_000);
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -503,7 +536,9 @@ test.describe('persistence across reload', () => {
 
         await tabs(page).nth(0).click();
         await waitForRestoredSession(page);
-        await page.waitForTimeout(1_000);
+        // No settle sleep: there is ONE recorded editor and it has already reopened on desktop two
+        // (above). Restore queues every desktop's overlays in one pass, so a restore that placed it
+        // on the active desktop instead would have failed that assertion, not this one.
         await expect(fileEditor(page)).not.toBeVisible();
       } finally {
         await context.close();
@@ -513,6 +548,7 @@ test.describe('persistence across reload', () => {
     test('a closed editor stays closed', async ({ browser }) => {
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -523,15 +559,13 @@ test.describe('persistence across reload', () => {
 
         await editorCloseBtn(page).click();
         await expect(fileEditor(page)).not.toBeVisible({ timeout: 5_000 });
-        await waitForLayoutSave(page);
+        // The cause, asserted directly: the backend no longer records the editor, so nothing
+        // exists that a restore could reopen.
+        await waitForLayoutSave(page, (ds) => !hasAttachment(ds, 'editor'));
 
         await page.goto('/');
         await waitForRestoredSession(page);
-
-        // Deliberate settle instead of an immediate assertion: the restore path is async, so
-        // "not visible right now" could just mean "not restored yet". After the session is
-        // ready plus a beat, an editor that was going to resurrect would have.
-        await page.waitForTimeout(2_000);
+        await waitForRestoreSettled(page);
         await expect(fileEditor(page)).not.toBeVisible();
       } finally {
         await context.close();
@@ -556,6 +590,7 @@ test.describe('persistence across reload', () => {
     test('reopens on the recorded file after a reload', async ({ browser }) => {
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -583,6 +618,7 @@ test.describe('persistence across reload', () => {
     test('a closed viewer stays closed', async ({ browser }) => {
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
 
       try {
         await setupSession(page);
@@ -593,11 +629,12 @@ test.describe('persistence across reload', () => {
 
         await viewerLayer(page).locator('button[title="Close"], .close-btn').first().click();
         await expect(viewerLayer(page)).not.toBeVisible({ timeout: 5_000 });
-        await waitForLayoutSave(page);
+        // The cause, asserted directly: the backend no longer records the viewer.
+        await waitForLayoutSave(page, (ds) => !hasAttachment(ds, 'viewer'));
 
         await page.goto('/');
         await waitForRestoredSession(page);
-        await page.waitForTimeout(2_000);
+        await waitForRestoreSettled(page);
         await expect(viewerLayer(page)).not.toBeVisible();
       } finally {
         await context.close();
@@ -628,6 +665,7 @@ test.describe('user-started port forward survives a reload', () => {
   test('a forward started by hand is re-established after reload without asking again', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const port = 18000 + (Date.now() % 900);
 
     try {
