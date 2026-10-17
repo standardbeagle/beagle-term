@@ -21,6 +21,7 @@
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
+import { restoreSettled } from '$lib/stores/restore-settled';
 import { connectionKeyFromUri, remoteConnectionKey } from '$lib/stores/connection.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -603,7 +604,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    return sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
+    return restoreSettled.track(sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.
@@ -669,7 +670,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       });
       flushSync();
       return null;
-    });
+    }));
   }
 
   /**
@@ -732,6 +733,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     bootSettled = true;
     restoreStatus.bootstrapSucceeded();
     renderRestoredLayout(payload);
+    // A legacy broadcast can settle the boot while the correlated request still waits out its
+    // deadline; the layout is here, so the boot is over either way.
+    restoreSettled.endBootstrap();
   }
 
   /**
@@ -753,28 +757,35 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /** Runs the root request with backoff, then renders — or exposes a retry surface. */
   async function runBootstrap(): Promise<void> {
     bootSettled = false;
-    let lastMessage = 'The backend did not answer.';
-    for (let attempt = 1; attempt <= RESTORE_MAX_ATTEMPTS; attempt++) {
-      if (bootSettled) return;
-      restoreStatus.noteBootstrapAttempt(attempt);
-      const outcome = await tryRequest<{ desktops: any[] }>('desktop:restore', {}, {
-        resultTypes: ['desktop:restored'],
-        errorTypes: ['desktop:restore:error'],
-        timeoutMs: RESTORE_TIMEOUT_MS
-      });
-      if (bootSettled) return;
-      if (outcome.ok) {
-        settleBootstrap(outcome.value);
-        return;
+    restoreSettled.beginBootstrap();
+    // Ended on every way out — rendered (by this request or a legacy broadcast), or given up on.
+    // Rendering runs first, so the work it starts is already counted when this ends.
+    try {
+      let lastMessage = 'The backend did not answer.';
+      for (let attempt = 1; attempt <= RESTORE_MAX_ATTEMPTS; attempt++) {
+        if (bootSettled) return;
+        restoreStatus.noteBootstrapAttempt(attempt);
+        const outcome = await tryRequest<{ desktops: any[] }>('desktop:restore', {}, {
+          resultTypes: ['desktop:restored'],
+          errorTypes: ['desktop:restore:error'],
+          timeoutMs: RESTORE_TIMEOUT_MS
+        });
+        if (bootSettled) return;
+        if (outcome.ok) {
+          settleBootstrap(outcome.value);
+          return;
+        }
+        lastMessage = outcome.error.message;
+        if (attempt < RESTORE_MAX_ATTEMPTS) {
+          const delay = RESTORE_RETRY_DELAYS_MS[attempt - 1] ?? 1500;
+          await new Promise((r) => setTimeout(r, delay));
+        }
       }
-      lastMessage = outcome.error.message;
-      if (attempt < RESTORE_MAX_ATTEMPTS) {
-        const delay = RESTORE_RETRY_DELAYS_MS[attempt - 1] ?? 1500;
-        await new Promise((r) => setTimeout(r, delay));
-      }
+      if (bootSettled) return;
+      restoreStatus.bootstrapFailed(lastMessage);
+    } finally {
+      restoreSettled.endBootstrap();
     }
-    if (bootSettled) return;
-    restoreStatus.bootstrapFailed(lastMessage);
   }
 
   /**
@@ -790,6 +801,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     let begun = false;
 
     restoreStatus.beginBootstrap(() => void runBootstrap());
+    restoreSettled.beginBootstrap();
     bootSettled = false;
     // Registered BEFORE the request, and for the whole boot: a legacy broadcast can arrive
     // before this window has even asked (another window's boot triggered it), and dropping it
@@ -1259,11 +1271,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
     settle: (outcome: { ok: true; value: T } | { ok: false; message: string }) => void
   ): void {
     let done = false;
+    const endWork = restoreSettled.begin();
     const finish = (outcome: { ok: true; value: T } | { ok: false; message: string }) => {
       if (done) return;
       done = true;
       legacyUnsub();
-      settle(outcome);
+      try {
+        settle(outcome);
+      } finally {
+        // After the consumer ran, so whatever it starts in turn is counted before this ends.
+        endWork();
+      }
     };
 
     // A callback rather than a promise, deliberately: the uncorrelated reply settles INSIDE the
@@ -1813,7 +1831,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       const current = ctx.getDesktops().find((d) => d.id === desktopId)
         ?.processes.find((x) => x.id === processId);
@@ -1845,7 +1863,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         retry: () => spawnUnstartedDesktopPty(desktopId, processId)
       });
       flushSync();
-    });
+    }));
   }
 
   /**
@@ -1879,7 +1897,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       // The tile may have gone while the connect was out — the same check every other connect
       // path makes. Killed: the session connected for it belongs to nothing, so it is released.
@@ -2043,7 +2061,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         retry: () => verifyDesktopPty(desktopId, processId)
       });
       flushSync();
-    });
+    }));
   }
 
   return {

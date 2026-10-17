@@ -34,13 +34,12 @@ import {
   addDesktop,
   desktopSidebar,
 } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
-/** The debounced layout save (500ms) plus margin — the desktop-persistence convention. */
-const waitForLayoutSave = (page: Page) => page.waitForTimeout(800);
 
 /** True while the OS still has the process. `kill(pid, 0)` probes without signalling. */
 function isAlive(pid: number): boolean {
@@ -71,6 +70,7 @@ test.describe('desktop-level PTY tile', () => {
 
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     let pid: number | undefined;
 
     try {
@@ -98,7 +98,10 @@ test.describe('desktop-level PTY tile', () => {
       await typeInTile(page, `Write-Output "typed-$PID-${token}"`);
       await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain(`typed-${pid}-${token}`);
 
-      await waitForLayoutSave(page);
+      // The backend holds the tile with its daemon linkage — recorded when the spawn is answered,
+      // and what restore verifies the tile against. (It used to be an 800ms sleep.)
+      await waitForLayoutPersisted(page, (desktops) => desktops.some((d) => d.processes.some(
+        (p) => p.type === 'pty' && !!p.daemonProcessId && (p.args ?? []).includes(encoded))));
 
       // ---- reload -------------------------------------------------------------------------
       await page.goto('/');

@@ -16,6 +16,7 @@ import {
   clickNewDesktop,
   tabs,
   isWindows,
+  readXtermContent,
 } from '../fixtures';
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
@@ -125,17 +126,26 @@ test.describe('Local PTY edge cases', () => {
     await expect(xtermContainer(localPage)).toContainText('PS', { timeout: 45_000 });
 
     await focusXterm(localPage);
-    await localPage.keyboard.type('Start-Sleep 60');
+    // Computed markers (the typed text says $(40+2), never 42): the first proves the sleep is
+    // RUNNING before the Ctrl+C (was a 500ms sleep), the second that pwsh took the next line well
+    // inside the sleep's 60s. The old check, "PS" on screen, was already true before the Ctrl+C.
+    await localPage.keyboard.type('Write-Output "sleeping-$(40+2)"; Start-Sleep 60');
     await localPage.keyboard.press('Enter');
-
-    // Give the command a moment to start
-    await localPage.waitForTimeout(500);
+    await expect(xtermContainer(localPage)).toContainText('sleeping-42', { timeout: 10_000 });
+    const prompts = async () => ((await readXtermContent(localPage)).match(/^PS .*>/gm) ?? []).length;
+    const promptsBefore = await prompts();
 
     // Interrupt it
     await localPage.keyboard.press('Control+C');
 
-    // PS prompt should return
-    await expect(xtermContainer(localPage)).toContainText('PS', { timeout: 10_000 });
+    // pwsh is back at a prompt, and running commands. Wait for the prompt before typing: pwsh
+    // discards console input that arrives while it is still handling the interrupt (a line typed
+    // straight after Ctrl+C was lost in two runs of two, with the prompt already back).
+    await expect.poll(prompts, { timeout: 10_000, message: 'Ctrl+C did not return pwsh to its prompt' })
+      .toBeGreaterThan(promptsBefore);
+    await localPage.keyboard.type('Write-Output "after-ctrl-c-$(40+2)"');
+    await localPage.keyboard.press('Enter');
+    await expect(xtermContainer(localPage)).toContainText('after-ctrl-c-42', { timeout: 10_000 });
 
     await exitPty();
   });
@@ -369,14 +379,17 @@ test.describe('WSL PTY edge cases', () => {
     await openWslBash();
 
     await focusXterm(wslPage);
-    await wslPage.keyboard.type('sleep 60');
+    // Computed markers, as in the local case: the sleep is running before the Ctrl+C (was a 500ms
+    // sleep), and bash runs the next line well inside its 60s. "$" on screen, the old check, was
+    // already true before the Ctrl+C.
+    await wslPage.keyboard.type('echo "sleeping-$((40+2))"; sleep 60');
     await wslPage.keyboard.press('Enter');
-
-    await wslPage.waitForTimeout(500);
+    await expect(xtermContainer(wslPage)).toContainText('sleeping-42', { timeout: 10_000 });
     await wslPage.keyboard.press('Control+C');
 
-    // Bash prompt should return after interrupt
-    await expect(xtermContainer(wslPage)).toContainText('$', { timeout: 10_000 });
+    await wslPage.keyboard.type('echo "after-ctrl-c-$((40+2))"');
+    await wslPage.keyboard.press('Enter');
+    await expect(xtermContainer(wslPage)).toContainText('after-ctrl-c-42', { timeout: 10_000 });
 
     await exitWslPty();
   });
@@ -476,16 +489,14 @@ test.describe('WSL PTY edge cases', () => {
     await wslPage.keyboard.type('ech');
     await wslPage.keyboard.press('Tab');
 
-    // Wait briefly for completion to process
-    await wslPage.waitForTimeout(1_000);
+    // The completed word runs: `ech` alone is not a command, so only a Tab that completed it to
+    // `echo ` gets the computed marker printed — and a shell that hung on the completion prints
+    // nothing. (Was a 1s sleep followed by "the terminal contains some text".)
+    await wslPage.keyboard.type(' "tab-$((40+2))"');
+    await wslPage.keyboard.press('Enter');
+    await expect(xtermContainer(wslPage), 'Tab did not complete `ech` to a command bash could run')
+      .toContainText('tab-42', { timeout: 10_000 });
 
-    // xterm must still be alive — just verify it contains text
-    const text = await xtermContainer(wslPage).innerText();
-    expect(text.trim().length).toBeGreaterThan(0);
-
-    // Cancel any pending completion and exit cleanly
-    await wslPage.keyboard.press('Control+C');
-    await wslPage.waitForTimeout(200);
     await exitWslPty();
   });
 });
@@ -594,14 +605,17 @@ test.describe('SSH workspace PTY edge cases', () => {
     await openSshBash();
 
     await focusXterm(sshPage);
-    await sshPage.keyboard.type('sleep 60');
+    // Computed markers, as in the local case: the sleep is running before the Ctrl+C (was a 500ms
+    // sleep), and bash runs the next line well inside its 60s. "$" on screen, the old check, was
+    // already true before the Ctrl+C.
+    await sshPage.keyboard.type('echo "sleeping-$((40+2))"; sleep 60');
     await sshPage.keyboard.press('Enter');
-
-    await sshPage.waitForTimeout(500);
+    await expect(xtermContainer(sshPage)).toContainText('sleeping-42', { timeout: 10_000 });
     await sshPage.keyboard.press('Control+C');
 
-    // Bash prompt should return after interrupt
-    await expect(xtermContainer(sshPage)).toContainText('$', { timeout: 10_000 });
+    await sshPage.keyboard.type('echo "after-ctrl-c-$((40+2))"');
+    await sshPage.keyboard.press('Enter');
+    await expect(xtermContainer(sshPage)).toContainText('after-ctrl-c-42', { timeout: 10_000 });
 
     await exitSshPty();
   });
@@ -679,6 +693,8 @@ test.describe('SSH workspace PTY edge cases', () => {
     if (viOpened) {
       // Quit vi: Escape to ensure normal mode, then :q!
       await sshPage.keyboard.press('Escape');
+      // KEPT: vi holds a lone ESC for its escape-sequence timeout, and a ':' inside that window
+      // reads as Alt+':'.
       await sshPage.waitForTimeout(200);
       await sshPage.keyboard.type(':q!');
       await sshPage.keyboard.press('Enter');

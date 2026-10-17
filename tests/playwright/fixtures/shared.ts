@@ -1,5 +1,6 @@
 import { test as base, expect } from '@playwright/test';
 import { closeAllSessions, waitForSession } from './index';
+import { installBackendSocketSeam } from './layout-signals';
 import type { Page, BrowserContext } from '@playwright/test';
 
 /**
@@ -22,25 +23,7 @@ export const test = base.extend<{}, WorkerFixtures>({
     // capability fixtures (database-capability.ts, git-capability.ts) install per page. A spec
     // on the shared worker page cannot add an init script after the fact, so it is installed
     // here once; it captures the socket whose first Beagle message is `config:trace`, never Vite's.
-    await page.addInitScript(() => {
-      const NativeWebSocket = window.WebSocket;
-      class CapturingWebSocket extends NativeWebSocket {
-        constructor(url: string | URL, protocols?: string | string[]) {
-          super(url, protocols);
-          this.addEventListener('message', (event) => {
-            try {
-              const message = JSON.parse(String(event.data)) as { type?: string };
-              if (message.type === 'config:trace') {
-                (window as unknown as { __beagleBackendSocket?: WebSocket }).__beagleBackendSocket = this;
-              }
-            } catch {
-              // Vite HMR traffic is not a Beagle message and must not claim the socket.
-            }
-          });
-        }
-      }
-      window.WebSocket = CapturingWebSocket;
-    });
+    await installBackendSocketSeam(page);
     await waitForSession(page, '/?auto-session');
     await use(page);
     await context.close();
