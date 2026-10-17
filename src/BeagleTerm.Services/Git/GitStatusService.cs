@@ -352,8 +352,9 @@ public sealed partial class GitStatusService : GitServiceBase
     /// culture-sensitive <c>StartsWith</c> — at the 8 MB capture cap that was seconds of CPU per
     /// request (GitOutputBoundsTests' 8 MB diff: see the commit for numbers). The result is
     /// field-for-field what that parser produced (<c>GitDiffParserTests</c> checks it
-    /// differentially against the old implementation), including one inherited quirk: each
-    /// file's section ended in a newline, so its last hunk closes with an empty context line.
+    /// differentially against the old implementation) with one deliberate exception: the old
+    /// parser read each file section's terminating newline as an empty context line closing its
+    /// last hunk. That line is gone.
     /// </para>
     /// </summary>
     internal static GitDiffResult ParseDiffOutput(string output, bool truncated = false)
@@ -372,17 +373,15 @@ public sealed partial class GitStatusService : GitServiceBase
 
             if (line.StartsWith("diff --git ", StringComparison.Ordinal))
             {
-                if (file is not null)
-                {
-                    // The old per-section split saw the newline before this header as one more,
-                    // empty, line of the previous file.
-                    file.Accept(ReadOnlySpan<char>.Empty);
-                    Finish(file);
-                }
+                if (file is not null) Finish(file);
                 file = new DiffFileBuilder(line);
             }
-            else
+            else if (nl >= 0 || !line.IsEmpty)
             {
+                // The empty remainder after the output's final newline is not a line. Read as
+                // one (as was the newline before each next header), it became an empty context
+                // line closing every file's last hunk: a numbered blank line the file does not
+                // have (git apply ignores it past the header's counts; the diff view did not).
                 file?.Accept(line);
             }
 

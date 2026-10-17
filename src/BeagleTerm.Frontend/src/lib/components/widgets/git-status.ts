@@ -16,6 +16,33 @@ export interface DiffHunk {
   selected: boolean;
 }
 
+/**
+ * `GitDiffLineType`, in declaration order. `git:diff` replies are forwarded verbatim from the
+ * daemon, whose RPC serialises enums as ordinals — so the index is the contract, as with
+ * `GIT_FILE_STATES`. The widget used to compare against 'added'/'deleted', which nothing ever
+ * sent: every line rendered as context, and Stage hunk sent a patch with no changes in it.
+ */
+const GIT_DIFF_LINE_PREFIXES = [' ', '+', '-'] as const;
+
+/** The unified-diff prefix for a line type that may arrive as an ordinal or a name. */
+export function diffLinePrefix(type: unknown): string {
+  if (typeof type === 'number') return GIT_DIFF_LINE_PREFIXES[type] ?? ' ';
+  if (typeof type === 'string') {
+    const t = type.toLowerCase();
+    if (t === 'addition' || t === 'added') return '+';
+    if (t === 'deletion' || t === 'deleted') return '-';
+  }
+  return ' ';
+}
+
+/**
+ * The patch `git apply --cached` needs to stage one hunk: a hunk alone is "patch fragment
+ * without header", so it carries the file's `---`/`+++` header, and it ends in a newline.
+ */
+export function hunkPatch(path: string, oldPath: string | null | undefined, hunk: DiffHunk): string {
+  return `--- a/${oldPath || path}\n+++ b/${path}\n${hunk.header}\n${hunk.lines.join('\n')}\n`;
+}
+
 /** Branch info extracted from widget data. */
 export interface BranchInfo {
   branch: string;

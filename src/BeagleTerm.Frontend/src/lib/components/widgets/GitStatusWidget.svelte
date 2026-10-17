@@ -5,6 +5,8 @@
   import {
     extractGitStatusData,
     formatRelativeTime,
+    diffLinePrefix,
+    hunkPatch,
     type DiffHunk,
     type GitBranchEntry,
     type GitLogEntry,
@@ -51,6 +53,7 @@
   let diffContent = $state<string>('');
   let diffLoading = $state(false);
   let diffHunks = $state<DiffHunk[]>([]);
+  let diffOldPath: string | null = null;
 
   // Commit state
   let committing = $state(false);
@@ -140,7 +143,11 @@
     diffLoading = true;
 
     const outcome = await client.call<{
-      files?: Array<{ path: string; hunks: Array<{ header: string; lines: Array<{ type: string; content: string }> }> }>;
+      files?: Array<{
+        path: string;
+        oldPath?: string | null;
+        hunks: Array<{ header: string; lines: Array<{ type: unknown; content: string }> }>;
+      }>;
     }>('git:diff', { path, staged: zone === 'staged' });
 
     diffLoading = false;
@@ -155,10 +162,11 @@
     if (!fileDiff) {
       diffContent = '';
       diffHunks = [];
+      diffOldPath = null;
       return;
     }
-    const prefixed = (l: { type: string; content: string }) =>
-      (l.type === 'added' ? '+' : l.type === 'deleted' ? '-' : ' ') + l.content;
+    diffOldPath = fileDiff.oldPath ?? null;
+    const prefixed = (l: { type: unknown; content: string }) => diffLinePrefix(l.type) + l.content;
     diffContent = fileDiff.hunks.flatMap((h) => [h.header, ...h.lines.map(prefixed)]).join('\n');
     diffHunks = fileDiff.hunks.map((h) => ({
       header: h.header,
@@ -189,7 +197,8 @@
   }
 
   function stageHunk(hunk: DiffHunk) {
-    const patch = hunk.header + '\n' + hunk.lines.join('\n');
+    if (!selectedFile) return;
+    const patch = hunkPatch(selectedFile.path, diffOldPath, hunk);
     void mutate('git:stageHunk', { patch }, 'Stage hunk failed');
   }
 

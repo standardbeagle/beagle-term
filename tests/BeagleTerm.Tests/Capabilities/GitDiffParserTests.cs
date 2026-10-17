@@ -94,12 +94,66 @@ public sealed class GitDiffParserTests
     private static void AssertSame(string diff)
     {
         string expected, actual;
-        try { expected = Dump(LegacyDiffParser.ParseDiffOutput(diff)); }
+        try { expected = Dump(WithoutSectionNewlineLine(LegacyDiffParser.ParseDiffOutput(diff),
+            GitStatusService.ParseDiffOutput(diff))); }
         catch (Exception ex) { expected = "throws " + ex.GetType().Name; }
         try { actual = Dump(GitStatusService.ParseDiffOutput(diff)); }
         catch (Exception ex) { actual = "throws " + ex.GetType().Name; }
         Assert.True(expected == actual,
             $"parsers disagree on:\n{diff.Replace("\r", "\\r")}\n--- previous\n{expected}\n--- current\n{actual}");
+    }
+
+    /// <summary>
+    /// The one deliberate difference: the previous parser read each file section's terminating
+    /// newline as an empty context line closing its last hunk. Drop exactly that line from the
+    /// oracle's answer — per file, only when it is the sole difference — and nothing else.
+    /// </summary>
+    private static GitDiffResult WithoutSectionNewlineLine(GitDiffResult legacy, GitDiffResult current)
+    {
+        if (legacy.Files.Count != current.Files.Count) return legacy;
+        for (var i = 0; i < legacy.Files.Count; i++)
+        {
+            var file = legacy.Files[i];
+            if (JsonSerializer.Serialize(file) == JsonSerializer.Serialize(current.Files[i])) continue;
+            if (file.Hunks.Count == 0) continue;
+            var last = file.Hunks[^1];
+            if (last.Lines.Count == 0
+                || last.Lines[^1] is not { Type: GitDiffLineType.Context, Content: "" }) continue;
+            var trimmed = file with
+            {
+                Hunks = [.. file.Hunks.Take(file.Hunks.Count - 1),
+                    last with { Lines = [.. last.Lines.Take(last.Lines.Count - 1)] }],
+            };
+            if (JsonSerializer.Serialize(trimmed) == JsonSerializer.Serialize(current.Files[i]))
+                legacy.Files[i] = trimmed;
+        }
+        return legacy;
+    }
+
+    [Fact]
+    public void ParseDiffOutput_DoesNotCloseAFilesLastHunkWithAPhantomContextLine()
+    {
+        var result = GitStatusService.ParseDiffOutput(
+            "diff --git a/f b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n" +
+            "diff --git a/g b/g\n@@ -1 +1 @@\n-x\n+y\n");
+
+        Assert.Equal([" a", "-b", "+B", " c"], Lines(result.Files[0]));
+        Assert.Equal(["-x", "+y"], Lines(result.Files[1]));
+
+        static string[] Lines(GitFileDiff f) => [.. f.Hunks.SelectMany(h => h.Lines).Select(l =>
+            (l.Type switch { GitDiffLineType.Addition => "+", GitDiffLineType.Deletion => "-", _ => " " }) + l.Content)];
+    }
+
+    [Fact]
+    public void ParseDiffOutput_KeepsABareEmptyContextLine()
+    {
+        // diff.suppressBlankEmpty prints an empty context line with no leading space.
+        var result = GitStatusService.ParseDiffOutput("diff --git a/f b/f\n@@ -1,3 +1,3 @@\n a\n\n-b\n+B\n");
+
+        var lines = result.Files[0].Hunks[0].Lines;
+        Assert.Equal(4, lines.Count);
+        Assert.Equal(GitDiffLineType.Context, lines[1].Type);
+        Assert.Equal("", lines[1].Content);
     }
 
     /// <summary>
