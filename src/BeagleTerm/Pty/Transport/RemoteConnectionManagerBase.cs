@@ -64,6 +64,13 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         attempt <= 5 ? 1000 * (1 << (attempt - 1)) : MaxBackoffMs;
 
     /// <summary>
+    /// The clock the reconnect loop waits out its backoff on. The system clock in production; a
+    /// test substitutes one so a loop's ordering can be driven without sleeping the real 1s, 2s,
+    /// ... schedule, which stays <see cref="BackoffDelayMs"/>'s alone.
+    /// </summary>
+    internal TimeProvider BackoffTime { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Reads the <c>BEAGLE_CONNECT_TIMEOUT_SECONDS</c> override, falling back to the caller's
     /// per-transport default. The env var is shared; the fallbacks are NOT (see
     /// <see cref="ConnectTimeout"/>).
@@ -1194,7 +1201,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 Console.Error.WriteLine(
                     $"[{LogPrefix}] Reconnect attempt {attempt} for {key} in {delayMs}ms");
 
-                try { await Task.Delay(delayMs, ct); }
+                try { await Task.Delay(TimeSpan.FromMilliseconds(delayMs), BackoffTime, ct); }
                 catch (OperationCanceledException) { break; }
 
                 if (ct.IsCancellationRequested) break;
