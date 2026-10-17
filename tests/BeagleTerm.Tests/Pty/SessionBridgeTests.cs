@@ -1008,4 +1008,33 @@ public class SessionBridgeLatencyTests
         Assert.True(elapsed < TimeSpan.FromMilliseconds(1000),
             $"Dispose from the Disconnected handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read loop");
     }
+
+    /// <summary>
+    /// The local bridge's shape: a stream bridge over a socket whose peer (the daemon) stays up,
+    /// disposed while its read loop is parked on a read. The join in Dispose must find the loop
+    /// already over — the socket read observes the cancelled token — or every local teardown
+    /// (GUI shutdown, a reconnect replacing the bridge) pays the full 2s.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_OverAnOpenSocket_DoesNotWaitOutTheReadLoop()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new System.Net.Sockets.TcpClient();
+        await client.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)listener.LocalEndpoint).Port)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        using var peer = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var stream = client.GetStream();
+        var bridge = new SessionBridge(new StreamReader(stream), new StreamWriter(stream) { AutoFlush = true }, "open-socket");
+        bridge.StartReading();
+        await Task.Delay(100); // let the read loop park on the socket
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bridge.Dispose();
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1000),
+            $"Dispose over an open socket took {sw.Elapsed.TotalMilliseconds:F0}ms — it waited out the read loop");
+    }
 }
