@@ -77,7 +77,11 @@
           Condition="Exists('..\BeagleTerm.Frontend\package.json') AND '$(SkipFrontend)' != 'true'"
           Inputs="@(_FrontendInput)"
           Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html">
-    <Exec Command="pnpm install" WorkingDirectory="..\BeagleTerm.Frontend" />
+    <!-- Frozen: a build installs what the lockfile says and never rewrites it. A plain
+         `pnpm install` re-resolved whenever package.json and the lockfile disagreed (or pnpm
+         itself changed), so lockfile churn rode along in unrelated feature diffs. A
+         dependency change is `pnpm add`, which updates the lockfile on purpose. -->
+    <Exec Command="pnpm install --frozen-lockfile" WorkingDirectory="..\BeagleTerm.Frontend" />
     <Exec Command="pnpm run build" WorkingDirectory="..\BeagleTerm.Frontend" />
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <Touch Files="$(IntermediateOutputPath)frontend.build.stamp" AlwaysCreate="true" />

@@ -560,7 +560,7 @@ if (-not (Start-FrontendIfDown)) {
 # console of a detached run.
 $playwrightBin = Join-Path $playwrightDir 'node_modules/.bin/playwright'
 if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
-    Stop-Run "playwright is not installed in $playwrightDir - install it once with: cd tests/playwright; npm ci"
+    Stop-Run "playwright is not installed in $playwrightDir - install it once with: cd tests/playwright; pnpm install --frozen-lockfile"
 }
 
 [void](Initialize-Fixtures (-not $modes.Contains('resume')))
