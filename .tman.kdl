@@ -94,6 +94,24 @@ alias "testf" {
     max-time "20m"  // above the run-tests watchdog; see "gate"
 }
 
+// The edit-run loop: the unit tests that mention what changed (uncommitted changes, else the
+// last commit), through testf and `vitest related`. A narrowing, not the gate.
+//   tman affected                     tman affected -List
+//   tman affected -Since main         tman affected src/BeagleTerm.Core/Foo.cs
+alias "affected" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/test-affected.ps1"
+    max-time "20m"  // above the run-tests watchdog; see "gate"
+}
+
+// Where test time goes: latest gate/vitest run's slowest groups and tests, and the latest E2E
+// run's slowest specs (scripts/test-timings.ps1; recorded by run-tests.ps1 and run-e2e.ps1).
+alias "timings" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/test-timings.ps1"
+    max-time "2m"
+}
+
 // Which tests are flaky: joins test-results/runs.jsonl (every run, green included) with
 // failures.jsonl. FLAKY = failed and passed on the same clean commit; SUSPECTS = failed in 2+
 // runs on 2+ days. Read-only; see .claude/rules/test-hygiene.md.
