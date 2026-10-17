@@ -65,6 +65,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     DateTime? IExitedPtyHolder.ExitFinalisedAt =>
         Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
 
+    /// <summary>
+    /// The exit has been REPORTED: the read loop has finished, so <c>onExited</c> has run (or
+    /// never will), or the process was disposed. The model reads Exited earlier than this — the
+    /// PTY's exit event flips it at once, and the read loop then drains for up to 2s more, because
+    /// a ConPTY reader does not see EOF when its child exits. Anything that takes "Exited" to mean
+    /// "everyone has been told" must ask this instead: the index prune did not, and a sweep landing
+    /// in that window dropped the owner, so the process.exited that followed was addressed to
+    /// nobody and the terminal stayed "running" after its shell had gone.
+    /// </summary>
+    internal bool ExitReported =>
+        Volatile.Read(ref _disposed) == 1 || _readTask is { IsCompleted: true };
+
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
 

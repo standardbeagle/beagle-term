@@ -787,13 +787,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     /// without an exit event reaching <see cref="OnProcessExited"/> — notably those disposed
     /// wholesale when their session manager is swept — so the index cannot grow unbounded or keep
     /// disposed processes resolvable. Driven from the server's periodic sweep.
+    ///
+    /// Only an exit already REPORTED is pruned (<see cref="ManagedProcess.ExitReported"/>): one
+    /// still draining reads Exited for up to 2s before <see cref="OnProcessExited"/> runs, and
+    /// removing its owner then meant that notification had no recipient.
     /// </summary>
     internal int PruneExitedProcesses()
     {
         var pruned = 0;
         foreach (var (processId, managed) in _processIndex)
         {
-            if (managed.Model.State != ProcessModelState.Exited) continue;
+            if (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported) continue;
             if (!_processIndex.TryRemove(new KeyValuePair<string, ManagedProcess>(processId, managed)))
                 continue;
             _processOwners.TryRemove(processId, out _);
