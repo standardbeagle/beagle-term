@@ -104,20 +104,21 @@ test.describe('Desktop Layout Persistence', () => {
       await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
-      // Rename tab 1
-      await tabs(page).nth(0).click();
-      await tabs(page).nth(0).dblclick();
+      // Rename both, each waiting for its input to close as the other tests here do. Clicking tab 2
+      // activates a desktop whose session is still coming up, and the command input used to focus
+      // itself when it did — blurring the rename box, whose blur commits: the input closed before
+      // `fill` could reach it (about one run in five). The fix is in the app (focus-guard.ts).
       const renameInput = page.locator('.tab-rename-input');
-      await expect(renameInput).toBeVisible();
-      await renameInput.fill('First');
-      await renameInput.press('Enter');
-
-      // Rename tab 2
-      await tabs(page).nth(1).click();
-      await tabs(page).nth(1).dblclick();
-      await expect(renameInput).toBeVisible();
-      await renameInput.fill('Second');
-      await renameInput.press('Enter');
+      const names = ['First', 'Second'];
+      for (let i = 0; i < names.length; i++) {
+        await tabs(page).nth(i).click();
+        await tabs(page).nth(i).dblclick();
+        await expect(renameInput).toBeVisible({ timeout: 3_000 });
+        await renameInput.fill(names[i]);
+        await renameInput.press('Enter');
+        await expect(renameInput).not.toBeVisible({ timeout: 3_000 });
+      }
+      await expect(tabs(page).locator('.tab-name')).toHaveText(names);
 
       // Make the first tab active (click it)
       await tabs(page).nth(0).click();

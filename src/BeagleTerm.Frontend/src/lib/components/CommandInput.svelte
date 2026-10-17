@@ -15,6 +15,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
+  import { isTypingElsewhere } from '$lib/utils/focus-guard';
 
   interface Props {
     /**
@@ -152,12 +153,18 @@
     clearCompletions();
   }) ?? undefined);
 
+  // The focuses nobody asked for — mount, session ready, command finished — never take the
+  // keyboard from another text field (a tab's rename box commits on blur). See focus-guard.
+  function autoFocus() {
+    if (!isTypingElsewhere(inputElement)) inputElement?.focus();
+  }
+
   // Refocus input when command execution completes
   $effect(() => {
     const isExecuting = desktopStore.isExecuting;
     if (wasExecuting && !isExecuting) {
       // Command just finished - refocus input
-      tick().then(() => inputElement?.focus());
+      tick().then(autoFocus);
     }
     wasExecuting = isExecuting;
   });
@@ -167,7 +174,7 @@
   $effect(() => {
     const ready = desktopStore.isSessionReady;
     if (!wasSessionReady && ready) {
-      tick().then(() => inputElement?.focus());
+      tick().then(autoFocus);
     }
     wasSessionReady = ready;
   });
@@ -230,7 +237,7 @@
   }
 
   onMount(() => {
-    inputElement?.focus();
+    autoFocus();
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
