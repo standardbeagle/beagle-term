@@ -789,16 +789,21 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void GetRecentHistory_With500Entries_ReturnsLimitedOrdered()
     {
-        for (int i = 0; i < 500; i++)
+        // Seeded in one transaction: 500 separate commits were 500 WAL syncs, and the claim here is
+        // about the read, not the writes.
+        _store.InTransaction(() =>
         {
-            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            for (int i = 0; i < 500; i++)
             {
-                SourceKind = "ssh",
-                SourceUri = $"host-{i}",
-                Command = "pwsh",
-                UsedAt = DateTime.UtcNow.AddMinutes(i),
-            });
-        }
+                _store.AddHistoryEntry(new ConnectionHistoryEntry
+                {
+                    SourceKind = "ssh",
+                    SourceUri = $"host-{i}",
+                    Command = "pwsh",
+                    UsedAt = DateTime.UtcNow.AddMinutes(i),
+                });
+            }
+        });
 
         // Default limit is 50
         var history = _store.GetRecentHistory();

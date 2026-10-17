@@ -68,6 +68,8 @@ public sealed class SessionStore : IDisposable
         _connection.Open();
 
         Execute("PRAGMA journal_mode = WAL");
+        if (SynchronousForTests is { } synchronous)
+            Execute($"PRAGMA synchronous = {synchronous}");
         Execute("PRAGMA foreign_keys = ON");
         // SQLite's own wait on a locked database, so the wait is a blocked call rather than the
         // driver's retry loop. Matches DefaultTimeout above.
@@ -85,6 +87,15 @@ public sealed class SessionStore : IDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// Set once by the test assembly (a module initializer) to <c>NORMAL</c>: in WAL mode a commit
+    /// then skips its fsync, which is durability against power loss — something no test can
+    /// observe — and was most of the time of every store-backed test (a few ms per commit, and
+    /// a layout command commits several). Visibility to other connections, crash consistency and
+    /// every statement's result are unchanged. Null (the driver's default, FULL) in the app.
+    /// </summary>
+    internal static string? SynchronousForTests { get; set; }
 
     /// <summary>How long a statement waits on a database locked by another process (see the constructor).</summary>
     internal const int BusyTimeoutSeconds = 5;
