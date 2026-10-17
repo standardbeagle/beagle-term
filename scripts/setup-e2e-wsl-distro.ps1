@@ -95,7 +95,8 @@ if ($distros -notcontains $Name) {
 
 $provision = ConvertTo-WslPath $Name (Join-Path $repo 'tests\playwright\fixtures\wsl\provision-e2e-distro.sh')
 $mockClaude = ConvertTo-WslPath $Name (Join-Path $repo 'tests\playwright\fixtures\mock-claude.js')
-& wsl.exe -d $Name -u root '--' bash $provision $User "$Uid" $mockClaude
+$mockAcp = ConvertTo-WslPath $Name (Join-Path $repo 'tests\BeagleTerm.Tests\Fixtures\mock-acp.js')
+& wsl.exe -d $Name -u root '--' bash $provision $User "$Uid" $mockClaude $mockAcp
 if ($LASTEXITCODE -ne 0) { throw "provisioning $Name failed (exit $LASTEXITCODE)" }
 
 # wsl.conf (default user, no systemd) is read when the distro starts. Terminating THIS distro
@@ -115,10 +116,12 @@ foreach ($tool in @('pwsh', 'dotnet', 'htop', 'rsync', 'git', 'sqlite3', 'pkill'
 
 # The claude stand-in must be where the real one is: on the interactive shell's PATH and NOT on a
 # non-interactive one — otherwise the specs stop covering the daemon's own PATH resolution.
-& wsl.exe -d $Name '--' bash -ic 'command -v claude >/dev/null 2>&1'
-if ($LASTEXITCODE -ne 0) { $problems += "claude is not on the interactive shell's PATH in $Name" }
-& wsl.exe -d $Name '--' sh -c 'command -v claude >/dev/null 2>&1'
-if ($LASTEXITCODE -eq 0) { $problems += "claude is on the non-interactive PATH in $Name; the /claude specs would no longer test the daemon's PATH resolution" }
+foreach ($stand in @('claude', 'opencode')) {
+    & wsl.exe -d $Name '--' bash -ic "command -v $stand >/dev/null 2>&1"
+    if ($LASTEXITCODE -ne 0) { $problems += "$stand is not on the interactive shell's PATH in $Name" }
+    & wsl.exe -d $Name '--' sh -c "command -v $stand >/dev/null 2>&1"
+    if ($LASTEXITCODE -eq 0) { $problems += "$stand is on the non-interactive PATH in $Name; its specs would no longer test the daemon's PATH resolution" }
+}
 
 # A session starts in $HOME and the WSL specs assert that `ls` there lists something. A home
 # holding only dot-files makes them fail for a reason that is not the app's.

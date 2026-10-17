@@ -4,7 +4,7 @@
 # Run as root INSIDE the E2E distro by scripts/setup-e2e-wsl-distro.ps1; idempotent, so a
 # re-run repairs a half-provisioned distro instead of needing it rebuilt.
 #
-#   provision-e2e-distro.sh <user> <uid>
+#   provision-e2e-distro.sh <user> <uid> [mock-claude.js] [mock-acp.js]
 #
 # What goes in is what the WSL specs ask of their host and nothing more:
 #   pwsh                 checkWslFixture gates every WSL spec on it
@@ -14,6 +14,7 @@
 #                        ServerDeployment picks SC and the FD path loses its WSL cover.
 #   htop rsync git sqlite3 procps   the PTY, drop-upload, git and db specs, and pkill itself
 #   nodejs + a `claude` stand-in    the /claude-over-WSL specs (see below)
+#   an `opencode` stand-in          acp-wsl.spec (see below)
 #
 # The user gets an unusual uid on purpose. WSLg mounts one runtime directory per uid
 # (/run/user/<uid>) that every distro can see, and the daemon's socket lives under it, so two
@@ -25,6 +26,7 @@ set -euo pipefail
 E2E_USER="${1:?user name}"
 E2E_UID="${2:?uid}"
 MOCK_CLAUDE="${3:-}"   # path (in this distro) of tests/playwright/fixtures/mock-claude.js
+MOCK_ACP="${4:-}"      # path (in this distro) of tests/BeagleTerm.Tests/Fixtures/mock-acp.js
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -84,6 +86,27 @@ EOF
     marker='# beagle-e2e: claude stand-in (interactive PATH only)'
     grep -qF "$marker" "$E2E_HOME/.bashrc" 2>/dev/null || \
         printf '\n%s\nexport PATH="$HOME/.local/bin:$PATH"\n' "$marker" >> "$E2E_HOME/.bashrc"
+    chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.bashrc"
+fi
+
+# An `opencode` where opencode's installer puts itself: ~/.opencode/bin, on PATH through
+# ~/.bashrc only. acp-wsl.spec asserts that `/acp opencode` launches it from a daemon that never
+# reads ~/.bashrc (AgentExecutableResolver), and it skipped on every machine without a real
+# opencode in this distro. The repo's ACP mock ignores the `acp` argument the registry adds, and
+# parses each line with JSON.parse — which, like a real agent, rejects a byte-order mark.
+if [ -n "$MOCK_ACP" ]; then
+    install -d -o "$E2E_USER" -g "$E2E_USER" "$E2E_HOME/.opencode" "$E2E_HOME/.opencode/bin" \
+        "$E2E_HOME/.local" "$E2E_HOME/.local/share" "$E2E_HOME/.local/share/beagle-e2e"
+    install -m 0644 -o "$E2E_USER" -g "$E2E_USER" "$MOCK_ACP" "$E2E_HOME/.local/share/beagle-e2e/mock-acp.js"
+    cat > "$E2E_HOME/.opencode/bin/opencode" <<'EOF'
+#!/bin/sh
+exec node "$HOME/.local/share/beagle-e2e/mock-acp.js" "$@"
+EOF
+    chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.opencode/bin/opencode"
+    chmod 0755 "$E2E_HOME/.opencode/bin/opencode"
+    marker='# beagle-e2e: opencode stand-in (interactive PATH only)'
+    grep -qF "$marker" "$E2E_HOME/.bashrc" 2>/dev/null || \
+        printf '\n%s\nexport PATH="$HOME/.opencode/bin:$PATH"\n' "$marker" >> "$E2E_HOME/.bashrc"
     chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.bashrc"
 fi
 
