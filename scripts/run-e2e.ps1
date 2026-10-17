@@ -206,21 +206,68 @@ function Get-RestartReason {
     return "sessions=$($cap.sessions) handles=$($cap.processHandleCount)"
 }
 
-# The frontend is restarted only when it is DOWN. It holds no session state, so it does not
-# degrade the way the backend does — but it does disappear: a dev server whose tman runner is
-# gone is an orphan, and the next tman call of any kind reaps it. That took the frontend out
-# from under a batch in the middle of a run, and every later spec skipped or failed on
-# ERR_CONNECTION_REFUSED. Started here under its tman name, it is owned by a live runner.
-function Start-FrontendIfDown {
-    if (Test-Url $frontendUrl) { return $true }
-    Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
-    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden
+# The frontend is restarted when it is DOWN or STALE, never on a schedule. It holds no session
+# state, so it does not degrade the way the backend does — but:
+#
+#   * It disappears: a dev server whose tman runner is gone is an orphan, and the next tman call
+#     of any kind reaps it. That took the frontend out from under a batch in the middle of a run,
+#     and every later spec skipped or failed on ERR_CONNECTION_REFUSED. Started here under its
+#     tman name, it is owned by a live runner.
+#   * It goes stale. Vite takes edits into the module graph it already has, and after a store
+#     changes, the instance the page loaded and the one a spec imports by URL
+#     (`import('/src/lib/stores/…')` — dialog-a11y's replace prompt, stalled-requests' session
+#     probe) can be two different modules. The spec then drives or reads a store the app never
+#     sees, and fails the same way on every run until someone restarts the server by hand: two
+#     full runs failed exactly those two tests, both green on a fresh frontend. So a server
+#     started before the newest file under src/ (a merge, a checkout, an edit) is restarted.
+#   * It may not be THIS tree's. Another checkout's dev server on :5273 answers 200 and serves
+#     that checkout's code; the run would test the wrong tree. That server is someone else's, so
+#     the run stops and says so rather than killing it.
+$frontendDir = Join-Path $repo 'src\BeagleTerm.Frontend'
+
+function Get-FrontendListener {
+    $conn = Get-NetTCPConnection -LocalPort 5273 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $conn) { return $null }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+    if (-not $proc) { return $null }
+    [pscustomobject]@{ Pid = [int]$conn.OwningProcess; CommandLine = "$($proc.CommandLine)"; Started = $proc.CreationDate }
+}
+
+function Get-FrontendSourceTime {
+    (Get-ChildItem (Join-Path $frontendDir 'src') -Recurse -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1)?.LastWriteTime
+}
+
+# $null when the frontend is up and serving this tree's current source; otherwise why it is not.
+function Confirm-Frontend {
+    $listener = Get-FrontendListener
+    if ($listener -and $listener.CommandLine -notlike "*$frontendDir*") {
+        return "port 5273 is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, then: $frontendCommand"
+    }
+    $source = Get-FrontendSourceTime
+    $stale = $listener -and $source -and $source -gt $listener.Started
+    if ($listener -and -not $stale -and (Test-Url $frontendUrl)) { return $null }
+
+    if ($stale) {
+        Write-Host "[e2e] frontend (:5273) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
+    } else {
+        Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
+    }
+    if ($listener) {
+        Push-Location $repo
+        try { & tman kill frontend 2>&1 | Out-Null } finally { Pop-Location }
+        # Killing the runner does not always end vite: its node process can keep the port.
+        $left = Get-FrontendListener
+        if ($left -and $left.CommandLine -like "*$frontendDir*") { Stop-Process -Id $left.Pid -Force -ErrorAction SilentlyContinue }
+    }
+    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden -WorkingDirectory $repo
     $deadline = (Get-Date).AddSeconds(120)
     do {
         Start-Sleep -Seconds 3
         $ok = Test-Url $frontendUrl
     } while (-not $ok -and (Get-Date) -lt $deadline)
-    return $ok
+    if ($ok) { return $null }
+    return "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
 }
 
 # ── Targeted run ─────────────────────────────────────────────────────────────────────────
@@ -231,7 +278,9 @@ if ($forward.Count -gt 0) {
     # every test fail in a way that reads as a product bug, so say so before running any.
     $down = @()
     if (-not (Test-Url $backendHealth)) { $down += "backend (:5280) is not answering. Start it with:`n    $backendCommand" }
-    if (-not (Test-Url $frontendUrl))   { $down += "frontend (:5273) is not answering. Start it with:`n    $frontendCommand" }
+    # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
+    # the same specs on every targeted rerun, which is exactly when nobody suspects the server.
+    if ($why = Confirm-Frontend)        { $down += $why }
     if ($down) {
         $down | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor Red }
         exit 2
@@ -550,9 +599,7 @@ Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches b
 $done = @{}
 foreach ($b in Read-Batches $runDir) { if (-not $b.infrastructure) { $done[[int]$b.batch] = $b } }
 
-if (-not (Start-FrontendIfDown)) {
-    Stop-Run "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
-}
+if ($why = Confirm-Frontend) { Stop-Run $why }
 
 # Before anything slow. A checkout whose tests/playwright was never installed (any fresh
 # worktree) spent ~20 minutes on fixture setup and then aborted batch 1 with "playwright exited
@@ -573,7 +620,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $batch = @($specs[$start..([Math]::Min($start + $batchSize - 1, $specs.Count - 1))])
 
     $freeStart = Wait-ForMemory
-    if (-not (Start-FrontendIfDown)) { Stop-Run "frontend (:5273) went down before batch $n and could not be restarted. Log: .tman\frontend.log" }
+    if ($why = Confirm-Frontend) { Stop-Run "before batch ${n}: $why" }
     # Before the backend restart below: setup restarts the containers under any connection a
     # backend holds, and the backend this batch gets must come up against fixtures that are up.
     [void](Repair-FixturesIfDown)

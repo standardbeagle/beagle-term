@@ -91,8 +91,12 @@ was reaped mid-batch and the rest of the run skipped on `ERR_CONNECTION_REFUSED`
 
 `scripts/run-e2e.ps1` now does four things about that. It **preflights every batch**: free
 memory above a floor (`BEAGLE_E2E_MIN_FREE_GB`, 5 — it waits up to `BEAGLE_E2E_MEM_WAIT_MIN`,
-then stops and names the largest processes), frontend up (started under its tman name if not),
-backend restarted and healthy. It sets the fixtures up **once**, before batch 1, and a setup
+then stops and names the largest processes), frontend up and current (started under its tman
+name if down, restarted if it started before the newest file under `src/` — a long-lived Vite
+serves a spec's `import('/src/lib/stores/…')` a different module instance than the page's after
+a store edit, which failed the same two specs on every run; another checkout's server on :5273
+stops the run instead), backend restarted and healthy. Targeted runs (`e2e1`) get the same
+frontend check. It sets the fixtures up **once**, before batch 1, and a setup
 failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
 under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
 every failing batch) and appends failed tests to `test-results/e2e/failures.jsonl`, so
