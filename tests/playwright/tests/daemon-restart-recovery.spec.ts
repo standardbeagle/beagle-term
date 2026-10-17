@@ -35,6 +35,7 @@ import {
   acpChatInput,
   copilotChat,
 } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden) ';
 
@@ -46,8 +47,13 @@ const pilotMessages = (page: Page) => page.locator(`${active}.copilot-layer .mes
 const recoveredNotice = (page: Page, layer: 'claude-layer' | 'acp-layer' | 'copilot-layer') =>
   page.locator(`${active}.${layer}`).getByTestId('recovered-transcript');
 
-async function waitForLayoutSave(page: Page): Promise<void> {
-  await page.waitForTimeout(800);
+/**
+ * Waits until the backend has applied every layout command the page has sent and records a chat of
+ * `kind` — the record restore reads after the daemon restart. It used to be an 800ms sleep.
+ */
+async function waitForLayoutSave(page: Page, kind: 'claude' | 'acp' | 'copilot'): Promise<void> {
+  await waitForLayoutPersisted(page, (desktops) =>
+    desktops.some((d) => (d.attachments ?? []).some((a) => a.kind === kind)));
 }
 
 async function setupSession(page: Page): Promise<void> {
@@ -72,6 +78,7 @@ test.describe('agent chats across a session daemon restart', () => {
     test.skip(!process.env.BEAGLE_CLAUDE_PATH, 'BEAGLE_CLAUDE_PATH is not set — start the backend with -ClaudeMock');
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `claude-restart-${Date.now()}`;
 
     try {
@@ -80,7 +87,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await textarea(page).press('Enter');
       await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
       await expect(chatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 20_000 });
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'claude');
 
       const killed = await restartSessionDaemon();
       expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
@@ -119,6 +126,7 @@ test.describe('agent chats across a session daemon restart', () => {
     test.skip(!process.env.BEAGLE_ACP_COMMAND, 'ACP mock not wired (set BEAGLE_ACP_COMMAND on the backend)');
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `acp-restart-${Date.now()}`;
 
     try {
@@ -131,7 +139,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await acpChatInput(page).fill(marker);
       await acpChatInput(page).press('Enter');
       await expect(acpChatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'acp');
 
       const killed = await restartSessionDaemon();
       expect(killed.length).toBeGreaterThan(0);
@@ -170,6 +178,7 @@ test.describe('agent chats across a session daemon restart', () => {
     test.skip(!process.env.BEAGLE_COPILOT_PATH, 'Copilot mock not wired (set BEAGLE_COPILOT_PATH on the backend)');
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `pilot-restart-${Date.now()}`;
 
     try {
@@ -181,7 +190,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await pilotInput(page).fill(marker);
       await pilotInput(page).press('Enter');
       await expect(pilotMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'copilot');
 
       const killed = await restartSessionDaemon();
       expect(killed.length).toBeGreaterThan(0);

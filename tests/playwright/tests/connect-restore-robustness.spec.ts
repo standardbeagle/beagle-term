@@ -43,6 +43,7 @@ import {
   readXtermContent,
   clickNewDesktop,
 } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden) ';
 
@@ -56,9 +57,14 @@ const ptyBlocks = (page: Page) => page.locator(`${active}.execution-block:has(.i
 const tombstones = (page: Page) =>
   page.locator(`${active}.execution-block`).filter({ hasText: /session lost|session held elsewhere/i });
 
-/** The debounced layout save (500ms) plus margin — the desktop-persistence convention. */
-async function waitForLayoutSave(page: Page): Promise<void> {
-  await page.waitForTimeout(800);
+/**
+ * Waits until the backend has applied every layout command the page has sent, and holds an
+ * attachment of each of `kinds` (an inline PTY is `pty`, recorded when its spawn is answered). It
+ * used to be an 800ms sleep sized for a debounce that no longer exists.
+ */
+async function waitForLayoutSave(page: Page, ...kinds: string[]): Promise<void> {
+  await waitForLayoutPersisted(page, (desktops) =>
+    kinds.every((kind) => desktops.some((d) => (d.attachments ?? []).some((a) => a.kind === kind))));
 }
 
 async function setupSession(page: Page): Promise<void> {
@@ -125,18 +131,20 @@ test.describe('restore robustness', () => {
     // assertion: a duplicate terminal passes every "did it come back" test there is.
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `restore-race-${Date.now()}`;
 
     try {
       await setupSession(page);
       const errors = collectConsoleErrors(page);
       await openPtyWithMarker(page, marker);
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'pty');
 
       // First reload — deliberately NOT awaited to completion.
       await page.goto('/');
       // Long enough for restore to be under way (sm:connect is seconds even warm), far short of
-      // it having finished painting the terminal.
+      // it having finished painting the terminal. A chosen moment, not a stand-in for a signal:
+      // the second reload has to land INSIDE the first restore.
       await page.waitForTimeout(500);
       // Second reload, on top of the first restore.
       await page.goto('/');
@@ -152,8 +160,10 @@ test.describe('restore robustness', () => {
       await expect(xtermContainer(page)).toHaveCount(1);
       await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain(marker);
 
-      // Settle, then re-assert: a duplicate that arrives late is still a duplicate.
-      await page.waitForTimeout(2_000);
+      // Settle, then re-assert: a duplicate that arrives late is still a duplicate. Every pane
+      // restore renders comes from work the settled flag counts, so after it there is no restore
+      // work left that could add one.
+      await waitForRestoreSettled(page);
       await expect(ptyBlocks(page)).toHaveCount(1);
 
       expect(errors, `console errors during the interrupted restore: ${errors.join(' | ')}`)
@@ -176,6 +186,7 @@ test.describe('restore robustness', () => {
 
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const ptyMarker = `both-pty-${Date.now()}`;
     const chatMarker = `both-chat-${Date.now()}`;
     const claudeInput = page.locator(`${active}.claude-layer .input-area textarea`);
@@ -194,7 +205,7 @@ test.describe('restore robustness', () => {
       await claudeInput.press('Enter');
       await expect(chatMessages(page), 'the mock CLI never answered before the reload')
         .toContainText(`Echo: ${chatMarker}`, { timeout: 30_000 });
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'pty', 'claude');
 
       await page.goto('/');
       await waitForRestoredSession(page);
@@ -240,6 +251,7 @@ test.describe('restore robustness', () => {
       // session no daemon holds.
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
       const marker = `restart-probe-${Date.now()}`;
       const transcriptMarker = `restart-transcript-${Date.now()}`;
 
@@ -253,7 +265,7 @@ test.describe('restore robustness', () => {
         await expect(page.locator(`${active}.execution-block`).filter({ hasText: transcriptMarker }))
           .toHaveCount(1, { timeout: 30_000 });
         await openPtyWithMarker(page, marker);
-        await waitForLayoutSave(page);
+        await waitForLayoutSave(page, 'pty');
 
         const killed = await restartSessionDaemon();
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
@@ -280,7 +292,7 @@ test.describe('restore robustness', () => {
             message: 'the pane is neither live nor a tombstone — it is silently missing',
           })
           .toBeGreaterThan(0);
-        await page.waitForTimeout(3_000);
+        await waitForRestoreSettled(page);
         await expect(ptyBlocks(page), 'a session no daemon holds was painted as live').toHaveCount(0);
         await expect(tombstones(page)).toHaveCount(1);
         await expect(tombstones(page).first()).toContainText(/session lost/i);
@@ -293,7 +305,8 @@ test.describe('restore robustness', () => {
         await expect(tombstones(page)).toHaveCount(0, { timeout: 5_000 });
         await page.goto('/');
         await waitForRestoredSession(page);
-        await page.waitForTimeout(3_000);
+        // Restore's verdicts (what makes a tombstone) are all in before the flag settles.
+        await waitForRestoreSettled(page);
         await expect(tombstones(page)).toHaveCount(0);
       } finally {
         await context.close();
@@ -307,12 +320,13 @@ test.describe('restore robustness', () => {
       // describe a session that is back.
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
       const marker = `restart-again-${Date.now()}`;
 
       try {
         await setupSession(page);
         await openPtyWithMarker(page, marker);
-        await waitForLayoutSave(page);
+        await waitForLayoutSave(page, 'pty');
 
         const killed = await restartSessionDaemon();
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
@@ -328,7 +342,7 @@ test.describe('restore robustness', () => {
         await expect(xtermContainer(page)).toContainText('PS', { timeout: 20_000 });
 
         // The new terminal is a real, recorded session: it survives a reload as a live pane.
-        await waitForLayoutSave(page);
+        await waitForLayoutSave(page, 'pty');
         await page.goto('/');
         await waitForRestoredSession(page);
         await expect(ptyBlocks(page)).toHaveCount(1, { timeout: 60_000 });
@@ -347,12 +361,13 @@ test.describe('restore robustness', () => {
       // after the restart, so neither path can mask a missing rebind.
       const context = await browser.newContext();
       const page = await context.newPage();
+      await installBackendSocketSeam(page);
       const marker = `restart-inplace-${Date.now()}`;
 
       try {
         await setupSession(page);
         await openPtyWithMarker(page, marker);
-        await waitForLayoutSave(page);
+        await waitForLayoutSave(page, 'pty');
         await expect(ptyBlocks(page)).toHaveCount(1);
 
         const killed = await restartSessionDaemon();
@@ -389,15 +404,17 @@ test.describe('restore robustness', () => {
     // it may not do is silently take the pipe and leave window one typing into nothing.
     const ctx1 = await browser.newContext();
     const page1 = await ctx1.newPage();
+    await installBackendSocketSeam(page1);
     const ctx2 = await browser.newContext();
     const page2 = await ctx2.newPage();
+    await installBackendSocketSeam(page2);
     const before = `two-windows-before-${Date.now()}`;
     const after = `two-windows-after-${Date.now()}`;
 
     try {
       await setupSession(page1);
       await openPtyWithMarker(page1, before);
-      await waitForLayoutSave(page1);
+      await waitForLayoutSave(page1, 'pty');
 
       // Window two restores the persisted layout (no ?auto-session — it must not invent a
       // desktop of its own, and this is the path a real second window takes).
@@ -407,6 +424,9 @@ test.describe('restore robustness', () => {
         'the second window rendered no desktop at all — it neither restored the layout nor '
           + 'bootstrapped one'
       ).not.toHaveCount(0, { timeout: 45_000 });
+      // A deliberate window, not a stand-in for a signal: what is asserted below is that window
+      // one does NOT lose its pipe once window two has had its chance at it, and window two's
+      // terminal asks for the pipe from the component on mount, which no restore signal covers.
       await page2.waitForTimeout(3_000);
 
       // Window one is still LIVE: a marker typed after window two loaded reaches the same
@@ -457,6 +477,7 @@ test.describe('restore robustness', () => {
     test.skip(!process.env.BEAGLE_E2E_FAIL_RESTORE, 'BEAGLE_E2E_FAIL_RESTORE is not set on the backend');
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     try {
       await page.goto('/');
       await expect(page.getByTestId('restore-failed')).toBeVisible({ timeout: 60_000 });
@@ -485,6 +506,7 @@ test.describe('restore robustness', () => {
 
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const marker = `acp-detach-${Date.now()}`;
 
     try {
@@ -503,7 +525,7 @@ test.describe('restore robustness', () => {
       await acpChatInput(page).press('Enter');
       await expect(acpChatMessages(page), 'the agent produced no response before the detach')
         .toContainText(marker, { timeout: 30_000 });
-      await waitForLayoutSave(page);
+      await waitForLayoutSave(page, 'acp');
 
       // The tab close is only offered when another desktop exists, so make one. Creating it also
       // activates it, which leaves the /acp desktop at index 0.
