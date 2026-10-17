@@ -80,23 +80,28 @@ assert_fresh() {
     local newest_src artifact_mtime newest_src_file
     # sed, not head: under pipefail a head that exits after one line SIGPIPEs sort once its output
     # passes the pipe buffer, and set -e then ended the whole setup with 141 — on source-tree size.
+    # find's own -printf, not `xargs stat`: over /mnt/c (9p) a stat process per batch measured 14s
+    # for this scan and 5s for the payload one below; -printf reads what find already fetched,
+    # 1.8s and 0.3s. %T@ is fractional; the integer part is what the comparison uses.
     newest_src_file=$(find \
         "$REPO_ROOT/src/BeagleTerm.SessionServer" \
         "$REPO_ROOT/src/BeagleTerm.Capabilities" \
         "$REPO_ROOT/src/BeagleTerm.Core" \
         "$REPO_ROOT/src/BeagleTerm.Services" \
         \( -name bin -o -name obj \) -prune -o \
-        \( -name '*.cs' -o -name '*.csproj' \) -print 2>/dev/null \
-        | xargs -r stat -c '%Y %n' 2>/dev/null | sort -rn | sed -n 1p)
+        \( -name '*.cs' -o -name '*.csproj' \) -printf '%T@ %p\n' 2>/dev/null \
+        | sort -rn | sed -n 1p)
     newest_src=${newest_src_file%% *}
+    newest_src=${newest_src%%.*}
     : "${newest_src:=0}"
     # The NEWEST file in the payload, not the marker alone. A publish leaves an unchanged
     # assembly's timestamp alone, so after a change to BeagleTerm.Core only, a freshly republished
     # payload has a new BeagleTerm.Core.dll beside a SessionServer.dll that is hours old — and
     # judging by the marker called every such payload STALE, for the one kind of change (a shared
     # library) most likely to matter on the remote side.
-    artifact_mtime=$(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null \
-        | xargs -0 -r stat -c %Y 2>/dev/null | sort -rn | sed -n 1p)
+    artifact_mtime=$(find "$dir" -maxdepth 1 -type f -printf '%T@\n' 2>/dev/null \
+        | sort -rn | sed -n 1p)
+    artifact_mtime=${artifact_mtime%%.*}
     : "${artifact_mtime:=$(stat -f %m "$dir/$marker" 2>/dev/null || echo 0)}"
     if [ "$newest_src" -gt 0 ] && [ "$artifact_mtime" -lt "$newest_src" ]; then
         echo "    ERROR: $label build is STALE." >&2
@@ -136,13 +141,12 @@ generate_key test_key_passphrase rsa 4096 "testphrase" "beagle-test-passphrase"
 echo "==> All test keys present."
 
 # ── Build and start all containers ───────────────────────────────────────
-echo "==> Building SSH fixture containers..."
-compose build
-
-echo "==> Starting SSH fixture containers..."
-compose up -d
-
-echo "==> Waiting for SSH servers to be ready..."
+# Skipped when nothing that defines the images changed since the last successful build AND every
+# container is running. Every playwright process runs this setup (global-setup, so each
+# `tman e2e1`), and `compose build` costs ~27s with every layer cached — most of it buildkit
+# loading its bake definitions — before a single test runs. The stamp covers every file in this
+# directory (Dockerfile, compose file, entrypoint, keys, this script), so any edit rebuilds; it is
+# written only after `up` succeeds. BEAGLE_FIXTURE_REBUILD=1 forces the build.
 CONTAINERS=(
     "beagleterm-ssh-fixture:2232"
     "beagleterm-ssh-password:2223"
@@ -154,6 +158,27 @@ CONTAINERS=(
     "beagleterm-ssh-nodotnet:2229"
 )
 
+COMPOSE_STAMP_FILE="$SCRIPT_DIR/../../.ssh-test-state/compose-build.stamp"
+compose_stamp=$(cd "$SCRIPT_DIR" && find . -maxdepth 1 -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+all_running=true
+running_names=$(docker_cmd ps --filter status=running --format '{{.Names}}' 2>/dev/null || true)
+for entry in "${CONTAINERS[@]}"; do
+    grep -qx "${entry%%:*}" <<<"$running_names" || { all_running=false; break; }
+done
+if [ "${BEAGLE_FIXTURE_REBUILD:-0}" != "1" ] && $all_running \
+    && [ "$(cat "$COMPOSE_STAMP_FILE" 2>/dev/null)" = "$compose_stamp" ]; then
+    echo "==> SSH fixture containers are up and their definitions are unchanged; not rebuilding."
+else
+    echo "==> Building SSH fixture containers..."
+    compose build
+
+    echo "==> Starting SSH fixture containers..."
+    compose up -d
+    mkdir -p "$(dirname "$COMPOSE_STAMP_FILE")"
+    echo "$compose_stamp" > "$COMPOSE_STAMP_FILE"
+fi
+
+echo "==> Waiting for SSH servers to be ready..."
 for entry in "${CONTAINERS[@]}"; do
     name="${entry%%:*}"
     port="${entry##*:}"
@@ -209,9 +234,15 @@ on_docker_host() {
     if $IS_WINDOWS; then wsl -e bash -c "$1"; else bash -c "$1"; fi
 }
 
-# A payload directory as one hash: relative path, size and mtime of every file.
+# A payload directory as one hash: relative path, size and mtime of every file. Memoized: six
+# containers share the FD payload, and each walk is a full listing of it over /mnt/c. Sets
+# PAYLOAD_STAMP rather than echoing it: a $(...) caller would memoize into a subshell.
+declare -A PAYLOAD_STAMPS=()
 payload_stamp() {
-    (cd "$1" && find . -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+    if [ -z "${PAYLOAD_STAMPS[$1]:-}" ]; then
+        PAYLOAD_STAMPS[$1]=$(cd "$1" && find . -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+    fi
+    PAYLOAD_STAMP=${PAYLOAD_STAMPS[$1]}
 }
 
 # deploy_payload <container> <payload dir> <fixup run in the install dir>
@@ -225,7 +256,7 @@ payload_stamp() {
 deploy_payload() {
     local container="$1" dir="$2" fixup="$3" src="$2" stamp current
     if $IS_WINDOWS; then src="/mnt${dir}"; fi
-    stamp=$(payload_stamp "$dir")
+    payload_stamp "$dir"; stamp=$PAYLOAD_STAMP
     current=$(on_docker_host "docker exec $container cat $E2E_SERVER_DIR/.fixture-stamp 2>/dev/null" || true)
     if [ "${BEAGLE_FIXTURE_REDEPLOY:-0}" != "1" ] && [ "$current" = "$stamp" ]; then
         echo "    $container already runs this payload; not redeploying"
