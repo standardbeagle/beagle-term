@@ -51,16 +51,38 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // key (see createSessionManager): the desktop's runspace stays isolated AND
       // reattaches to the same runspace after a page reload.
       const pid = processId ?? crypto.randomUUID();
+      // The tab is the foreground from the first frame, as a "Connecting..." stub its session
+      // binds to when the connect lands — the same shape as a remote open
+      // (createAndConnectProcess). It used to be added only once the connect resolved (~0.5s for
+      // a fresh local runspace, longer under load), and until then the desktop's previous
+      // foreground was in front, ready and typeable: a command typed in that window ran there,
+      // and the late add then took the foreground and hid the block it had just produced.
+      ctx.addProcess(desktopId, {
+        id: pid,
+        type: 'powershell',
+        name: 'PowerShell',
+        command: 'pwsh',
+        state: 'running',
+        startedAt: new Date().toISOString(),
+        connectionStatus: 'Connecting...'
+      });
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
-        // The desktop was closed or shut down while the connect was out: the process would never
-        // be added, so stop the new manager instead of orphaning its runspace.
-        if (!ctx.getDesktops().some((d) => d.id === desktopId)) {
-          sessionManagerStore.disconnect(result.sessionManagerId);
+        // The stub was killed, or its desktop closed or shut down, while the connect was out:
+        // nothing will address this manager again, so stop it instead of orphaning its runspace.
+        if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
+          if (isLastProcessUsingSm(result.sessionManagerId, pid)) {
+            sessionManagerStore.disconnect(result.sessionManagerId);
+          }
           return;
         }
-        createPowerShellProcess(desktopId, result.sessionManagerId, pid);
+        ctx.updateProcess(desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+        deps.openSession(pid, { sessionManagerId: result.sessionManagerId, host: null });
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
+        // A local open that did not happen leaves nothing behind but the toast, as before.
+        if (processPresence(ctx.getDesktops(), desktopId, pid) === 'present') {
+          ctx.removeProcess(desktopId, pid);
+        }
         notificationStore.showToast('Connection failed', err.message, 'error',
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.

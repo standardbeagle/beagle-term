@@ -145,19 +145,23 @@ describe('createPowerShellProcess', () => {
     expect(proc!.sessionManagerId).toBe('sm-ssh');
   });
 
-  it('defers process creation for local sessions until sessionManager resolves', async () => {
+  it('a local process is the foreground at once, and binds its session when the connect lands', async () => {
     const desktopId = desktopStore.desktops[0].id;
     desktopStore.createPowerShellProcess(desktopId);
 
-    // Before promise resolves, no foreground process
-    expect(foregroundProcess()).toBeNull();
+    // Before the connect resolves: the tab is already in front, as a stub with no session, so a
+    // command typed now cannot land on the desktop's previous foreground.
+    const stub = foregroundProcess();
+    expect(stub).not.toBeNull();
+    expect(stub!.sessionManagerId).toBeUndefined();
+    expect(stub!.connectionStatus).toBe('Connecting...');
 
-    // After promise resolves
     await Promise.resolve();
     setupSessionManager('sm-local-default', 'local', null);
     const proc = foregroundProcess();
-    expect(proc).not.toBeNull();
+    expect(proc!.id).toBe(stub!.id);
     expect(proc!.sessionManagerId).toBe('sm-local-default');
+    expect(proc!.connectionStatus).toBeUndefined();
   });
 
   it('names remote process from connectionUri hostname', () => {
