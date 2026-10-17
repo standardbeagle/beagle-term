@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Store;
@@ -201,7 +202,21 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (cwd is not null) rpcParams["cwd"] = cwd;
         rpcParams["bashMode"] = bashMode;
 
-        var reply = await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
+        // `routePty: true` — the caller has not decided whether this command needs a terminal and
+        // wants it decided here, in the same request (see ExecRouteAsync). Without it the command
+        // is executed, as it always was.
+        var routePty = payload.TryGetProperty("routePty", out var routeEl) && routeEl.ValueKind == JsonValueKind.True;
+        BridgeReply reply;
+        if (routePty)
+        {
+            var routed = await ExecRouteAsync(bridge, command, sessionManagerId, rpcParams, scope);
+            if (routed is not { } r) return;
+            reply = r;
+        }
+        else
+        {
+            reply = await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
+        }
         if (reply.Answered) return;
 
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
@@ -231,6 +246,19 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // The host decided the command needs a terminal and did not run it: say so, with what to
+        // spawn, and let the caller spawn it exactly as it spawns any PTY.
+        if (result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("route", out var routeResult)
+            && routeResult.ValueKind == JsonValueKind.String
+            && routeResult.GetString() == PtyRoute)
+        {
+            var resolved = result.TryGetProperty("resolvedCommand", out var resolvedEl)
+                && resolvedEl.ValueKind == JsonValueKind.String ? resolvedEl.GetString() : null;
+            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved);
+            return;
+        }
+
         // Server returns { sessionId, executionId } then streams notifications.
         // Inject the client-assigned pending id so the frontend can route output
         // to the correct process even when multiple tabs share the same session manager.
@@ -240,6 +268,84 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (executionId is not null)
             started["clientExecutionId"] = executionId;
         scope.ResultAs("sm:exec:started", started);
+    }
+
+    private const string PtyRoute = "pty";
+
+    /// <summary>
+    /// The routing half of a <c>routePty</c> exec: one trip to the host for a PowerShell command,
+    /// where there used to be two (<c>pty:resolveCommand</c> from the frontend, answered before the
+    /// frontend sent <c>sm:exec</c>).
+    ///
+    /// <list type="bullet">
+    /// <item>The static fast path (<see cref="CommandAliasResolver.TryResolveWithoutRunspace"/>)
+    /// classifies most commands — cmdlets, aliases, the ps-bash commands, variables, keywords —
+    /// with no runspace, so those go straight to <c>sm.exec</c>, which every daemon understands.</item>
+    /// <item>Everything else needs Get-Command in the session's runspace: <c>sm.execRouted</c> asks it
+    /// and either queues the command or answers <c>route: "pty"</c> without running it.</item>
+    /// <item>A daemon older than <c>sm.execRouted</c> answers MethodNotFound and runs nothing; the
+    /// routing then takes the separate <c>ps.resolveCommand</c> it always took, followed by
+    /// <c>sm.exec</c> — the old two trips, but never a TUI run without a terminal.</item>
+    /// </list>
+    /// </summary>
+    /// <returns>The exec's reply to read; null once the request has been answered here.</returns>
+    private async Task<BridgeReply?> ExecRouteAsync(ISessionBridge bridge, string command,
+        string? sessionManagerId, Dictionary<string, object?> rpcParams, ReplyScope scope)
+    {
+        var fast = CommandAliasResolver.TryResolveWithoutRunspace(command);
+        if (fast == false)
+            return await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
+
+        var reply = await _pipeline.CallAsync(bridge, "sm.execRouted", rpcParams, scope);
+        if (reply.Refusal?.Code != JsonRpcProtocol.MethodNotFound)
+            return reply;
+
+        // An older daemon: route first, then exec, as the frontend used to.
+        var resolveParams = new Dictionary<string, object?> { ["command"] = command };
+        if (sessionManagerId is not null) resolveParams["sessionId"] = sessionManagerId;
+        var resolve = await _pipeline.CallAsync(bridge, "ps.resolveCommand", resolveParams, scope);
+        if (resolve.Answered) return null;
+        if (resolve.IsRefused)
+        {
+            // Not routable is not runnable: the command is reported, never guessed into a PTY or
+            // into PowerShell (either guess masked the ls misroute once).
+            scope.Error(resolve.Refusal!.Message ?? "ps.resolveCommand failed");
+            return null;
+        }
+        if (!resolve.TryGetResult(out var resolved)
+            || resolved.ValueKind != JsonValueKind.Object
+            || !resolved.TryGetProperty("recommendPty", out var recommendEl))
+        {
+            scope.Error(BridgeRefusals.NoResult("ps.resolveCommand"));
+            return null;
+        }
+        if (recommendEl.ValueKind == JsonValueKind.True)
+        {
+            var expanded = resolved.TryGetProperty("resolvedCommand", out var expandedEl)
+                && expandedEl.ValueKind == JsonValueKind.String ? expandedEl.GetString() : null;
+            ReplyRoutedToPty(scope, sessionManagerId, scope.Ids.ExecutionId, expanded);
+            return null;
+        }
+        return await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
+    }
+
+    /// <summary>
+    /// <c>sm:exec:routed</c>: the command was not executed because it needs a terminal. Carries
+    /// <c>route: "pty"</c>, the <c>resolvedCommand</c> an alias or wrapper expands to (null when
+    /// the typed command is already the executable), and the pending execution it answers as
+    /// <c>clientExecutionId</c> — the same field <c>sm:exec:started</c> names it by.
+    /// </summary>
+    private static void ReplyRoutedToPty(ReplyScope scope, string? sessionManagerId, string? executionId,
+        string? resolvedCommand)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["route"] = PtyRoute,
+            ["resolvedCommand"] = resolvedCommand,
+            ["sessionId"] = sessionManagerId,
+        };
+        if (executionId is not null) fields["clientExecutionId"] = executionId;
+        scope.ResultAs("sm:exec:routed", fields);
     }
 
     /// <summary>
