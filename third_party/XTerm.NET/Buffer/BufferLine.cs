@@ -134,6 +134,18 @@ public class BufferLine : IEnumerable<BufferCell>
     }
 
     /// <summary>
+    /// Makes this line what <c>new BufferLine(Length, fillCell) { IsWrapped = isWrapped }</c>
+    /// would be, without allocating — for reusing a line evicted from scrollback.
+    /// </summary>
+    internal void ResetToBlank(BufferCell fillCell, bool isWrapped)
+    {
+        Array.Fill(_cells, fillCell, 0, _length);
+        _isWrapped = isWrapped;
+        _lineAttribute = LineAttribute.Normal;
+        Cache = null;
+    }
+
+    /// <summary>
     /// Fills a range of cells with a specific cell.
     /// </summary>
     public void Fill(BufferCell fillCell, int startCol = 0, int endCol = -1)
