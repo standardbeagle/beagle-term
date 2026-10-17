@@ -122,6 +122,119 @@ public class BeagleJobManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task CompletingJob_AnnouncesItsTransitionExactlyOnce()
+    {
+        var states = new System.Collections.Concurrent.ConcurrentQueue<BeagleJobState>();
+        Action<BeagleJob> onState = j => states.Enqueue(j.State);
+        _manager.JobStateChanged += onState;
+        try
+        {
+            var job = _manager.StartJob("Write-Output 'done'");
+            await job.Finished.WaitAsync(TimeSpan.FromSeconds(30));
+
+            await EventWaiters.WaitForConditionAsync(
+                () => !states.IsEmpty, TimeSpan.FromSeconds(5), "job state notification");
+            Assert.Equal(BeagleJobState.Completed, job.State);
+            Assert.NotNull(job.EndTime);
+
+            // Stopping a finished job is not a second transition.
+            _manager.StopJob(job.Id);
+            Assert.Equal(new[] { BeagleJobState.Completed }, states.ToArray());
+        }
+        finally
+        {
+            _manager.JobStateChanged -= onState;
+        }
+    }
+
+    [Fact]
+    public async Task StopJob_AnnouncesStoppedOnceAndReleasesWaiters()
+    {
+        var states = new System.Collections.Concurrent.ConcurrentQueue<BeagleJobState>();
+        Action<BeagleJob> onState = j => states.Enqueue(j.State);
+        _manager.JobStateChanged += onState;
+        try
+        {
+            var job = _manager.StartJob("Start-Sleep 60");
+            var wait = _manager.WaitJob(job.Id);
+            Assert.False(wait.IsCompleted);
+
+            _manager.StopJob(job.Id);
+
+            var waited = await wait.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(BeagleJobState.Stopped, waited!.State);
+            // The pipeline's own completion lands after Stop and must not rewrite the state.
+            await Task.Delay(200);
+            Assert.Equal(BeagleJobState.Stopped, job.State);
+            Assert.Equal(new[] { BeagleJobState.Stopped }, states.ToArray());
+        }
+        finally
+        {
+            _manager.JobStateChanged -= onState;
+        }
+    }
+
+    [Fact]
+    public async Task WaitJob_Timeout_ReturnsTheStillRunningJob()
+    {
+        var job = _manager.StartJob("Start-Sleep 60");
+
+        var waited = await _manager.WaitJob(job.Id, timeoutMs: 100).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Same(job, waited);
+        Assert.Equal(BeagleJobState.Running, waited!.State);
+    }
+
+    [Fact]
+    public async Task FailingJob_EndsFailed()
+    {
+        var job = _manager.StartJob("Write-Error 'boom'");
+
+        var waited = await _manager.WaitJob(job.Id, timeoutMs: 30_000);
+
+        Assert.Equal(BeagleJobState.Failed, waited!.State);
+    }
+
+    /// <summary>
+    /// Output is announced when it arrives, not re-announced every second while it sits unread:
+    /// a cursor reader never drains the queues, so the old 1s level poll pinged forever.
+    /// </summary>
+    [Fact]
+    public async Task OutputAvailable_IsRaisedOnArrival_NotRepeatedWhileIdle()
+    {
+        var count = 0;
+        Action<int, Guid> onOutput = (_, _) => Interlocked.Increment(ref count);
+        _manager.JobOutputAvailable += onOutput;
+        try
+        {
+            var job = _manager.StartJob("Write-Output 'first'; Start-Sleep 60");
+            await EventWaiters.WaitForConditionAsync(
+                () => Volatile.Read(ref count) > 0, TimeSpan.FromSeconds(30), "output-available notification");
+            Assert.True(job.HasMoreData);
+
+            // The old poll would have re-announced at least once in this window.
+            await Task.Delay(TimeSpan.FromMilliseconds(1500));
+            Assert.Equal(1, Volatile.Read(ref count));
+        }
+        finally
+        {
+            _manager.JobOutputAvailable -= onOutput;
+        }
+    }
+
+    [Fact]
+    public async Task Dispose_EndsARunningJobStopped()
+    {
+        using var manager = new BeagleJobManager();
+        var job = manager.StartJob("Start-Sleep 60");
+
+        manager.Dispose();
+
+        await job.Finished.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(BeagleJobState.Stopped, job.State);
+    }
+
+    [Fact]
     public void ClearAllJobs_WithMultipleJobs_ClearsAll()
     {
         _manager.StartJob("Start-Sleep 60");
