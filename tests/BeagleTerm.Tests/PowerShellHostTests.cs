@@ -286,7 +286,7 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
 [Collection("TimingSensitive")]
 public class PowerShellHostLatencyTests : IDisposable
 {
-    private readonly PowerShellHost _host = new("LatencyTests");
+    private readonly PowerShellHost _host = new("LatencyTests", noPsBashProfile: true);
 
     public void Dispose() => _host.Dispose();
 
@@ -431,10 +431,14 @@ public class SessionTests
 /// reason that is about the box, not about what completion returns. These tests assert content;
 /// the cold-start latency is a product question, not theirs.
 /// </para>
+/// <para>
+/// The developer's <c>~/.psbashrc</c> is not sourced (<c>noPsBashProfile</c>): a function or alias
+/// it defines is a completion candidate, so it made these results depend on whose machine ran them.
+/// </para>
 /// </summary>
 public sealed class CompletionHostFixture : IAsyncLifetime
 {
-    public PowerShellHost Host { get; } = new("TestCompletions");
+    public PowerShellHost Host { get; } = new("TestCompletions", noPsBashProfile: true);
 
     public Task InitializeAsync() => Host.ExecuteAsync(
             "Get-Command -Name Get-Proc* -ErrorAction SilentlyContinue | Out-Null",
