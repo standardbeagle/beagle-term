@@ -312,6 +312,35 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// Runs one command-name completion (<c>Get-Proc</c>) and one parameter completion
+    /// (<c>Get-ChildItem -</c>) to completion, so the user's first Tab is not the one that pays
+    /// for command discovery.
+    ///
+    /// <para>
+    /// The first command-name completion in a process analyses every module on the path (the
+    /// module analysis cache is process-wide), and on a cold daemon that overran the 2s budget a
+    /// real completion has (<c>PowerShellCompletionEngine.CompletionTimeoutMs</c>): the reply came
+    /// back with no native completions at all. That budget is right — it bounds how long Tab can
+    /// hold the runspace ahead of the user's next command — so the cost is paid here instead,
+    /// under <paramref name="budget"/>, on a host no session is using yet. Never call this on a
+    /// host a session is using: it runs pipelines on the runspace.
+    /// </para>
+    /// </summary>
+    /// <returns>A one-line timing summary for the caller's log.</returns>
+    public string WarmCompletions(TimeSpan budget)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var command = _completionEngine.WarmNative("Get-Proc", 8, budget);
+        var commandMs = sw.ElapsedMilliseconds;
+        sw.Restart();
+        var parameter = _completionEngine.WarmNative("Get-ChildItem -", 15, budget);
+        var parameterMs = sw.ElapsedMilliseconds;
+        return $"command={commandMs}ms{(command ? "" : " (no matches)")} " +
+            $"parameter={parameterMs}ms{(parameter ? "" : " (no matches)")}";
+    }
+
+    /// <summary>
     /// Checks whether the cursor is at a trailing-pipe position.
     /// </summary>
     internal static bool IsAtPipePosition(string input, int cursorPosition)
@@ -605,6 +634,32 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// The <c>~/.psbashrc</c> a host constructed with <paramref name="environmentVariables"/>
+    /// sources. Public so a caller that keeps a built host for later (the daemon's spare host)
+    /// can tell whether the file has changed since — the one place this is decided.
+    /// </summary>
+    public static string ResolvePsBashRcPath(IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        // Home resolution mirrors ps-bash: PSBASH_HOME overrides the real user profile so
+        // the rc can be isolated (tests, sandboxes) without touching ~. Prefer the session's
+        // injected environment over the process env — that keeps parallel sessions/tests from
+        // racing on a shared process-level variable.
+        string home;
+        if (environmentVariables != null
+            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
+            && !string.IsNullOrEmpty(injectedHome))
+        {
+            home = injectedHome;
+        }
+        else
+        {
+            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+        return Path.Combine(home, ".psbashrc");
+    }
+
+    /// <summary>
     /// Locates and sources <c>~/.psbashrc</c> into the runspace at startup. The file is
     /// bash (the same dialect ps-bash transpiles): comment/blank lines are dropped, the
     /// remainder is transpiled as one block via <see cref="BashTranspiler"/> and executed
@@ -628,26 +683,9 @@ public sealed class PowerShellHost : IDisposable
         if (!_psBashModuleLoaded)
             return;
 
-        // Home resolution mirrors ps-bash: PSBASH_HOME overrides the real user profile so
-        // the rc can be isolated (tests, sandboxes) without touching ~. Prefer the session's
-        // injected environment over the process env — that keeps parallel sessions/tests from
-        // racing on a shared process-level variable.
-        string home;
-        if (environmentVariables != null
-            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
-            && !string.IsNullOrEmpty(injectedHome))
-        {
-            home = injectedHome;
-        }
-        else
-        {
-            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
-                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        }
-
         // The target machine's own file always takes precedence; the configured default is
         // used only when this machine has no ~/.psbashrc.
-        var rcPath = Path.Combine(home, ".psbashrc");
+        var rcPath = ResolvePsBashRcPath(environmentVariables);
         string content;
         string label;
         if (File.Exists(rcPath))

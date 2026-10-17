@@ -110,6 +110,8 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly AcpRpcHandler _acpHandler;
     private readonly ProcessRpcHandler _processHandler;
     private readonly SmRpcHandler _smHandler;
+    // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
+    private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
@@ -642,6 +644,18 @@ public sealed class SessionServer : IAsyncDisposable
     /// </para>
     /// </summary>
     public void EnableRemoteShutdown(Action<string> onShutdown) => _onShutdownRequested = onShutdown;
+
+    /// <summary>
+    /// Gives <c>sm.connect</c> a spare host to adopt (see <see cref="SpareHostPool{TSpare}"/>); the server
+    /// owns it from here and disposes it on shutdown. Call before the server starts accepting.
+    /// Deliberately not in the constructor, for the reason the prewarm is not: the test suite
+    /// creates servers constantly, and each would hold a runspace.
+    /// </summary>
+    internal void EnableSpareHosts(SpareHostPool<SpareHost> pool)
+    {
+        _spareHosts = pool;
+        _smHandler.SpareHosts = pool;
+    }
 
     /// <summary>
     /// Ends this daemon on request: saves state, tells every attached client (in parallel, each
@@ -1421,6 +1435,13 @@ public sealed class SessionServer : IAsyncDisposable
             RunDisposeStep($"session-manager {id[..Math.Min(8, id.Length)]}", sm.Dispose);
         }
         _managerRegistry.Clear();
+
+        // The spare is nobody's yet; one still building disposes itself when it finishes.
+        if (_spareHosts is { } spares)
+        {
+            _smHandler.SpareHosts = null;
+            RunDisposeStep("spare-host", spares.Dispose);
+        }
 
         // Dispose all AI sessions
         RunDisposeStep("ai", _aiManager.Dispose);
