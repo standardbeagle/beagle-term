@@ -35,9 +35,9 @@
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { classifyAttachError } from '$lib/utils/pty-attach';
+  import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
+  import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
-
-  import '@xterm/xterm/css/xterm.css';
 
   interface Props {
     command?: string;
@@ -253,244 +253,273 @@
       throw new Error('InlinePtyTerminal requires sessionManagerId or attachSessionId');
     }
 
-    pty = createPtyInstance(containerRef, (event) => {
-      if (keybindingsStore.processKeyEvent(event) !== null) return false;
-      // Paste (Ctrl+V only): xterm would otherwise emit the \x16 (SYN) control
-      // char AND preventDefault the keydown, which kills the browser's native
-      // paste. Returning false stops xterm's \x16 handling WITHOUT calling
-      // preventDefault, so the browser's native `paste` event still fires on the
-      // helper textarea and xterm's own paste listener routes it to onData —
-      // multiline included. We do NOT read the clipboard ourselves (that path is
-      // gesture/permission-gated in WebView2 and pops an OS clipboard indicator),
-      // and we do NOT match Meta/Win+V (that is the OS clipboard-history shortcut,
-      // left to the OS). AltGr (ctrl+alt) is excluded.
-      if (event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey
-          && (event.key === 'v' || event.key === 'V')) {
-        return false;
-      }
-      if (event.key === 'Escape' && event.type === 'keydown') {
-        focused = false;
-        pty?.terminal.blur();
-        onBlur?.();
-        return false;
-      }
-      return true;
-    });
-
-    let spawnCorrelationId: string | null = null;
-    /** This block's own `process:attach`, so its refusal is told apart from another window's. */
-    let attachCorrelationId: string | null = null;
-    let ourSessionCreated = false;
+    // The emulator is a lazily loaded chunk (see xterm-loader.ts). Everything below — the
+    // terminal, the layout pass that spawns or attaches, the subscriptions — starts once it has
+    // landed, in the order it always ran, so no process exists for this block before the
+    // terminal that will draw it does. An unmount while it loads starts nothing.
+    let unsubProcessSpawned: (() => void) | null = null;
+    let unsubProcessExited: (() => void) | null = null;
+    let unsubProcessError: (() => void) | null = null;
+    let unsubSpawnFailed: (() => void) | null = null;
+    let unsubSpawnResent: (() => void) | null = null;
     let unsubProcessOutput: (() => void) | null = null;
 
-    function handleSessionReady() {
-      const newIgnoreUntil = Date.now() + 1500;
-      if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
-      setupResizeObserver();
-    }
-
-    function handleExit(exitCode: number) {
-      exited = true;
-      focused = false;
-      resizeObserver?.disconnect();
-      resizeObserver = null;
-      function waitAndShrink() {
+    loadXterm().then(
+      (xterm) => {
+        if (!destroyed) startTerminal(xterm);
+      },
+      (cause: unknown) => {
         if (destroyed) return;
-        if (pendingWrites > 0) {
-          shrinkTimeoutId = setTimeout(waitAndShrink, 50);
-        } else {
-          shrinkToContent();
-          shrinkTimeoutId = null;
+        console.error('[pty] terminal emulator failed to load', cause);
+        spawnFailure = `Terminal failed to load: ${describeLoadError(cause)}`;
+        // A spawn that never went out ends the block, as a refused spawn does. An attach does
+        // not: its process is alive on the server, and the next mount retries the load.
+        if (!attachSessionId) {
+          exited = true;
+          onSessionExited?.('', -1);
         }
       }
-      shrinkTimeoutId = setTimeout(waitAndShrink, 50);
-      const sid = processId ?? '';
-      onSessionExited?.(sid, exitCode);
-    }
+    );
 
-    function writeOutputData(data: Uint8Array) {
-      if (!pty) return;
-      // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
-      // tail of), "paint" is xterm's write callback — the first moment the character is
-      // actually on screen. The gap between them is frontend render cost.
-      const arrivedAt = perfEnabled() ? performance.now() : 0;
-      const sid = processId ?? '';
-      perfOutputReceived(sid);
-      pendingWrites++;
-      pty.terminal.write(data, () => {
-        pendingWrites--;
-        if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
-        const buf = pty!.terminal.buffer.active;
-        const pos = buf.baseY + buf.cursorY;
-        if (pos > maxCursorY) maxCursorY = pos;
+    function startTerminal(xterm: XtermModule) {
+      pty = createPtyInstance(xterm, containerRef, (event) => {
+        if (keybindingsStore.processKeyEvent(event) !== null) return false;
+        // Paste (Ctrl+V only): xterm would otherwise emit the \x16 (SYN) control
+        // char AND preventDefault the keydown, which kills the browser's native
+        // paste. Returning false stops xterm's \x16 handling WITHOUT calling
+        // preventDefault, so the browser's native `paste` event still fires on the
+        // helper textarea and xterm's own paste listener routes it to onData —
+        // multiline included. We do NOT read the clipboard ourselves (that path is
+        // gesture/permission-gated in WebView2 and pops an OS clipboard indicator),
+        // and we do NOT match Meta/Win+V (that is the OS clipboard-history shortcut,
+        // left to the OS). AltGr (ctrl+alt) is excluded.
+        if (event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey
+            && (event.key === 'v' || event.key === 'V')) {
+          return false;
+        }
+        if (event.key === 'Escape' && event.type === 'keydown') {
+          focused = false;
+          pty?.terminal.blur();
+          onBlur?.();
+          return false;
+        }
+        return true;
       });
-    }
 
-    async function waitForLayoutAndCreate() {
-      if (!pty || !containerRef) return;
-      try { await document.fonts.ready; } catch {}
-      cellWidth = 0;
-      cellHeight = 0;
-      const rect = containerRef.getBoundingClientRect();
-      if (rect.width < 100 || rect.height < 30) {
-        if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-        return;
-      }
-      const result = fitTerminal();
-      if (!result) {
-        if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-        return;
-      }
-      lastCols = result.cols;
-      lastRows = result.rows;
-      ignoreResizeUntil = Date.now() + 2000;
+      let spawnCorrelationId: string | null = null;
+      /** This block's own `process:attach`, so its refusal is told apart from another window's. */
+      let attachCorrelationId: string | null = null;
+      let ourSessionCreated = false;
 
-      if (attachSessionId) {
-        processId = attachSessionId;
+      function handleSessionReady() {
+        const newIgnoreUntil = Date.now() + 1500;
+        if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
+        setupResizeObserver();
+      }
+
+      function handleExit(exitCode: number) {
+        exited = true;
+        focused = false;
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+        function waitAndShrink() {
+          if (destroyed) return;
+          if (pendingWrites > 0) {
+            shrinkTimeoutId = setTimeout(waitAndShrink, 50);
+          } else {
+            shrinkToContent();
+            shrinkTimeoutId = null;
+          }
+        }
+        shrinkTimeoutId = setTimeout(waitAndShrink, 50);
+        const sid = processId ?? '';
+        onSessionExited?.(sid, exitCode);
+      }
+
+      function writeOutputData(data: Uint8Array) {
+        if (!pty) return;
+        // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
+        // tail of), "paint" is xterm's write callback — the first moment the character is
+        // actually on screen. The gap between them is frontend render cost.
+        const arrivedAt = perfEnabled() ? performance.now() : 0;
+        const sid = processId ?? '';
+        perfOutputReceived(sid);
+        pendingWrites++;
+        pty.terminal.write(data, () => {
+          pendingWrites--;
+          if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
+          const buf = pty!.terminal.buffer.active;
+          const pos = buf.baseY + buf.cursorY;
+          if (pos > maxCursorY) maxCursorY = pos;
+        });
+      }
+
+      async function waitForLayoutAndCreate() {
+        if (!pty || !containerRef) return;
+        try { await document.fonts.ready; } catch {}
+        cellWidth = 0;
+        cellHeight = 0;
+        const rect = containerRef.getBoundingClientRect();
+        if (rect.width < 100 || rect.height < 30) {
+          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+          return;
+        }
+        const result = fitTerminal();
+        if (!result) {
+          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+          return;
+        }
+        lastCols = result.cols;
+        lastRows = result.rows;
+        ignoreResizeUntil = Date.now() + 2000;
+
+        if (attachSessionId) {
+          processId = attachSessionId;
+          ourSessionCreated = true;
+          // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
+          // part of the attach, so the listener must be registered first or the replay is dropped
+          // (the attach path previously never subscribed — attaching showed nothing).
+          unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
+            writeOutputData(data);
+          });
+          // attach, NOT foreground. Only process.attach rebinds the server-side
+          // ManagedProcess._attachedClient to this connection; foreground merely flips state and
+          // drains into whatever client is bound — which, after an app restart, is nothing at all.
+          // Using foreground here is why a restored /claude or htop came back with the right label
+          // and a permanently empty terminal. See processStore.attachProcess.
+          attachCorrelationId = processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
+          onSessionCreated?.(attachSessionId);
+          handleSessionReady();
+        } else {
+          // A spawn already in flight for this block means this component is the REPLACEMENT for
+          // one that asked for it and was unmounted before the reply came back (a foreground
+          // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
+          // instead of spawning again: a second process would leave the first running unseen,
+          // with nothing holding its id to kill it. The store outlives the component and carries
+          // the binding either way (see desktopStore.registerInlineSpawn).
+          const adopted = desktopStore.getPendingInlineSpawn(_executionId);
+          if (adopted) {
+            spawnCorrelationId = adopted;
+          } else {
+            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
+            // With what was asked for, so the store can send it again if the daemon answers that it
+            // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
+            desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
+              { command: command ?? '', args, cols: lastCols, rows: lastRows });
+          }
+        }
+      }
+
+      // Kick off the first layout pass on the next frame when we can, but never
+      // *depend* on a frame arriving: requestAnimationFrame is suspended while the
+      // document is hidden (minimised window, background tab, an off-screen host
+      // window). Gating session spawn on rAF alone meant a PTY launched while the
+      // window was hidden never spawned at all — no process, no output, no error,
+      // just an empty terminal pane that stayed blank until the tab was shown.
+      // Whichever of the two fires first wins; startLayout is idempotent.
+      let layoutStarted = false;
+      function startLayout() {
+        if (layoutStarted || destroyed) return;
+        layoutStarted = true;
+        void waitForLayoutAndCreate();
+      }
+      requestAnimationFrame(startLayout);
+      layoutKickTimeoutId = setTimeout(startLayout, 100);
+
+      function setupResizeObserver() {
+        const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
+        resizeObserverDelayId = setTimeout(() => {
+          if (!destroyed && !resizeObserver && containerRef && processId) {
+            resizeObserver = new ResizeObserver(() => handleResize());
+            resizeObserver.observe(containerRef);
+          }
+          resizeObserverDelayId = null;
+        }, delay);
+      }
+
+      unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
+        if (ourSessionCreated) return;
+        if (payload.correlationId !== spawnCorrelationId) return;
+
+        processId = payload.processId;
         ourSessionCreated = true;
-        // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
-        // part of the attach, so the listener must be registered first or the replay is dropped
-        // (the attach path previously never subscribed — attaching showed nothing).
-        unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
+        handleSessionReady();
+
+        unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
           writeOutputData(data);
         });
-        // attach, NOT foreground. Only process.attach rebinds the server-side
-        // ManagedProcess._attachedClient to this connection; foreground merely flips state and
-        // drains into whatever client is bound — which, after an app restart, is nothing at all.
-        // Using foreground here is why a restored /claude or htop came back with the right label
-        // and a permanently empty terminal. See processStore.attachProcess.
-        attachCorrelationId = processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
-        onSessionCreated?.(attachSessionId);
-        handleSessionReady();
-      } else {
-        // A spawn already in flight for this block means this component is the REPLACEMENT for
-        // one that asked for it and was unmounted before the reply came back (a foreground
-        // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
-        // instead of spawning again: a second process would leave the first running unseen,
-        // with nothing holding its id to kill it. The store outlives the component and carries
-        // the binding either way (see desktopStore.registerInlineSpawn).
-        const adopted = desktopStore.getPendingInlineSpawn(_executionId);
-        if (adopted) {
-          spawnCorrelationId = adopted;
-        } else {
-          spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
-          // With what was asked for, so the store can send it again if the daemon answers that it
-          // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
-          desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
-            { command: command ?? '', args, cols: lastCols, rows: lastRows });
-        }
-      }
-    }
 
-    // Kick off the first layout pass on the next frame when we can, but never
-    // *depend* on a frame arriving: requestAnimationFrame is suspended while the
-    // document is hidden (minimised window, background tab, an off-screen host
-    // window). Gating session spawn on rAF alone meant a PTY launched while the
-    // window was hidden never spawned at all — no process, no output, no error,
-    // just an empty terminal pane that stayed blank until the tab was shown.
-    // Whichever of the two fires first wins; startLayout is idempotent.
-    let layoutStarted = false;
-    function startLayout() {
-      if (layoutStarted || destroyed) return;
-      layoutStarted = true;
-      void waitForLayoutAndCreate();
-    }
-    requestAnimationFrame(startLayout);
-    layoutKickTimeoutId = setTimeout(startLayout, 100);
-
-    function setupResizeObserver() {
-      const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
-      resizeObserverDelayId = setTimeout(() => {
-        if (!destroyed && !resizeObserver && containerRef && processId) {
-          resizeObserver = new ResizeObserver(() => handleResize());
-          resizeObserver.observe(containerRef);
-        }
-        resizeObserverDelayId = null;
-      }, delay);
-    }
-
-    const unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
-      if (ourSessionCreated) return;
-      if (payload.correlationId !== spawnCorrelationId) return;
-
-      processId = payload.processId;
-      ourSessionCreated = true;
-      handleSessionReady();
-
-      unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
-        writeOutputData(data);
+        onSessionCreated?.(payload.processId);
       });
 
-      onSessionCreated?.(payload.processId);
-    });
-
-    const unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
-      if (payload.processId === processId && pty) {
-        handleExit(payload.exitCode);
-      }
-    });
-
-    // Spawn failure. Without this the terminal waits forever for a process:spawned
-    // that never arrives, leaving an empty PTY pane with no exit code and no
-    // explanation — the same blank block for an unknown command, an unregistered
-    // session, and an unreachable bridge alike. Match on correlationId so only the
-    // component that requested this spawn reacts to it.
-    const unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
-      // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
-      // re-attaching to a process that died while it was unmounted sat live and empty for good.
-      if (attachSessionId && !exited) {
-        const verdict = classifyAttachError(payload, { processId: attachSessionId, correlationId: attachCorrelationId });
-        if (verdict === 'gone') {
-          // The owning host says the process does not exist: end the block, and (through
-          // onSessionExited) forget its restore record.
-          pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
-          handleExit(-1);
-        } else if (verdict === 'failed') {
-          // Not proven gone — a transient fault. Say so on the block and keep it.
-          pty?.terminal.writeln(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
+      unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
+        if (payload.processId === processId && pty) {
+          handleExit(payload.exitCode);
         }
-        return;
+      });
+
+      // Spawn failure. Without this the terminal waits forever for a process:spawned
+      // that never arrives, leaving an empty PTY pane with no exit code and no
+      // explanation — the same blank block for an unknown command, an unregistered
+      // session, and an unreachable bridge alike. Match on correlationId so only the
+      // component that requested this spawn reacts to it.
+      unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
+        // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
+        // re-attaching to a process that died while it was unmounted sat live and empty for good.
+        if (attachSessionId && !exited) {
+          const verdict = classifyAttachError(payload, { processId: attachSessionId, correlationId: attachCorrelationId });
+          if (verdict === 'gone') {
+            // The owning host says the process does not exist: end the block, and (through
+            // onSessionExited) forget its restore record.
+            pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+            handleExit(-1);
+          } else if (verdict === 'failed') {
+            // Not proven gone — a transient fault. Say so on the block and keep it.
+            pty?.terminal.writeln(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
+          }
+          return;
+        }
+        if (ourSessionCreated || !spawnCorrelationId) return;
+        if (payload.correlationId !== spawnCorrelationId) return;
+        // The daemon no longer knows the session manager (it restarted). The store owns that
+        // refusal: it rebinds and resends (onInlineSpawnResent below), or ends the block with the
+        // error (onInlineSpawnFailed). Acting here too would race it.
+        if (payload.code === 'session-manager-gone') return;
+        spawnFailure = payload.error;
+        pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+        handleExit(-1);
+      });
+
+      // The store ended this block's spawn — the link dropped, or the backend went silent past the
+      // spawn's deadline. The error is on the block already; stop waiting and close the pane.
+      unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
+        if (ourSessionCreated || !spawnCorrelationId || exited) return;
+        spawnCorrelationId = null;
+        handleExit(-1);
+      });
+
+      // The store sent this block's spawn again after rebinding its process: the reply that binds
+      // the terminal now carries the new correlation id.
+      unsubSpawnResent = desktopStore.onInlineSpawnResent(_executionId, (correlationId) => {
+        if (ourSessionCreated || exited) return;
+        spawnCorrelationId = correlationId;
+      });
+
+      pty.terminal.onData((data: string) => {
+        if (exited) return;
+        if (processId) {
+          // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
+          // feels: serialize → socket → backend → transport → shell → echo back → paint.
+          perfInputSent(processId);
+          processStore.sendInput(processId, data, sessionManagerId);
+        }
+      });
+
+      if (!attachSessionId) {
+        focused = true;
+        pty.terminal.focus();
+        onFocus?.();
       }
-      if (ourSessionCreated || !spawnCorrelationId) return;
-      if (payload.correlationId !== spawnCorrelationId) return;
-      // The daemon no longer knows the session manager (it restarted). The store owns that
-      // refusal: it rebinds and resends (onInlineSpawnResent below), or ends the block with the
-      // error (onInlineSpawnFailed). Acting here too would race it.
-      if (payload.code === 'session-manager-gone') return;
-      spawnFailure = payload.error;
-      pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
-      handleExit(-1);
-    });
-
-    // The store ended this block's spawn — the link dropped, or the backend went silent past the
-    // spawn's deadline. The error is on the block already; stop waiting and close the pane.
-    const unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
-      if (ourSessionCreated || !spawnCorrelationId || exited) return;
-      spawnCorrelationId = null;
-      handleExit(-1);
-    });
-
-    // The store sent this block's spawn again after rebinding its process: the reply that binds
-    // the terminal now carries the new correlation id.
-    const unsubSpawnResent = desktopStore.onInlineSpawnResent(_executionId, (correlationId) => {
-      if (ourSessionCreated || exited) return;
-      spawnCorrelationId = correlationId;
-    });
-
-    pty.terminal.onData((data: string) => {
-      if (exited) return;
-      if (processId) {
-        // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
-        // feels: serialize → socket → backend → transport → shell → echo back → paint.
-        perfInputSent(processId);
-        processStore.sendInput(processId, data, sessionManagerId);
-      }
-    });
-
-    if (!attachSessionId) {
-      focused = true;
-      pty.terminal.focus();
-      onFocus?.();
     }
 
     return () => {
@@ -501,11 +530,11 @@
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
-      unsubProcessSpawned();
-      unsubProcessExited();
-      unsubProcessError();
-      unsubSpawnFailed();
-      unsubSpawnResent();
+      unsubProcessSpawned?.();
+      unsubProcessExited?.();
+      unsubProcessError?.();
+      unsubSpawnFailed?.();
+      unsubSpawnResent?.();
       unsubProcessOutput?.();
       resizeObserver?.disconnect();
       // Deliberately no kill here: an unmount is a detach, never a close. See the header —
