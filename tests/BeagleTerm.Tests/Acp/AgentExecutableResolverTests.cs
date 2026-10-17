@@ -13,7 +13,11 @@ namespace BeagleTerm.Tests.AgentResolver;
 /// cannot see it, and neither can the session-server daemon — so `/acp opencode` failed to
 /// launch on a machine where the user runs opencode daily.
 /// </summary>
-[Collection("ProcessEnvironment")] // mutates PATH (process and User scope)
+// No longer in "ProcessEnvironment": its only environment write was the User-scope PATH, now
+// injected per call. What the class still mutates is the resolver's own statics (shell-PATH
+// cache, probe override, clock), which its tests reset around each other — xUnit runs one class
+// serially — and which a concurrent AcpConnection.Launch never consults: the ACP suites launch
+// `node` only after proving it is on the process PATH, where Resolve's fast path returns first.
 public class AgentExecutableResolverTests : IDisposable
 {
     public AgentExecutableResolverTests() => AgentExecutableResolver.ResetCacheForTest();
@@ -267,27 +271,54 @@ public class AgentExecutableResolverTests : IDisposable
         Skip.IfNot(OperatingSystem.IsWindows(), "User/Machine PATH scopes are Windows-only");
 
         // Reproduces the real case: installed after the process started, so the directory is
-        // in the User PATH (registry) but not in the inherited process PATH.
+        // in the User PATH (registry) but not in the inherited process PATH. The scope is
+        // injected: this test used to write the developer's real User PATH to the registry.
         var dir = Directory.CreateTempSubdirectory("beagle-acp-userpath").FullName;
-        var priorUserPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User);
+        string? userPath = null;
+        string? ReadScope(EnvironmentVariableTarget target) =>
+            target == EnvironmentVariableTarget.User ? userPath : null;
         try
         {
             var exe = Path.Combine(dir, "beagle-fake-user-agent.exe");
             File.WriteAllText(exe, "");
 
             Assert.Equal("beagle-fake-user-agent",
-                AgentExecutableResolver.Resolve("beagle-fake-user-agent"));
+                AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope));
 
-            Environment.SetEnvironmentVariable(
-                "PATH", $"{priorUserPath};{dir}", EnvironmentVariableTarget.User);
+            userPath = $@"C:\nowhere-beagle{Path.PathSeparator}{dir}";
 
-            Assert.Equal(exe, AgentExecutableResolver.Resolve("beagle-fake-user-agent"),
+            Assert.Equal(exe, AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope),
                 ignoreCase: true);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PATH", priorUserPath, EnvironmentVariableTarget.User);
             try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void Resolve_SearchesTheUserPathBeforeTheMachinePath()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "User/Machine PATH scopes are Windows-only");
+
+        // The order the resolver has always used, User then Machine, pinned so that routing the
+        // scopes through a seam cannot silently swap them.
+        var user = Directory.CreateTempSubdirectory("beagle-acp-user").FullName;
+        var machine = Directory.CreateTempSubdirectory("beagle-acp-machine").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(user, "beagle-fake-scoped-agent.exe"), "");
+            File.WriteAllText(Path.Combine(machine, "beagle-fake-scoped-agent.exe"), "");
+
+            var resolved = AgentExecutableResolver.Resolve("beagle-fake-scoped-agent", null,
+                target => target == EnvironmentVariableTarget.User ? user : machine);
+
+            Assert.Equal(Path.Combine(user, "beagle-fake-scoped-agent.exe"), resolved, ignoreCase: true);
+        }
+        finally
+        {
+            try { Directory.Delete(user, recursive: true); } catch { }
+            try { Directory.Delete(machine, recursive: true); } catch { }
         }
     }
 }
