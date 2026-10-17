@@ -7,7 +7,7 @@
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
-import { isRemoteSessionManager } from '$lib/utils/source';
+import { isRemoteSessionManager, uriHost } from '$lib/utils/source';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -97,7 +97,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const isRemote = isRemoteSessionManager(sessionManagerId);
     const sm = sessionManagerStore.getSessionManager(sessionManagerId);
 
-    const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
+    const hostname = sm?.connectionUri ? uriHost(sm.connectionUri) : undefined;
     const process: DesktopProcess = {
       id: resolvedProcessId,
       sessionManagerId,
@@ -141,7 +141,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     opts: { removeOnFailure?: boolean; failureTitle?: string } = {}
   ): string {
     const processId = crypto.randomUUID();
-    const hostname = uri.replace(/^[a-z]+:\/\//, '');
+    const hostname = uriHost(uri);
     const stub: DesktopProcess = {
       id: processId,
       type: 'powershell',
