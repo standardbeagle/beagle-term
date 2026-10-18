@@ -22,20 +22,23 @@ public interface ISessionFiles
         string path, long maxSize, CancellationToken ct = default);
 
     /// <summary>
-    /// Read a file for editing. Returns (content, isNew, errorMessage).
-    /// If the file does not exist, returns empty content with isNew=true.
-    /// The cwd parameter is used to resolve relative paths.
+    /// Read a file for editing. A missing file reads as empty with <c>IsNew</c>. The cwd resolves a
+    /// relative path; the reply's <see cref="FileEditRead.ResolvedPath"/> is the absolute path it
+    /// resolved to on the session's host, which an editor pins and saves to from then on — never
+    /// the relative path again, which a later cwd would point somewhere else (B03). It also carries
+    /// the baseline <see cref="FileEditRead.Version"/> a save must name, and the text encoding and
+    /// newline convention a save writes back in (B09).
     /// </summary>
-    Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+    Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default);
 
     /// <summary>
-    /// Write a file for editing. Creates parent directories as needed.
-    /// Returns (success, resolvedPath, errorMessage).
-    /// The cwd parameter is used to resolve relative paths.
+    /// Write a file for editing. Creates parent directories as needed. With an expected version
+    /// the host replaces the file only if it is still that version; otherwise the result carries a
+    /// typed <see cref="FileEditWrite.Conflict"/> rather than an error (B04).
     /// </summary>
-    Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default);
+    Task<FileEditWrite> WriteFileAsync(
+        string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default);
 
     Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default);

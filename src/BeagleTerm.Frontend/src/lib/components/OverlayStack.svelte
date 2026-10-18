@@ -408,14 +408,16 @@
     {#await loadFileEditor()}
       <div class="lazy-state" role="status">Loading editor…</div>
     {:then { default: FileEditor }}
-      {#key `${overlay.editorOwnerProcessId}:${overlay.editingFilePath}`}
+      {#key `${overlay.editorOwnerProcessId}:${overlay.editingFilePath}:${overlay.editorGeneration}`}
       <FileEditor
         filePath={overlay.editingFilePath}
         sessionId={editorSessionId}
         savedContent={overlay.editorContent}
         savedDirty={overlay.editorDirty}
+        identity={overlay.editorIdentity}
         onClose={() => overlayManager.closeEditor(overlay)}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
+        onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}
       />
       {/key}
     {:catch error}

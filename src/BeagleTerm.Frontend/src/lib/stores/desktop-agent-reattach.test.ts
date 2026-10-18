@@ -356,6 +356,50 @@ describe('agent chat reattach on restore', () => {
   });
 
   /**
+   * B03: a draft is restored against the file it was made on — the absolute path the daemon
+   * resolved, on the host it was resolved on, at the version it was based on — never against
+   * what its relative `path` names under the restored session's cwd.
+   */
+  it('restores an editor draft with its pinned identity, and a legacy record without one', async () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'proc-ps',
+        processes: [{
+          id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'local'
+        }],
+        attachments: [
+          {
+            id: 'editor:d1', kind: 'editor', ownerProcessId: 'proc-ps',
+            payload: {
+              path: 'same.txt', resolvedPath: '/home/u/a/same.txt', hostKey: 'local',
+              baseVersion: 'sha256:aa', textEncoding: 'utf-16le', newline: 'crlf', draft: 'mine'
+            }
+          }
+        ]
+      }, {
+        id: 'd2', name: 'Desktop 2', sortOrder: 1, isActive: false, processes: [],
+        attachments: [
+          { id: 'editor:d2', kind: 'editor', payload: { path: 'legacy.txt', draft: 'old draft' } }
+        ]
+      }]
+    });
+
+    expect(desktopStore.takePendingOverlayRestores('d1')).toEqual([{
+      kind: 'editor', path: 'same.txt', draft: 'mine', ownerProcessId: 'proc-ps',
+      identity: {
+        resolvedPath: '/home/u/a/same.txt', hostKey: 'local', baseVersion: 'sha256:aa',
+        textEncoding: 'utf-16le', newline: 'crlf', mixedNewlines: false
+      }
+    }]);
+    const legacy = desktopStore.takePendingOverlayRestores('d2');
+    expect(legacy).toHaveLength(1);
+    expect(legacy[0].draft).toBe('old draft');
+    expect(legacy[0].identity).toBeUndefined();
+  });
+
+  /**
    * A record missing from the live list means one of three things, and the backend's verdict
    * (SessionReconciler — the one owner of the rule) says which: on the SAME daemon the agent
    * exited; on a DIFFERENT daemon the daemon restarted and took it; with either side unknown

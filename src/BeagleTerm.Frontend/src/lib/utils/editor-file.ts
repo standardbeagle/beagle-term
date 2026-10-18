@@ -1,0 +1,214 @@
+/**
+ * What the file editor knows about the file it is editing, beyond its text.
+ *
+ * Three production-readiness defects (B03/B04/B09) were the same mistake in three shapes: the
+ * editor kept only a path string and the text, so everything else was re-decided at save time —
+ * WHICH file (a relative path re-resolved against whatever the session's cwd had become), WHETHER
+ * it was still the file that was read (nothing checked), and HOW it was stored (every save wrote
+ * UTF-8 with the host's newlines). The daemon now answers all three on `file:read` and they are
+ * pinned here, persisted with the draft, and sent back on every save.
+ */
+
+/** The file an open editor is bound to. Persisted in the editor attachment's payload. */
+export interface EditorFileIdentity {
+  /** Absolute path on the session's host, as the daemon resolved it on first read. */
+  resolvedPath: string;
+  /** Which host that path is on (the owner process's source); a path means nothing elsewhere. */
+  hostKey?: string | null;
+  /**
+   * Version of the disk content the buffer is based on (`sha256:…`, `absent` for a file that
+   * did not exist). Null when the host does not report versions (an older daemon).
+   */
+  baseVersion: string | null;
+  /** Encoding a save writes in — the one the file was read in. */
+  textEncoding: string | null;
+  /** Newline convention a save writes with. */
+  newline: string | null;
+  mixedNewlines?: boolean;
+}
+
+/** `file:read:result` as the editor consumes it. Every field past `content` is optional: an
+ * older backend sends none of them, and the editor then behaves as it always did. */
+export interface FileReadReply {
+  content?: string;
+  isNew?: boolean;
+  resolvedPath?: string | null;
+  version?: string | null;
+  textEncoding?: string | null;
+  newline?: string | null;
+  mixedNewlines?: boolean;
+  editable?: boolean;
+  unsupportedReason?: string | null;
+}
+
+/** `file:write:result`: a success, or a conflict — never both. */
+export interface FileWriteReply {
+  success?: boolean;
+  path?: string | null;
+  version?: string | null;
+  conflict?: { reason?: string; currentVersion?: string | null } | null;
+}
+
+export const ABSENT_VERSION = 'absent';
+
+/**
+ * Why a save cannot simply go ahead. The three daemon reasons, plus `unverified`: a restored
+ * draft with no recorded baseline (written by a build that did not track versions) whose file
+ * exists — nothing says whether the draft was based on what is there now.
+ */
+export type EditorConflictReason = 'modified' | 'deleted' | 'exists' | 'unverified';
+
+export interface EditorConflict {
+  reason: EditorConflictReason;
+  /** The version on disk now, when known; an explicit overwrite replaces exactly this. */
+  currentVersion: string | null;
+}
+
+export function conflictFromReply(reply: FileWriteReply): EditorConflict | null {
+  const c = reply.conflict;
+  if (!c || typeof c !== 'object') return null;
+  const reason: EditorConflictReason =
+    c.reason === 'deleted' || c.reason === 'exists' ? c.reason : 'modified';
+  return { reason, currentVersion: typeof c.currentVersion === 'string' ? c.currentVersion : null };
+}
+
+/**
+ * Whether a freshly read disk state contradicts the baseline a restored draft was based on.
+ * Only asked when the host reports versions (`diskVersion` non-null): without them there is no
+ * evidence either way, and the editor saves as it always did.
+ */
+export function restoredDraftConflict(
+  baseVersion: string | null, diskVersion: string | null
+): EditorConflict | null {
+  if (diskVersion === null) return null;
+  if (baseVersion === null) {
+    // A legacy draft over a missing file has nothing to overwrite: saving it creates the file.
+    return diskVersion === ABSENT_VERSION ? null : { reason: 'unverified', currentVersion: diskVersion };
+  }
+  if (baseVersion === diskVersion) return null;
+  if (diskVersion === ABSENT_VERSION) return { reason: 'deleted', currentVersion: ABSENT_VERSION };
+  if (baseVersion === ABSENT_VERSION) return { reason: 'exists', currentVersion: diskVersion };
+  return { reason: 'modified', currentVersion: diskVersion };
+}
+
+export function conflictMessage(conflict: EditorConflict): string {
+  switch (conflict.reason) {
+    case 'modified':
+      return 'This file changed on disk since you opened it. Your changes have not been saved.';
+    case 'deleted':
+      return 'This file was deleted or moved since you opened it. Your changes have not been saved.';
+    case 'exists':
+      return 'A file now exists at this path that was not there when you opened it. Your changes have not been saved.';
+    case 'unverified':
+      return 'This draft was kept by an earlier version that did not track file versions, so it may not be based on what is on disk now. Check before saving.';
+  }
+}
+
+const ENCODING_LABELS: Record<string, string> = {
+  'utf-8': 'UTF-8',
+  'utf-8-bom': 'UTF-8 with BOM',
+  'utf-16le': 'UTF-16 LE',
+  'utf-16be': 'UTF-16 BE'
+};
+
+/** Footer label for how the file is stored, e.g. `UTF-16 LE · CRLF`. Null when unknown. */
+export function describeEncoding(
+  textEncoding: string | null | undefined,
+  newline: string | null | undefined,
+  mixedNewlines?: boolean
+): string | null {
+  const parts: string[] = [];
+  if (textEncoding) parts.push(ENCODING_LABELS[textEncoding] ?? textEncoding.toUpperCase());
+  if (newline) {
+    const label = newline.toUpperCase();
+    parts.push(mixedNewlines ? `mixed line endings (saves as ${label})` : label);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** A plain-language reason a file is read-only, from the daemon's `unsupportedReason`. */
+export function readOnlyMessage(reason: string | null | undefined): string {
+  return `Read-only: ${reason || 'this file cannot be edited as text'}. Saving is disabled so the file cannot be damaged.`;
+}
+
+export interface DiffLine {
+  /** `same` in both; `disk` only in the file on disk; `draft` only in the unsaved buffer. */
+  kind: 'same' | 'disk' | 'draft';
+  text: string;
+}
+
+/** Above this many LCS cells (lines × lines, after trimming the common ends) compare shows the
+ * two texts without a line diff rather than allocate for one. */
+const MAX_DIFF_CELLS = 1_000_000;
+
+/**
+ * Line diff of the disk copy against the draft, for the editor's Compare view. A plain LCS with
+ * the common prefix and suffix trimmed first — conflicts are usually a few lines in a large file.
+ * Null when the differing middle is too large to diff cheaply.
+ */
+export function diffLines(disk: string, draft: string): DiffLine[] | null {
+  const a = disk.replace(/\r\n?/g, '\n').split('\n');
+  const b = draft.replace(/\r\n?/g, '\n').split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  const n = midA.length;
+  const m = midB.length;
+  if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) return null;
+
+  // lcs[i][j] = LCS length of midA[i..] and midB[j..], flattened.
+  const width = m + 1;
+  const lcs = new Uint32Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      lcs[i * width + j] = midA[i] === midB[j]
+        ? lcs[(i + 1) * width + j + 1] + 1
+        : Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1]);
+    }
+  }
+
+  const out: DiffLine[] = a.slice(0, start).map((text) => ({ kind: 'same', text }));
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (midA[i] === midB[j]) { out.push({ kind: 'same', text: midA[i] }); i++; j++; }
+    else if (lcs[(i + 1) * width + j] >= lcs[i * width + j + 1]) out.push({ kind: 'disk', text: midA[i++] });
+    else out.push({ kind: 'draft', text: midB[j++] });
+  }
+  while (i < n) out.push({ kind: 'disk', text: midA[i++] });
+  while (j < m) out.push({ kind: 'draft', text: midB[j++] });
+  for (const text of a.slice(endA)) out.push({ kind: 'same', text });
+  return out;
+}
+
+/** The identity fields of an editor attachment payload, or undefined when none were recorded. */
+export function identityFromPayload(payload: Record<string, unknown> | null | undefined): EditorFileIdentity | undefined {
+  const resolvedPath = payload?.resolvedPath;
+  if (typeof resolvedPath !== 'string' || resolvedPath.length === 0) return undefined;
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  return {
+    resolvedPath,
+    hostKey: str(payload!.hostKey),
+    baseVersion: str(payload!.baseVersion),
+    textEncoding: str(payload!.textEncoding),
+    newline: str(payload!.newline),
+    mixedNewlines: payload!.mixedNewlines === true
+  };
+}
+
+/** The payload fields an identity contributes to the editor attachment. */
+export function identityPayload(identity: EditorFileIdentity | null | undefined): Record<string, unknown> {
+  if (!identity) return {};
+  const out: Record<string, unknown> = { resolvedPath: identity.resolvedPath };
+  if (identity.hostKey) out.hostKey = identity.hostKey;
+  if (identity.baseVersion) out.baseVersion = identity.baseVersion;
+  if (identity.textEncoding) out.textEncoding = identity.textEncoding;
+  if (identity.newline) out.newline = identity.newline;
+  if (identity.mixedNewlines) out.mixedNewlines = true;
+  return out;
+}

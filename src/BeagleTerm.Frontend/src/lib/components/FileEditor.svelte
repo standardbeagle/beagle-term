@@ -11,6 +11,12 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
   import { EditorBuffer } from './editor-buffer.svelte';
+  import { isAbsoluteHostPath } from '$lib/utils/host-path';
+  import {
+    ABSENT_VERSION, conflictFromReply, conflictMessage, describeEncoding, diffLines,
+    readOnlyMessage, restoredDraftConflict,
+    type EditorConflict, type EditorFileIdentity, type FileReadReply, type FileWriteReply
+  } from '$lib/utils/editor-file';
 
   // Language imports
   import { javascript } from '@codemirror/lang-javascript';
@@ -28,12 +34,18 @@
     sessionId?: string | null;
     savedContent?: string | null;
     savedDirty?: boolean;
+    /** The file this editor was pinned to by an earlier read (a remount, or a restore). */
+    identity?: EditorFileIdentity | null;
     onClose?: () => void;
     onSave?: (filePath: string) => void;
     onBufferChange?: (content: string, dirty: boolean) => void;
+    /** The pinned file changed: first resolved, a save moved its baseline, or save-as moved it. */
+    onIdentity?: (identity: EditorFileIdentity) => void;
   }
 
-  let { filePath, sessionId, savedContent, savedDirty, onClose, onSave, onBufferChange }: Props = $props();
+  let {
+    filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity
+  }: Props = $props();
 
   let editorContainer: HTMLDivElement;
   let editorView: EditorView | null = $state(null);
@@ -48,6 +60,44 @@
   let hasChanges = $derived(buffer.dirty);
   let error = $state<string | null>(null);
   let mounted = $state(false);
+
+  // --- What file this is (B03), what it was (B04), how it is stored (B09) ----------------------
+  //
+  // Seeded from the overlay's pin, which outlives this component. Read once at construction:
+  // later identity props are this editor's own onIdentity coming back round, never a retarget.
+  const pin = untrack(() => identity ?? null);
+  /** Absolute path on the session's host. Every read and save after the first goes HERE — a
+   * relative `filePath` is resolved exactly once, by the daemon, against the cwd of that moment. */
+  let pinnedPath = $state<string | null>(pin?.resolvedPath ?? null);
+  /** Version of the disk content the buffer is based on; every save is conditional on it. */
+  let baseVersion = $state<string | null>(pin?.baseVersion ?? null);
+  let textEncoding = $state<string | null>(pin?.textEncoding ?? null);
+  let newline = $state<string | null>(pin?.newline ?? null);
+  let mixedNewlines = $state(pin?.mixedNewlines ?? false);
+  /** Non-null: the file cannot be edited as text (binary, undecodable). Saving is disabled. */
+  let readOnlyReason = $state<string | null>(null);
+  /** Non-null: a save cannot simply go ahead; the panel offers the choices. The draft is kept. */
+  let conflict = $state<EditorConflict | null>(null);
+  /** The disk copy for Compare: null until read; '' with `diskMissing` for a deleted file. */
+  let diskContent = $state<string | null>(null);
+  let diskMissing = $state(false);
+  let comparing = $state(false);
+  let saveAsOpen = $state(false);
+  let saveAsPath = $state('');
+  let saveAsError = $state<string | null>(null);
+  /**
+   * Whether some read in THIS mount has established what the buffer is based on. A buffer handed
+   * in clean was (the remount of a loaded editor); a draft handed in dirty was not — it may have
+   * been made against a file that has since changed — so it is checked before any save.
+   */
+  let verified = untrack(() => savedContent == null || !savedDirty);
+
+  const targetPath = $derived(pinnedPath ?? filePath);
+  const readOnly = $derived(readOnlyReason !== null);
+  const encodingLabel = $derived(describeEncoding(textEncoding, newline, mixedNewlines));
+  const diff = $derived(comparing && diskContent !== null
+    ? diffLines(diskContent, buffer.content ?? '') : null);
+  const editableCompartment = new Compartment();
 
   // Restore can render the binding before its owner reconnects. Start the read when that
   // owner becomes available, without replacing an existing unsaved buffer on reconnect.
@@ -69,7 +119,7 @@
   });
 
   // Get file name from path
-  const fileName = $derived(baseName(filePath));
+  const fileName = $derived(baseName(targetPath));
 
   // Detect language from file extension
   function getLanguageExtension(path: string) {
@@ -135,8 +185,17 @@
     }
   }
 
+  function editableExtensions(editable: boolean) {
+    return [EditorState.readOnly.of(!editable), EditorView.editable.of(editable)];
+  }
+
+  function setReadOnly(reason: string | null) {
+    readOnlyReason = reason;
+    editorView?.dispatch({ effects: editableCompartment.reconfigure(editableExtensions(reason === null)) });
+  }
+
   function createEditor(content: string) {
-    const languageExt = getLanguageExtension(filePath);
+    const languageExt = getLanguageExtension(targetPath);
 
     const state = EditorState.create({
       doc: content,
@@ -175,6 +234,9 @@
         // Theme (compartment so it can be reconfigured on app theme change)
         themeCompartment.of(editorThemeFor(themeStore.current)),
 
+        // Read-only for content that cannot round-trip as text (B09).
+        editableCompartment.of(editableExtensions(readOnlyReason === null)),
+
         // Language support
         ...(Array.isArray(languageExt) ? languageExt : [languageExt]),
 
@@ -203,18 +265,8 @@
     });
   }
 
-  async function loadFile() {
-    if (isSaving) return;
-    isLoading = true;
-    error = null;
-    // The draft is usable even when its owner or file cannot be read.
-    if (!editorView && buffer.content !== null) createEditor(buffer.content);
-    if (!sessionId) {
-      isLoading = false;
-      error = 'The editor owner is not connected. Reconnect it, then retry.';
-      return;
-    }
-
+  /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */
+  function readDisk() {
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
     // implementation differs beneath a common interface.
@@ -227,49 +279,146 @@
     // Correlation and the deadline come from the shared RPC layer. The hand-rolled version here
     // budgeted a fixed 10s of total duration, so opening a large file on a slow link reported
     // "Timeout loading file" for a read that was progressing normally.
-    const outcome = await tryRequest<{ content?: string }>(
+    //
+    // The path is the PINNED one once known. Sending the relative path again re-resolved it
+    // against whatever the session's cwd had become, and saved over a different file (B03).
+    return tryRequest<FileReadReply>(
       'file:read',
-      { path: filePath, sessionId: sessionId ?? undefined },
+      { path: targetPath, sessionId: sessionId ?? undefined },
       { signal: lifetime.signal }
     );
+  }
 
-    if (lifetime.signal.aborted) return;
-    isLoading = false;
-
+  /** The reply of a settled read; null (with `error` set) when it failed or the editor closed. */
+  function readReply(outcome: Awaited<ReturnType<typeof readDisk>>): FileReadReply | null {
+    if (lifetime.signal.aborted) return null;
     if (!outcome.ok) {
       error = outcome.error.message;
+      return null;
+    }
+    return outcome.value;
+  }
+
+  /** Take the file's identity and representation from a read: what a save will write back. */
+  function adoptRead(reply: FileReadReply) {
+    // Pin once. A later read was addressed BY the pin, so it cannot move it; an older backend
+    // that reports no resolved path pins an absolute path as given, and leaves a relative one
+    // unpinned (it then behaves as it always did).
+    pinnedPath ??= reply.resolvedPath ?? (isAbsoluteHostPath(filePath) ? filePath : null);
+    textEncoding = reply.textEncoding ?? textEncoding;
+    newline = reply.newline ?? newline;
+    mixedNewlines = reply.mixedNewlines ?? false;
+    setReadOnly(reply.editable === false ? readOnlyMessage(reply.unsupportedReason) : null);
+  }
+
+  function publishIdentity() {
+    if (!pinnedPath) return;
+    onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines });
+  }
+
+  async function loadFile() {
+    if (isSaving) return;
+    isLoading = true;
+    error = null;
+    // The draft is usable even when its owner or file cannot be read.
+    if (!editorView && buffer.content !== null) createEditor(buffer.content);
+    if (!sessionId) {
+      isLoading = false;
+      error = 'The editor owner is not connected. Reconnect it, then retry.';
       return;
     }
 
-    buffer.read(outcome.value.content || '');
+    const reply = readReply(await readDisk());
+    if (lifetime.signal.aborted) return;
+    isLoading = false;
+    if (!reply) return;
+
+    const disk = reply.content ?? '';
+    const diskVersion = reply.version ?? null;
+    // The buffer before this read: a draft restored after a reload, kept across a desktop switch,
+    // or edited here before a Retry — any of which may have been made against a file that has
+    // moved on underneath it. A clean one has nothing to lose and simply takes the disk copy.
+    const hadBuffer = buffer.content !== null;
+    const wasClean = hadBuffer && !buffer.dirty;
+    adoptRead(reply);
+    if (wasClean && buffer.content !== disk) {
+      buffer.saved(disk);
+      editorView?.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: disk } });
+      buffer.content = disk;
+    } else {
+      buffer.read(disk);
+    }
+    const found = hadBuffer && buffer.dirty ? restoredDraftConflict(baseVersion, diskVersion) : null;
+    if (found) {
+      // The baseline stays where the draft was made: nothing is decided until the user chooses.
+      conflict = found;
+      diskContent = disk;
+      diskMissing = reply.isNew === true;
+    } else {
+      baseVersion = diskVersion;
+    }
+    verified = true;
     if (!editorView) createEditor(buffer.content!);
+    publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
   }
 
   async function saveFile() {
-    if (!editorView || isSaving || isLoading) return;
+    if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
       error = 'The editor owner is not connected. Reconnect it before saving.';
       return;
     }
+    // A draft no read has checked yet (its read failed, or it has not happened) is checked now:
+    // saving it blind is how a restored draft overwrote a file that had changed while away.
+    if (!verified) {
+      await loadFile();
+      if (!verified || conflict || error || lifetime.signal.aborted) return;
+    }
+    await writeBuffer(targetPath, baseVersion);
+  }
 
+  /**
+   * Write the buffer to `path`, replacing only `expectedVersion` (null: unconditionally — what
+   * an explicit overwrite of an unversioned host, or an older backend, means). A conflict is a
+   * result, not an error: nothing was written and the draft stays exactly as it is.
+   */
+  async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save') {
+    if (!editorView) return;
     isSaving = true;
     error = null;
+    saveAsError = null;
 
     const content = editorView.state.doc.toString();
-
-    // Same as the read above: the session id addresses the file, nothing else. See that comment.
-    const outcome = await tryRequest<{ success?: boolean }>(
-      'file:write',
-      { path: filePath, content, sessionId: sessionId ?? undefined },
-      { signal: lifetime.signal }
-    );
+    // Same as the read: the session id addresses the file, nothing else. The encoding and newline
+    // convention are the ones it was read in — CodeMirror hands back LF whatever the file had,
+    // and the daemon re-applies them, so a UTF-16 CRLF script stays a UTF-16 CRLF script (B09).
+    const payload: Record<string, unknown> = { path, content, sessionId: sessionId ?? undefined };
+    if (expectedVersion !== null) payload.expectedVersion = expectedVersion;
+    if (textEncoding) payload.textEncoding = textEncoding;
+    if (newline) payload.newline = newline;
+    const outcome = await tryRequest<FileWriteReply>('file:write', payload, { signal: lifetime.signal });
 
     if (lifetime.signal.aborted) return;
     isSaving = false;
 
     if (!outcome.ok) {
-      error = outcome.error.message;
+      if (mode === 'save-as') saveAsError = outcome.error.message;
+      else error = outcome.error.message;
+      return;
+    }
+
+    const found = conflictFromReply(outcome.value);
+    if (found) {
+      if (mode === 'save-as') {
+        saveAsError = found.reason === 'exists'
+          ? 'A file already exists at that path. Choose another path.'
+          : 'That path changed while saving. Choose another path.';
+      } else {
+        conflict = found;
+        diskContent = null;
+        comparing = false;
+      }
       return;
     }
 
@@ -280,9 +429,84 @@
       error = 'The file was not saved — the host did not confirm the write. Your changes are kept.';
       return;
     }
+    if (mode === 'save-as' || !pinnedPath) pinnedPath = outcome.value.path ?? path;
+    baseVersion = outcome.value.version ?? null;
+    conflict = null;
+    diskContent = null;
+    diskMissing = false;
+    comparing = false;
+    saveAsOpen = false;
+    verified = true;
     buffer.saved(content);
+    publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
-    onSave?.(filePath);
+    onSave?.(targetPath);
+  }
+
+  // --- Conflict choices (B04). Each is explicit; none is taken on the user's behalf. -----------
+
+  /** Discard the draft and load what is on disk now. */
+  async function reloadFromDisk() {
+    if (isSaving || isLoading) return;
+    isLoading = true;
+    error = null;
+    const reply = readReply(await readDisk());
+    if (lifetime.signal.aborted) return;
+    isLoading = false;
+    if (!reply) return;
+    const disk = reply.content ?? '';
+    adoptRead(reply);
+    baseVersion = reply.version ?? null;
+    conflict = null;
+    diskContent = null;
+    diskMissing = false;
+    comparing = false;
+    saveAsOpen = false;
+    verified = true;
+    // Baseline first, so the update listener reports the replaced document as clean.
+    buffer.saved(disk);
+    if (editorView) {
+      editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: disk } });
+    } else {
+      buffer.content = disk;
+      createEditor(disk);
+    }
+    publishIdentity();
+    onBufferChange?.(buffer.content ?? disk, buffer.dirty);
+  }
+
+  /** Show the disk copy beside the draft. Reads it if the conflict did not come with it. */
+  async function toggleCompare() {
+    if (comparing) { comparing = false; return; }
+    if (diskContent === null) {
+      error = null;
+      const reply = readReply(await readDisk());
+      if (lifetime.signal.aborted || !reply) return;
+      diskContent = reply.content ?? '';
+      diskMissing = reply.isNew === true;
+    }
+    comparing = true;
+  }
+
+  /** Replace the file with the draft: exactly the version the conflict reported, or recreate it. */
+  async function overwrite() {
+    if (!conflict || isSaving) return;
+    const expected = conflict.reason === 'deleted' ? ABSENT_VERSION : conflict.currentVersion;
+    conflict = null;
+    await writeBuffer(targetPath, expected);
+  }
+
+  function openSaveAs() {
+    saveAsPath = targetPath;
+    saveAsError = null;
+    saveAsOpen = true;
+  }
+
+  /** Write the draft to a NEW file. Never replaces one: a file already there is a refusal. */
+  async function confirmSaveAs() {
+    const path = saveAsPath.trim();
+    if (!path || isSaving) return;
+    await writeBuffer(path, ABSENT_VERSION, 'save-as');
   }
 
   function closeEditor() {
@@ -312,9 +536,12 @@
   <div class="editor-header">
     <div class="file-info">
       <span class="file-icon">📝</span>
-      <span class="file-path" title={filePath}>{fileName}</span>
+      <span class="file-path" title={targetPath}>{fileName}</span>
       {#if hasChanges}
         <span class="modified-indicator" title="Unsaved changes">●</span>
+      {/if}
+      {#if readOnly}
+        <span class="readonly-badge" title={readOnlyReason ?? undefined}>read-only</span>
       {/if}
     </div>
     <div class="editor-actions">
@@ -322,8 +549,8 @@
         type="button"
         class="editor-btn save-btn"
         onclick={saveFile}
-        disabled={!hasChanges || isSaving || isLoading}
-        title="Save (Ctrl+S)"
+        disabled={!hasChanges || isSaving || isLoading || readOnly || conflict !== null}
+        title={readOnly ? 'This file cannot be saved as text' : conflict ? 'Resolve the conflict below first' : 'Save (Ctrl+S)'}
       >
         {#if isSaving}
           Saving...
@@ -350,6 +577,64 @@
     </div>
   {/if}
 
+  {#if readOnlyReason}
+    <div class="editor-readonly" role="status">{readOnlyReason}</div>
+  {/if}
+
+  {#if conflict}
+    <div class="editor-conflict" role="alert" data-reason={conflict.reason}>
+      <span class="conflict-message">{conflictMessage(conflict)}</span>
+      <div class="conflict-actions">
+        <button type="button" class="conflict-btn conflict-compare" onclick={toggleCompare} disabled={isSaving || isLoading}>
+          {comparing ? 'Hide comparison' : 'Compare'}
+        </button>
+        <button type="button" class="conflict-btn conflict-reload" onclick={reloadFromDisk} disabled={isSaving || isLoading || conflict.reason === 'deleted'}
+          title="Discard your changes and load the file as it is on disk now">
+          Discard mine &amp; reload
+        </button>
+        <button type="button" class="conflict-btn conflict-save-as" onclick={openSaveAs} disabled={isSaving}>
+          Save as…
+        </button>
+        <button type="button" class="conflict-btn conflict-overwrite" onclick={overwrite} disabled={isSaving || isLoading}
+          title="Replace what is on disk with your changes">
+          {#if conflict.reason === 'deleted'}
+            Recreate file
+          {:else if conflict.reason === 'unverified'}
+            Save to {targetPath}
+          {:else}
+            Overwrite with mine
+          {/if}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if saveAsOpen}
+    <form class="save-as-form" onsubmit={(e) => { e.preventDefault(); void confirmSaveAs(); }}>
+      <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
+      <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
+      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || !saveAsPath.trim()}>Save</button>
+      <button type="button" class="conflict-btn save-as-cancel" onclick={() => { saveAsOpen = false; saveAsError = null; }}>Cancel</button>
+      {#if saveAsError}
+        <span class="save-as-error">{saveAsError}</span>
+      {/if}
+    </form>
+  {/if}
+
+  {#if comparing && diskContent !== null}
+    <div class="editor-compare" aria-label="Disk copy compared with your changes">
+      <div class="compare-legend">
+        {#if diskMissing}
+          The file no longer exists on disk. Everything below is only in your changes.
+        {:else}
+          <span class="legend-disk">− on disk only</span> <span class="legend-draft">+ in your changes only</span>
+        {/if}
+      </div>
+      <pre class="compare-body">{#if diff}{#each diff as line, index (index)}<span class="diff-line diff-{line.kind}">{line.kind === 'disk' ? '− ' : line.kind === 'draft' ? '+ ' : '  '}{line.text}
+</span>{/each}{:else}<span class="diff-line diff-disk">{diskContent}</span>{/if}</pre>
+    </div>
+  {/if}
+
   <div class="editor-container" bind:this={editorContainer}>
     {#if isLoading}
       <div class="loading-overlay">
@@ -360,7 +645,10 @@
   </div>
 
   <div class="editor-footer">
-    <span class="file-path-full" title={filePath}>{filePath}</span>
+    <span class="file-path-full" title={targetPath}>{targetPath}</span>
+    {#if encodingLabel}
+      <span class="encoding-indicator" title="Saved back in the encoding and line endings it was read with">{encodingLabel}</span>
+    {/if}
     <span class="keyboard-hints">
       <kbd>Ctrl+S</kbd> Save
       <kbd>Ctrl+Z</kbd> Undo
@@ -555,5 +843,143 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     font-size: 0.9em;
+  }
+
+  .readonly-badge {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border: 1px solid var(--accent-yellow);
+    border-radius: 3px;
+    color: var(--accent-yellow);
+    font-size: 0.75em;
+  }
+
+  .editor-readonly {
+    padding: var(--spacing-xs) var(--spacing-sm);
+    background-color: color-mix(in srgb, var(--accent-yellow) 15%, var(--bg-secondary));
+    border-bottom: 1px solid var(--accent-yellow);
+    color: var(--fg-primary);
+    font-size: 0.85em;
+  }
+
+  .editor-conflict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm);
+    background-color: color-mix(in srgb, var(--accent-yellow) 18%, var(--bg-secondary));
+    border-bottom: 1px solid var(--accent-yellow);
+  }
+
+  .conflict-message {
+    flex: 1 1 280px;
+    color: var(--fg-primary);
+    font-size: 0.9em;
+  }
+
+  .conflict-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-xs);
+  }
+
+  .conflict-btn {
+    padding: 2px 8px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    cursor: pointer;
+  }
+
+  .conflict-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .conflict-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .conflict-overwrite {
+    border-color: var(--accent-red);
+  }
+
+  .save-as-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    background-color: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-color);
+    font-size: 0.85em;
+  }
+
+  .save-as-input {
+    flex: 1 1 240px;
+    min-width: 0;
+    padding: 2px 6px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+  }
+
+  .save-as-error {
+    flex-basis: 100%;
+    color: var(--accent-red);
+  }
+
+  .editor-compare {
+    max-height: 40%;
+    overflow: auto;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
+  }
+
+  .compare-legend {
+    position: sticky;
+    top: 0;
+    padding: 2px var(--spacing-sm);
+    background-color: var(--bg-tertiary);
+    color: var(--fg-muted);
+    font-size: 0.8em;
+  }
+
+  .legend-disk { color: var(--accent-red); }
+  .legend-draft { color: var(--accent-green); }
+
+  .compare-body {
+    margin: 0;
+    padding: var(--spacing-xs) var(--spacing-sm);
+    font-size: 13px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .diff-disk {
+    color: var(--accent-red);
+    background-color: color-mix(in srgb, var(--accent-red) 10%, transparent);
+  }
+
+  .diff-draft {
+    color: var(--accent-green);
+    background-color: color-mix(in srgb, var(--accent-green) 10%, transparent);
+  }
+
+  .diff-same {
+    color: var(--fg-muted);
+  }
+
+  .encoding-indicator {
+    flex-shrink: 0;
+    margin: 0 var(--spacing-sm);
+    white-space: nowrap;
   }
 </style>

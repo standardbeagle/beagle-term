@@ -750,24 +750,13 @@ public class TransferMessageHandlerTests
             return (content, info.Length > maxSize, info.Length, null);
         }
 
-        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-            string path, string? cwd, CancellationToken ct = default)
-        {
-            if (!File.Exists(path))
-                return Task.FromResult<(string?, bool, string?)>((null, false, "File not found"));
-            var content = File.ReadAllText(path);
-            return Task.FromResult<(string?, bool, string?)>((content, false, null));
-        }
+        public Task<FileEditRead> ReadFileAsync(
+            string path, string? cwd, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
-        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-            string path, string? cwd, string content, CancellationToken ct = default)
-        {
-            var dir = System.IO.Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(path, content);
-            return Task.FromResult<(bool, string?, string?)>((true, path, null));
-        }
+        public Task<FileEditWrite> WriteFileAsync(
+            string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
             string command, string arguments, string? workingDirectory = null,

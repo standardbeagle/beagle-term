@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -74,6 +75,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// leaves this null.
     /// </summary>
     internal Func<string, Task>? BeforeWriteForTest { get; set; }
+
+    /// <summary>
+    /// Test seam: awaited inside a conditional <c>file.write</c> after the replacement is written to
+    /// its temp file and immediately before the precondition is re-verified for the rename, so a
+    /// test can change the file in exactly the window the first check cannot see.
+    /// </summary>
+    internal Func<string, Task>? BeforeReplaceForTest { get; set; }
 
     public FileRpcHandler() : this(null, null) { }
 
@@ -164,8 +172,17 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
             if (!File.Exists(resolved))
             {
+                // A new file: its identity is pinned like any other (B03), its baseline is "nothing
+                // here" so a save that finds one created meanwhile conflicts instead of replacing it
+                // (B04), and it will be written as UTF-8 with the host's line ending.
                 await client.WriteResponseAsync(request.Id,
-                    new { content = "", isNew = true, size = 0L, truncated = false },
+                    new
+                    {
+                        content = "", isNew = true, size = 0L, truncated = false,
+                        path = resolved, version = FileVersions.Absent,
+                        textEncoding = FileTextEncodings.Utf8, newline = FileTextCodec.HostDefaultNewline,
+                        mixedNewlines = false, editable = true, unsupportedReason = (string?)null,
+                    },
                     cancellationToken);
                 return;
             }
@@ -202,9 +219,39 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
-            var (content, truncated) = await ReadBoundedAsync(resolved, limit, cancellationToken);
+            var (buffer, length, truncated) = await ReadBoundedBytesAsync(resolved, limit, cancellationToken);
+
+            // A prefix is a preview: it can be decoded for display, but it is not a file anyone may
+            // save back, so it gets no version and is never editable. A whole file is classified
+            // strictly — see FileTextCodec — and versioned by its content.
+            if (truncated)
+            {
+                await client.WriteResponseAsync(request.Id,
+                    new
+                    {
+                        content = FileTextCodec.DecodePrefix(buffer.AsSpan(0, length)), isNew = false, size,
+                        truncated, path = resolved, version = (string?)null,
+                        editable = false, unsupportedReason = (string?)null,
+                    },
+                    cancellationToken);
+                return;
+            }
+
+            var decoded = FileTextCodec.Decode(buffer.AsSpan(0, length));
             await client.WriteResponseAsync(request.Id,
-                new { content, isNew = false, size, truncated }, cancellationToken);
+                new
+                {
+                    content = decoded.Text, isNew = false, size, truncated,
+                    // The resolved absolute path IS the file's identity on this host: the editor
+                    // saves to it, never to the relative spelling re-resolved against whatever the
+                    // session's cwd has become since (B03).
+                    path = resolved,
+                    version = FileTextCodec.VersionOf(buffer.AsSpan(0, length)),
+                    textEncoding = decoded.Encoding, newline = decoded.Newline,
+                    mixedNewlines = decoded.MixedNewlines,
+                    editable = decoded.Editable, unsupportedReason = decoded.UnsupportedReason,
+                },
+                cancellationToken);
         }
         catch (Exception ex)
         {
@@ -236,6 +283,9 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             return;
         }
 
+        // `encoding` is how `content` travels (text, or base64 bytes). `textEncoding` / `newline` are
+        // how text is to be stored — the representation file.read reported, so a save reproduces
+        // it (B09). Absent, text is stored as UTF-8 exactly as sent, as it always was.
         var encoding = request.GetStringParam("encoding") ?? "utf8";
         if (encoding is not ("utf8" or "base64"))
         {
@@ -244,8 +294,25 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             return;
         }
 
+        var textEncoding = request.GetStringParam("textEncoding") ?? FileTextEncodings.Utf8;
+        var newline = request.GetStringParam("newline");
+        if (encoding == "utf8" && (!FileTextEncodings.IsSupported(textEncoding)
+            || (newline is not null && !FileNewlines.IsSupported(newline))))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Unsupported text encoding", cancellationToken);
+            return;
+        }
+
+        // Conditional write (B04): replace the file only if it is still the version the caller's
+        // buffer was based on. Absent, the write is unconditional — uploads and other callers that
+        // mean "put these bytes here" are unchanged.
+        var expectedVersion = request.GetStringParam("expectedVersion");
+
+        // Every supported text encoding spends at least one byte per UTF-16 char, so this bounds
+        // the result before anything is allocated; the exact size is checked after encoding.
         if (encoding == "base64" ? content.Length > 4 * ((MaxFileBytes + 2) / 3)
-            : Encoding.UTF8.GetByteCount(content) > MaxFileBytes)
+            : content.Length > MaxFileBytes)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 $"Content exceeds the {MaxFileBytes / (1024 * 1024)} MB limit", cancellationToken);
@@ -255,7 +322,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         try
         {
             byte[] bytes;
-            try { bytes = encoding == "base64" ? Convert.FromBase64String(content) : Encoding.UTF8.GetBytes(content); }
+            try { bytes = encoding == "base64" ? Convert.FromBase64String(content) : FileTextCodec.Encode(content, textEncoding, newline); }
             catch (FormatException)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -280,20 +347,90 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
+            // Check-and-replace is serialized per path across every client of this daemon (two
+            // editors, two GUIs), so of two saves based on the same version exactly one lands and
+            // the other is told it conflicts. See FileWriteLocks for what this does not cover.
+            using var gate = await FileWriteLocks.AcquireAsync(resolved, cancellationToken);
+
+            if (expectedVersion is not null)
+            {
+                var current = await FileTextCodec.CurrentVersionAsync(resolved, MaxFileBytes, cancellationToken);
+                if (current != expectedVersion)
+                {
+                    await WriteConflictAsync(client, request, resolved, expectedVersion, current, cancellationToken);
+                    return;
+                }
+            }
+
             var directory = Path.GetDirectoryName(resolved);
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 Directory.CreateDirectory(directory);
 
             if (BeforeWriteForTest is { } beforeWrite) await beforeWrite(resolved);
-            await AtomicFile.WriteAllBytesAsync(resolved, bytes, cancellationToken);
+
+            // Re-verified once more after the temp file is complete, immediately before the rename:
+            // the first check ran before the (possibly large, possibly slow) write, and a process
+            // that does not go through this daemon — an agent's shell, an external editor — is not
+            // held off by the lock. What remains is the gap between this hash and the rename itself.
+            Func<CancellationToken, Task>? reverify = expectedVersion is null ? null : async ct =>
+            {
+                if (BeforeReplaceForTest is { } beforeReplace) await beforeReplace(resolved);
+                var now = await FileTextCodec.CurrentVersionAsync(resolved, MaxFileBytes, ct);
+                if (now != expectedVersion) throw new WriteConflictException(now);
+            };
+
+            try
+            {
+                await AtomicFile.WriteAsync(resolved,
+                    async (stream, ct) => await stream.WriteAsync(bytes, ct), reverify, cancellationToken);
+            }
+            catch (WriteConflictException conflict)
+            {
+                await WriteConflictAsync(client, request, resolved, expectedVersion!, conflict.CurrentVersion,
+                    cancellationToken);
+                return;
+            }
+
             await client.WriteResponseAsync(request.Id,
-                new { success = true, path = resolved }, cancellationToken);
+                new { success = true, path = resolved, version = FileTextCodec.VersionOf(bytes) },
+                cancellationToken);
         }
         catch (Exception ex)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.write", ex,
                 cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// A typed "not written" answer, deliberately a RESULT rather than an error: the caller's draft
+    /// is intact and it has choices to offer (reload, compare, save as, overwrite), which an
+    /// allowlisted error string could not carry.
+    /// </summary>
+    private static Task WriteConflictAsync(ServerClient client, JsonRpcRequest request, string resolved,
+        string expected, string current, CancellationToken cancellationToken)
+    {
+        var reason = current == FileVersions.Absent ? FileConflictReasons.Deleted
+            : expected == FileVersions.Absent ? FileConflictReasons.Exists
+            : FileConflictReasons.Modified;
+        return client.WriteResponseAsync(request.Id,
+            new
+            {
+                success = false, path = resolved,
+                conflict = new
+                {
+                    reason,
+                    // An oversize token is internal; the caller only needs "not what you had".
+                    currentVersion = current == FileVersions.Absent
+                        || current.StartsWith("sha256:", StringComparison.Ordinal) ? current : null,
+                },
+            },
+            cancellationToken);
+    }
+
+    private sealed class WriteConflictException(string currentVersion) : Exception("write precondition failed")
+    {
+        public string CurrentVersion { get; } = currentVersion;
     }
 
     private async Task HandleFileServe(ServerClient client, JsonRpcRequest request,
@@ -403,21 +540,28 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Reads at most <paramref name="limit"/> bytes and decodes them as UTF-8, reporting whether
-    /// the file was longer. Reads through a fixed buffer so the ceiling bounds the allocation —
+    /// Reads at most <paramref name="limit"/> bytes, reporting whether the file was longer; the
+    /// caller decodes (see <see cref="FileTextCodec"/>). Reads through a fixed buffer so the ceiling bounds the allocation —
     /// <c>File.ReadAllTextAsync</c> would size its buffer from the file, which is the thing being
-    /// defended against. A cut that lands mid-codepoint yields a replacement char in the last
-    /// position; callers of a truncated read are previewing, not round-tripping.
+    /// defended against. Callers of a truncated read are previewing, not round-tripping.
     /// </summary>
-    private static async Task<(string Content, bool Truncated)> ReadBoundedAsync(
+    private static async Task<(byte[] Buffer, int Length, bool Truncated)> ReadBoundedBytesAsync(
         string path, long limit, CancellationToken cancellationToken)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
             bufferSize: 64 * 1024, useAsync: true);
-        return await ReadBoundedAsync(stream, limit, cancellationToken);
+        return await ReadBoundedBytesAsync(stream, limit, cancellationToken);
     }
 
+    /// <summary>UTF-8 view of <see cref="ReadBoundedBytesAsync(Stream, long, CancellationToken)"/>.</summary>
     internal static async Task<(string Content, bool Truncated)> ReadBoundedAsync(
+        Stream stream, long limit, CancellationToken cancellationToken)
+    {
+        var (buffer, length, truncated) = await ReadBoundedBytesAsync(stream, limit, cancellationToken);
+        return (Encoding.UTF8.GetString(buffer, 0, length), truncated);
+    }
+
+    internal static async Task<(byte[] Buffer, int Length, bool Truncated)> ReadBoundedBytesAsync(
         Stream stream, long limit, CancellationToken cancellationToken)
     {
         var capped = (int)Math.Min(limit, int.MaxValue);
@@ -457,7 +601,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         // Anything still readable past the ceiling means the caller is seeing a prefix.
         var truncated = total == capped && await stream.ReadAsync(new byte[1], cancellationToken) > 0;
 
-        return (Encoding.UTF8.GetString(buffer, 0, total), truncated);
+        return (buffer, total, truncated);
     }
 
     /// <summary>
@@ -621,5 +765,79 @@ internal sealed class ByteBudget
         internal Lease(ByteBudget owner, long cost) { _owner = owner; _cost = cost; }
 
         public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Release(_cost);
+    }
+}
+
+/// <summary>
+/// One async gate per resolved path, process-wide, held across a conditional write's
+/// check-and-replace. Entries are reference-counted and removed when the last holder leaves, so the
+/// table does not grow with every path ever saved.
+///
+/// <para>
+/// What this does and does not make atomic. Two <c>file.write</c>s to one path through this daemon —
+/// any client, any GUI — are serialized, so a lost update between them is impossible: the second
+/// re-reads the version the first produced and conflicts. A writer that does NOT go through this
+/// daemon (a shell redirect, an agent's tool, an external editor, another BeagleTerm instance's
+/// daemon) is not held off; for it the precondition is re-verified after the temp file is complete
+/// and immediately before the rename (<see cref="AtomicFile"/>'s <c>beforeReplace</c>), which leaves
+/// only the hash-to-rename gap — a few system calls — in which such a write can still be replaced.
+/// POSIX offers no compare-and-rename, so closing that last gap would need the other writers'
+/// cooperation (a lock they honour), which a shell redirect never gives. Two spellings of one file
+/// (a symlink and its target, or differing case on a case-insensitive Unix filesystem) take
+/// different gates and fall back to the same re-verification.
+/// </para>
+/// </summary>
+internal static class FileWriteLocks
+{
+    private static readonly Dictionary<string, Entry> Entries =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    private sealed class Entry
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public int Refs;
+    }
+
+    public static async Task<IDisposable> AcquireAsync(string path, CancellationToken cancellationToken)
+    {
+        Entry entry;
+        lock (Entries)
+        {
+            if (!Entries.TryGetValue(path, out entry!))
+                Entries[path] = entry = new Entry();
+            entry.Refs++;
+        }
+
+        try
+        {
+            await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            Leave(path, entry, release: false);
+            throw;
+        }
+        return new Holder(path, entry);
+    }
+
+    /// <summary>Test probe: whether a gate is live for this path.</summary>
+    internal static bool IsTracked(string path) { lock (Entries) return Entries.ContainsKey(path); }
+
+    private static void Leave(string path, Entry entry, bool release)
+    {
+        if (release) entry.Gate.Release();
+        lock (Entries)
+        {
+            if (--entry.Refs == 0) Entries.Remove(path);
+        }
+    }
+
+    private sealed class Holder(string path, Entry entry) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) Leave(path, entry, release: true);
+        }
     }
 }

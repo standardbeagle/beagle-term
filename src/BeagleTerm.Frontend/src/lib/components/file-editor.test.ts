@@ -25,7 +25,7 @@ vi.mock('$lib/theme/theme.svelte', () => ({
 }));
 vi.mock('$lib/theme/codemirror-theme', () => ({ editorThemeFor: () => [] }));
 
-type Reply = { ok: true; value: { content?: string; success?: boolean } }
+type Reply = { ok: true; value: Record<string, unknown> & { content?: string; success?: boolean } }
   | { ok: false; error: { message: string } };
 
 function deferredReply() {
@@ -39,16 +39,24 @@ let component: ReturnType<typeof mount> | undefined;
 const onBufferChange = vi.fn();
 const onClose = vi.fn();
 const onSave = vi.fn();
+const onIdentity = vi.fn();
 
-async function render(savedContent?: string) {
+async function render(savedContent?: string, extra: Record<string, unknown> = {}) {
   component = mount(FileEditor, {
     target,
     props: {
       filePath: '/draft.txt', sessionId: 'owner-session',
       savedContent, savedDirty: savedContent !== undefined,
-      onBufferChange, onClose, onSave
+      onBufferChange, onClose, onSave, onIdentity,
+      ...extra
     }
   });
+  await settle();
+}
+
+async function settle() {
+  flushSync();
+  await tick();
   flushSync();
   await tick();
   flushSync();
@@ -196,5 +204,292 @@ describe('mounted FileEditor draft recovery', () => {
     expect(target.querySelector('.editor-error')).toBeNull();
     expect(target.querySelector('.modified-indicator')).not.toBeNull();
     expect(button('.save-btn').disabled).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// B03 / B04 / B09: which file a save goes to, whether it is still the file that was read, and
+// how it is written back.
+// ---------------------------------------------------------------------------------------------
+
+const DISK = {
+  content: 'line one\nline two', isNew: false, resolvedPath: '/home/u/a/same.txt',
+  version: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf', mixedNewlines: false, editable: true
+};
+
+function ok(value: Record<string, unknown>): Reply {
+  return { ok: true, value };
+}
+
+function calls(method: string) {
+  return request.mock.calls.filter(([m]) => m === method).map(([, payload]) => payload);
+}
+
+async function click(selector: string) {
+  button(selector).click();
+  await settle();
+}
+
+describe('FileEditor file identity (B03)', () => {
+  it('pins the absolute path the daemon resolved, and saves there after the session has cd-ed away', async () => {
+    request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(ok({ success: true, path: DISK.resolvedPath, version: 'sha256:v2' }));
+    await render(undefined, { filePath: 'same.txt' });
+
+    expect(calls('file:read')[0]).toEqual({ path: 'same.txt', sessionId: 'owner-session' });
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
+      resolvedPath: '/home/u/a/same.txt', baseVersion: 'sha256:v1'
+    }));
+    expect(target.querySelector('.file-path-full')?.textContent).toBe('/home/u/a/same.txt');
+
+    // Whatever the session's cwd is now, the save names the file that was opened.
+    edit('edited');
+    await click('.save-btn');
+
+    expect(calls('file:write')[0]).toEqual({
+      path: '/home/u/a/same.txt', content: 'edited', sessionId: 'owner-session',
+      expectedVersion: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf'
+    });
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:v2' }));
+    expect(onSave).toHaveBeenCalledWith('/home/u/a/same.txt');
+  });
+
+  it('a restored or remounted draft reads and saves its pinned path, never the relative one', async () => {
+    request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(ok({ success: true, path: DISK.resolvedPath, version: 'sha256:v2' }));
+    await render('my draft', {
+      filePath: 'same.txt',
+      identity: { resolvedPath: '/home/u/a/same.txt', baseVersion: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf' }
+    });
+
+    expect(calls('file:read')[0]).toEqual({ path: '/home/u/a/same.txt', sessionId: 'owner-session' });
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    await click('.save-btn');
+    expect(calls('file:write')[0]).toMatchObject({ path: '/home/u/a/same.txt', expectedVersion: 'sha256:v1', content: 'my draft' });
+  });
+});
+
+describe('FileEditor external-change protection (B04)', () => {
+  it('an agent wrote the file: the save conflicts, the draft is kept, and nothing is overwritten implicitly', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:agent' }, path: DISK.resolvedPath }));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    edit('my edit');
+    await click('.save-btn');
+
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+    expect(view().state.doc.toString()).toBe('my edit');
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+    expect(button('.save-btn').disabled).toBe(true);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(target.querySelector('.editor-error')).toBeNull();
+  });
+
+  it('Compare reads the disk copy and shows it beside the draft; Overwrite replaces exactly that version', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:agent' } }))
+      .mockResolvedValueOnce(ok({ ...DISK, content: 'line one\nagent line', version: 'sha256:agent' }))
+      .mockResolvedValueOnce(ok({ success: true, path: DISK.resolvedPath, version: 'sha256:mine' }));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    edit('line one\nmy line');
+    await click('.save-btn');
+
+    await click('.conflict-compare');
+    const shown = [...target.querySelectorAll('.diff-line')].map((l) => [['diff-same', 'diff-disk', 'diff-draft'].find((c) => l.classList.contains(c)), l.textContent?.trim()]);
+    expect(shown).toEqual([
+      ['diff-same', 'line one'],
+      ['diff-disk', '− agent line'],
+      ['diff-draft', '+ my line']
+    ]);
+
+    await click('.conflict-overwrite');
+    expect(calls('file:write')[1]).toMatchObject({ content: 'line one\nmy line', expectedVersion: 'sha256:agent' });
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(target.querySelector('.modified-indicator')).toBeNull();
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it('Discard & reload replaces the draft with the disk copy and its version', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:agent' } }))
+      .mockResolvedValueOnce(ok({ ...DISK, content: 'agent version', version: 'sha256:agent' }))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:next' }));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    edit('my edit');
+    await click('.save-btn');
+
+    await click('.conflict-reload');
+
+    expect(view().state.doc.toString()).toBe('agent version');
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(target.querySelector('.modified-indicator')).toBeNull();
+    // The next save is conditional on the version just loaded.
+    edit('agent version + mine');
+    await click('.save-btn');
+    expect(calls('file:write')[1]).toMatchObject({ expectedVersion: 'sha256:agent' });
+  });
+
+  it('two editors on one version: the second save conflicts instead of replacing the first', async () => {
+    request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(ok(DISK));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    const secondTarget = document.createElement('div');
+    document.body.append(secondTarget);
+    const second = mount(FileEditor, {
+      target: secondTarget,
+      props: { filePath: '/home/u/a/same.txt', sessionId: 'other-session' }
+    });
+    await settle();
+    try {
+      request.mockResolvedValueOnce(ok({ success: true, version: 'sha256:first' }))
+        .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:first' } }));
+      edit('first editor');
+      await click('.save-btn');
+      const secondView = EditorView.findFromDOM(secondTarget.querySelector<HTMLElement>('.cm-editor')!)!;
+      secondView.dispatch({ changes: { from: 0, to: secondView.state.doc.length, insert: 'second editor' } });
+      await settle();
+      secondTarget.querySelector<HTMLButtonElement>('.save-btn')!.click();
+      await settle();
+
+      const writes = calls('file:write');
+      expect(writes.map((w) => (w as { expectedVersion?: string }).expectedVersion)).toEqual(['sha256:v1', 'sha256:v1']);
+      expect(target.querySelector('.editor-conflict')).toBeNull();
+      expect(secondTarget.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+      expect(secondView.state.doc.toString()).toBe('second editor');
+    } finally {
+      await unmount(second);
+      secondTarget.remove();
+    }
+  });
+
+  it('a file deleted since open offers Recreate (expects absence) and Save as', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'deleted', currentVersion: 'absent' } }))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:recreated' }));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    edit('rescued');
+    await click('.save-btn');
+
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('deleted');
+    expect(button('.conflict-overwrite').textContent?.trim()).toBe('Recreate file');
+    expect(button('.conflict-reload').disabled).toBe(true);
+
+    await click('.conflict-overwrite');
+    expect(calls('file:write')[1]).toMatchObject({ path: '/home/u/a/same.txt', expectedVersion: 'absent', content: 'rescued' });
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+  });
+
+  it('Save as writes a NEW file, refuses one that exists, and re-pins to the new path', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'deleted', currentVersion: 'absent' } }))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'exists', currentVersion: 'sha256:taken' } }))
+      .mockResolvedValueOnce(ok({ success: true, path: '/home/u/b/rescued.txt', version: 'sha256:new' }));
+    await render(undefined, { filePath: '/home/u/a/same.txt' });
+    edit('rescued');
+    await click('.save-btn');
+    await click('.conflict-save-as');
+
+    const input = target.querySelector<HTMLInputElement>('.save-as-input')!;
+    expect(input.value).toBe('/home/u/a/same.txt');
+    input.value = '/home/u/b/taken.txt';
+    input.dispatchEvent(new Event('input'));
+    await settle();
+    await click('.save-as-confirm');
+    expect(calls('file:write')[1]).toMatchObject({ path: '/home/u/b/taken.txt', expectedVersion: 'absent' });
+    expect(target.querySelector('.save-as-error')?.textContent).toContain('already exists');
+
+    input.value = 'rescued.txt';
+    input.dispatchEvent(new Event('input'));
+    await settle();
+    await click('.save-as-confirm');
+
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
+      resolvedPath: '/home/u/b/rescued.txt', baseVersion: 'sha256:new'
+    }));
+    expect(target.querySelector('.file-path-full')?.textContent).toBe('/home/u/b/rescued.txt');
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(target.querySelector('.save-as-form')).toBeNull();
+  });
+
+  it('a restored draft whose file changed while away is held for a choice the moment it loads', async () => {
+    request.mockResolvedValueOnce(ok({ ...DISK, content: 'changed while away', version: 'sha256:v9' }));
+    await render('my draft', {
+      identity: { resolvedPath: '/draft.txt', baseVersion: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf' }
+    });
+
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+    expect(view().state.doc.toString()).toBe('my draft');
+    expect(button('.save-btn').disabled).toBe(true);
+    // The baseline stays where the draft was made until the user decides.
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:v1' }));
+    // Compare needs no second read: the load brought the disk copy.
+    await click('.conflict-compare');
+    expect(calls('file:read')).toHaveLength(1);
+    expect(target.querySelector('.editor-compare')?.textContent).toContain('changed while away');
+  });
+
+  it('a legacy draft (kept with no baseline) is not saved without an explicit target', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+    await render('legacy draft', { filePath: 'same.txt' });
+
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('unverified');
+    expect(button('.save-btn').disabled).toBe(true);
+    expect(button('.conflict-overwrite').textContent?.trim()).toBe('Save to /home/u/a/same.txt');
+
+    await click('.conflict-overwrite');
+    expect(calls('file:write')[0]).toMatchObject({
+      path: '/home/u/a/same.txt', content: 'legacy draft', expectedVersion: 'sha256:v1'
+    });
+  });
+
+  it('a draft whose read failed is checked against the disk before its first save', async () => {
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'Cannot read file' } })
+      .mockResolvedValueOnce(ok({ ...DISK, resolvedPath: '/draft.txt', version: 'sha256:other' }));
+    await render('restored draft', {
+      identity: { resolvedPath: '/draft.txt', baseVersion: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf' }
+    });
+    expect(target.querySelector('.error-message')?.textContent).toBe('Cannot read file');
+
+    await click('.save-btn');
+
+    expect(calls('file:write')).toHaveLength(0);
+    expect(calls('file:read')).toHaveLength(2);
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+  });
+});
+
+describe('FileEditor encodings (B09)', () => {
+  it('shows the encoding and line endings, and saves back in them', async () => {
+    request.mockResolvedValueOnce(ok({ ...DISK, textEncoding: 'utf-16le', newline: 'crlf' }))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+    await render(undefined, { filePath: '/home/u/a/script.ps1' });
+
+    expect(target.querySelector('.encoding-indicator')?.textContent).toBe('UTF-16 LE · CRLF');
+    edit('Write-Host "✓"\n');
+    await click('.save-btn');
+    expect(calls('file:write')[0]).toMatchObject({ textEncoding: 'utf-16le', newline: 'crlf' });
+  });
+
+  it('names mixed line endings and the convention a save will normalise to', async () => {
+    request.mockResolvedValueOnce(ok({ ...DISK, textEncoding: 'utf-8-bom', newline: 'crlf', mixedNewlines: true }));
+    await render(undefined, { filePath: '/home/u/a/mixed.txt' });
+    expect(target.querySelector('.encoding-indicator')?.textContent)
+      .toBe('UTF-8 with BOM · mixed line endings (saves as CRLF)');
+  });
+
+  it('opens a binary file read-only with the reason, and never offers to save it', async () => {
+    request.mockResolvedValueOnce(ok({
+      ...DISK, content: '\u007fELF�', editable: false,
+      unsupportedReason: 'it looks like a binary file (it contains NUL bytes)'
+    }));
+    await render(undefined, { filePath: '/usr/bin/ls' });
+
+    expect(view().state.readOnly).toBe(true);
+    expect(target.querySelector('.editor-readonly')?.textContent).toContain('binary file');
+    expect(target.querySelector('.readonly-badge')).not.toBeNull();
+    // A programmatic change cannot happen through the UI; even forced, Save stays off.
+    edit('tampered');
+    expect(button('.save-btn').disabled).toBe(true);
+    view().dispatch({ changes: { from: 0, insert: 'x' } });
+    await settle();
+    expect(calls('file:write')).toHaveLength(0);
   });
 });
