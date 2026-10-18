@@ -133,20 +133,21 @@ public interface ISessionContext : IDisposable
         string path, long maxSize, CancellationToken ct = default);
 
     /// <summary>
-    /// Read a file for editing. Returns (content, isNew, errorMessage).
-    /// If the file does not exist, returns empty content with isNew=true.
-    /// The cwd parameter is used to resolve relative paths.
+    /// Read a file for editing. If the file does not exist, returns empty content with isNew=true.
+    /// The cwd parameter is used to resolve relative paths; the result names the absolute path it
+    /// resolved to, its version, and its text representation (see <see cref="FileEditRead"/>).
     /// </summary>
-    Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+    Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default);
 
     /// <summary>
-    /// Write a file for editing. Creates parent directories as needed.
-    /// Returns (success, resolvedPath, errorMessage).
+    /// Write a file for editing. Creates parent directories as needed. A request with an
+    /// <see cref="FileEditWriteRequest.ExpectedVersion"/> is conditional and answers a
+    /// <see cref="FileEditWrite.Conflict"/> instead of replacing a file that has changed.
     /// The cwd parameter is used to resolve relative paths.
     /// </summary>
-    Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default);
+    Task<FileEditWrite> WriteFileAsync(
+        string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default);
 
     Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default)

@@ -345,34 +345,13 @@ public class ViewMessageHandlerTests
             CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-            string path, string? cwd, CancellationToken ct = default)
-        {
-            var resolved = string.IsNullOrEmpty(cwd) || Path.IsPathRooted(path)
-                ? path
-                : Path.Combine(cwd, path);
+        public Task<FileEditRead> ReadFileAsync(
+            string path, string? cwd, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
-            if (!File.Exists(resolved))
-                return Task.FromResult<(string?, bool, string?)>(("", true, null));
-
-            var content = File.ReadAllText(resolved);
-            return Task.FromResult<(string?, bool, string?)>((content, false, null));
-        }
-
-        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-            string path, string? cwd, string content, CancellationToken ct = default)
-        {
-            var resolved = string.IsNullOrEmpty(cwd) || System.IO.Path.IsPathRooted(path)
-                ? path
-                : System.IO.Path.Combine(cwd, path);
-
-            var directory = System.IO.Path.GetDirectoryName(resolved);
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllText(resolved, content);
-            return Task.FromResult<(bool, string?, string?)>((true, resolved, null));
-        }
+        public Task<FileEditWrite> WriteFileAsync(
+            string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         public void Dispose() { }
     }

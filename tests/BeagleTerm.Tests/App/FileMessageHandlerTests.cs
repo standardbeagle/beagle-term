@@ -247,6 +247,94 @@ public class FileMessageHandlerTests : IDisposable
         }
     }
 
+    // ---- identity, versions, encodings (B03 / B04 / B09) ----
+
+    [Fact]
+    public async Task FileRead_ForwardsIdentityVersionAndRepresentation()
+    {
+        _context.NextRead = new FileEditRead("body", false, null)
+        {
+            ResolvedPath = "/home/u/a/same.txt",
+            Version = "sha256:abc",
+            TextEncoding = "utf-16le",
+            Newline = "crlf",
+            MixedNewlines = true,
+        };
+
+        await Dispatch("file:read", new { path = "same.txt", correlationId = "c-read" });
+
+        var payload = Assert.Single(GetMessages()).Payload;
+        Assert.Equal("/home/u/a/same.txt", payload.GetProperty("resolvedPath").GetString());
+        Assert.Equal("sha256:abc", payload.GetProperty("version").GetString());
+        Assert.Equal("utf-16le", payload.GetProperty("textEncoding").GetString());
+        Assert.Equal("crlf", payload.GetProperty("newline").GetString());
+        Assert.True(payload.GetProperty("mixedNewlines").GetBoolean());
+        Assert.True(payload.GetProperty("editable").GetBoolean());
+        Assert.Equal("c-read", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task FileRead_Unsupported_IsForwardedAsNotEditableWithItsReason()
+    {
+        _context.NextRead = new FileEditRead("�", false, null)
+        {
+            ResolvedPath = "/bin/ls", Version = "sha256:1", Editable = false, UnsupportedReason = "binary",
+        };
+
+        await Dispatch("file:read", new { path = "/bin/ls", correlationId = "c-bin" });
+
+        var payload = Assert.Single(GetMessages()).Payload;
+        Assert.False(payload.GetProperty("editable").GetBoolean());
+        Assert.Equal("binary", payload.GetProperty("unsupportedReason").GetString());
+    }
+
+    [Fact]
+    public async Task FileWrite_PassesExpectedVersionAndRepresentationThrough()
+    {
+        _context.NextWrite = new FileEditWrite(true, "/abs/f.txt", null) { Version = "sha256:new" };
+
+        await Dispatch("file:write", new
+        {
+            path = "/abs/f.txt", content = "x", correlationId = "c-w",
+            expectedVersion = "sha256:old", textEncoding = "utf-8-bom", newline = "crlf",
+        });
+
+        Assert.Equal("sha256:old", _context.LastWrite!.ExpectedVersion);
+        Assert.Equal("utf-8-bom", _context.LastWrite.TextEncoding);
+        Assert.Equal("crlf", _context.LastWrite.Newline);
+        var payload = Assert.Single(GetMessages()).Payload;
+        Assert.True(payload.GetProperty("success").GetBoolean());
+        Assert.Equal("sha256:new", payload.GetProperty("version").GetString());
+    }
+
+    [Fact]
+    public async Task FileWrite_WithoutExpectedVersion_IsUnconditional()
+    {
+        await Dispatch("file:write", new { path = Path.Combine(Path.GetTempPath(), $"fmh_{Guid.NewGuid():N}.txt"), content = "x" });
+        Assert.Null(_context.LastWrite!.ExpectedVersion);
+        File.Delete(_context.LastWritePath!);
+    }
+
+    [Fact]
+    public async Task FileWrite_Conflict_IsATypedResultWithNoSuccessOrErrorField()
+    {
+        // Neither `success: false` nor `error`: the frontend's RPC layer turns either into a
+        // generic failure string, and the editor needs the conflict to offer its choices.
+        _context.NextWrite = new FileEditWrite(false, "/abs/f.txt", null)
+        {
+            Conflict = new FileWriteConflict("modified", "sha256:theirs"),
+        };
+
+        await Dispatch("file:write", new { path = "/abs/f.txt", content = "mine", expectedVersion = "sha256:base", correlationId = "c-x" });
+
+        var payload = Assert.Single(GetMessages()).Payload;
+        Assert.False(payload.TryGetProperty("success", out _));
+        Assert.False(payload.TryGetProperty("error", out _));
+        Assert.Equal("modified", payload.GetProperty("conflict").GetProperty("reason").GetString());
+        Assert.Equal("sha256:theirs", payload.GetProperty("conflict").GetProperty("currentVersion").GetString());
+        Assert.Equal("c-x", payload.GetProperty("correlationId").GetString());
+    }
+
     // ---- Test helpers ----
 
     private sealed class RecordingTransport : IMessageTransport
@@ -273,28 +361,41 @@ public class FileMessageHandlerTests : IDisposable
         public string Id => "test";
         public string? Host => null;
 
-        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+        /// <summary>Returned by the next read instead of touching the filesystem.</summary>
+        public FileEditRead? NextRead { get; set; }
+        /// <summary>Returned by the next write instead of touching the filesystem.</summary>
+        public FileEditWrite? NextWrite { get; set; }
+        public FileEditWriteRequest? LastWrite { get; private set; }
+        public string? LastWritePath { get; private set; }
+
+        public Task<FileEditRead> ReadFileAsync(
             string path, string? cwd, CancellationToken ct = default)
         {
             if (ForceReadError != null)
-                return Task.FromResult<(string?, bool, string?)>((null, false, ForceReadError));
+                return Task.FromResult(FileEditRead.Failed(ForceReadError));
+            if (NextRead is { } next)
+                return Task.FromResult(next);
 
             var resolved = string.IsNullOrEmpty(cwd) || Path.IsPathRooted(path)
                 ? path
                 : Path.Combine(cwd, path);
 
             if (!File.Exists(resolved))
-                return Task.FromResult<(string?, bool, string?)>(("", true, null));
+                return Task.FromResult(new FileEditRead("", true, null) { ResolvedPath = resolved });
 
             var content = File.ReadAllText(resolved);
-            return Task.FromResult<(string?, bool, string?)>((content, false, null));
+            return Task.FromResult(new FileEditRead(content, false, null) { ResolvedPath = resolved });
         }
 
-        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-            string path, string? cwd, string content, CancellationToken ct = default)
+        public Task<FileEditWrite> WriteFileAsync(
+            string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default)
         {
+            LastWrite = request;
+            LastWritePath = path;
             if (ForceWriteError != null)
-                return Task.FromResult<(bool, string?, string?)>((false, null, ForceWriteError));
+                return Task.FromResult(FileEditWrite.Failed(ForceWriteError));
+            if (NextWrite is { } next)
+                return Task.FromResult(next);
 
             var resolved = string.IsNullOrEmpty(cwd) || System.IO.Path.IsPathRooted(path)
                 ? path
@@ -304,8 +405,8 @@ public class FileMessageHandlerTests : IDisposable
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 Directory.CreateDirectory(directory);
 
-            File.WriteAllText(resolved, content);
-            return Task.FromResult<(bool, string?, string?)>((true, resolved, null));
+            File.WriteAllText(resolved, request.Content);
+            return Task.FromResult(new FileEditWrite(true, resolved, null));
         }
 
         public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(

@@ -62,7 +62,7 @@ internal sealed class BridgeFileContext
         }
     }
 
-    public async Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+    public async Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default)
     {
         try
@@ -72,35 +72,94 @@ internal sealed class BridgeFileContext
                 new { path, cwd }, ct);
 
             if (response.IsError)
-                return (null, false, response.Error!.Message);
+                return FileEditRead.Failed(response.Error!.Message);
 
             if (response.Result is { } result)
             {
-                var content = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
+                var content = StringOf(result, "content");
                 var isNew = result.TryGetProperty("isNew", out var nEl) && nEl.ValueKind == JsonValueKind.True;
-                var error = result.TryGetProperty("error", out var eEl) ? eEl.GetString() : null;
+                var error = StringOf(result, "error");
+                if (error is not null) return FileEditRead.Failed(error);
                 // This read feeds the editor, and the editor saves what it was given back over
                 // the file. A prefix — the file grew past what was read, or a pseudo-file had no
                 // end — would be saved as the whole file, so it is refused, never shown as one.
-                if (error is null && result.TryGetProperty("truncated", out var tEl)
-                    && tEl.ValueKind == JsonValueKind.True)
+                if (result.TryGetProperty("truncated", out var tEl) && tEl.ValueKind == JsonValueKind.True)
+                    return FileEditRead.Failed(TruncatedForEditMessage);
+
+                // A daemon from before identity/versioning does not send `editable`; its reads are
+                // as editable as they always were (and it has no version, so the editor treats the
+                // buffer as baseline-less — see FileEditor).
+                // Content the editor must not edit is still returned: it is shown read-only, as a
+                // lossy preview, beside the reason.
+                var editable = !result.TryGetProperty("editable", out var edEl) || edEl.ValueKind != JsonValueKind.False;
+                return new FileEditRead(content, isNew, null)
                 {
-                    return (null, false, TruncatedForEditMessage);
-                }
-                return (content, isNew, error);
+                    ResolvedPath = StringOf(result, "path"),
+                    Version = StringOf(result, "version"),
+                    TextEncoding = StringOf(result, "textEncoding"),
+                    Newline = StringOf(result, "newline"),
+                    MixedNewlines = result.TryGetProperty("mixedNewlines", out var mEl) && mEl.ValueKind == JsonValueKind.True,
+                    Editable = editable,
+                    UnsupportedReason = StringOf(result, "unsupportedReason"),
+                };
             }
 
-            return (null, false, "Empty response from remote");
+            return FileEditRead.Failed("Empty response from remote");
         }
         catch (Exception ex)
         {
-            return (null, false, ex.Message);
+            return FileEditRead.Failed(ex.Message);
         }
     }
 
-    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default)
-        => WriteFileEncodedAsync(path, cwd, content, "utf8", ct);
+    public async Task<FileEditWrite> WriteFileAsync(
+        string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default)
+    {
+        try
+        {
+            var bridge = await _getBridge(ct);
+            var response = await bridge.SendRequestAsync("file.write",
+                new
+                {
+                    path, cwd, content = request.Content, encoding = "utf8",
+                    expectedVersion = request.ExpectedVersion,
+                    textEncoding = request.TextEncoding,
+                    newline = request.Newline,
+                }, ct);
+
+            if (response.IsError)
+                return FileEditWrite.Failed(response.Error!.Message);
+
+            if (response.Result is { } result)
+            {
+                var resolvedPath = StringOf(result, "path");
+                if (result.TryGetProperty("conflict", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
+                {
+                    return new FileEditWrite(false, resolvedPath, null)
+                    {
+                        Conflict = new FileWriteConflict(
+                            StringOf(cEl, "reason") ?? BeagleTerm.Capabilities.FileConflictReasons.Modified,
+                            StringOf(cEl, "currentVersion")),
+                    };
+                }
+                var success = result.TryGetProperty("success", out var sEl) && sEl.ValueKind == JsonValueKind.True;
+                return new FileEditWrite(success, resolvedPath, StringOf(result, "error"))
+                {
+                    Version = StringOf(result, "version"),
+                };
+            }
+
+            return FileEditWrite.Failed("Empty response from remote");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return FileEditWrite.Failed(ex.Message);
+        }
+    }
+
+    private static string? StringOf(JsonElement element, string name)
+        => element.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
     public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
         string path, string? cwd, byte[] content, CancellationToken ct = default)

@@ -586,16 +586,16 @@ public sealed class BridgeSessionContext : ISessionContext
     /// <summary>
     /// Read a file on the remote host via the session bridge.
     /// </summary>
-    public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+    public Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default)
         => _fileContext.ReadFileAsync(path, cwd, ct);
 
     /// <summary>
     /// Write a file on the remote host via the session bridge.
     /// </summary>
-    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default)
-        => _fileContext.WriteFileAsync(path, cwd, content, ct);
+    public Task<FileEditWrite> WriteFileAsync(
+        string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default)
+        => _fileContext.WriteFileAsync(path, cwd, request, ct);
 
     public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
         string path, string? cwd, byte[] content, CancellationToken ct = default)
