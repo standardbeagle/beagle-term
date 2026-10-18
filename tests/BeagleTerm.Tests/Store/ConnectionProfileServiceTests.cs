@@ -208,8 +208,58 @@ public class ConnectionProfileServiceTests : IDisposable
         };
         _store.UpsertConnectionProfile(profile);
 
-        Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<ReadOnlyProfileException>(() =>
             _service.Update(profile with { Name = "changed" }));
+        Assert.Contains("~/.ssh/config", ex.Message);
+    }
+
+    /// <summary>
+    /// The editor offered an "SSH Config Host" field on a NEW profile and the request carried only
+    /// the alias. Validate ran first and answered "Hostname is required" — true, and no help.
+    /// </summary>
+    [Fact]
+    public void Create_WithOnlyAnAlias_IsRefusedForTheAlias_NotForTheMissingHostname()
+    {
+        var profile = MakeSshProfile("Test") with { Hostname = null, SshConfigHost = "devbox" };
+
+        var ex = Assert.Throws<ArgumentException>(() => _service.Create(profile));
+
+        Assert.Contains("enter the alias as the Hostname", ex.Message);
+        Assert.Empty(_service.GetAll());
+    }
+
+    /// <summary>An alias in Hostname is how a manual profile names an SSH config host.</summary>
+    [Fact]
+    public void Create_WithAnAliasAsTheHostname_Succeeds()
+    {
+        var created = _service.Create(MakeSshProfile("Test") with { Hostname = "devbox" });
+
+        Assert.Equal("devbox", _service.Get(created.Id)!.Hostname);
+        Assert.Null(_service.Get(created.Id)!.SshConfigHost);
+    }
+
+    /// <summary>
+    /// Provenance belongs to the store: an update that carried an alias would make a manual
+    /// profile "imported" — read-only, and deleted by the next sync when no Host matches.
+    /// </summary>
+    [Fact]
+    public void Update_CannotMakeAManualProfileImported()
+    {
+        var created = _service.Create(MakeSshProfile("Test"));
+
+        _service.Update(created with { SshConfigHost = "devbox" });
+
+        Assert.Null(_service.Get(created.Id)!.SshConfigHost);
+    }
+
+    [Fact]
+    public void Update_ValidationError_LeavesTheStoredProfileUnchanged()
+    {
+        var created = _service.Create(MakeSshProfile("Test"));
+
+        Assert.Throws<ArgumentException>(() => _service.Update(created with { Name = "Renamed", Port = 70000 }));
+
+        Assert.Equal("Test", _service.Get(created.Id)!.Name);
     }
 
     [Fact]
@@ -255,7 +305,8 @@ public class ConnectionProfileServiceTests : IDisposable
         };
         _store.UpsertConnectionProfile(profile);
 
-        Assert.Throws<InvalidOperationException>(() => _service.Delete("ssh-cfg"));
+        Assert.Throws<ReadOnlyProfileException>(() => _service.Delete("ssh-cfg"));
+        Assert.NotNull(_service.Get("ssh-cfg"));
     }
 
     [Fact]

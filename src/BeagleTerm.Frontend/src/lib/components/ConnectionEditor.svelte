@@ -15,9 +15,10 @@
   let deleteConfirmId = $state<string | null>(null);
   let testResult = $state<{ ok: boolean; message: string } | null>(null);
   let wslDistros = $state<string[]>([]);
-  let dockerContainers = $state<string[]>([]);
   let detectingWsl = $state(false);
-  let detectingDocker = $state(false);
+  /** A save or delete is out; the form stays as typed until it is answered. */
+  let saving = $state(false);
+  let deleting = $state(false);
   let importing = $state(false);
   let importError = $state<string | null>(null);
   /** Ends an in-flight import's wait when the editor closes. */
@@ -50,7 +51,15 @@
     local: 'Local'
   };
 
+  /** Kinds listed in the sidebar — every kind a stored profile can have. */
   const kindOrder: TransportKind[] = ['ssh', 'wsl', 'docker'];
+
+  /**
+   * Kinds a profile can be created as. Docker is not one of them: a container has no BeagleTerm
+   * session server, so a saved container profile cannot connect (the backend refuses it with
+   * the reason). It used to be offered and saved, and every connect then failed.
+   */
+  const creatableKinds: TransportKind[] = ['ssh', 'wsl'];
 
   const profilesByKind = $derived(() => {
     const result: { kind: TransportKind; label: string; profiles: ConnectionProfile[] }[] = [];
@@ -66,6 +75,19 @@
 
   const selectedProfile = $derived(
     selectedId ? sessionStore.profiles.find((p) => p.id === selectedId) ?? null : null
+  );
+
+  /**
+   * An imported profile mirrors a `Host` block in ~/.ssh/config. The backend refuses to change
+   * or delete it (the next import would undo the change, and the file is the source of truth),
+   * so the form shows it read-only and says where to edit it instead of offering a Save that
+   * can only fail.
+   */
+  const isImported = $derived(!!selectedProfile?.sshConfigHost);
+
+  /** The kinds the Kind select offers: an existing profile keeps showing its own kind. */
+  const kindChoices = $derived(
+    creatableKinds.includes(formKind) ? creatableKinds : [...creatableKinds, formKind]
   );
 
   function loadFormFromProfile(profile: ConnectionProfile) {
@@ -122,13 +144,20 @@
     testResult = null;
   }
 
+  /**
+   * The same rules the backend applies (`ConnectionProfileService.Validate`), so a form that
+   * passes here is not refused there. In particular the hostname is required: an alias from
+   * ~/.ssh/config goes IN the hostname field and the backend resolves it. "SSH Config Host"
+   * used to be a second, editable way to name the host, which the backend dropped on receipt
+   * and then refused the profile for having no hostname.
+   */
   function validate(): string | null {
     if (!formName.trim()) return 'Name is required';
     if (formKind === 'ssh') {
-      if (!formHostname.trim() && !formSshConfigHost.trim()) {
-        return 'Hostname or SSH Config Host is required';
+      if (!formHostname.trim()) {
+        return 'Hostname is required (a host name, an address, or a Host alias from ~/.ssh/config)';
       }
-      if (formPort < 1 || formPort > 65535) return 'Port must be 1-65535';
+      if (!Number.isInteger(formPort) || formPort < 1 || formPort > 65535) return 'Port must be 1-65535';
     }
     if (formKind === 'wsl' && !formDistro.trim()) return 'Distro is required';
     if (formKind === 'docker' && !formContainer.trim()) return 'Container is required';
@@ -148,7 +177,7 @@
       base.username = formUsername.trim() || undefined;
       base.authMethod = formAuthMethod;
       base.identityFiles = formIdentityFiles.trim() || undefined;
-      base.sshConfigHost = formSshConfigHost.trim() || undefined;
+      // Never sent: it is the import's provenance, set only by importing (see validate()).
     } else if (formKind === 'wsl') {
       base.distro = formDistro.trim() || undefined;
     } else if (formKind === 'docker') {
@@ -157,40 +186,86 @@
     return base;
   }
 
-  function handleSave() {
+  /**
+   * "Saved" follows the backend's answer. It used to be shown — and the dirty flag cleared —
+   * the moment the request was sent, so a refused save (validation, a read-only profile, a
+   * storage error) discarded nothing visibly and lost the edits on the next selection. Now a
+   * refusal keeps every field as typed, still dirty, with the backend's reason under the form.
+   */
+  async function handleSave() {
+    if (saving) return;
     const error = validate();
     if (error) {
       testResult = { ok: false, message: error };
       return;
     }
     const data = buildProfileData();
-    if (selectedId) {
-      sessionStore.updateProfile(selectedId, data);
-    } else {
-      sessionStore.createProfile(data);
+    const editingId = selectedId;
+    saving = true;
+    testResult = null;
+    try {
+      const outcome = editingId
+        ? await sessionStore.updateProfile(editingId, data, { signal: lifetime.signal })
+        : await sessionStore.createProfile(data, { signal: lifetime.signal });
+      if (!outcome.ok) {
+        // Aborted: the editor closed under its own save. Nothing is left to show it on.
+        if (outcome.error.code !== 'aborted') {
+          testResult = { ok: false, message: `Not saved: ${outcome.error.message}` };
+        }
+        return;
+      }
+      // A created profile is now the one being edited, so a second Save updates it rather
+      // than creating a duplicate.
+      if (!editingId) selectedId = outcome.value.id;
+      formDirty = false;
+      testResult = { ok: true, message: 'Saved' };
+    } finally {
+      saving = false;
     }
-    formDirty = false;
-    testResult = { ok: true, message: 'Saved' };
   }
 
-  function handleDelete() {
-    if (!selectedId) return;
+  async function handleDelete() {
+    if (!selectedId || deleting) return;
     if (deleteConfirmId !== selectedId) {
       deleteConfirmId = selectedId;
       return;
     }
-    sessionStore.deleteProfile(selectedId);
-    selectedId = null;
-    resetForm();
+    const id = selectedId;
+    deleting = true;
+    testResult = null;
+    try {
+      const outcome = await sessionStore.deleteProfile(id, { signal: lifetime.signal });
+      if (!outcome.ok) {
+        if (outcome.error.code !== 'aborted') {
+          deleteConfirmId = null;
+          testResult = { ok: false, message: `Not deleted: ${outcome.error.message}` };
+        }
+        return;
+      }
+      if (selectedId === id) {
+        selectedId = null;
+        resetForm();
+      }
+    } finally {
+      deleting = false;
+    }
   }
 
-  function handleTestConnection() {
+  /**
+   * Checks the form, and only the form — named for what it does. It was labelled "Test" and
+   * answered "Configuration valid" without contacting anything, which read as a successful
+   * connection test for a host that might not exist. A real test is a connect: the picker's.
+   */
+  function handleCheckFields() {
     const error = validate();
     if (error) {
       testResult = { ok: false, message: error };
       return;
     }
-    testResult = { ok: true, message: 'Configuration valid' };
+    testResult = {
+      ok: true,
+      message: 'Fields look valid. The connection itself is not tested here — connect from the picker to try it.'
+    };
   }
 
   function handleCancel() {
@@ -235,15 +310,6 @@
     }
   }
 
-  async function handleDetectDocker() {
-    detectingDocker = true;
-    try {
-      dockerContainers = await sessionStore.detectDockerContainers();
-    } finally {
-      detectingDocker = false;
-    }
-  }
-
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -281,9 +347,6 @@
           <button type="button" class="action-btn small" onclick={handleDetectWsl} disabled={detectingWsl}>
             {detectingWsl ? '...' : 'Detect WSL'}
           </button>
-          <button type="button" class="action-btn small" onclick={handleDetectDocker} disabled={detectingDocker}>
-            {detectingDocker ? '...' : 'Detect Docker'}
-          </button>
         </div>
         {#if importError}
           <div class="test-result err import-error" role="alert">{importError}</div>
@@ -315,7 +378,20 @@
 
       <!-- Right panel: edit form -->
       <div class="edit-panel">
-        <div class="form-grid">
+        {#if isImported}
+          <div class="form-notice imported-notice" role="note">
+            Imported from ~/.ssh/config (Host <code>{formSshConfigHost}</code>). It connects through that
+            Host block and cannot be changed or deleted here — edit ~/.ssh/config, then Import SSH again.
+          </div>
+        {/if}
+        {#if formKind === 'docker'}
+          <div class="form-notice docker-notice" role="note">
+            Container connections cannot be opened yet: a container has no BeagleTerm session server.
+            Run <code>docker exec -it {formContainer || '<container>'} sh</code> in a terminal instead.
+            New profiles can be SSH or WSL.
+          </div>
+        {/if}
+        <fieldset class="form-grid" disabled={isImported || saving}>
           <label class="form-label" for="ce-name">Name</label>
           <input
             id="ce-name"
@@ -329,8 +405,8 @@
 
           <label class="form-label" for="ce-kind">Kind</label>
           <select id="ce-kind" class="form-input" bind:value={formKind} onchange={markDirty}>
-            {#each kindOrder as kind}
-              <option value={kind}>{kindLabels[kind]}</option>
+            {#each kindChoices as kind}
+              <option value={kind} disabled={!creatableKinds.includes(kind)}>{kindLabels[kind]}</option>
             {/each}
           </select>
 
@@ -342,7 +418,8 @@
               type="text"
               bind:value={formHostname}
               oninput={markDirty}
-              placeholder="example.com"
+              placeholder="example.com or a ~/.ssh/config Host alias"
+              required
             />
 
             <label class="form-label" for="ce-port">Port</label>
@@ -385,15 +462,11 @@
               />
             {/if}
 
-            <label class="form-label" for="ce-sshhost">SSH Config Host</label>
-            <input
-              id="ce-sshhost"
-              class="form-input"
-              type="text"
-              bind:value={formSshConfigHost}
-              oninput={markDirty}
-              placeholder="my-host (from ~/.ssh/config)"
-            />
+            {#if formSshConfigHost}
+              <!-- Provenance, shown and never edited: only an import sets it. -->
+              <label class="form-label" for="ce-sshhost">SSH Config Host</label>
+              <input id="ce-sshhost" class="form-input" type="text" value={formSshConfigHost} readonly />
+            {/if}
           {/if}
 
           {#if formKind === 'wsl'}
@@ -419,23 +492,14 @@
 
           {#if formKind === 'docker'}
             <label class="form-label" for="ce-container">Container</label>
-            {#if dockerContainers.length > 0}
-              <select id="ce-container" class="form-input" bind:value={formContainer} onchange={markDirty}>
-                <option value="">Select container...</option>
-                {#each dockerContainers as container}
-                  <option value={container}>{container}</option>
-                {/each}
-              </select>
-            {:else}
-              <input
-                id="ce-container"
-                class="form-input"
-                type="text"
-                bind:value={formContainer}
-                oninput={markDirty}
-                placeholder="my-container"
-              />
-            {/if}
+            <input
+              id="ce-container"
+              class="form-input"
+              type="text"
+              bind:value={formContainer}
+              oninput={markDirty}
+              placeholder="my-container"
+            />
           {/if}
 
           <!-- svelte-ignore a11y_label_has_associated_control -->
@@ -469,29 +533,42 @@
             oninput={markDirty}
             placeholder="Optional icon name"
           />
-        </div>
+        </fieldset>
 
         {#if testResult}
-          <div class="test-result" class:ok={testResult.ok} class:err={!testResult.ok}>
+          <div
+            class="test-result"
+            class:ok={testResult.ok}
+            class:err={!testResult.ok}
+            role={testResult.ok ? 'status' : 'alert'}
+          >
             {testResult.message}
           </div>
         {/if}
 
         <div class="form-actions">
-          {#if selectedId}
+          {#if selectedId && !isImported}
             <button
               type="button"
               class="action-btn delete-btn"
               onclick={handleDelete}
+              disabled={deleting || saving}
             >
-              {deleteConfirmId === selectedId ? 'Confirm Delete' : 'Delete'}
+              {deleting ? 'Deleting...' : deleteConfirmId === selectedId ? 'Confirm Delete' : 'Delete'}
             </button>
           {/if}
-          <div class="form-actions-right">
-            <button type="button" class="action-btn" onclick={handleTestConnection}>Test</button>
-            <button type="button" class="action-btn" onclick={handleCancel} disabled={!formDirty}>Cancel</button>
-            <button type="button" class="action-btn primary" onclick={handleSave} disabled={!formDirty && !!selectedId}>Save</button>
-          </div>
+          {#if !isImported}
+            <div class="form-actions-right">
+              <button type="button" class="action-btn check-btn" onclick={handleCheckFields}>Check fields</button>
+              <button type="button" class="action-btn" onclick={handleCancel} disabled={!formDirty || saving}>Cancel</button>
+              <button
+                type="button"
+                class="action-btn primary"
+                onclick={handleSave}
+                disabled={saving || (!formDirty && !!selectedId)}
+              >{saving ? 'Saving...' : 'Save'}</button>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -659,6 +736,23 @@
     gap: 8px 12px;
     align-items: center;
     flex: 1;
+    /* A fieldset, so `disabled` covers every control at once; drop its default chrome. */
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .form-notice {
+    margin-bottom: 12px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    font-family: var(--font-mono, monospace);
+    font-size: calc(var(--font-size, 13px) * 0.8);
+    color: var(--text-primary);
+    background-color: var(--surface-base);
+    border: 1px solid var(--border);
+    overflow-wrap: anywhere;
   }
 
   .form-label {

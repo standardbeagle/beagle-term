@@ -111,7 +111,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // restored remote desktop silently falls back to a local session.
       ...(isRemote && sm?.connectionUri
         ? { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd: sm.cwd } }
-        : {})
+        : {}),
+      // And the profile it came through, so the restore connects with the profile's policy.
+      ...(sm?.profileId ? { connectionProfileId: sm.profileId } : {})
     };
 
     ctx.addProcess(desktopId, process);
@@ -137,8 +139,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
      * `removeOnFailure`: the stub is a REQUEST (an `?auto-session` open), so a connect that fails
      * removes it rather than keeping a failed tab in the layout, and the toast says so under
      * `failureTitle`. Without it the stub is kept with a retry, as for a tab the user opened.
+     *
+     * `profileId`: the saved profile this tab opens. It is recorded on the process (so the
+     * restore and the retry connect through it too) and sent with the connect, which the
+     * backend then serves from the profile rather than from `uri`.
      */
-    opts: { removeOnFailure?: boolean; failureTitle?: string } = {}
+    opts: { removeOnFailure?: boolean; failureTitle?: string; profileId?: string } = {}
   ): string {
     const processId = crypto.randomUUID();
     const hostname = uriHost(uri);
@@ -149,6 +155,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       command: 'pwsh',
       state: 'running',
       source: { kind, uri },
+      ...(opts.profileId ? { connectionProfileId: opts.profileId } : {}),
       startedAt: new Date().toISOString(),
       connectionStatus: 'Connecting...'
     };
@@ -158,7 +165,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // The process id doubles as the session key, exactly as the local paths above do: this tab
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
     // runspace after a reload. Passing nothing here is what made every tab on a host share one.
-    sessionManagerStore.createSessionManager(kind, uri, undefined, processId).then((result) => {
+    const connect = opts.profileId
+      ? sessionManagerStore.createSessionManager(kind, uri, undefined, processId, { profileId: opts.profileId })
+      : sessionManagerStore.createSessionManager(kind, uri, undefined, processId);
+    connect.then((result) => {
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.

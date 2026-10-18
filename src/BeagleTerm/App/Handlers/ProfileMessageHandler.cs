@@ -374,6 +374,10 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             Container = profileEl.TryGetProperty("container", out var cEl) ? cEl.GetString() : null,
             AuthMethod = profileEl.TryGetProperty("authMethod", out var amEl) ? amEl.GetString() : null,
             IdentityFiles = profileEl.TryGetProperty("identityFiles", out var ifEl) ? ifEl.GetString() : null,
+            // Read so the service can refuse it by name. Dropping it here is what turned a
+            // profile that named only an alias into "Hostname is required for SSH profiles".
+            SshConfigHost = profileEl.TryGetProperty("sshConfigHost", out var schEl) && schEl.ValueKind == JsonValueKind.String
+                ? schEl.GetString() : null,
             Color = profileEl.TryGetProperty("color", out var clEl) ? clEl.GetString() : null,
             Icon = profileEl.TryGetProperty("icon", out var icEl) ? icEl.GetString() : null,
             SortOrder = profileEl.TryGetProperty("sortOrder", out var soEl) ? soEl.GetInt32() : 0,

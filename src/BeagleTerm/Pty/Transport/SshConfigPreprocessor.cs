@@ -42,7 +42,15 @@ namespace BeagleTerm.Pty.Transport;
 internal static class SshConfigPreprocessor
 {
     /// <summary>What a <c>Match</c> line is evaluated against, and what <c>%</c> tokens expand to.</summary>
-    internal sealed record MatchContext(string OriginalHost, string? RemoteUser, int Port, string LocalUser);
+    /// <param name="DecideOriginalHost">
+    /// Decide <c>originalhost</c> here on EVERY <c>Match</c> line, not only on those carrying an
+    /// <c>exec</c>. Set when the connect was named by an alias that resolved to a different
+    /// address: Tmds.Ssh is handed the address (see <c>SshDestinationBuilder</c>) and would
+    /// evaluate <c>Match originalhost &lt;alias&gt;</c> against it — false, where <c>ssh &lt;alias&gt;</c>
+    /// says true.
+    /// </param>
+    internal sealed record MatchContext(string OriginalHost, string? RemoteUser, int Port, string LocalUser,
+        bool DecideOriginalHost = false);
 
     /// <summary>The criterion a decided-false <c>Match</c> is rewritten to.</summary>
     internal const string NeverMatches = "originalhost beagleterm-unmatched.invalid";
@@ -63,7 +71,10 @@ internal static class SshConfigPreprocessor
         Func<string, bool>? runExec = null, string? outputDir = null)
     {
         var tops = configPaths.Where(File.Exists).Select(Path.GetFullPath).ToList();
-        if (!tops.Any(top => TreeUsesExec(top, Path.GetDirectoryName(top)!, 0, new HashSet<string>(PathComparer))))
+        Func<string, bool> needsDeciding = context.DecideOriginalHost
+            ? t => IsExecCriterion(t) || IsOriginalHostCriterion(t)
+            : IsExecCriterion;
+        if (!tops.Any(top => TreeUses(top, Path.GetDirectoryName(top)!, needsDeciding, 0, new HashSet<string>(PathComparer))))
             return configPaths;
 
         var rewriter = new Rewriter(context, runExec ?? RunExec, outputDir ?? PrivateOutputDir.Value);
@@ -106,7 +117,7 @@ internal static class SshConfigPreprocessor
         return null;
     }
 
-    private static bool TreeUsesExec(string file, string includeBase, int depth, HashSet<string> seen)
+    private static bool TreeUses(string file, string includeBase, Func<string, bool> criterion, int depth, HashSet<string> seen)
     {
         if (depth > MaxIncludeDepth || !seen.Add(file)) return false;
         foreach (var line in ReadLines(file))
@@ -114,10 +125,10 @@ internal static class SshConfigPreprocessor
             var (keyword, args) = SplitDirective(line);
             if (keyword is null) continue;
             if (keyword.Equals("match", StringComparison.OrdinalIgnoreCase)
-                && Tokenize(args).Any(IsExecCriterion))
+                && Tokenize(args).Any(criterion))
                 return true;
             if (keyword.Equals("include", StringComparison.OrdinalIgnoreCase)
-                && ResolveIncludes(args, includeBase).Any(f => TreeUsesExec(f, includeBase, depth + 1, seen)))
+                && ResolveIncludes(args, includeBase).Any(f => TreeUses(f, includeBase, criterion, depth + 1, seen)))
                 return true;
         }
         return false;
@@ -125,6 +136,9 @@ internal static class SshConfigPreprocessor
 
     private static bool IsExecCriterion(string token) =>
         token.TrimStart('!').Equals("exec", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsOriginalHostCriterion(string token) =>
+        token.TrimStart('!').Equals("originalhost", StringComparison.OrdinalIgnoreCase);
 
     private sealed class Rewriter(MatchContext context, Func<string, bool> runExec, string outputDir)
     {
@@ -170,7 +184,9 @@ internal static class SshConfigPreprocessor
         private string RewriteMatch(string line, string args, string file)
         {
             var tokens = Tokenize(args);
-            if (!tokens.Any(IsExecCriterion)) return line;
+            if (!tokens.Any(IsExecCriterion)
+                && !(context.DecideOriginalHost && tokens.Any(IsOriginalHostCriterion)))
+                return line;
 
             var kept = new List<string>();
             for (var i = 0; i < tokens.Count; i++)

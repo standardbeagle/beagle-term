@@ -473,8 +473,11 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
+        // Matched against the alias the user named, when there was one: OpenSSH evaluates
+        // `Match originalhost` and `%h` against the host as given, before HostName applies.
         return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
-            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
+            new SshConfigPreprocessor.MatchContext(config.HostAlias ?? config.Hostname, config.Username, config.Port, Environment.UserName,
+                DecideOriginalHost: config.HostAlias is not null));
     }
 
     /// <summary>
@@ -565,7 +568,9 @@ internal static class SshSettingsBuilder
         string display,
         CancellationToken ct = default)
     {
-        if (prompter is null || identityFiles is not { Count: > 0 })
+        // A password-only policy offers no key, so it never needs a key's passphrase asked up
+        // front: the config path (PubkeyAuthentication no, PasswordPrompt) serves it.
+        if (prompter is null || authMethod == SshAuthMethod.Password || identityFiles is not { Count: > 0 })
             return null;
 
         var encryptedKeys = SshKeyAnalyzer.FindEncryptedKeys(identityFiles);
@@ -687,10 +692,27 @@ internal static class SshSettingsBuilder
             options[SshConfigOption.IdentityFile] = new SshConfigOptionValue(identityFiles);
         }
 
-        // For KeyFile-only auth, disable password
-        if (authMethod == SshAuthMethod.KeyFile)
+        // The profile's policy is a policy, not a hint: each method rules the others out, the way
+        // `ssh -o` options override the config. Agent (the default) leaves the config's own
+        // choices alone.
+        switch (authMethod)
         {
-            options[SshConfigOption.PasswordAuthentication] = "no";
+            case SshAuthMethod.KeyFile:
+                options[SshConfigOption.PasswordAuthentication] = "no";
+                // Only the named key(s): an agent holding several other keys can exhaust the
+                // server's MaxAuthTries before the one the profile names is ever offered — the
+                // usual failure for a key kept outside the default search paths.
+                if (identityFiles is { Count: > 0 })
+                    options[SshConfigOption.IdentitiesOnly] = "yes";
+                break;
+
+            case SshAuthMethod.Password:
+                // Password-only: no key from the agent, the config or the default paths is
+                // offered first (each offer counts against MaxAuthTries, and a host that accepts
+                // one of them would be logged into with a credential the profile did not choose).
+                options[SshConfigOption.PubkeyAuthentication] = "no";
+                options[SshConfigOption.PreferredAuthentications] = "password";
+                break;
         }
 
         settings.Options = options;

@@ -604,7 +604,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    return restoreSettled.track(sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
+    // A tab opened from a saved profile reconnects THROUGH the profile: its persisted URI is a
+    // summary that carries no auth method, identity files or alias, and connecting it instead
+    // made every restored key-file or password-only profile an agent connect.
+    const connect = p.connectionProfileId
+      ? sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id, { profileId: p.connectionProfileId })
+      : sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id);
+    return restoreSettled.track(connect.then((result) => {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.

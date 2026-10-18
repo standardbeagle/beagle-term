@@ -67,20 +67,41 @@ internal sealed class SmConnectHandler : IMessageHandler
             ? cwdEl.GetString() : null;
         var sessionKey = payload.TryGetProperty("sessionKey", out var skEl)
             ? skEl.GetString() : null;
+        var profileId = payload.TryGetProperty("profileId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String
+            ? pidEl.GetString() : null;
+        if (string.IsNullOrEmpty(profileId)) profileId = null;
         // One parse, one echo policy: every sm:connect failure goes out on the same scope.
         var ids = RequestIds.From(payload);
         var scope = ReplyScope.On(_sender, "sm:error", ids, resultType: "sm:connected");
         var correlationId = ids.CorrelationId;
 
-        // Determine the transport config for this connection kind
-        TransportConfig? transportConfig = connectionKind?.ToLowerInvariant() switch
+        // Determine the transport config. A connect that names a saved profile is served by the
+        // PROFILE, not by its URI: the URI is a lossy summary (no auth policy, no identity files,
+        // no alias provenance), and reparsing it is what turned every saved key-file or
+        // password-only profile into an agent connect to the resolved address. The URI the page
+        // also sends is display and fallback for records written before the id was carried.
+        TransportConfig? transportConfig;
+        if (profileId is not null)
         {
-            "local" => new LocalTransportConfig(),
-            _ when !string.IsNullOrEmpty(connectionUri) &&
-                   _transportResolver.TryParse(connectionUri, out var parsedConfig)
-                => parsedConfig,
-            _ => new LocalTransportConfig()
-        };
+            transportConfig = ResolveProfileConfig(profileId, out var refusal);
+            if (refusal is not null)
+            {
+                scope.Error(refusal);
+                DiagnosticLog.Log($"sm:connect refused for profile {profileId}: {refusal}");
+                return;
+            }
+        }
+        else
+        {
+            transportConfig = connectionKind?.ToLowerInvariant() switch
+            {
+                "local" => new LocalTransportConfig(),
+                _ when !string.IsNullOrEmpty(connectionUri) &&
+                       _transportResolver.TryParse(connectionUri, out var parsedConfig)
+                    => parsedConfig,
+                _ => new LocalTransportConfig()
+            };
+        }
 
         // A URI that explicitly names a remote host must never end up local. Two ways it used
         // to: the URI failed to parse and fell through to the LocalTransportConfig default
@@ -88,8 +109,10 @@ internal sealed class SmConnectHandler : IMessageHandler
         // `ssh://` scheme is raw-PTY-only, unlike `workspace://`). Either way the user asked
         // for another machine and silently got their own, with the UI still showing connected.
         // Everything downstream then runs in the wrong place: /acp and /claude spawn agents
-        // locally, tool calls touch the local filesystem.
-        if (!string.IsNullOrEmpty(connectionUri)
+        // locally, tool calls touch the local filesystem. (A profile-served connect was checked
+        // against its own config in ResolveProfileConfig.)
+        if (profileId is null
+            && !string.IsNullOrEmpty(connectionUri)
             && !connectionUri.StartsWith("local", StringComparison.OrdinalIgnoreCase)
             && (transportConfig is LocalTransportConfig or null
                 || _routes.ManagerFor(transportConfig) is null))
@@ -252,6 +275,7 @@ internal sealed class SmConnectHandler : IMessageHandler
         var connectedConfig = transportConfig ?? new LocalTransportConfig();
         merged["connectionKey"] = connectedConfig.ConnectionKey;
         merged["hostLabel"] = connectedConfig.HostLabel;
+        if (profileId is not null) merged["profileId"] = profileId;
 
         // The request's ids (correlation id among them) so the frontend can match the answer.
         scope.Result(merged);
@@ -270,6 +294,67 @@ internal sealed class SmConnectHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
+    }
+
+    /// <summary>
+    /// The transport config a saved profile connects through —
+    /// <see cref="TransportConfigProfileFactory.FromProfile"/>, the one profile→config mapping —
+    /// or the reason it cannot, as text for the user. Never falls back to the URI: a profile that
+    /// is gone or cannot connect is reported as that, because connecting the URI instead would
+    /// quietly drop exactly the policy the profile was saved to carry.
+    /// </summary>
+    private TransportConfig? ResolveProfileConfig(string profileId, out string? refusal)
+    {
+        refusal = null;
+        if (_store is null)
+        {
+            refusal = "Saved connection profiles are not available in this session.";
+            return null;
+        }
+
+        ConnectionProfile? profile;
+        try
+        {
+            profile = _store.GetConnectionProfile(profileId);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SmConnectHandler] reading profile {profileId} failed: {ex}");
+            refusal = $"The saved connection could not be read: {ErrorSanitizer.ForClient(ex)}";
+            return null;
+        }
+
+        if (profile is null)
+        {
+            refusal = "The saved connection this tab was opened from no longer exists. Open the connection again from the connection picker.";
+            return null;
+        }
+
+        TransportConfig config;
+        try
+        {
+            config = TransportConfigProfileFactory.FromProfile(profile) ?? new LocalTransportConfig();
+        }
+        catch (ArgumentException ex)
+        {
+            // The factory's own messages ("SSH profile requires a hostname") — composed for the user.
+            refusal = $"The saved connection '{profile.Name}' cannot connect: {ErrorSanitizer.ForClient(ex)}";
+            return null;
+        }
+
+        if (config is not LocalTransportConfig && _routes.ManagerFor(config) is null)
+        {
+            // Docker today: a container has no session server, and nothing yet opens a terminal
+            // in one from a profile (the `/docker` command's host is not honoured either), so the
+            // honest answer is that it cannot be opened — not "unrecognized URI", which is what
+            // its docker:// reparse produced.
+            refusal = $"'{profile.Name}' is a {profile.TransportKind} connection. Containers have no BeagleTerm " +
+                      "session server, so saved container connections cannot be opened yet; run " +
+                      "`docker exec -it <container> sh` in a terminal instead.";
+            return null;
+        }
+
+        return config;
     }
 
     /// <summary>

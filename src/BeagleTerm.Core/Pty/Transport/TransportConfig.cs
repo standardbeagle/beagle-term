@@ -251,6 +251,11 @@ public abstract record TransportConfig
             WorkspaceTransportConfig ws => ws with
             {
                 Hostname = resolved.HostName ?? ws.Hostname,
+                // The name the user gave, kept beside the address it resolved to: the connect
+                // evaluates `Match originalhost` against it, as `ssh <alias>` does.
+                HostAlias = resolved.HostName is { } hn
+                    && !string.Equals(hn, ws.Hostname, StringComparison.OrdinalIgnoreCase)
+                    ? ws.Hostname : ws.HostAlias,
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
                 PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ws.Username ?? resolved.User,
@@ -369,6 +374,24 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
     public string? ServerVersion { get; init; }
+
+    /// <summary>
+    /// The <c>~/.ssh/config</c> alias this destination was named by, when it was named by one
+    /// whose <c>HostName</c> resolved it to <see cref="Hostname"/> — an imported profile's
+    /// <c>SshConfigHost</c>, or the alias a <c>workspace://box</c> URI parsed through. Null when
+    /// the host was given directly.
+    ///
+    /// <para>
+    /// It is provenance, not identity: <see cref="ConnectionKey"/> and <see cref="Uri"/> stay on
+    /// the resolved host, and the destination the SSH client is handed stays
+    /// <see cref="Hostname"/> (see <c>SshDestinationBuilder</c> for why the alias is never given to
+    /// the client). What it is for is the config evaluation OpenSSH would run against the alias:
+    /// <c>Match originalhost box</c> and <c>%h</c> in a <c>Match exec</c> name the alias, and
+    /// evaluating them against the resolved address silently took a different route than
+    /// <c>ssh box</c> does.
+    /// </para>
+    /// </summary>
+    public string? HostAlias { get; init; }
 
     public override string Kind => "workspace";
     /// <summary>

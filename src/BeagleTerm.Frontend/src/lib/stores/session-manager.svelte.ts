@@ -117,7 +117,14 @@ function createSessionManagerStore() {
     // Required, not optional: the compiler is a better place to catch "which runspace does this
     // land in?" than a user noticing their other tab's prompt moved. The runtime guard below
     // stays for callers TypeScript does not see.
-    sessionKey: string | typeof EPHEMERAL_SESSION
+    sessionKey: string | typeof EPHEMERAL_SESSION,
+    /**
+     * `profileId`: the saved connection this session is opened from. The backend then connects
+     * through the PROFILE (its auth method, identity files, alias) and the URI is only display.
+     * Without it the backend reparses the URI, which carries none of that — a key-file or
+     * password-only profile connected as an agent connect.
+     */
+    opts: { profileId?: string } = {}
   ): Promise<CreateSessionManagerResult> {
     // The key decides which runspace this connect lands in, so it is REQUIRED — either a stable
     // id to own and return to, or EPHEMERAL_SESSION to say "a fresh one, deliberately".
@@ -141,7 +148,13 @@ function createSessionManagerStore() {
     try {
       const payload = await request<SmConnectedPayload>(
         'sm:connect',
-        { connectionKind: kind, connectionUri: uri, requestedCwd, sessionKey: key },
+        {
+          connectionKind: kind,
+          connectionUri: uri,
+          requestedCwd,
+          sessionKey: key,
+          ...(opts.profileId ? { profileId: opts.profileId } : {})
+        },
         {
           resultTypes: ['sm:connected'],
           errorTypes: ['sm:error'],
@@ -164,7 +177,8 @@ function createSessionManagerStore() {
         env: payload.env,
         shellPath: payload.shell,
         state: 'connected',
-        daemonInstanceId: payload.daemonInstanceId
+        daemonInstanceId: payload.daemonInstanceId,
+        ...(opts.profileId ? { profileId: opts.profileId } : {})
       };
 
       flushSync(() => {

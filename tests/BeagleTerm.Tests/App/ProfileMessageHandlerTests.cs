@@ -132,6 +132,87 @@ public class ProfileMessageHandlerTests : IDisposable
         Assert.Contains("Invalid TransportKind", msg.Payload.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// The editor's alias field reached the backend as nothing (the field was not deserialized),
+    /// and the refusal named the hostname instead. The alias is read, refused by name, and the
+    /// refusal answers THIS request.
+    /// </summary>
+    [Fact]
+    public async Task ProfileCreate_AliasWithoutHostname_IsRefusedForTheAlias_OnTheRequestsIds()
+    {
+        await InvokeHandler("profile:create", """
+            { "correlationId": "c1",
+              "profile": { "name": "Box", "transportKind": "ssh", "sshConfigHost": "devbox" } }
+            """);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Equal("c1", msg.Payload.GetProperty("correlationId").GetString());
+        var error = msg.Payload.GetProperty("error").GetString();
+        Assert.Contains("enter the alias as the Hostname", error);
+        Assert.DoesNotContain("Hostname is required", error);
+        Assert.Empty(_profileService.GetAll());
+    }
+
+    [Fact]
+    public async Task ProfileCreate_ValidationError_EchoesTheRequestsIds()
+    {
+        await InvokeHandler("profile:create", """
+            { "correlationId": "c2", "profile": { "name": "Box", "transportKind": "ssh", "hostname": "h", "port": 0 } }
+            """);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Equal("c2", msg.Payload.GetProperty("correlationId").GetString());
+        Assert.Contains("Invalid port", msg.Payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// The read-only refusal is the whole message the user needs — where to edit instead. It was a
+    /// bare InvalidOperationException, which the sanitizer (rightly) replaced with a generic text.
+    /// </summary>
+    [Fact]
+    public async Task ProfileUpdate_ImportedProfile_TellsTheUserWhereToEditIt()
+    {
+        _store.UpsertConnectionProfile(new ConnectionProfile
+        {
+            Id = "imp", Name = "devbox", TransportKind = "ssh", Hostname = "dev.example.com",
+            SshConfigHost = "devbox", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+        });
+
+        await InvokeHandler("profile:update", """
+            { "id": "imp", "correlationId": "c3",
+              "profile": { "name": "x", "transportKind": "ssh", "hostname": "h" } }
+            """);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Equal("c3", msg.Payload.GetProperty("correlationId").GetString());
+        Assert.Contains("~/.ssh/config", msg.Payload.GetProperty("error").GetString());
+        Assert.Equal("devbox", _profileService.Get("imp")!.Name);
+    }
+
+    /// <summary>A storage failure is an answer on the request's ids, never silence or internals.</summary>
+    [Fact]
+    public async Task ProfileCreate_StorageFailure_AnswersWithASanitizedError()
+    {
+        var dir = Path.Combine(_tempDir, "broken");
+        var store = new SessionStore(TempStore.Migrated(Path.Combine(dir, "sessions.db")));
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new ProfileMessageHandler(_sender, new ConnectionProfileService(store), store)
+            .Register((type, h) => handlers[type] = h);
+        store.Dispose(); // every later write fails
+
+        await handlers["profile:create"](JsonDocument.Parse("""
+            { "correlationId": "c4", "profile": { "name": "Box", "transportKind": "ssh", "hostname": "h" } }
+            """).RootElement);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Equal("c4", msg.Payload.GetProperty("correlationId").GetString());
+        Assert.StartsWith("The request failed on the backend", msg.Payload.GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task ProfileGet_ExistingProfile_ReturnsProfile()
     {
