@@ -321,8 +321,49 @@ export const executionOutput = (page: Page): Locator =>
   page.locator(`${active}:is(.output-block, .object-table-wrapper, .fallback-row, .error-message, .info-message, .no-output)`);
 
 /**
+ * Which pages hold a session that a later `closeAllSessions()` has ended underneath them.
+ *
+ * `closeAllSessions` is a backend-wide reset: it `sm.disconnect`s every session manager and
+ * unregisters every session context the GUI backend holds — including the one behind the
+ * worker-scoped `localPage` (fixtures/shared.ts), which stays open across spec files. The page
+ * is never told: its WebSocket stays up, so the frontend never re-sends `createSession`, and it
+ * goes on addressing a session manager id the backend no longer knows. Requests that route
+ * through the context manager then refuse it — `/acp` answers "The session this agent was asked
+ * to run in is not connected" — and every serial test after the first fails or never runs.
+ * That is how `acp.spec.ts` failed in the full suite and passed alone: `acp-agents.spec.ts`
+ * created the worker page, `acp-ssh.spec.ts`'s beforeAll reset the backend, and `acp.spec.ts`
+ * reused the page. No product path does this (a real backend restart drops the socket, and the
+ * page re-registers on reconnect), so the repair belongs to the fixture that caused it.
+ *
+ * Kept on globalThis so every spec file in the worker sees one counter regardless of how the
+ * test loader instantiates this module.
+ */
+type SessionEstablishment = { url: string; generation: number };
+const e2eSessionState: { closeAllGeneration: number; pages: WeakMap<Page, SessionEstablishment> } =
+  ((globalThis as any).__beagleE2eSessionState ??= {
+    closeAllGeneration: 0,
+    pages: new WeakMap<Page, SessionEstablishment>(),
+  });
+
+/**
+ * Re-establishes `page`'s session if a `closeAllSessions()` ran after it was established, by the
+ * same navigation that established it. Returns whether it had to. A page that never went through
+ * `waitForSession` is not tracked and is left alone.
+ */
+export async function reestablishSessionIfClosed(page: Page): Promise<boolean> {
+  const established = e2eSessionState.pages.get(page);
+  if (!established || established.generation >= e2eSessionState.closeAllGeneration) return false;
+  console.log(`[fixtures] closeAllSessions ended this page's session since it connected; re-establishing ${established.url}`);
+  await waitForSession(page, established.url);
+  return true;
+}
+
+/**
  * Close all backend sessions to prevent resource accumulation across tests.
  * Sends closeAllSessions message via a temporary WebSocket connection.
+ *
+ * Every page still open with a session is invalidated by this; `resetAppState` re-establishes
+ * one it is given (see `reestablishSessionIfClosed`).
  */
 export async function closeAllSessions(): Promise<void> {
   const wsModule = await import("ws");
@@ -341,6 +382,9 @@ export async function closeAllSessions(): Promise<void> {
       resolve();
     }, 15_000);
     ws.on("open", () => {
+      // Counted when sent, not when answered: a reset that times out may still have ended the
+      // sessions behind every open page.
+      e2eSessionState.closeAllGeneration++;
       ws.send(JSON.stringify({ type: "closeAllSessions", payload: {} }));
     });
     ws.on("message", (data: Buffer) => {
@@ -463,6 +507,13 @@ export async function gotoApp(page: Page): Promise<void> {
  * auto-session effect failed to fire (empty desktop / connection picker visible).
  */
 export async function waitForSession(page: Page, url: string): Promise<void> {
+  // Snapshot BEFORE navigating: a reset that lands while this page connects invalidates it.
+  const generation = e2eSessionState.closeAllGeneration;
+  await establishSession(page, url);
+  e2eSessionState.pages.set(page, { url, generation });
+}
+
+async function establishSession(page: Page, url: string): Promise<void> {
   // A remote session's FIRST connect after a rebuild deploys the payload and cold-starts the
   // daemon and its PowerShell host: measured 25-60s on WSL, more on a cold distro. Every spec
   // that opens one in beforeAll used to pay that against the 30s default hook timeout, so the
@@ -798,6 +849,13 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
 }
 
 export async function resetAppState(page: Page): Promise<void> {
+  // ── Step -1: a session an earlier spec's closeAllSessions() ended ───────────
+  // The worker-scoped localPage outlives spec files, and a spec that resets the backend in its
+  // own beforeAll (acp-ssh, alias-pty-routing, ...) ends the session behind it without the page
+  // knowing. Nothing below can repair that from the UI — the page looks connected — so the
+  // page is re-established the way it was first established. See reestablishSessionIfClosed.
+  await reestablishSessionIfClosed(page);
+
   // ── Step 0: dismiss a credential prompt an earlier spec left pending ─────────
   // The auth overlay intercepts every click beneath it, so a prompt leaked by an SSH
   // password/passphrase spec fails the NEXT spec's reset with "<div role=dialog
