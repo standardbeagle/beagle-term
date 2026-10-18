@@ -193,6 +193,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             : null;
         var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
         var (app, commandLine) = AiCliOverride.Resolve(command, args);
+        if (envSm is not null) app = envSm.ResolveSpawnCommand(app);
 
         var ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
         {

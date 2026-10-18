@@ -3,6 +3,12 @@ using System.Runtime.InteropServices;
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 
+// Launcher mode first, before anything else runs: a session runspace started this executable in
+// place of a native command so that command gets the session's environment
+// (SessionEnvironmentLauncher). It must not set PSHOME, log, or load the PowerShell SDK.
+if (SessionEnvironmentLauncher.TryRun(args, out var launcherExitCode))
+    return launcherExitCode;
+
 // PS SDK is hosted outside pwsh.exe and needs PSHOME to locate its assemblies,
 // format data files, and built-in modules. Set it to the app directory (where
 // the embedded PS assemblies live) before any PS SDK code is loaded.

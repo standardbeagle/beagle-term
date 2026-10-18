@@ -480,7 +480,8 @@ public sealed class BridgeSessionContext : ISessionContext
         try
         {
             var bridge = await GetBridgeAsync();
-            var response = await bridge.SendRequestAsync("ps.resolveEditor");
+            // The session's id, so the daemon answers from THIS session's $EDITOR / PATH.
+            var response = await bridge.SendRequestAsync("ps.resolveEditor", new { sessionId = WireSessionId });
 
             if (!response.IsError && response.Result is { } resultEl)
             {

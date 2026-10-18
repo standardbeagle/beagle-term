@@ -492,8 +492,14 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
 
+        // The session's environment when the request names one: `$env:EDITOR = 'code -w'` typed in
+        // that session is what it means by "my editor". Without one, the daemon's.
+        var sm = request.GetStringParam("sessionId") is { Length: > 0 } named
+            && _sessionManagers.TryGetValue(named, out var found) ? found : null;
+        Func<string, string?> getEnv = sm is null ? Environment.GetEnvironmentVariable : sm.Env.Get;
+
         // Check $EDITOR environment variable first
-        var editorEnv = Environment.GetEnvironmentVariable("EDITOR");
+        var editorEnv = getEnv("EDITOR");
         if (!string.IsNullOrEmpty(editorEnv))
         {
             var parts = editorEnv.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
@@ -515,7 +521,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
 
         // Check $VISUAL as secondary option
-        var visualEnv = Environment.GetEnvironmentVariable("VISUAL");
+        var visualEnv = getEnv("VISUAL");
         if (!string.IsNullOrEmpty(visualEnv))
         {
             var parts = visualEnv.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
@@ -548,7 +554,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         foreach (var (name, editorArgs) in fallbackEditors)
         {
-            if (FindExecutable(name) is not null)
+            if (FindExecutable(name, getEnv("PATH")) is not null)
             {
                 await client.WriteResponseAsync(request.Id, new
                 {
@@ -823,9 +829,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         return null;
     }
 
-    private static string? FindExecutable(string name)
+    private static string? FindExecutable(string name, string? pathEnv = null)
     {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        pathEnv ??= Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrEmpty(pathEnv)) return null;
 
         var isWindows = OperatingSystem.IsWindows();
