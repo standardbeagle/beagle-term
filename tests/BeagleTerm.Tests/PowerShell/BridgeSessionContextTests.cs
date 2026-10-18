@@ -157,6 +157,35 @@ public class BridgeSessionContextTests : IDisposable
         Assert.Equal("cp-1", json.GetProperty("sessionId").GetString());
     }
 
+    /// A create that names no permission mode asks the user (B01: the daemon used to approve every
+    /// tool call); unrestricted approval crosses the bridge only when the caller chose it.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "ask")]
+    [InlineData("approveAll", "approveAll")]
+    public async Task CreateCopilotSession_CarriesThePermissionMode(string? mode, string expected)
+    {
+        if (mode is null)
+            await _context.Agents.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain");
+        else
+            await _context.Agents.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", permissionMode: mode);
+
+        var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "copilot.create");
+        Assert.Equal(expected, JsonSerializer.SerializeToElement(sent).GetProperty("permissionMode").GetString());
+    }
+
+    [Fact]
+    public async Task RespondCopilotPermission_SendsTheDecisionForThatRequest()
+    {
+        await _context.Agents.RespondCopilotPermissionAsync("cp-1", "perm-1", "deny");
+
+        var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "copilot.permissionResponse");
+        var json = JsonSerializer.SerializeToElement(sent);
+        Assert.Equal("cp-1", json.GetProperty("sessionId").GetString());
+        Assert.Equal("perm-1", json.GetProperty("requestId").GetString());
+        Assert.Equal("deny", json.GetProperty("decision").GetString());
+    }
+
     /// <summary>
     /// The session's agents are a sub-context (<c>ISessionContext.Agents</c>), like its files and
     /// environment variables — not a set of members the session forwards by hand to its AI

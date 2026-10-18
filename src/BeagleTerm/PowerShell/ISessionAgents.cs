@@ -14,15 +14,26 @@ public interface ISessionAgents
 {
     // --- Copilot SDK sessions ---
 
-    /// <summary>Creates a Copilot session on the host. Returns the id the host named it by.</summary>
+    /// <summary>
+    /// Creates a Copilot session on the host. Returns the id the host named it by.
+    /// <paramref name="permissionMode"/> is <c>"ask"</c> (every tool call waits for the user) unless
+    /// the user deliberately chose <c>"approveAll"</c>.
+    /// </summary>
     Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
         string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false);
+        bool ephemeral = false, string permissionMode = "ask");
 
     Task SendCopilotMessageAsync(string sessionId, string content, CancellationToken ct = default);
 
     Task AbortCopilotSessionAsync(string sessionId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Answers a pending tool permission request (<c>copilot.permissionResponse</c>) with
+    /// <c>approve</c> / <c>deny</c> / <c>cancel</c>. Throws when the host refuses the answer.
+    /// </summary>
+    Task RespondCopilotPermissionAsync(
+        string sessionId, string requestId, string decision, CancellationToken ct = default);
 
     Task KillCopilotSessionAsync(string sessionId, CancellationToken ct = default);
 

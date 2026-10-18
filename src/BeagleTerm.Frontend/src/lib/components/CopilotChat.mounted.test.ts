@@ -215,6 +215,153 @@ describe('CopilotChat input request', () => {
   });
 });
 
+// B01: tool calls used to be approved on the host without the user ever seeing them. They are
+// now asked, here, and only an explicit click answers one.
+describe('CopilotChat tool permission', () => {
+  const request = (sessionId: string, requestId: string, detail = 'rm -rf ./build') => ({
+    sessionId, requestId, kind: 'shell', title: 'Run a shell command', detail, intention: 'Clean up'
+  });
+  const card = (el: HTMLElement) => el.querySelector('[data-testid="copilot-permission"]');
+  const click = (el: HTMLElement, id: string) =>
+    (el.querySelector(`[data-testid="copilot-permission-${id}"]`) as HTMLButtonElement).click();
+
+  it('shows the request, marks the chat blocked on the user, and sends only the clicked answer', async () => {
+    const { session, el } = await liveChat('cp-1');
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-a'));
+    await settle();
+
+    expect(card(el)?.textContent).toContain('Run a shell command');
+    expect(el.querySelector('[data-testid="copilot-permission-detail"]')?.textContent).toBe('rm -rf ./build');
+    expect(session.blockedOnUser).toBe(true);
+    expect(sent('copilot:permissionResponse')).toHaveLength(0);
+
+    click(el, 'approve');
+    await settle();
+    expect(sent('copilot:permissionResponse')).toEqual([{ sessionId: 'cp-1', requestId: 'perm-a', decision: 'approve' }]);
+    expect(card(el)).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it.each([['deny', 'deny'], ['cancel', 'cancel']])('%s sends %s for that request', async (button, decision) => {
+    const { el } = await liveChat('cp-1');
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-b'));
+    await settle();
+    click(el, button);
+    await settle();
+    expect(sent('copilot:permissionResponse')).toEqual([{ sessionId: 'cp-1', requestId: 'perm-b', decision }]);
+  });
+
+  it("ignores another chat's request", async () => {
+    const { session, el } = await liveChat('cp-1');
+    deliver('copilot:permissionRequest', request('cp-other', 'perm-x'));
+    await settle();
+    expect(card(el)).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('an undelivered answer puts the card back with the failure, and resolved clears it', async () => {
+    const { el } = await liveChat('cp-1');
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-c'));
+    await settle();
+    click(el, 'approve');
+    await settle();
+
+    deliver('copilot:error', { sessionId: 'cp-1', requestId: 'perm-c', error: 'The permission answer was not delivered' });
+    await settle();
+    expect(el.querySelector('[data-testid="copilot-permission-failure"]')?.textContent).toContain('not delivered');
+
+    deliver('copilot:permissionResolved', { sessionId: 'cp-1', requestId: 'perm-c', decision: 'released' });
+    await settle();
+    expect(card(el)).toBeNull();
+  });
+
+  it('refuses — never approves — a request raised by a turn the user stopped', async () => {
+    const { session, el } = await liveChat('cp-1');
+    session.settleTurnLocally('Stopped');
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-d'));
+    await settle();
+    expect(card(el)).toBeNull();
+    expect(sent('copilot:permissionResponse')).toEqual([{ sessionId: 'cp-1', requestId: 'perm-d', decision: 'deny' }]);
+  });
+
+  it('a reattach replay decides nothing and shows only what the host says is still waiting', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    const el = mountChat(session, { attachSessionId: 'cp-9' });
+    await settle();
+    deliver('copilot:created', { sessionId: 'cp-9', correlationId: sent('copilot:attach')[0].correlationId });
+    await settle();
+
+    // History: one answered long ago, one still waiting.
+    deliver('copilot:permissionRequest', request('cp-9', 'perm-old', 'old command'));
+    deliver('copilot:permissionResolved', { sessionId: 'cp-9', requestId: 'perm-old', decision: 'approve' });
+    deliver('copilot:permissionRequest', request('cp-9', 'perm-live', 'live command'));
+    await settle();
+    expect(card(el)).toBeNull();
+    expect(sent('copilot:permissionResponse')).toHaveLength(0);
+
+    deliver('copilot:attached', {
+      sessionId: 'cp-9', busy: true, pendingPermissions: [request('cp-9', 'perm-live', 'live command')]
+    });
+    await settle();
+    expect(el.querySelector('[data-testid="copilot-permission-detail"]')?.textContent).toBe('live command');
+    expect(session.blockedOnUser).toBe(true);
+    expect(sent('copilot:permissionResponse')).toHaveLength(0);
+
+    click(el, 'deny');
+    await settle();
+    expect(sent('copilot:permissionResponse')).toEqual([{ sessionId: 'cp-9', requestId: 'perm-live', decision: 'deny' }]);
+  });
+
+  it('a recovered transcript presents nothing, whatever it replayed', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    const el = mountChat(session, { attachSessionId: 'cp-8' });
+    await settle();
+    deliver('copilot:created', { sessionId: 'cp-8', correlationId: sent('copilot:attach')[0].correlationId });
+    deliver('copilot:permissionRequest', request('cp-8', 'perm-gone'));
+    deliver('copilot:attached', { sessionId: 'cp-8', recovered: true, exited: true, pendingPermissions: [] });
+    await settle();
+    expect(card(el)).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('asks by default; the unrestricted mode is sent only when set explicitly', async () => {
+    await liveChat('cp-1');
+    expect(sent('copilot:create')[0]).not.toHaveProperty('permissionMode');
+    await destroy();
+    mockSend.mockReset();
+
+    const session = createAiChatSession();
+    session.open({});
+    mountChat(session, { permissionMode: 'approveAll' });
+    await settle();
+    expect(sent('copilot:create')[0].permissionMode).toBe('approveAll');
+  });
+
+  it('a desktop switch keeps the card the agent is blocked on, and one asked meanwhile', async () => {
+    const { session } = await liveChat('cp-1');
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-e', 'first'));
+    await settle();
+
+    await destroy();
+    deliver('copilot:permissionRequest', request('cp-1', 'perm-f', 'second'));
+    await settle();
+
+    const el = mountChat(session);
+    await settle();
+    expect(el.querySelector('[data-testid="copilot-permission-detail"]')?.textContent).toBe('first');
+    expect(session.blockedOnUser).toBe(true);
+    expect(sent('copilot:attach')).toEqual([]);
+    expect(sent('copilot:permissionResponse')).toHaveLength(0);
+
+    click(el, 'approve');
+    await settle();
+    expect(el.querySelector('[data-testid="copilot-permission-detail"]')?.textContent).toBe('second');
+    expect(sent('copilot:permissionResponse')).toEqual([{ sessionId: 'cp-1', requestId: 'perm-e', decision: 'approve' }]);
+  });
+});
+
 /** The start is the session's (agent-chat-lifecycle): a remount waits for it, never resends it. */
 describe('CopilotChat remounted while starting', () => {
   it('waits for its own create instead of sending a second one', async () => {

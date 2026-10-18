@@ -223,6 +223,10 @@ internal static class DispatchOrdering
         Add(Conversation("copilot"),
             "copilot.create", "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels",
             "copilot.authStatus", "copilot.list", "copilot.attach", "copilot.detach");
+        // The answer a blocked turn is waiting for: never queued behind that conversation's chain
+        // (a create still awaiting its initial prompt would hold it). It touches only the session's
+        // AgentPermissionPrompts, which is concurrency-safe, and decides exactly the request it names.
+        Add(Unordered, "copilot.permissionResponse");
 
         // Files.
         Add(FileWrite, "file.write");

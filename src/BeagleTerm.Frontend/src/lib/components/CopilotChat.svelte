@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, flushSync } from 'svelte';
+  import { tick, flushSync, untrack } from 'svelte';
   import { send, on } from '$lib/stores/messages';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
@@ -10,6 +10,7 @@
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
+  import { copilotChatStateOf, type CopilotPermissionPrompt } from '$lib/stores/copilot-chat-state.svelte';
   import type {
     CopilotDeltaPayload,
     CopilotIdlePayload,
@@ -21,7 +22,9 @@
     CopilotCompactionStartPayload,
     CopilotCompactionCompletePayload,
     CopilotInputRequestPayload,
-    CopilotModelsPayload
+    CopilotModelsPayload,
+    CopilotPermissionRequestPayload,
+    CopilotPermissionResolvedPayload
   } from '$lib/types';
 
   interface Props {
@@ -52,13 +55,74 @@
     resumeSessionId?: string;
     /** Reopens this chat from the overlay stack with what a restart should carry. */
     onRestart?: (init: { model?: string; resumeSessionId?: string }) => void;
+    /**
+     * How the agent's tool calls are decided. Unset (the default) asks the user for each one;
+     * `'approveAll'` is the deliberate opt-out that lets every tool run unasked, and is sent only
+     * when a caller sets it explicitly.
+     */
+    permissionMode?: 'ask' | 'approveAll';
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, initialPrompt, model, sessionManagerId, desktopId, ownerProcessId, attachSessionId,
-        resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        resumeSessionId, onRestart, permissionMode, onClose, onBackground, onInsertCommand }: Props = $props();
+
+  type PermissionDecision = 'approve' | 'deny' | 'cancel';
+
+  /**
+   * The tool calls the agent is waiting on (`kept.pendingPermissions`, oldest first, the card shows
+   * the head) and the one last answered (`kept.answeredPermission`) — kept on the SESSION, not
+   * here: a desktop switch unmounts the chat while the agent stays blocked. See copilot-chat-state.
+   */
+  const kept = copilotChatStateOf(untrack(() => session));
+  const pendingPermission = $derived(kept.pendingPermissions[0] ?? null);
+
+  // The details are this component's; the FACT that the agent is blocked on the user belongs on
+  // the shared session, where the ring and the overlay tabs read it — see AcpChat.
+  $effect(() => {
+    session.providerNeedsInput = kept.pendingPermissions.length > 0;
+  });
+
+  function toPrompt(p: CopilotPermissionRequestPayload): CopilotPermissionPrompt {
+    return { requestId: p.requestId, title: p.title || 'Copilot requests permission', detail: p.detail, intention: p.intention };
+  }
+
+  function dropPermission(requestId: string) {
+    kept.pendingPermissions = kept.pendingPermissions.filter((p) => p.requestId !== requestId);
+  }
+
+  function clearPermissions() {
+    kept.pendingPermissions = [];
+    kept.answeredPermission = null;
+  }
+
+  /** Drops a prompt whose answer could not be delivered, locally — see AcpChat.dismissPermission. */
+  function dismissPermission() {
+    if (pendingPermission) dropPermission(pendingPermission.requestId);
+    kept.answeredPermission = null;
+  }
+
+  function respondPermission(decision: PermissionDecision) {
+    const current = pendingPermission;
+    if (!current) return;
+    if (!session.sessionId) {
+      kept.pendingPermissions = [{ ...current, failure: 'This chat is not connected to its agent.' }, ...kept.pendingPermissions.slice(1)];
+      return;
+    }
+    const { failure: _previous, ...prompt } = current;
+    kept.answeredPermission = prompt;
+    // Plain send, as acp:permissionResponse: the GUI backend's reply carries `requestId`, which
+    // rpc.ts reads as a correlation alias. A failure comes back as copilot:error naming the request.
+    send('copilot:permissionResponse', { sessionId: session.sessionId, requestId: prompt.requestId, decision });
+    dropPermission(prompt.requestId);
+    // The turn that asked is still running — unless the user just stopped it.
+    if (decision !== 'cancel') {
+      session.isProcessing = true;
+      session.updateStatus(kept.pendingPermissions.length > 0 ? 'Permission requested...' : 'Responding...', session.lastResponse);
+    }
+  }
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot',
@@ -108,6 +172,7 @@
   /** The shell settled the turn without the agent: drop this provider's own turn state. */
   function onStopSettled() {
     answeredInput = null;
+    clearPermissions();
     reasoningContent = '';
     isCompacting = false;
   }
@@ -151,6 +216,7 @@
           // The local agent belongs to the same session the remote one failed for; the
           // backend resolves its working directory from this and has no other way to know it.
           sessionManagerId,
+          ...(permissionMode ? { permissionMode } : {}),
         });
       } else {
         send('copilot:create', {
@@ -159,6 +225,8 @@
           correlationId: session.correlationId,
           sessionManagerId,
           resumeSessionId,
+          // Absent means ask — the host's default. Never defaulted to the unrestricted mode here.
+          ...(permissionMode ? { permissionMode } : {}),
         });
       }
       return session.correlationId;
@@ -330,6 +398,8 @@
         // was merely idle (`blockedOnUser` reads this).
         sess.pendingInputRequest = null;
         answeredInput = null;
+        // A finished turn holds no tool waiting to run (the host releases any as it ends).
+        clearPermissions();
         reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m =>
@@ -352,6 +422,7 @@
         helpers.setActiveTool(null);
         // Nothing can answer it now — see the idle handler.
         sess.pendingInputRequest = null;
+        clearPermissions();
         sess.updateStatus('Exited', sess.lastResponse);
       });
     });
@@ -364,6 +435,7 @@
     const unsubAttached = lifecycle.on<{
       sessionId: string; exited?: boolean; recovered?: boolean;
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
+      pendingPermissions?: CopilotPermissionRequestPayload[];
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -374,16 +446,22 @@
         // waiting NOW is what the host says here, not what the last replayed event implied.
         const busy = !!payload.busy;
         const awaitingInput = !!payload.pendingInput && !!sess.pendingInputRequest;
+        // The tool calls still waiting, from the host — never from the replay, which re-sent
+        // every request this chat ever raised, answered or not. Presented, never answered.
+        const waiting = (payload.pendingPermissions ?? []).map(toPrompt);
         flushSync(() => {
           sess.isConnected = true;
-          sess.isProcessing = busy;
+          sess.isProcessing = busy || waiting.length > 0;
           if (!busy) {
             helpers.setActiveTool(null);
             sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
           }
           if (!awaitingInput) sess.pendingInputRequest = null;
+          kept.pendingPermissions = waiting;
+          kept.answeredPermission = null;
           sess.updateStatus(
-            awaitingInput ? 'Waiting for input...' : busy ? 'Responding...' : 'Ready', sess.lastResponse);
+            waiting.length > 0 ? 'Permission requested...'
+              : awaitingInput ? 'Waiting for input...' : busy ? 'Responding...' : 'Ready', sess.lastResponse);
         });
         return;
       }
@@ -418,6 +496,7 @@
         helpers.setActiveTool(null);
         // A replayed input request is history with no agent behind it.
         sess.pendingInputRequest = null;
+        clearPermissions();
         sess.updateStatus(payload.recovered ? 'Recovered (read-only)' : 'Exited', sess.lastResponse);
       });
     });
@@ -431,6 +510,8 @@
         sess.isProcessing = false;
         helpers.setActiveTool(null);
         sess.pendingInputRequest = null;
+        // Still waiting on the host — for the window that now holds the chat to answer.
+        clearPermissions();
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
@@ -441,7 +522,23 @@
       });
     });
 
-    const unsubError = lifecycle.on<CopilotErrorPayload & { correlationId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
+    const unsubError = lifecycle.on<CopilotErrorPayload & { correlationId?: string; requestId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
+      // A permission answer that did not land: the agent is still blocked on that tool call, so
+      // its card comes back with the failure — the turn is not over and nothing else changes.
+      if (payload.requestId && kept.answeredPermission?.requestId === payload.requestId
+          && payload.sessionId === sess.sessionId) {
+        const failed = kept.answeredPermission;
+        kept.answeredPermission = null;
+        flushSync(() => {
+          kept.pendingPermissions = [{ ...failed, failure: payload.error },
+            ...kept.pendingPermissions.filter((p) => p.requestId !== failed.requestId)];
+          sess.isProcessing = true;
+          sess.updateStatus('Permission requested...', sess.lastResponse);
+        });
+        return;
+      }
+      // The refusal sent for a stopped turn's request found it already released: nothing to say.
+      if (payload.requestId && sess.turnAbandoned && payload.sessionId === sess.sessionId) return;
       if (!sess.isOurReply(payload, attachSessionId)) return;
       // A refused reattach, matched by the session it named or by the request it answers (the
       // error may name only the latter) — the same rule as AcpChat's. The lifecycle reads it:
@@ -548,6 +645,36 @@
       });
     });
 
+    /**
+     * A tool the agent wants to run. Shown, never answered on the user's behalf: during an attach
+     * replay this is HISTORY (the closing `copilot:attached` lists what is still waiting), and for
+     * a turn the user stopped it is refused, never approved.
+     */
+    const unsubPermission = lifecycle.on<CopilotPermissionRequestPayload>('copilot:permissionRequest', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      if (lifecycle.replaying) return;
+      if (sess.turnAbandoned) {
+        send('copilot:permissionResponse', { sessionId: payload.sessionId, requestId: payload.requestId, decision: 'deny' });
+        return;
+      }
+      if (kept.pendingPermissions.some((p) => p.requestId === payload.requestId)) return;
+      // flushSync: permission prompt + status mutated from a WS handler — paint now.
+      flushSync(() => {
+        kept.pendingPermissions = [...kept.pendingPermissions, toPrompt(payload)];
+        sess.isProcessing = true;
+        sess.updateStatus('Permission requested...', sess.lastResponse);
+      });
+    });
+
+    // Decided — here, in another window that held the chat, or released by the host as the
+    // session ended. Clearing is always safe; it never decides anything.
+    const unsubPermissionResolved = lifecycle.on<CopilotPermissionResolvedPayload>('copilot:permissionResolved', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
+      if (!kept.pendingPermissions.some((p) => p.requestId === payload.requestId)) return;
+      flushSync(() => dropPermission(payload.requestId));
+    });
+
     const unsubModels = on<CopilotModelsPayload & { sessionManagerId?: string }>('copilot:models', (payload) => {
       // The reply echoes the session manager it was asked about (absent for the in-GUI client),
       // and the bus is a broadcast: without this two chats on different hosts each took whichever
@@ -614,6 +741,8 @@
       unsubCompactionStart();
       unsubCompactionComplete();
       unsubInputRequest();
+      unsubPermission();
+      unsubPermissionResolved();
       unsubModels();
       unsubBridgeFailed();
 
@@ -724,6 +853,43 @@
   {/snippet}
 
   {#snippet overlays()}
+    {#if pendingPermission}
+      <div class="copilot-permission" data-testid="copilot-permission">
+        <div class="copilot-permission-card">
+          <div class="copilot-permission-title">
+            {pendingPermission.title}
+            {#if kept.pendingPermissions.length > 1}
+              <span class="copilot-permission-more">(+{kept.pendingPermissions.length - 1} more waiting)</span>
+            {/if}
+          </div>
+          {#if pendingPermission.intention}
+            <div class="copilot-permission-intention">{pendingPermission.intention}</div>
+          {/if}
+          {#if pendingPermission.detail}
+            <pre class="copilot-permission-detail" data-testid="copilot-permission-detail">{pendingPermission.detail}</pre>
+          {/if}
+          {#if pendingPermission.failure}
+            <div class="copilot-permission-failure" role="alert" data-testid="copilot-permission-failure">
+              Your answer was not delivered: {pendingPermission.failure}
+            </div>
+          {/if}
+          <div class="copilot-permission-options">
+            <button type="button" class="copilot-option-btn" data-testid="copilot-permission-approve"
+              onclick={() => respondPermission('approve')}>Allow</button>
+            <button type="button" class="copilot-option-btn deny" data-testid="copilot-permission-deny"
+              onclick={() => respondPermission('deny')}>Deny</button>
+            <button type="button" class="copilot-option-btn cancel" data-testid="copilot-permission-cancel"
+              title="Refuse this tool and stop the response"
+              onclick={() => respondPermission('cancel')}>Deny and stop</button>
+            {#if pendingPermission.failure}
+              <button type="button" class="copilot-option-btn cancel" data-testid="copilot-permission-dismiss"
+                title="Close this prompt without answering"
+                onclick={dismissPermission}>Dismiss</button>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {/if}
     {#if session.bridgeFailure}
       <div class="bridge-failure-bar">
         <button
@@ -817,6 +983,46 @@
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
+
+  .copilot-permission {
+    display: flex;
+    justify-content: center;
+    padding: var(--spacing-sm);
+    background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
+    border-top: 1px solid var(--intent-warning);
+  }
+  .copilot-permission-card { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; min-width: 0; }
+  .copilot-permission-title { font-size: 0.85em; color: var(--fg-secondary); }
+  .copilot-permission-more { color: var(--fg-muted); margin-left: var(--spacing-xs); }
+  .copilot-permission-intention { font-size: 0.8em; color: var(--fg-muted); }
+  .copilot-permission-detail {
+    margin: 0;
+    max-height: 10em;
+    overflow: auto;
+    padding: var(--spacing-xs) var(--spacing-sm);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 0.8em;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .copilot-permission-options { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
+  .copilot-option-btn {
+    padding: 6px 14px;
+    background-color: var(--intent-success, var(--accent-green));
+    border: none;
+    border-radius: 4px;
+    color: var(--bg-primary);
+    font-size: 0.85em;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .copilot-option-btn.deny,
+  .copilot-option-btn.cancel { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
+  .copilot-option-btn:hover { filter: brightness(1.1); }
+  .copilot-permission-failure { font-size: 0.8em; color: var(--intent-error); }
 
   .bridge-failure-bar {
     display: flex;

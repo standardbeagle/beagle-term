@@ -121,6 +121,20 @@ internal sealed class FakeCopilotSession(SessionConfig config) : ICopilotSession
             new UserInputInvocation { SessionId = config.SessionId ?? "" });
     }
 
+    /// <summary>
+    /// Simulates the agent asking to run a tool. Returns the task CopilotService's permission
+    /// callback completes once the request is decided.
+    /// </summary>
+    public Task<PermissionRequestResult> RaisePermissionRequest(string kind, string? detailKey = null, string? detail = null)
+    {
+        var handler = config.OnPermissionRequest
+            ?? throw new InvalidOperationException("CopilotService did not wire OnPermissionRequest");
+        var request = new PermissionRequest { Kind = kind, ToolCallId = "call-1" };
+        if (detailKey is not null && detail is not null)
+            request.ExtensionData = new Dictionary<string, object> { [detailKey] = detail };
+        return handler(request, new PermissionInvocation { SessionId = config.SessionId ?? "" });
+    }
+
     private sealed class NoopDisposable : IDisposable
     {
         public void Dispose() { }

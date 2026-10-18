@@ -22,7 +22,7 @@ internal sealed class BridgeAiContext : ISessionAgents
     public async Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
         string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false)
+        bool ephemeral = false, string permissionMode = "ask")
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("copilot.create", new
@@ -34,7 +34,9 @@ internal sealed class BridgeAiContext : ISessionAgents
             initialPrompt,
             resumeSessionId,
             // A one-shot (/ai): the daemon ends it, rather than detaching it, when this client goes.
-            ephemeral
+            ephemeral,
+            // "ask" (tool permissions go to the user) unless the user explicitly chose "approveAll".
+            permissionMode
         }, ct);
 
         if (response.IsError)
@@ -79,6 +81,25 @@ internal sealed class BridgeAiContext : ISessionAgents
         if (response.IsError)
             throw new InvalidOperationException(
                 $"Remote copilot.kill failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    /// <summary>
+    /// Answers one pending tool permission request (<c>decision</c>: approve / deny / cancel).
+    /// The daemon's refusal — a foreign owner, or a request no longer waiting — is allowlisted
+    /// there and carried as user-facing, so the chat can say why its click decided nothing.
+    /// </summary>
+    public async Task RespondCopilotPermissionAsync(
+        string sessionId, string requestId, string decision, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.permissionResponse", new
+        {
+            sessionId,
+            requestId,
+            decision
+        }, ct);
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     /// <summary>

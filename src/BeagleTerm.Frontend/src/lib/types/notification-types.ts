@@ -59,6 +59,29 @@ export interface CopilotInputRequestPayload {
   question: string;
 }
 
+/**
+ * A tool the agent wants to run, held until the user answers it with
+ * `copilot:permissionResponse {sessionId, requestId, decision}`. Delivered live, and again in an
+ * attach's replay — where it is history: only `copilot:attached.pendingPermissions` says which
+ * requests are still waiting.
+ */
+export interface CopilotPermissionRequestPayload {
+  sessionId: string;
+  requestId: string;
+  kind: string;
+  toolCallId?: string | null;
+  title: string;
+  detail?: string | null;
+  intention?: string | null;
+}
+
+/** A permission request was decided: `approve` / `deny` / `cancel`, or `released` by the host. */
+export interface CopilotPermissionResolvedPayload {
+  sessionId: string;
+  requestId: string;
+  decision: 'approve' | 'deny' | 'cancel' | 'released';
+}
+
 export interface CopilotModelsPayload {
   models: { id: string; name: string }[];
 }
