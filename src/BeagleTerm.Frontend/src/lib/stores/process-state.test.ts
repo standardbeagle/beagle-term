@@ -440,6 +440,36 @@ describe('createAndConnectProcess records a failed connect', () => {
     expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-retried');
   });
 
+  it('a profile tab connects through its profile, and so does its Retry', async () => {
+    // A saved key-file / password-only profile's URI says nothing about how it authenticates; the
+    // profile id is what makes the backend connect with the profile's policy. The retry is the
+    // restore path's rebind, so it proves that path reads the id off the process too.
+    mockCreateSessionManager.mockReturnValueOnce(Promise.reject(new Error('Permission denied (publickey)')));
+    desktopStore.createAndConnectProcess('d1', 'ssh', 'workspace://deploy@build:22', 'build', { profileId: 'prof-key' });
+    const stub = desktopStore.desktops[0].processes[0];
+    expect(stub.connectionProfileId).toBe('prof-key');
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, stub.id, { profileId: 'prof-key' });
+    await settle();
+    expect(restoreStatus.connectFailure(stub.id)?.message).toBe('Permission denied (publickey)');
+
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-prof' }));
+    restoreStatus.retryConnect(stub.id);
+    await settle();
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, stub.id, { profileId: 'prof-key' });
+    expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-prof');
+  });
+
+  it('a process opened on a profile-connected manager records the profile for restore', () => {
+    mockGetSessionManager.mockImplementation((smId: string) => smId === 'sm-p'
+      ? { id: 'sm-p', connectionKind: 'ssh', connectionUri: 'workspace://deploy@build:22', profileId: 'prof-pw' }
+      : undefined);
+    desktopStore.createPowerShellProcess('d1', 'sm-p', 'proc-p');
+    const proc = desktopStore.desktops[0].processes.find((p) => p.id === 'proc-p');
+    expect(proc?.connectionProfileId).toBe('prof-pw');
+  });
+
   it('records nothing for a stub that was killed before the connect failed', async () => {
     let rejectConnect: (e: Error) => void = () => {};
     mockCreateSessionManager.mockReturnValueOnce(new Promise((_, rej) => { rejectConnect = rej; }));

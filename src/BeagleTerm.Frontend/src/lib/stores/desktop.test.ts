@@ -713,6 +713,30 @@ describe('desktop:restored focus selection', () => {
     expect(mockCreateSessionManager).not.toHaveBeenCalledWith('local', null, undefined, 'd1-p0');
   });
 
+  it('a tab opened from a saved profile reconnects through that profile on restore', async () => {
+    // Its persisted URI carries no auth method, identity files or alias; reconnecting the URI
+    // alone made a restored key-file or password-only profile an agent connect.
+    mockCreateSessionManager.mockClear();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [
+          {
+            id: 'p-prof', type: 'powershell', name: 'Build box', isForeground: true,
+            sourceKind: 'ssh', sourceUri: 'workspace://deploy@build:22', connectionProfileId: 'prof-1'
+          },
+          { id: 'p-plain', type: 'powershell', name: 'box', sourceKind: 'ssh', sourceUri: 'workspace://box' }
+        ]
+      }]
+    });
+    await Promise.resolve();
+
+    expect(mockCreateSessionManager).toHaveBeenCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, 'p-prof', { profileId: 'prof-1' });
+    // A tab with no profile reconnects by its URI, as before.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'p-plain');
+  });
+
   it('puts a reattached desktop back at its sortOrder, where a reload would render it', async () => {
     emit('desktop:restored', {
       desktops: [
