@@ -225,6 +225,20 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:inputRequest: {ex.Message}"); }
         };
         _tracker.Track(() => cs.UserInputRequested += onInputReq, () => cs.UserInputRequested -= onInputReq);
+
+        Action<string, BeagleTerm.Acp.AgentPermissionPrompt> onPermissionReq = (sessionId, prompt) =>
+        {
+            try { _sender.Send("copilot:permissionRequest", BeagleTerm.Acp.AgentPermissionPrompts.ToPayload(sessionId, prompt)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionRequest: {ex.Message}"); }
+        };
+        _tracker.Track(() => cs.PermissionRequested += onPermissionReq, () => cs.PermissionRequested -= onPermissionReq);
+
+        Action<string, string, string> onPermissionResolved = (sessionId, requestId, decision) =>
+        {
+            try { _sender.Send("copilot:permissionResolved", new { sessionId, requestId, decision }); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionResolved: {ex.Message}"); }
+        };
+        _tracker.Track(() => cs.PermissionResolved += onPermissionResolved, () => cs.PermissionResolved -= onPermissionResolved);
     }
 
     private void WireBackgroundManagerEvents()

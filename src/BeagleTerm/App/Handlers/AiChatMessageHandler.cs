@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Acp;
 using BeagleTerm.Copilot;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
@@ -54,6 +55,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ["copilot.compactionStart"] = "copilot:compactionStart",
             ["copilot.compactionComplete"] = "copilot:compactionComplete",
             ["copilot.inputRequest"] = "copilot:inputRequest",
+            // A tool the agent wants to run, waiting for the user (copilot:permissionResponse),
+            // and the decision that settled it — the user's, or a release when the session ended.
+            ["copilot.permissionRequest"] = "copilot:permissionRequest",
+            ["copilot.permissionResolved"] = "copilot:permissionResolved",
             // The daemon's closing statement after an attach replay: what is live NOW (exited,
             // recovered from a previous daemon). Same role as acp.attached.
             ["copilot.attached"] = "copilot:attached",
@@ -106,6 +111,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         register("copilot:input", HandleCopilotInputAsync);
         register("copilot:close", HandleCopilotCloseAsync);
         register("copilot:abort", HandleCopilotAbortAsync);
+        register("copilot:permissionResponse", HandleCopilotPermissionResponseAsync);
         register("copilot:listModels", HandleCopilotListModelsAsync);
         register("copilot:authStatus", HandleCopilotAuthStatusAsync);
         register("copilot:list", HandleCopilotListAsync);
@@ -325,6 +331,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ? smElement.GetString()
             : null;
 
+        // "ask" unless the page explicitly chose otherwise; parsed (not forwarded raw) so only the
+        // exact opt-in reaches the daemon as one.
+        var permissionMode = ReadPermissionMode(payload);
+
         var sessionId = Guid.NewGuid().ToString();
         if (IsUnknownSessionManager(sessionManagerId))
         {
@@ -363,7 +373,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 var ephemeral = payload.TryGetProperty("ephemeral", out var ephemeralEl)
                     && ephemeralEl.ValueKind == JsonValueKind.True;
                 await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
-                    resumeSessionId: resumeSessionId, ephemeral: ephemeral);
+                    resumeSessionId: resumeSessionId, ephemeral: ephemeral,
+                    permissionMode: permissionMode == AgentPermissionMode.ApproveAll ? "approveAll" : "ask");
             }
             catch (Exception ex)
             {
@@ -382,7 +393,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             await _copilotService.CreateSessionAsync(
-                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId);
+                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId, permissionMode);
         }
         catch (Exception ex)
         {
@@ -419,7 +430,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             await _copilotService.CreateSessionAsync(
-                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId);
+                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId,
+                ReadPermissionMode(payload));
         }
         catch (Exception ex)
         {
@@ -620,6 +632,72 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAbortAsync failed: {ex}");
             _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to abort Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
+        }
+    }
+
+    /// <summary>Allowlisted text for an answer that named a permission request nothing is waiting on.</summary>
+    internal const string PermissionNotPendingError =
+        "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited";
+
+    /// <summary>
+    /// A create's permission mode. Only the exact <c>"approveAll"</c> opts a session out of being
+    /// asked; anything else, including nothing, is <see cref="AgentPermissionMode.Ask"/>.
+    /// </summary>
+    private static AgentPermissionMode ReadPermissionMode(JsonElement payload) =>
+        AgentPermissionPrompts.ParseMode(payload.TryGetProperty("permissionMode", out var el)
+            && el.ValueKind == JsonValueKind.String ? el.GetString() : null);
+
+    /// <summary>
+    /// The user's answer to a <c>copilot:permissionRequest</c>: <c>{sessionId, requestId,
+    /// decision}</c>. Every failure is reported on <c>copilot:error</c> WITH the requestId: the
+    /// chat dismissed its card on the click, and the requestId is how it knows which one to put back.
+    /// </summary>
+    private async Task HandleCopilotPermissionResponseAsync(JsonElement payload)
+    {
+        if (RequireSessionId(payload, "copilot:permissionResponse", "copilot:error") is not { } sessionId) return;
+        var requestId = payload.TryGetProperty("requestId", out var reqEl) && reqEl.ValueKind == JsonValueKind.String
+            ? reqEl.GetString() : null;
+        var correlationId = payload.TryGetProperty("correlationId", out var corrEl) && corrEl.ValueKind == JsonValueKind.String
+            ? corrEl.GetString() : null;
+
+        void Fail(string error) => _sender.Send("copilot:error", new Dictionary<string, object?>
+        {
+            ["sessionId"] = sessionId,
+            ["requestId"] = requestId,
+            ["correlationId"] = correlationId,
+            ["error"] = error,
+        });
+
+        if (string.IsNullOrEmpty(requestId))
+        {
+            Fail("copilot:permissionResponse needs a requestId");
+            return;
+        }
+        var decisionName = payload.TryGetProperty("decision", out var decEl) && decEl.ValueKind == JsonValueKind.String
+            ? decEl.GetString() : null;
+        if (!AgentPermissionPrompts.TryParseDecision(decisionName, out var decision))
+        {
+            Fail("Unknown permission decision; expected 'approve', 'deny' or 'cancel'");
+            return;
+        }
+
+        if (RouteFor(sessionId) is not { } route)
+        {
+            Fail(UnboundSessionError);
+            return;
+        }
+
+        try
+        {
+            if (route.Remote is { } ctx)
+                await ctx.RespondCopilotPermissionAsync(sessionId, requestId, AgentPermissionPrompts.WireName(decision));
+            else if (!_copilotService.RespondPermission(sessionId, requestId, decision))
+                Fail(PermissionNotPendingError);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AiChatMessageHandler] copilot:permissionResponse failed for {sessionId}: {ex}");
+            Fail($"The permission answer was not delivered: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

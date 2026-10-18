@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
 using GitHub.Copilot.SDK;
 
@@ -53,6 +54,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("copilot.list", HandleList);
         Register("copilot.attach", HandleAttach);
         Register("copilot.detach", HandleDetach);
+        Register("copilot.permissionResponse", HandlePermissionResponse);
     }
 
     /// <summary>
@@ -86,6 +88,28 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         _sessions[sessionId] = new SessionWrapper(sessionId) { Ephemeral = ephemeral };
     }
 
+    /// <summary>
+    /// Test seam: a session held by <paramref name="ownerClientId"/> with no SDK session, and the
+    /// two SDK configs <c>copilot.create</c> would hand the SDK for it — a fresh create and a
+    /// resume — built by the same code, so a test can drive the REAL permission and user-input
+    /// callbacks the SDK would call.
+    /// </summary>
+    internal (SessionConfig Create, ResumeSessionConfig Resume) SeedOwnedSessionConfigsForTest(
+        string sessionId, string ownerClientId, string? permissionMode = null, bool ephemeral = false)
+    {
+        _journal.Register(sessionId, ownerClientId, "gpt-4.1", cwd: null);
+        var wrapper = new SessionWrapper(sessionId)
+        {
+            Ephemeral = ephemeral,
+            PermissionMode = AgentPermissionPrompts.ParseMode(permissionMode),
+        };
+        _sessions[sessionId] = wrapper;
+        var onPermission = PermissionHandlerFor(sessionId, wrapper);
+        var onUserInput = UserInputHandlerFor(sessionId, wrapper);
+        return (BuildCreateConfig(sessionId, model: null, systemPrompt: null, onPermission, onUserInput),
+            BuildResumeConfig(model: null, onPermission, onUserInput));
+    }
+
     /// <summary>Test seam: whether a live handle and a journal entry exist for the session.</summary>
     internal (bool Live, bool Journaled, string? Owner) SessionStateForTest(string sessionId)
         => (_sessions.ContainsKey(sessionId), _journal.TryGet(sessionId, out _), _journal.OwnerOf(sessionId));
@@ -117,6 +141,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // A one-shot (/ai): nothing records or restores it, so a client disconnect ends it rather
         // than detaching it (see CleanupClient). A chat panel's session never sets this.
         var ephemeral = request.GetParam("ephemeral") is { ValueKind: JsonValueKind.True };
+        // Tool permissions are ASKED unless the client explicitly opted this session out
+        // (permissionMode: "approveAll"). Absent or unrecognised is "ask" — never the reverse.
+        var permissionMode = AgentPermissionPrompts.ParseMode(request.GetStringParam("permissionMode"));
 
         // Reserve, then commit on success — the ACP shape (AgentSessionJournal.ReserveCreate). A
         // live journal entry is a collision even when the SDK map does not hold the id (a
@@ -147,23 +174,14 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             if (CreateReservedForTest is { } reserved) await reserved();
             await EnsureClientStartedAsync();
 
-            var wrapper = new SessionWrapper(sessionId) { Ephemeral = ephemeral };
+            var wrapper = new SessionWrapper(sessionId) { Ephemeral = ephemeral, PermissionMode = permissionMode };
+            if (permissionMode == AgentPermissionMode.ApproveAll)
+                ServerLog.Log($"Copilot session {sessionId}: permissionMode=approveAll — tool calls will run without asking");
 
-            // The SDK requires a permission handler; auto-approve to match the
-            // non-interactive OnUserInputRequest posture on the server side.
-            Task<PermissionRequestResult> OnPermission(PermissionRequest req, PermissionInvocation invocation) =>
-                Task.FromResult(new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved });
-            async Task<UserInputResponse> OnUserInput(UserInputRequest req, UserInputInvocation invocation)
-            {
-                SendToOwner(sessionId, "copilot.inputRequest", new
-                {
-                    sessionId,
-                    question = req.Question ?? ""
-                });
-                var tcs = new TaskCompletionSource<UserInputResponse>();
-                Volatile.Write(ref wrapper.PendingInputRequest, tcs);
-                return await tcs.Task.ConfigureAwait(false);
-            }
+            // One pair of callbacks for create AND resume: a resumed conversation asks exactly
+            // as a fresh one does.
+            var onPermission = PermissionHandlerFor(sessionId, wrapper);
+            var onUserInput = UserInputHandlerFor(sessionId, wrapper);
 
             // A restart of a recovered chat resumes the SDK's own persisted session — the CLI
             // keeps its state on disk, which is what survives the daemon. Sessions are created
@@ -175,14 +193,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 try
                 {
-                    session = await _client!.ResumeSessionAsync(resumeSessionId, new ResumeSessionConfig
-                    {
-                        Model = model,
-                        Streaming = true,
-                        InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
-                        OnPermissionRequest = OnPermission,
-                        OnUserInputRequest = OnUserInput,
-                    }).ConfigureAwait(false);
+                    session = await _client!.ResumeSessionAsync(resumeSessionId,
+                        BuildResumeConfig(model, onPermission, onUserInput)).ConfigureAwait(false);
                     ServerLog.Log($"Copilot session resumed: sdk={resumeSessionId} as id={sessionId}");
                 }
                 catch (Exception ex)
@@ -192,20 +204,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 }
             }
 
-            session ??= await _client!.CreateSessionAsync(new SessionConfig
-            {
-                SessionId = sessionId,
-                Model = model ?? "gpt-4.1",
-                Streaming = true,
-                SystemMessage = new SystemMessageConfig
-                {
-                    Content = BuildSystemMessage(systemPrompt),
-                    Mode = SystemMessageMode.Append
-                },
-                InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
-                OnPermissionRequest = OnPermission,
-                OnUserInputRequest = OnUserInput,
-            }).ConfigureAwait(false);
+            session ??= await _client!.CreateSessionAsync(
+                BuildCreateConfig(sessionId, model, systemPrompt, onPermission, onUserInput)).ConfigureAwait(false);
 
             wrapper.Session = session;
 
@@ -328,6 +328,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         {
             // A prompt the SDK is still awaiting would otherwise wait forever.
             Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+            // And a tool it asked to run is refused: nobody can answer for a session that is gone.
+            wrapper.Permissions.ReleaseAll();
 
             if (wrapper.Session is { } session)
             {
@@ -348,6 +350,150 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>Test seam: drives the same path a <c>session.shutdown</c> SDK event does.</summary>
     internal void SimulateSessionShutdownForTest(string sessionId) => OnSessionShutdown(sessionId);
+
+    private SessionConfig BuildCreateConfig(string sessionId, string? model, string? systemPrompt,
+        PermissionRequestHandler onPermission, UserInputHandler onUserInput) => new()
+    {
+        SessionId = sessionId,
+        Model = model ?? "gpt-4.1",
+        Streaming = true,
+        SystemMessage = new SystemMessageConfig
+        {
+            Content = BuildSystemMessage(systemPrompt),
+            Mode = SystemMessageMode.Append
+        },
+        InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
+        OnPermissionRequest = onPermission,
+        OnUserInputRequest = onUserInput,
+    };
+
+    private static ResumeSessionConfig BuildResumeConfig(string? model,
+        PermissionRequestHandler onPermission, UserInputHandler onUserInput) => new()
+    {
+        Model = model,
+        Streaming = true,
+        InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
+        OnPermissionRequest = onPermission,
+        OnUserInputRequest = onUserInput,
+    };
+
+    /// <summary>
+    /// The SDK's tool permission callback for one session. It ASKS: the request is journaled and
+    /// delivered to the owner as <c>copilot.permissionRequest</c>, and the callback waits for a
+    /// <c>copilot.permissionResponse</c> naming that request id. Nothing else answers it — a
+    /// client disconnect leaves it waiting (ownership is not lifetime), a reattach re-presents it
+    /// (<c>copilot.attached.pendingPermissions</c>), and a replayed transcript is only history:
+    /// the request notification carries no decision. Ending the session releases it as a denial.
+    ///
+    /// <para>
+    /// This used to return <c>Approved</c> for every request, so every shell command, file write
+    /// and URL fetch the model chose ran without the user ever seeing it. Unrestricted approval
+    /// now exists only as the explicit create-time <c>permissionMode: "approveAll"</c>.
+    /// </para>
+    /// </summary>
+    private PermissionRequestHandler PermissionHandlerFor(string sessionId, SessionWrapper wrapper) =>
+        async (request, invocation) =>
+        {
+            if (wrapper.PermissionMode == AgentPermissionMode.ApproveAll)
+            {
+                ServerLog.Log($"Copilot session {sessionId}: '{request.Kind}' approved without asking (permissionMode=approveAll)");
+                return new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved };
+            }
+            // A one-shot (/ai) has no surface that can answer, and nothing reattaches to it: a
+            // request it raised would wait out its lifetime cap. Refused at once instead.
+            if (wrapper.Ephemeral)
+            {
+                ServerLog.Log($"Copilot one-shot {sessionId}: '{request.Kind}' denied (a one-shot cannot ask)");
+                return new PermissionRequestResult { Kind = PermissionRequestResultKind.DeniedCouldNotRequestFromUser };
+            }
+
+            var (prompt, decisionTask) = wrapper.Permissions.Open(request.Kind, request.ToolCallId, request.ExtensionData);
+            SendToOwner(sessionId, "copilot.permissionRequest", AgentPermissionPrompts.ToPayload(sessionId, prompt));
+            var decision = await decisionTask.ConfigureAwait(false);
+            SendToOwner(sessionId, "copilot.permissionResolved", new
+            {
+                sessionId,
+                requestId = prompt.RequestId,
+                decision = AgentPermissionPrompts.WireName(decision),
+            });
+            ServerLog.Log($"Copilot session {sessionId}: '{prompt.Kind}' {AgentPermissionPrompts.WireName(decision)}");
+
+            if (decision == AgentPermissionDecision.Cancel && wrapper.Session is { } session)
+            {
+                // Cancel stops the turn too. Off this callback: the SDK is waiting on its result.
+                _ = Task.Run(async () =>
+                {
+                    try { await session.AbortAsync().ConfigureAwait(false); }
+                    catch (Exception ex) { RpcErrorScrub.LogFault("copilot permission cancel abort", ex); }
+                });
+            }
+            return new PermissionRequestResult { Kind = ToSdkResult(decision) };
+        };
+
+    private static PermissionRequestResultKind ToSdkResult(AgentPermissionDecision decision) => decision switch
+    {
+        AgentPermissionDecision.Approve => PermissionRequestResultKind.Approved,
+        AgentPermissionDecision.Deny or AgentPermissionDecision.Cancel => PermissionRequestResultKind.DeniedInteractivelyByUser,
+        _ => PermissionRequestResultKind.DeniedCouldNotRequestFromUser,
+    };
+
+    /// <summary>
+    /// Conversational input (<c>ask_user</c>): a question answered with text via <c>copilot.send</c>.
+    /// Deliberately separate from tool permissions — an answer typed here never approves a tool.
+    /// </summary>
+    private UserInputHandler UserInputHandlerFor(string sessionId, SessionWrapper wrapper) =>
+        async (request, invocation) =>
+        {
+            SendToOwner(sessionId, "copilot.inputRequest", new
+            {
+                sessionId,
+                question = request.Question ?? ""
+            });
+            var tcs = new TaskCompletionSource<UserInputResponse>();
+            Volatile.Write(ref wrapper.PendingInputRequest, tcs);
+            return await tcs.Task.ConfigureAwait(false);
+        };
+
+    /// <summary>
+    /// The user's answer to one <c>copilot.permissionRequest</c>: <c>{sessionId, requestId,
+    /// decision: "approve" | "deny" | "cancel"}</c>. Owner-checked — approving a tool call in a
+    /// conversation another window holds is that window's decision — and an answer that decided
+    /// nothing (stale id, already answered, session gone) is an error, never an "ok".
+    /// </summary>
+    private async Task HandlePermissionResponse(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        var requestId = request.GetStringParam("requestId");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'sessionId' and/or 'requestId' parameter", cancellationToken);
+            return;
+        }
+        if (!AgentPermissionPrompts.TryParseDecision(request.GetStringParam("decision"), out var decision))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Unknown permission decision; expected 'approve', 'deny' or 'cancel'", cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))
+            return;
+
+        var answered = _sessions.TryGetValue(sessionId, out var wrapper)
+            && wrapper.Permissions.Respond(requestId, decision);
+        if (request.IsNotification) return;
+
+        if (answered)
+            await client.WriteResponseAsync(request.Id, new { ok = true, sessionId, requestId }, cancellationToken);
+        else
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited",
+                cancellationToken);
+    }
 
     private async Task HandleSend(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -439,6 +585,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         try
         {
+            // Stopping the turn refuses whatever tool it was waiting to run — the ACP rule. Not
+            // final: the session lives on and may ask again on its next turn.
+            wrapper.Permissions.ReleaseAll(final: false);
             await wrapper.Session.AbortAsync().ConfigureAwait(false);
             await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
         }
@@ -520,6 +669,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // A question the SDK is still awaiting an answer to would otherwise hold its handler
         // (and whatever the turn captured) for the life of the daemon — as OnSessionShutdown.
         Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+        // A killed session's waiting tool calls are refused, never left for a client to approve.
+        wrapper.Permissions.ReleaseAll();
 
         if (wrapper.Session is { } session)
         {
@@ -854,6 +1005,12 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // while its backlog was being replayed must not be reported as running.
         var now = entry.Summarize();
         _sessions.TryGetValue(sessionId, out var live);
+        // The replay just re-sent every copilot.permissionRequest this chat ever raised, answered
+        // or not. These are the ones still waiting: the client re-presents exactly these, and the
+        // replayed history decides nothing.
+        var pendingPermissions = !now.Exited && live is not null
+            ? live.Permissions.Snapshot().Select(p => AgentPermissionPrompts.ToPayload(sessionId, p)).ToArray()
+            : Array.Empty<object>();
         await client.WriteLineAsync(
             JsonRpcProtocol.SerializeNotification("copilot.attached", new
             {
@@ -871,6 +1028,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 // What a Resume must name: the SDK's id for the conversation, which is not this
                 // entry's key once the chat has been resumed before.
                 agentSessionId = now.AgentSessionId,
+                pendingPermissions,
             }), cancellationToken);
         ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
     }
@@ -1000,6 +1158,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         foreach (var wrapper in sessions)
         {
+            Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+            wrapper.Permissions.ReleaseAll();
             if (wrapper.Session is { } session)
             {
                 try { await session.AbortAsync().ConfigureAwait(false); }
@@ -1026,6 +1186,10 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         public CopilotSession? Session { get; set; }
         /// <summary>A one-shot (<c>/ai</c>): ended, not detached, when its client disconnects.</summary>
         public bool Ephemeral { get; init; }
+        /// <summary>How tool permission requests are answered. <see cref="AgentPermissionMode.Ask"/> unless the create opted out.</summary>
+        public AgentPermissionMode PermissionMode { get; init; }
+        /// <summary>Tool permission requests waiting for the user's answer.</summary>
+        public AgentPermissionPrompts Permissions { get; } = new();
         public TaskCompletionSource<UserInputResponse>? PendingInputRequest;
         /// <summary>A prompt has been sent and the SDK has not reported idle since.</summary>
         public volatile bool TurnInFlight;

@@ -694,9 +694,9 @@ public sealed class BridgeSessionContext : ISessionContext
     public Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
         string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false)
+        bool ephemeral = false, string permissionMode = "ask")
         => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct,
-            resumeSessionId, ephemeral);
+            resumeSessionId, ephemeral, permissionMode);
 
     /// <summary>
     /// Sends a message to a Copilot session on the remote host.
@@ -709,6 +709,12 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public Task AbortCopilotSessionAsync(string sessionId, CancellationToken ct = default)
         => _aiContext.AbortCopilotSessionAsync(sessionId, ct);
+
+    /// <summary>
+    /// Answers a pending Copilot tool permission request on the host that runs the session.
+    /// </summary>
+    public Task RespondCopilotPermissionAsync(string sessionId, string requestId, string decision, CancellationToken ct = default)
+        => _aiContext.RespondCopilotPermissionAsync(sessionId, requestId, decision, ct);
 
     /// <summary>
     /// Kills a Copilot session on the remote host.
