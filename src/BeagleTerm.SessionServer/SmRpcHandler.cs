@@ -46,6 +46,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>
+    /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
+    /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
+    /// </summary>
+    internal DetachedShellRetention ShellRetention { get; } = DetachedShellRetention.FromEnvironment();
+
     // The daemon's client registry, to ask whether a manager's holder is still a live holder
     // (ServerClient.IsLiveHolder). Null (some tests): every attached holder counts as live.
     private readonly ConcurrentDictionary<string, ServerClient>? _clients;
@@ -290,6 +296,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
         }
 
+        // A sessionKey is a desktop pane's persisted process id: under one, this runspace is a
+        // user's shell (UserOwned derives from it). Set before publication, so the sweep can never
+        // see it published and not yet owned.
         sm.IndexKey = indexKey;
 
         // The timeline is keyed on the INDEX key, which is what a reconnecting GUI presents, so
@@ -326,6 +335,22 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 "Failed to register session manager", cancellationToken);
             return;
         }
+
+        // A shell the retention limit disposed while nobody was attached: say so, on the wire and
+        // on the timeline, rather than present this fresh runspace as the one the user left.
+        var expired = ShellRetention.TakeExpired(indexKey);
+        if (expired is not null)
+        {
+            sm.Console.AppendSystem(new
+            {
+                @event = "shell-expired",
+                reason = "the detached shell was closed by the retention limit; variables, functions, environment and directory were lost",
+                detachedAt = expired.DetachedAt,
+                expiredAt = expired.ExpiredAt,
+                retentionHours = expired.Limit.TotalHours,
+            });
+        }
+
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
@@ -338,6 +363,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             warning,
             reattached = false,
             recoveredHistory = sm.Console.Recovery is not null,
+            shellExpired = expired is null ? null : new
+            {
+                detachedAt = expired.DetachedAt,
+                expiredAt = expired.ExpiredAt,
+                retentionHours = expired.Limit.TotalHours,
+            },
             daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
     }
@@ -1356,8 +1387,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // beside a connect that has just bound that transcript. Taken through the registry, which
         // re-checks the lock is still the current one (this site used to skip that). An explicit
         // id that names nothing needs no lock: there is no key to race on.
+        SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
-            : _registry.TryGet(id!, out var named) ? SessionManagerRegistry.LockKeyOf(named) : null;
+            : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
+        // The user shut this shell down: a loss recorded for it is no longer news to anyone.
+        var retentionKey = key is not null ? lockKey : named?.IndexKey;
+        if (retentionKey is not null) ShellRetention.Forget(retentionKey);
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try

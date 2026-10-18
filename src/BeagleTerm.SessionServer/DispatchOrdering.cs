@@ -199,7 +199,8 @@ internal static class DispatchOrdering
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
-        // Read the daemon's own environment / PSReadLine history file; never a session.
+        // Read an environment (the named session's SessionEnvironment store, else the daemon's) or
+        // the PSReadLine history file; never a session's runspace or per-client state.
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
 
         // PTY processes (ProcessRpcHandler).

@@ -38,13 +38,28 @@ internal static class SpawnCommandResolver
         if (!IsBareName(command)) return command;
 
         if (childEnvironment is not null
-            && childEnvironment.TryGetValue("PATH", out var childPath)
+            && SearchPathOf(childEnvironment) is { } childPath
             && AgentExecutableResolver.FindOnPath(command, AgentExecutableResolver.SplitPath(childPath)) is { } onChildPath)
         {
             return onChildPath;
         }
 
         return AgentExecutableResolver.Resolve(command, log);
+    }
+
+    /// <summary>
+    /// The child's search path. On Windows the name is case-insensitive and the inherited entry
+    /// is spelled <c>Path</c> (the child environment is built over the process's own, keeping its
+    /// casing), so an exact <c>"PATH"</c> lookup missed it there and every session's
+    /// <c>$env:PATH</c> edit was ignored by spawns.
+    /// </summary>
+    internal static string? SearchPathOf(IReadOnlyDictionary<string, string> environment)
+    {
+        if (environment.TryGetValue("PATH", out var path)) return path;
+        if (!OperatingSystem.IsWindows()) return null;
+        foreach (var (name, value) in environment)
+            if (string.Equals(name, "PATH", StringComparison.OrdinalIgnoreCase)) return value;
+        return null;
     }
 
     /// <summary>

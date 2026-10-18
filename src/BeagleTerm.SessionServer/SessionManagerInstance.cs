@@ -15,17 +15,17 @@ namespace BeagleTerm.SessionServer;
 /// for a single session manager connection. All ps.* RPC methods delegate here.
 /// CWD is tracked after every command and returned in every ps.complete.
 ///
-/// Environment variables are tracked per-session via an overlay dictionary because
-/// PowerShell runspaces share process-level environment. The overlay ensures two
-/// SessionManagerInstances in the same process have independent env state.
+/// Environment variables are the session's own (<see cref="Env"/>, a
+/// <see cref="SessionEnvironment"/>): PowerShell runspaces share the process environment, so the
+/// runspace's Env: drive, the environment panel, native commands run in the runspace and the
+/// processes spawned for this session all read and write that one per-session store instead.
 /// </summary>
 internal sealed class SessionManagerInstance : IDisposable
 {
     private readonly PowerShellHost _host;
     private readonly BeagleJobManager _jobManager;
     private readonly object _cwdLock = new();
-    private readonly Dictionary<string, string?> _envOverlay = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _envLock = new();
+    private readonly SessionEnvironment _env;
     private readonly ConcurrentDictionary<string, ManagedProcess> _processes = new();
     // The gate covers provider awaits; the short lock pairs stop admission with publication.
     private readonly SemaphoreSlim _processGate = new(1, 1);
@@ -124,6 +124,21 @@ internal sealed class SessionManagerInstance : IDisposable
     public string? IndexKey { get; set; }
 
     /// <summary>
+    /// Whether this manager is a user's shell — connected with a <c>sessionKey</c>, which the GUI
+    /// sets to the persisted id of the desktop pane it belongs to. Such a manager is kept while
+    /// detached until it is explicitly shut down (see <see cref="DetachedShellRetention"/>); a
+    /// keyless one is swept once it has been detached and idle for the abandonment TTL.
+    /// <para>
+    /// Derived from <see cref="IndexKey"/>, never set on its own: being published under a client
+    /// session key is the one fact that makes a shell a user's. It is also exactly what
+    /// <c>sm.attach</c> requires of a manager it lets another window adopt (and what the adopting
+    /// tab reconnects under), so an adopted shell is always a user-owned one: no adoption path can
+    /// leave the flag behind.
+    /// </para>
+    /// </summary>
+    public bool UserOwned => SessionManagerRegistry.SessionKeyOf(IndexKey) is not null;
+
+    /// <summary>
     /// Where this manager's pipes processes persist their protocol stream, when the daemon has a
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>
@@ -191,21 +206,25 @@ internal sealed class SessionManagerInstance : IDisposable
             // Built ahead of time by SpareHostPool with exactly the arguments the branch below
             // would pass (SpareHostSpec); the caller checked the match. Its job manager reported
             // no working directory until now — the same as this manager's own does while it is
-            // being constructed, when Cwd is still null.
+            // being constructed, when Cwd is still null. Its session environment is the one its
+            // Env: drive and native-command binder were wired to, so the manager adopts it too:
+            // a fresh one here would be a store nothing in the runspace reads.
             _jobManager = spare.JobManager;
             spare.BindWorkingDirectory(() => Cwd);
             _host = spare.Host;
+            _env = spare.Environment;
         }
         else
         {
             _jobManager = new BeagleJobManager(() => Cwd);
+            _env = NewSessionEnvironment();
             try
             {
                 // Serialized against the daemon's background prewarm: see PowerShellWarmup.
                 // Building concurrently with another host costs ~4.8s where building after one
                 // costs ~1.7s.
                 _host = PowerShellWarmup.Serialize("session", () =>
-                    CreateHost(sessionId, _jobManager, HostEnvironment(), defaultPsBashRc));
+                    CreateHost(sessionId, _jobManager, HostEnvironment(), defaultPsBashRc, _env));
             }
             catch
             {
@@ -271,13 +290,21 @@ internal sealed class SessionManagerInstance : IDisposable
     /// it in <see cref="PowerShellWarmup.Serialize{T}"/>.
     /// </summary>
     internal static PowerShellHost CreateHost(string sessionId, BeagleJobManager jobManager,
-        IReadOnlyDictionary<string, string>? environment, string? defaultPsBashRc) =>
+        IReadOnlyDictionary<string, string>? environment, string? defaultPsBashRc,
+        SessionEnvironment sessionEnvironment) =>
         new($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
             jobManager,
             converters: BeagleServices.Converters,
             services: BeagleServices.Registrations,
             environmentVariables: environment,
-            defaultPsBashRcContent: defaultPsBashRc);
+            defaultPsBashRcContent: defaultPsBashRc,
+            sessionEnvironment: sessionEnvironment);
+
+    /// <summary>
+    /// A session's own environment store (see the class remarks). Per host, never shared: a spare
+    /// gets one when it is built and hands it to the manager that adopts it.
+    /// </summary>
+    internal static SessionEnvironment NewSessionEnvironment() => new(NativeLauncherPath());
 
     /// <summary>
     /// Detects the login shell, extracts PATH from it, and stores the result as ShellConfig.
@@ -515,83 +542,65 @@ internal sealed class SessionManagerInstance : IDisposable
     public System.Management.Automation.Runspaces.Runspace GetRunspace() => _host.GetRunspace();
 
     /// <summary>
-    /// Returns environment variables with per-session overlay applied.
-    /// Base vars come from the PowerShell runspace; overlay adds/replaces/removes per-session.
+    /// This session's environment: the one store its Env: drive, the environment panel, the
+    /// native commands its runspace starts and the processes spawned for it all share.
     /// </summary>
-    public Dictionary<string, string> GetEnvironmentVariables()
+    internal SessionEnvironment Env => _env;
+
+    /// <summary>
+    /// The session server's own executable, which a native command run in the runspace is routed
+    /// through on Windows so it starts with this session's environment
+    /// (<see cref="SessionEnvironmentCommandBinder"/>). The daemon may be running as
+    /// <c>dotnet BeagleTerm.SessionServer.dll</c>, so this is the apphost beside the assembly, not
+    /// necessarily the current process. Null when there is none: such commands then inherit the
+    /// daemon's environment.
+    /// </summary>
+    private static string? NativeLauncherPath()
     {
-        var result = WithRunspace(() => _host.GetEnvironmentVariables(), ReadWait);
-
-        lock (_envLock)
-        {
-            foreach (var (name, value) in _envOverlay)
-            {
-                if (value == null)
-                    result.Remove(name);
-                else
-                    result[name] = value;
-            }
-        }
-
-        return result;
+        if (!OperatingSystem.IsWindows()) return null;
+        var path = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.exe");
+        return File.Exists(path) ? path : null;
     }
 
     /// <summary>
-    /// The session's own variables (the overlay's non-deleted entries), without touching the
-    /// runspace. For callers that already hold the process environment and only need what this
-    /// session set on top of it — a spawn must not fail because a command is running.
+    /// Every environment variable this session sees. Read from the session's store, never from the
+    /// runspace — so the panel answers while a command is running, and answers what that command's
+    /// <c>$env:</c> sees.
     /// </summary>
-    public Dictionary<string, string> GetEnvironmentOverlay()
-    {
-        var result = new Dictionary<string, string>();
-        lock (_envLock)
-        {
-            foreach (var (name, value) in _envOverlay)
-            {
-                if (value != null)
-                    result[name] = value;
-            }
-        }
-        return result;
-    }
+    public Dictionary<string, string> GetEnvironmentVariables() => _env.Snapshot();
 
     /// <summary>
-    /// Sets an environment variable in this session. The value is stored ONLY in the
-    /// per-session overlay; the process-global environment is deliberately left untouched.
-    /// PowerShell runspaces share one process-level env block, so a global write here
-    /// (Set-Item Env: / Environment.SetEnvironmentVariable) would leak into every other
-    /// SessionManagerInstance in the same daemon and into every subsequently spawned PTY.
-    /// Reads (<see cref="GetEnvironmentVariables"/>) and spawned-process env
-    /// (<see cref="BuildProcessEnvironment"/>) layer this overlay over the base, so the
-    /// value stays visible to this session and its children without polluting the block.
+    /// The session's own variables (its values over the process environment, without removals).
+    /// For callers that already hold the process environment and only need what this session set
+    /// on top of it.
+    /// </summary>
+    public Dictionary<string, string> GetEnvironmentOverlay() => _env.GetOverrides();
+
+    /// <summary>
+    /// Sets an environment variable in this session — the same store <c>$env:</c> writes, so the
+    /// next command sees it — and never in the process environment, which every other session in
+    /// this daemon shares. An empty value removes the variable, as <c>$env:X = ''</c> does.
+    /// False for a name that cannot be a variable name.
     /// </summary>
     public bool SetEnvironmentVariable(string name, string value)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        if (!SessionEnvironment.IsValidName(name))
             return false;
 
-        lock (_envLock)
-        {
-            _envOverlay[name] = value;
-        }
+        _env.Set(name, value);
         return true;
     }
 
     /// <summary>
-    /// Deletes an environment variable from this session. Records a null tombstone in the
-    /// per-session overlay so GetEnvironmentVariables excludes it even if the process env
-    /// still has it from the base. Like the write path, this never mutates the shared
-    /// process-global block (see <see cref="SetEnvironmentVariable"/>).
+    /// Removes an environment variable from this session (a tombstone over the process value, which
+    /// is left alone for every other session). False for a name that cannot be a variable name.
     /// </summary>
     public bool DeleteEnvironmentVariable(string name)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        if (!SessionEnvironment.IsValidName(name))
             return false;
 
-        lock (_envLock)
-        {
-            _envOverlay[name] = null;
-        }
+        _env.Remove(name);
         return true;
     }
 
@@ -883,6 +892,8 @@ internal sealed class SessionManagerInstance : IDisposable
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
+            // `env` carries this session's own PATH (SessionEnvironment overlay), which is
+            // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
             var processId = Guid.NewGuid().ToString("N");
 
@@ -1230,11 +1241,8 @@ internal sealed class SessionManagerInstance : IDisposable
     /// terminal-specific vars.
     /// </summary>
     private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows) =>
-        // The overlay is read from memory, never the runspace: this used to call
-        // GetEnvironmentVariables(), which runs `Get-ChildItem Env:` under the exec gate and so
-        // threw RunspaceBusyException out of every spawn made while a command had been running for
-        // more than the read wait. PowerShell's Env: drive is the process environment (there is
-        // no per-runspace block), so the only session-specific part is the overlay.
+        // From the session's store, never the runspace: a spawn must not fail because a command
+        // is running, and the store is exactly what that command's $env: sees.
         PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay());
 
     /// <summary>
@@ -1242,11 +1250,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <see cref="PtyEnvironment.Build"/> layers over the inherited environment for every PTY this
     /// session owns, in either id-space (<c>process.spawn</c> and <c>session.create</c>).
     /// </summary>
-    internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay()
-    {
-        lock (_envLock)
-            return new Dictionary<string, string?>(_envOverlay, StringComparer.OrdinalIgnoreCase);
-    }
+    internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay() => _env.SnapshotOverlay();
 
     // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
     // pipeline, right after the user command, into a global that survives the execution engine's

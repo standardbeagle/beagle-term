@@ -184,7 +184,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             : null;
         var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
         var (app, commandLine) = AiCliOverride.Resolve(command, args);
-        // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver).
+        // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);
+        // ptyEnv's PATH is the owning session's own, searched first.
         var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
 
         IPtyConnection ptyConnection;

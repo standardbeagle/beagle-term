@@ -89,6 +89,49 @@ public class SpareHostAdoptionTests
         }
     }
 
+    /// <summary>
+    /// B10 on the spare path: the runspace's Env: drive was bound at BUILD time, to the store the
+    /// spare made for itself, so the adopting manager must read and write that same store — a
+    /// fresh one would be a panel nothing in the runspace reads.
+    /// </summary>
+    [Fact]
+    public async Task AnAdoptedSpare_SharesOneSessionEnvironmentBetweenPanelAndRunspace()
+    {
+        var (server, bridge) = await InProcessSessionServer.CreateAsync();
+        await using var _ = server;
+        var built = new System.Collections.Concurrent.ConcurrentDictionary<string, SpareHost>();
+        using var pool = new SpareHostPool<SpareHost>(spec =>
+        {
+            var spare = SpareHost.Build(spec);
+            built[spare.SessionId] = spare;
+            return spare;
+        });
+        server.Server.EnableSpareHosts(pool);
+
+        var seedId = (await ConnectAsync(bridge, "spare-env-seed")).GetProperty("sessionManagerId").GetString()!;
+        await WaitForSpare(pool);
+        var smId = (await ConnectAsync(bridge, "spare-env-adopter")).GetProperty("sessionManagerId").GetString()!;
+        Assert.True(built.TryGetValue(smId, out var spare), "the second connect did not adopt the spare");
+
+        var managers = server.Server.ManagerRegistryForTest.Managers;
+        var sm = managers[smId];
+        Assert.Same(spare.Environment, sm.Env);
+
+        Task RunAsync(SessionManagerInstance target, string command)
+            => target.ExecuteAsync(command, _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(60));
+
+        // Panel → runspace.
+        Assert.True(sm.SetEnvironmentVariable("BEAGLE_SPARE_ENV_PANEL", "from-panel"));
+        await RunAsync(sm, "$global:spareEnvProbe = $env:BEAGLE_SPARE_ENV_PANEL");
+        Assert.Equal("from-panel", sm.GetVariableValue("spareEnvProbe")?.ToString());
+
+        // Runspace → panel, and never into the seed session or the daemon process.
+        await RunAsync(sm, "$env:BEAGLE_SPARE_ENV_SHELL = 'from-shell'");
+        Assert.Equal("from-shell", sm.GetEnvironmentVariables()["BEAGLE_SPARE_ENV_SHELL"]);
+        Assert.False(managers[seedId].GetEnvironmentVariables().ContainsKey("BEAGLE_SPARE_ENV_SHELL"));
+        Assert.Null(Environment.GetEnvironmentVariable("BEAGLE_SPARE_ENV_SHELL"));
+    }
+
     [Fact]
     public async Task ADifferentDefaultRc_DoesNotAdoptTheSpare()
     {

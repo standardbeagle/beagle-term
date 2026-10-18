@@ -79,7 +79,7 @@ public class SpareHostProbe
     {
         using var jobs = new BeagleJobManager();
         var build = Stopwatch.StartNew();
-        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null);
+        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null, SessionManagerInstance.NewSessionEnvironment());
         var buildMs = build.ElapsedMilliseconds;
 
         var (firstMs, firstNative) = Complete(host, "Get-Proc");
@@ -114,13 +114,13 @@ public class SpareHostProbe
 
         using var jobs = new BeagleJobManager();
         var build = Stopwatch.StartNew();
-        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null);
+        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null, SessionManagerInstance.NewSessionEnvironment());
         var buildMs = build.ElapsedMilliseconds;
         var (firstMs, firstNative) = Complete(host, "Get-Proc");
         var (paramMs, paramNative) = Complete(host, "Get-ChildItem -");
 
         using var jobs2 = new BeagleJobManager();
-        using var spare = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs2, null, null);
+        using var spare = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs2, null, null, SessionManagerInstance.NewSessionEnvironment());
         var spareWarm = spare.WarmCompletions(TimeSpan.FromSeconds(60));
         var (spareMs, spareNative) = Complete(spare, "Get-Proc");
 
@@ -169,7 +169,7 @@ public class SpareHostProbe
 
         using var jobs = new BeagleJobManager();
         var build = Stopwatch.StartNew();
-        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null);
+        using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null, SessionManagerInstance.NewSessionEnvironment());
         var buildMs = build.ElapsedMilliseconds;
         Assert.True(warmer.Join(TimeSpan.FromSeconds(90)), "warm-up never finished");
         var (firstMs, firstNative) = Complete(host, "Get-Proc");

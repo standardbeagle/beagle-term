@@ -81,17 +81,24 @@ internal sealed class SpareHost : IDisposable
     }
 
     private SpareHost(string sessionId, PowerShellHost host, BeagleJobManager jobManager,
-        WorkingDirectorySource workingDirectory)
+        SessionEnvironment environment, WorkingDirectorySource workingDirectory)
     {
         _workingDirectory = workingDirectory;
         SessionId = sessionId;
         Host = host;
         JobManager = jobManager;
+        Environment = environment;
     }
 
     public string SessionId { get; }
     public PowerShellHost Host { get; }
     public BeagleJobManager JobManager { get; }
+
+    /// <summary>
+    /// The session environment the host's Env: drive and native-command binder are bound to. Its
+    /// own, never another spare's or a live session's; the adopting manager takes it over.
+    /// </summary>
+    public SessionEnvironment Environment { get; }
 
     public void BindWorkingDirectory(Func<string> cwd) => _workingDirectory.Bind(cwd);
 
@@ -106,11 +113,12 @@ internal sealed class SpareHost : IDisposable
         var sessionId = Guid.NewGuid().ToString("N");
         var workingDirectory = new WorkingDirectorySource();
         var jobs = new BeagleJobManager(workingDirectory.Read);
+        var environment = SessionManagerInstance.NewSessionEnvironment();
         try
         {
             var host = PowerShellWarmup.Serialize("spare", () =>
-                SessionManagerInstance.CreateHost(sessionId, jobs, spec.Environment, spec.DefaultPsBashRc));
-            return new SpareHost(sessionId, host, jobs, workingDirectory);
+                SessionManagerInstance.CreateHost(sessionId, jobs, spec.Environment, spec.DefaultPsBashRc, environment));
+            return new SpareHost(sessionId, host, jobs, environment, workingDirectory);
         }
         catch
         {

@@ -59,6 +59,22 @@ public sealed class SpawnCommandResolverTests : IDisposable
         Assert.Contains("stub-ran", output);
     }
 
+    /// <summary>
+    /// The child environment is built over the process's own, so on Windows its search path is
+    /// keyed <c>Path</c>, the way the OS spells it. An exact <c>"PATH"</c> lookup missed it and a
+    /// session's <c>$env:PATH</c> edit never reached a spawn.
+    /// </summary>
+    [SkippableFact]
+    public void BareName_OnAChildPathKeyedInWindowsCasing_IsResolved()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "environment names are case-sensitive off Windows");
+        var stub = WriteStub("beagle-stub-cased", "x");
+        AgentExecutableResolver.SetCacheForTest([]);
+
+        var env = new Dictionary<string, string> { ["Path"] = _dir };
+        Assert.Equal(stub, SpawnCommandResolver.Resolve("beagle-stub-cased", env), ignoreCase: true);
+    }
+
     [SkippableFact]
     public void BareName_OnlyTheUsersInteractiveShellKnows_IsResolved()
     {

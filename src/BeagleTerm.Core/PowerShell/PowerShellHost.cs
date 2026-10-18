@@ -103,10 +103,12 @@ public sealed class PowerShellHost : IDisposable
         IReadOnlyList<ServiceRegistration>? services = null,
         IReadOnlyDictionary<string, string>? environmentVariables = null,
         bool noPsBashProfile = false,
-        string? defaultPsBashRcContent = null)
+        string? defaultPsBashRcContent = null,
+        SessionEnvironment? sessionEnvironment = null)
     {
         Id = Guid.NewGuid().ToString();
         Name = name ?? $"Session-{Id[..8]}";
+        SessionEnvironment = sessionEnvironment;
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         long mark = 0;
@@ -121,6 +123,18 @@ public sealed class PowerShellHost : IDisposable
         var iss = InitialSessionState.CreateDefault();
         if (OperatingSystem.IsWindows())
             iss.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
+
+        // A session environment replaces the built-in Env: provider, which IS the process
+        // environment every runspace in this process shares (see SessionEnvironment). Startup
+        // files sourced below write through to the process, as they always did; from the end of
+        // construction on, the session's writes are its own.
+        if (sessionEnvironment is not null)
+        {
+            iss.Providers.Remove(SessionEnvironmentProvider.ProviderName, null);
+            iss.Providers.Add(new SessionStateProviderEntry(
+                SessionEnvironmentProvider.ProviderName, typeof(SessionEnvironmentProvider), null));
+            sessionEnvironment.WriteThrough = true;
+        }
         var issMs = Split();
 
         // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
@@ -153,6 +167,7 @@ public sealed class PowerShellHost : IDisposable
         }
         catch
         {
+            if (sessionEnvironment is not null) sessionEnvironment.WriteThrough = false;
             DisposeOwnedServices();
             throw;
         }
@@ -164,6 +179,13 @@ public sealed class PowerShellHost : IDisposable
         // otherwise never released (no finalizer owns it).
         try
         {
+
+        if (sessionEnvironment is not null)
+        {
+            SessionEnvironmentProvider.Bind(
+                _runspace.SessionStateProxy.Provider.GetOne(SessionEnvironmentProvider.ProviderName),
+                sessionEnvironment);
+        }
 
         // Set initial location to user's home directory -- Directory.GetCurrentDirectory()
         // returns the .NET process CWD (e.g. C:\Windows on Windows) which is not useful.
@@ -237,6 +259,13 @@ public sealed class PowerShellHost : IDisposable
             SourcePsBashRc(environmentVariables, defaultPsBashRcContent);
         var rcMs = Split();
 
+        if (sessionEnvironment is not null)
+        {
+            // After the rc: a lookup action the user's rc installed is kept behind ours.
+            SessionEnvironmentCommandBinder.Install(_runspace, sessionEnvironment);
+            sessionEnvironment.WriteThrough = false;
+        }
+
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
             $"(iss={issMs} psbashExtract={extractMs} " +
@@ -245,12 +274,19 @@ public sealed class PowerShellHost : IDisposable
         }
         catch
         {
+            if (sessionEnvironment is not null) sessionEnvironment.WriteThrough = false;
             try { _runspace.Close(); } catch { }
             _runspace.Dispose();
             DisposeOwnedServices();
             throw;
         }
     }
+
+    /// <summary>
+    /// This host's own environment, when it was built with one: what its <c>Env:</c> drive and
+    /// its native commands see. Null for a host that shares the process environment.
+    /// </summary>
+    public SessionEnvironment? SessionEnvironment { get; }
 
     private readonly IDisposable[] _ownedServices;
 
