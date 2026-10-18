@@ -116,6 +116,100 @@ public sealed class ConnectionControlReplyTests : IDisposable
         Assert.Equal("Not connected", payload.GetProperty("error").GetString());
     }
 
+    // --- Attaching a PowerShell session adopts THAT manager ----------------------------------
+    // It used to be verified with a ps.execute and answered with the id alone; the tab then
+    // connected under its own new key and the daemon built a fresh runspace.
+
+    private (Dictionary<string, Func<JsonElement, Task>> Routes, FakeBridge Bridge, WslTransportConfig Config) PsAttachHost()
+    {
+        var config = new WslTransportConfig { Distro = "Ubuntu" };
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-wsl", config);
+        var bridge = new FakeBridge();
+        return (AttachRoutes(new LiveManager(bridge), registry), bridge, config);
+    }
+
+    private static JsonElement PsAttachRequest(WslTransportConfig config, string? takeover = null)
+        => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+        {
+            ["connectionKey"] = config.ConnectionKey, ["sessionId"] = "sm-original", ["desktopId"] = "d1",
+            ["sessionType"] = "ps", ["correlationId"] = "c1",
+            ["takeover"] = takeover
+        });
+
+    [Fact]
+    public async Task PsAttach_AdoptsTheManagerBySmAttach_AndAnswersWithItsKey()
+    {
+        var (routes, bridge, config) = PsAttachHost();
+        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
+            """{ "sessionManagerId": "sm-original", "sessionKey": "original-tab", "cwd": "/home/u/work", "reattached": true }""")
+            .RootElement.Clone(), null));
+
+        await routes["connection:attach"](PsAttachRequest(config));
+
+        var (method, sent) = Assert.Single(bridge.SentRequests);
+        Assert.Equal("sm.attach", method);
+        var sentJson = JsonSerializer.SerializeToElement(sent);
+        Assert.Equal("sm-original", sentJson.GetProperty("sessionManagerId").GetString());
+        Assert.False(sentJson.TryGetProperty("force", out var force) && force.ValueKind != JsonValueKind.Null,
+            "an attach the user did not ask to take over must not force");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("session:created", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-original", payload.GetProperty("sessionId").GetString());
+        Assert.Equal("sm-original", payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("original-tab", payload.GetProperty("sessionKey").GetString());
+        Assert.Equal("/home/u/work", payload.GetProperty("cwd").GetString());
+        Assert.Equal("ps", payload.GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task PsAttach_HeldByAnotherLiveWindow_IsAnsweredHeldElsewhere_NamingTheHolder()
+    {
+        var (routes, bridge, config) = PsAttachHost();
+        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, null,
+            new BeagleTerm.Terminal.JsonRpcError(-32602, "Session manager is owned by a different client",
+                JsonDocument.Parse("""{ "holderClientId": "other-gui" }""").RootElement.Clone())));
+
+        await routes["connection:attach"](PsAttachRequest(config));
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("connection:attach:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(BridgeRefusals.HeldElsewhereCode, payload.GetProperty("code").GetString());
+        Assert.Equal("other-gui", payload.GetProperty("holderClientId").GetString());
+    }
+
+    [Fact]
+    public async Task PsAttach_Takeover_IsForwardedAsForceNamingTheHolder()
+    {
+        var (routes, bridge, config) = PsAttachHost();
+        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
+            """{ "sessionManagerId": "sm-original", "sessionKey": "original-tab" }""").RootElement.Clone(), null));
+
+        await routes["connection:attach"](PsAttachRequest(config, takeover: "other-gui"));
+
+        var (_, sent) = Assert.Single(bridge.SentRequests);
+        Assert.Equal("other-gui", JsonSerializer.SerializeToElement(sent).GetProperty("force").GetString());
+        Assert.Equal("session:created", SingleMessage().Type);
+    }
+
+    [Fact]
+    public async Task PsAttach_AReplyWithoutAKey_OpensNothing()
+    {
+        // A tab with no key to reconnect under would get a fresh runspace: the defect itself.
+        var (routes, bridge, config) = PsAttachHost();
+        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
+            """{ "sessionManagerId": "sm-original" }""").RootElement.Clone(), null));
+
+        await routes["connection:attach"](PsAttachRequest(config));
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("connection:attach:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
     /// <summary>A manager that reports its live bridge and never connects.</summary>
     private sealed class LiveManager(ISessionBridge? live) : ISessionBridgeManager
     {

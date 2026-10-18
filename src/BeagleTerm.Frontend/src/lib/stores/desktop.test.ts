@@ -1100,31 +1100,28 @@ describe('a session attached from another connection', () => {
     mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-ssh' ? sm : undefined));
 
     emit('session:created', {
-      sessionId: 'ps-remote-1', name: 'WS: andy@box', host: 'andy@box:22', desktopId: 'd1', type: 'ps', cwd: '~'
+      sessionId: 'ps-remote-1', sessionKey: 'original-tab-key', name: 'WS: andy@box', host: 'andy@box:22',
+      desktopId: 'd1', type: 'ps', cwd: '~'
     });
     const proc = foregroundProcess()!;
     expect(proc.source).toEqual({ kind: 'ssh', uri: 'workspace://box', cwd: '~' });
+    expect(proc.sessionKey).toBe('original-tab-key');
 
-    // Connected under its own key on that host, like a restored tab — so it can run commands.
+    // Connected on that host under the ADOPTED session's key — not its own new id, which would
+    // build a fresh runspace — so it runs commands in the shell the user attached.
     await Promise.resolve();
     await Promise.resolve();
-    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, proc.id);
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'original-tab-key');
     expect(foregroundProcess()!.sessionManagerId).toBe('sm-attached');
   });
 
-  it('a key no connected manager answers to is not persisted as a URI, and typing reports instead of hanging', () => {
+  it('a key no connected manager answers to opens no tab, rather than one that cannot run anything', () => {
+    const before = desktopStore.desktops[0].processes.length;
     emit('session:created', {
-      sessionId: 'ps-remote-2', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1', type: 'ps'
+      sessionId: 'ps-remote-2', sessionKey: 'k', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1', type: 'ps'
     });
-    const proc = foregroundProcess()!;
-    expect(proc.source).toBeUndefined();
+    expect(desktopStore.desktops[0].processes).toHaveLength(before);
     expect(mockCreateSessionManager).not.toHaveBeenCalled();
-
-    const toast = vi.spyOn(notificationStore, 'showToast');
-    expect(() => desktopStore.execute('Get-Location')).not.toThrow();
-    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
-    expect(toast).toHaveBeenCalledWith('Command not run', expect.stringContaining('not connected'), 'warning');
-    toast.mockRestore();
   });
 });
 

@@ -50,6 +50,14 @@ export interface SessionCreatedPayload {
   type?: string;
   cwd?: string;
   processId?: string;
+  /**
+   * An attach reply only (`connection:attach` for a PowerShell session): the key the daemon has
+   * the adopted session manager published under — its canonical identity, the one a connect must
+   * present to reach that manager rather than build a new one.
+   */
+  sessionKey?: string;
+  /** An attach reply only: the adopted manager's id (for a remote session, also its sessionId). */
+  sessionManagerId?: string;
 }
 
 export interface ProcessSessionDeps {
@@ -269,30 +277,38 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
    * A PowerShell session attached from another connection becomes a tab on the desktop the
    * attach named. Called by the window that asked (AttachSessionDialog, with its own request's
    * reply), never from the broadcast — every window would otherwise open the same tab.
+   *
+   * The tab is a NEW process on this desktop bound to the EXISTING session manager: it carries
+   * the key the daemon published that manager under (`sessionKey`, from `sm.attach`), and every
+   * connect for it — the one below, a reconnect, the next reload's restore — presents that key, so
+   * the daemon reattaches the shell the user picked. It used to connect under the new process id,
+   * and the daemon, which indexes managers by key, built a fresh runspace: a usable prompt with
+   * none of the variables, functions or cwd the user attached for. A reply without the key (a
+   * backend that predates `sm.attach`) opens nothing, for the same reason.
    */
   function adoptAttachedSession(payload: SessionCreatedPayload): string | null {
-    if (!payload.desktopId || !payload.host || !payload.sessionId) return null;
+    if (!payload.desktopId || !payload.host || !payload.sessionId || !payload.sessionKey) return null;
     const targetDesktopId = payload.desktopId;
     if (!ctx.getDesktops().some((d) => d.id === targetDesktopId)) return null;
+    const source = attachedSource(payload.host, payload.cwd);
+    // No connected manager answers to the host's key: nothing to connect the tab with.
+    if (!source.source) return null;
     const processId = crypto.randomUUID();
     const process: DesktopProcess = {
-      id: processId, sessionId: payload.sessionId, type: 'powershell',
+      id: processId, type: 'powershell',
       name: payload.name || 'Attached Session',
       command: payload.name || 'Attached Session',
       state: 'running',
-      ...attachedSource(payload.host, payload.cwd),
+      sessionKey: payload.sessionKey,
+      ...source,
       startedAt: new Date().toISOString()
     };
+    // Persisted with its sessionKey (backendProcessPayload), which is what the restore reconnects by.
     ctx.addProcess(targetDesktopId, process);
-    // An attached session arrives with no session manager, and every command goes through one
-    // (`sm:exec`): typed into as it was, the tab threw inside submit and left a pending block
-    // nothing would settle. Connect the tab's own manager on the host it was attached from, under
-    // its own key — exactly what a restored tab gets — so it runs commands now and comes back the
-    // same way after a reload.
-    if (process.source) void deps.rebindProcess(processId);
     flushSync();
-    send('getEnvironment', { sessionId: payload.sessionId });
-    send('getHistory', { sessionId: payload.sessionId });
+    // Connected exactly as a restored tab is (desktop-restore.ts connectProcess): the session
+    // manager under the adopted key, then the session open, the transcript and the environment.
+    void deps.rebindProcess(processId);
     return processId;
   }
 
