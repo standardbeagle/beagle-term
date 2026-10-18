@@ -419,8 +419,8 @@ public class RemoteConnectionManagerAsymmetryTests
     {
         using var manager = new WorkspaceConnectionManager
         {
-            // Backstop: the connect below is expected to be refused near-instantly
-            // (nothing listens on port 1), but never let this test outlive its deadline.
+            // Backstop: the connect below is expected to fail near-instantly (the port accepts
+            // and resets), but never let this test outlive its deadline.
             ConnectTimeout = TimeSpan.FromMilliseconds(750)
         };
 
@@ -429,17 +429,18 @@ public class RemoteConnectionManagerAsymmetryTests
         manager.BootstrapFailed += (_, e) => bootstrapFailures.Add(e);
         manager.ConnectionStateChanged += (_, e) => states.Add(e);
 
+        using var unreachable = new BeagleTerm.Tests.Helpers.RejectingLoopbackPort();
         var config = new WorkspaceTransportConfig
         {
             Hostname = "127.0.0.1",
-            Port = 1,
+            Port = unreachable.Port,
             Username = "nobody"
         };
 
         await Assert.ThrowsAnyAsync<Exception>(() => manager.GetOrCreateAsync(config));
 
         var failure = Assert.Single(bootstrapFailures);
-        Assert.Equal("nobody@127.0.0.1:1", failure.Key);
+        Assert.Equal($"nobody@127.0.0.1:{unreachable.Port}", failure.Key);
         Assert.Same(config, failure.Config);
         Assert.NotNull(failure.Exception);
 
@@ -515,13 +516,16 @@ public class RemoteConnectionManagerAsymmetryTests
         {
             ConnectTimeout = TimeSpan.FromSeconds(5)
         };
+        // A port that RESETS the connection rather than refusing it: Windows retries a refused
+        // loopback SYN for ~2s before failing, which was most of this test's time.
+        using var unreachable = new BeagleTerm.Tests.Helpers.RejectingLoopbackPort();
         var config = new WorkspaceTransportConfig
         {
             Hostname = "127.0.0.1",
-            Port = 1,
+            Port = unreachable.Port,
             Username = "nobody"
         };
-        const string key = "nobody@127.0.0.1:1";
+        var key = $"nobody@127.0.0.1:{unreachable.Port}";
 
         var connectLock = manager.GetConnectLockForTest(key);
         await connectLock.WaitAsync();

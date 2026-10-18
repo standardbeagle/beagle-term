@@ -114,8 +114,8 @@ RUN mkdir -p /home/testuser/.ssh && chmod 700 /home/testuser/.ssh \
 
 # Create SSH run directory and workspace server directory
 RUN mkdir -p /var/run/sshd \
-    && mkdir -p /home/testuser/.beagle-term \
-    && chown testuser:testuser /home/testuser/.beagle-term
+    && mkdir -p /home/testuser/.beagle-term-e2e \
+    && chown testuser:testuser /home/testuser/.beagle-term-e2e
 
 # Set up test filesystem with edge cases
 COPY setup-filesystem.sh /tmp/setup-filesystem.sh

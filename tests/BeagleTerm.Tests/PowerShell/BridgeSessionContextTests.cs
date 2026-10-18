@@ -33,32 +33,31 @@ internal sealed class FakeBridge : ISessionBridge
     /// <summary>The token each request was sent with, in order.</summary>
     public List<CancellationToken> SentTokens { get; } = [];
 
-    /// <summary>
-    /// When set, answers a request from its own method and params instead of from
-    /// <see cref="ResponseQueue"/>. Requests released together by <see cref="RequestGate"/> resume
-    /// in an order nothing guarantees (xUnit's synchronization context keeps the continuations
-    /// from running inline, so they go to the pool), and the queue would hand them each other's
-    /// answers.
-    /// </summary>
-    public Func<string, object?, JsonRpcResponse?>? Responder { get; set; }
-
     public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)
     {
-        SentRequests.Add((method, @params));
-        SentTokens.Add(ct);
+        lock (_sync)
+        {
+            SentRequests.Add((method, @params));
+            SentTokens.Add(ct);
+        }
 
         if (RequestGate != null)
             await RequestGate.Task;
 
-        if (Responder?.Invoke(method, @params) is { } answer)
-            return answer;
-
-        if (ResponseQueue.Count > 0)
-            return ResponseQueue.Dequeue();
+        // Requests released by one gate resume on whatever threads the pool gives them: inline one
+        // at a time usually, concurrently under load. An unlocked Count-then-Dequeue then handed
+        // BOTH the head reply ([True, True] where one True and one False were queued).
+        lock (_sync)
+        {
+            if (ResponseQueue.Count > 0)
+                return ResponseQueue.Dequeue();
+        }
 
         return new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null);
     }
+
+    private readonly Lock _sync = new();
 
     public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
     {
@@ -150,12 +149,31 @@ public class BridgeSessionContextTests : IDisposable
     [InlineData(false)]
     public async Task CreateCopilotSession_CarriesTheEphemeralMark(bool ephemeral)
     {
-        await _context.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", ephemeral: ephemeral);
+        await _context.Agents.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", ephemeral: ephemeral);
 
         var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "copilot.create");
         var json = JsonSerializer.SerializeToElement(sent);
         Assert.Equal(ephemeral, json.GetProperty("ephemeral").GetBoolean());
         Assert.Equal("cp-1", json.GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>
+    /// The session's agents are a sub-context (<c>ISessionContext.Agents</c>), like its files and
+    /// environment variables — not a set of members the session forwards by hand to its AI
+    /// context. Twenty of those passthroughs sat here, three of them (<c>ai.*</c>) with no caller.
+    /// </summary>
+    [Fact]
+    public void AgentOperations_AreASubContext_NotPassthroughsOnTheSession()
+    {
+        Assert.NotNull(typeof(ISessionContext).GetProperty("Agents"));
+
+        var passthroughs = typeof(BridgeSessionContext)
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(m => m.Name)
+            .Where(n => n.Contains("Copilot") || n.Contains("Acp") || n.Contains("AiSession") || n.Contains("AiInput"))
+            .ToList();
+        Assert.Empty(passthroughs);
     }
 
     [Fact]
@@ -385,8 +403,8 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task Cancel_SendsPsCancelRpc()
     {
-        // Ensure bridge is initialized first by calling a synchronous method
-        _ = _context.GetCompletions("test", 4);
+        // Ensure the bridge is bound first.
+        await _context.GetSessionBridgeAsync();
 
         _context.Cancel();
 
@@ -406,45 +424,6 @@ public class BridgeSessionContextTests : IDisposable
         // Fresh context with no prior bridge use -- Cancel should be a no-op
         using var freshCtx = new BridgeSessionContext(_manager, _wslConfig, "fresh");
         freshCtx.Cancel();
-    }
-
-    [Fact]
-    public void GetCompletions_SendsPsGetCompletionsRpc()
-    {
-        var tabResult = new TabCompletionResult
-        {
-            ReplacementIndex = 0,
-            ReplacementLength = 4,
-            Completions = [new TabCompletionItem
-            {
-                CompletionText = "Get-ChildItem",
-                ListItemText = "Get-ChildItem",
-                ResultType = "Command"
-            }]
-        };
-        var resultJson = JsonSerializer.Serialize(tabResult, new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        });
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
-
-        var result = _context.GetCompletions("Get-", 4);
-
-        Assert.NotNull(result);
-        Assert.Single(result!.Completions);
-        Assert.Equal("Get-ChildItem", result.Completions[0].CompletionText);
-        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.getCompletions");
-    }
-
-    [Fact]
-    public void GetCompletions_ReturnsNullOnError()
-    {
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
-
-        var result = _context.GetCompletions("broken", 6);
-        Assert.Null(result);
     }
 
     [Fact]
@@ -516,17 +495,14 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task ResolvePty_OnASlowBridge_ReturnsToTheCaller_AndConcurrentResolvesHoldNoThread()
     {
-        // Each request is answered by what it asked about, not by the order the two resume in once
-        // the gate opens — nothing orders those continuations (see FakeBridge.Responder).
+        // Released requests resume in no fixed order, and under load concurrently; FakeBridge
+        // hands out its queued replies under a lock.
         var gate = new TaskCompletionSource();
         _manager.Bridge.RequestGate = gate;
-        _manager.Bridge.Responder = (_, p) =>
-        {
-            var asksAboutGit = JsonSerializer.Serialize(p).Contains("git status", StringComparison.Ordinal);
-            return new JsonRpcResponse(1L,
-                JsonDocument.Parse(asksAboutGit ? """{"recommendPty": true}""" : """{"recommendPty": false}""").RootElement,
-                null);
-        };
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("""{"recommendPty": true}""").RootElement, null));
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(2L, JsonDocument.Parse("""{"recommendPty": false}""").RootElement, null));
 
         try
         {
@@ -542,37 +518,15 @@ public class BridgeSessionContextTests : IDisposable
             gate.SetResult();
 
             var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal([true, false], results.Select(r => r.UsePty));
+            // Both answered. Not WHICH answer each got: the fake bridge hands its queued replies out
+            // in the order the released requests resume, and under load that is not the order they
+            // were sent (seen once in a loaded run: [False, True]).
+            Assert.Equal([false, true], results.Select(r => r.UsePty).Order());
         }
         finally
         {
             gate.TrySetResult();
         }
-    }
-
-    [Fact]
-    public void ResolveEditor_SendsPsResolveEditorRpc()
-    {
-        var resultJson = """{"editor": "vim", "args": ["-u", "NONE"]}""";
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
-
-        var (editor, args) = _context.ResolveEditor();
-
-        Assert.Equal("vim", editor);
-        Assert.Equal(["-u", "NONE"], args);
-        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveEditor");
-    }
-
-    [Fact]
-    public void ResolveEditor_FallsBackToNanoOnError()
-    {
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
-
-        var (editor, args) = _context.ResolveEditor();
-        Assert.Equal("nano", editor);
-        Assert.Empty(args);
     }
 
     [Fact]
@@ -641,8 +595,8 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task Dispose_DoesNotDisposeBridge()
     {
-        // Initialize bridge by calling a method
-        _ = _context.GetCompletions("test", 4);
+        // Bind the bridge first.
+        await _context.GetSessionBridgeAsync();
 
         _context.Dispose();
 

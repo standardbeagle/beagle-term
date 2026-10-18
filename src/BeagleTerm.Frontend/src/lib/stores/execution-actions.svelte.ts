@@ -10,6 +10,7 @@ import {
   perfCommandStarted,
   perfCommandFirstOutput,
   perfCommandComplete,
+  perfCommandRouted,
 } from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
@@ -57,6 +58,19 @@ interface SmExecStartedPayload {
   clientExecutionId?: string;
 }
 
+/**
+ * `sm:exec:routed` — the backend decided a `routePty` exec needs a terminal and did NOT run it.
+ * `resolvedCommand` is what an alias or wrapper expands to; null when the typed command is
+ * already the executable.
+ */
+interface SmExecRoutedPayload {
+  sessionId?: string;
+  executionId?: string;
+  clientExecutionId?: string;
+  route: 'pty';
+  resolvedCommand?: string | null;
+}
+
 interface SmExecErrorPayload {
   sessionId: string;
   executionId: string;
@@ -75,8 +89,19 @@ export interface ExecutionTarget {
   processId: string;
 }
 
+/**
+ * Spawns the terminal for a command the backend routed to a PTY (`sm:exec:routed`), given what to
+ * run (`resolvedCommand`, or null for the command as typed). Returns the new block's id, or null
+ * when nothing was spawned. Supplied by whoever knows how a PTY is opened for the target
+ * (Terminal.svelte); passing one is what makes `executeOn` ask the backend to route.
+ */
+export type PtyRouteHandler = (resolvedCommand: string | null) => string | null;
+
 /** Why a command was dropped instead of run — see `reportDroppedCommand`. */
 export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-manager';
+
+/** Cap on the in-memory command history a tab accumulates between binds (the daemon sends 500). */
+const MAX_IN_MEMORY_HISTORY = 1000;
 
 const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
   'tab-gone': 'the tab it was meant for is no longer available.',
@@ -109,17 +134,57 @@ export function createExecutionActions(ctx: DesktopContext) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
 
-    for (const execution of state.executions) {
-      if (keep(execution)) continue;
-      // A cleared block never starts, so its retry request must go with it.
+    const removed = state.executions.filter((e) => !keep(e));
+    for (const execution of removed) {
+      // A cleared block is not resent after a rebind, so its retry request goes with it.
       pendingExecRequests.delete(execution.id);
       endInlinePty(execution.id);
     }
 
-    flushSync(() => {
-      ctx.updateProcessState(processId, (s) => { s.executions = s.executions.filter(keep); });
+    // The ids go with the blocks. A pending command left in the queue was later cancelled by
+    // Stop-all as a `pending-…` id the daemon never heard of; a mapping left behind routed
+    // output to a block that no longer exists. A command still RUNNING keeps its route and its
+    // active entry: Ctrl+C can still stop it, and its completion retires it as usual.
+    const removedIds = new Set(removed.map((e) => e.id));
+    for (const execution of removed) {
+      if (state.pendingCommandQueue.includes(execution.id)) {
+        // Sent, not yet started: it WILL start. Remembered so its start shows what it runs
+        // instead of a blank block (see sm:exec:started).
+        clearedPending.set(execution.id, { processId, command: execution.command });
+        ctx.deleteExecutionProcess(execution.id);
+      } else if (!state.activeExecutionIds.includes(execution.id)) {
+        // Everything held for it goes in one call (process-runtime.ts) — its route, a PTY spawn
+        // still in flight (abandoned, so a late reply is killed rather than bound to nothing),
+        // held frames, restore's note.
+        ctx.retireExecution(execution.id);
+      }
+    }
+
+    // Mutated directly, flushed after (flush-sync rule).
+    ctx.updateProcessState(processId, (s) => {
+      s.executions = s.executions.filter(keep);
+      s.pendingCommandQueue = s.pendingCommandQueue.filter((id) => !removedIds.has(id));
     });
+    flushSync();
   }
+
+  /**
+   * Pending commands whose blocks were cleared before they started, pending id → what they were.
+   * The command was sent and still runs; when `sm:exec:started` names it, its block comes back
+   * with its command line. Dropped when it starts, completes or fails.
+   */
+  const clearedPending = new Map<string, { processId: string; command: string }>();
+
+  // What this module holds per execution, retired with it (process-runtime.ts).
+  ctx.onRetireExecution((executionId) => {
+    pendingExecRequests.delete(executionId);
+    ptyRouteHandlers.delete(executionId);
+    earlyEvents.disown(executionId);
+    clearedPending.delete(executionId);
+  });
+  ctx.onRetireProcess((processId) => {
+    for (const [id, entry] of clearedPending) if (entry.processId === processId) clearedPending.delete(id);
+  });
 
   /**
    * Ends the inline PTY a block holds, if it holds a live one: the process is killed and its
@@ -213,17 +278,37 @@ export function createExecutionActions(ctx: DesktopContext) {
    * Runs `command` on the process `target` names — wherever the user has since gone. Returns
    * false when nothing was sent: the target is gone (reported), or its session is not up yet.
    */
-  function executeOn(target: ExecutionTarget, command: string, bashMode = true): boolean {
+  function executeOn(
+    target: ExecutionTarget,
+    command: string,
+    bashMode = true,
+    submittedAtMs?: number,
+    onPtyRoute?: PtyRouteHandler
+  ): boolean {
     if (!command.trim()) return false;
     const proc = resolveTarget(target);
     if (!proc) {
       reportDroppedCommand(command);
       return false;
     }
-    return submit(proc, command, bashMode);
+    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute);
   }
 
-  function submit(proc: DesktopProcess, command: string, bashMode: boolean): boolean {
+  /**
+   * @param submittedAtMs `performance.now()` at the keypress, when work ran between it and here
+   *   (slash-command checks); the `fe.cmd.*` marks run from it.
+   * @param onPtyRoute When given, the backend decides in this same request whether the command
+   *   needs a terminal (`routePty`): a PowerShell command starts as usual, one that needs a PTY is
+   *   answered `sm:exec:routed` without running and is spawned through this. This replaced a
+   *   separate `pty:resolveCommand` round trip before every submit.
+   */
+  function submit(
+    proc: DesktopProcess,
+    command: string,
+    bashMode: boolean,
+    submittedAtMs?: number,
+    onPtyRoute?: PtyRouteHandler
+  ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
@@ -252,16 +337,29 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.updateProcessState(foregroundProcessId, (s) => {
       appendExecution(s, pendingExecution, holdsLiveInlinePty);
       s.pendingCommandQueue.push(pendingId);
-      s.historyIndex = s.history.length + 1;
+      // ArrowUp recalls what was just typed, now, from memory. This used to wait for the command
+      // to COMPLETE and then re-fetch the history, which the daemon answered by reading the whole
+      // PSReadLine file — megabytes, after every command. The file is read when a session binds
+      // (process-session.ts); between binds the page's own submissions are the new entries. Like
+      // PSReadLine's in-memory history, this includes what the file's sensitive-word filter keeps
+      // off disk.
+      s.history = [
+        ...s.history,
+        { index: s.history.length + 1, command: trimmed, timestamp: new Date().toISOString() }
+      ].slice(-MAX_IN_MEMORY_HISTORY);
+      s.historyIndex = s.history.length;
     });
 
-    perfCommandSubmitted();
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false });
+    perfCommandSubmitted(submittedAtMs);
+    const routePty = onPtyRoute !== undefined;
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty });
+    if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
       command: trimmed,
       bashMode,
-      executionId: pendingId
+      executionId: pendingId,
+      ...(routePty ? { routePty: true } : {})
     });
     return true;
   }
@@ -271,7 +369,14 @@ export function createExecutionActions(ctx: DesktopContext) {
    * longer knows the session manager can be sent again after the rebind. Removed once the
    * execution starts or fails for good.
    */
-  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean }>();
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean }>();
+  /**
+   * How each in-flight `routePty` exec is spawned if the backend routes it to a PTY. Kept apart
+   * from `pendingExecRequests` because clearing the screen drops the retry request but not the
+   * command: a cleared pending block that turns out to need a terminal still opens one. Dropped
+   * when the exec starts, routes, fails or completes.
+   */
+  const ptyRouteHandlers = new Map<string, PtyRouteHandler>();
   /** sm:* frames that beat the `sm:exec:started` naming their execution. */
   const earlyEvents = createEarlyExecutionEvents();
   /** Stop / Dismiss for every running block — see execution-stops.svelte.ts. */
@@ -310,7 +415,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         sessionManagerId,
         command: request.command,
         bashMode: request.bashMode,
-        executionId
+        executionId,
+        ...(request.routePty ? { routePty: true } : {})
       });
     });
     return true;
@@ -321,25 +427,45 @@ export function createExecutionActions(ctx: DesktopContext) {
    * own control sends (so it escalates to Dismiss the same way), but never a Dismiss itself — an
    * interrupt key that silently abandoned a block on its second press would surprise anyone who
    * pressed it twice out of habit.
+   *
+   * With nothing running it stops the newest command still PENDING — submitted, not yet named by
+   * `sm:exec:started`. That window is seconds on a cold session, and it is exactly when someone
+   * who mistyped presses Ctrl+C; the key used to do nothing there, and the command then ran in
+   * full. requestStop already holds a pending block's stop until the daemon names it.
+   *
+   * Returns whether the key was taken, so the input lets Ctrl+C copy otherwise. A pending id with
+   * no open block behind it (the queue is not kept tidy on every path) does not take it.
    */
-  function cancel() {
+  function cancel(): boolean {
     const foregroundProcessId = ctx.getForegroundProcessId();
-    if (!foregroundProcessId) return;
+    if (!foregroundProcessId) return false;
     const state = ctx.getProcessState(foregroundProcessId);
-    if (!state || state.activeExecutionIds.length === 0) return;
+    if (!state) return false;
     const desktop = ctx.getActiveDesktop();
     const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    if (!proc?.sessionId) return;
+    if (!proc?.sessionId) return false;
 
-    const executionId = state.activeExecutionIds[state.activeExecutionIds.length - 1];
-    const execution = state.executions.find((e) => e.id === executionId);
-    if (execution) {
-      if (stopControlFor(execution) === 'stop') stops.requestStop(foregroundProcessId, execution);
-      return;
+    if (state.activeExecutionIds.length > 0) {
+      const executionId = state.activeExecutionIds[state.activeExecutionIds.length - 1];
+      const execution = state.executions.find((e) => e.id === executionId);
+      if (execution) {
+        if (stopControlFor(execution) === 'stop') stops.requestStop(foregroundProcessId, execution);
+        return true;
+      }
+      // Listed as running with no block behind it (cleared while it ran): nothing to mark, but the
+      // daemon can still be told to stop it.
+      if (proc.sessionManagerId) stops.sendCancel(proc.sessionManagerId, executionId);
+      return true;
     }
-    // Listed as running with no block behind it (cleared while it ran): nothing to mark, but the
-    // daemon can still be told to stop it.
-    if (proc.sessionManagerId) stops.sendCancel(proc.sessionManagerId, executionId);
+
+    for (let i = state.pendingCommandQueue.length - 1; i >= 0; i--) {
+      const pending = state.executions.find((e) => e.id === state.pendingCommandQueue[i]);
+      if (pending && !pending.endTime && stopControlFor(pending) === 'stop') {
+        stops.requestStop(foregroundProcessId, pending);
+        return true;
+      }
+    }
+    return false;
   }
 
 
@@ -653,7 +779,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       ctx.updateProcessState(processId, (s) => {
         s.executions = s.executions.filter((e) => e.lostSessionId !== lostSessionId);
       });
-      for (const e of doomed) ctx.deleteExecutionProcess(e.id);
+      for (const e of doomed) ctx.retireExecution(e.id);
     }
     interruptions.dismissSession(lostSessionId);
   }
@@ -725,11 +851,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     // live cwd is exactly the bug this avoids. Render it inline only.
     if (typeof repoPath !== 'string' || repoPath.length === 0) return;
 
-    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
-    if (!desktop) return;
+    // Tab or detached: a command still running on a detached desktop keeps its panels.
+    const owner = ctx.ownerOf(processId);
+    if (!owner) return;
 
     widgetPanelStore.spawnOrRefresh(
-      desktop.id,
+      owner.desktopId,
       kind,
       { sessionManagerId: sessionId, repoPath },
       object.properties ?? {},
@@ -930,14 +1057,6 @@ export function createExecutionActions(ctx: DesktopContext) {
         });
 
         ctx.deleteExecutionProcess(payload.executionId);
-
-        for (const desktop of ctx.getDesktops()) {
-          const proc = desktop.processes.find((p) => p.id === processId);
-          if (proc?.sessionId) {
-            send('getHistory', { sessionId: proc.sessionId });
-            break;
-          }
-        }
       })
     );
 
@@ -971,7 +1090,10 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<SmExecStartedPayload>('sm:exec:started', (payload) => {
         const { sessionId, executionId, clientExecutionId } = payload;
         perfCommandStarted(executionId);
-        if (clientExecutionId) pendingExecRequests.delete(clientExecutionId);
+        if (clientExecutionId) {
+          pendingExecRequests.delete(clientExecutionId);
+          ptyRouteHandlers.delete(clientExecutionId);
+        }
 
         // A block the user dismissed stays dismissed: its start must not append a fresh block
         // (the fallback below would, by session manager). If it was dismissed while still pending,
@@ -984,10 +1106,15 @@ export function createExecutionActions(ctx: DesktopContext) {
           return;
         }
 
+        // A queued command whose block was cleared before it started: it runs, and comes back
+        // with its own command line rather than as a blank block.
+        const cleared = clientExecutionId ? clearedPending.get(clientExecutionId) : undefined;
+        if (clientExecutionId) clearedPending.delete(clientExecutionId);
+
         // Prefer direct lookup via the client-assigned pending id for precise routing.
         // Fall back to sessionManagerId lookup for older backends that don't echo clientExecutionId.
         let processId: string | undefined = clientExecutionId
-          ? ctx.getExecutionProcess(clientExecutionId)
+          ? ctx.getExecutionProcess(clientExecutionId) ?? cleared?.processId
           : undefined;
         if (!processId) {
           const match = ctx.findProcessBySessionManagerId(sessionId);
@@ -1036,7 +1163,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
           const execution: Execution = {
             id: executionId,
-            command: '',
+            command: cleared?.command ?? '',
             sessionId,
             startTime: new Date(),
             outputs: []
@@ -1051,6 +1178,58 @@ export function createExecutionActions(ctx: DesktopContext) {
 
         // Whatever this execution produced before it was named — see early-execution-events.
         earlyEvents.release(executionId);
+      })
+    );
+
+    /**
+     * `sm:exec:routed` — a `routePty` exec the backend found needs a terminal. It never ran: the
+     * pending block it was given is replaced, in place, by the PTY block the handler spawns, which
+     * is the same block `createInlinePtyExecution` has always made for a TUI. A block the user
+     * dismissed or stopped while it waited is not spawned behind their back.
+     */
+    unsubs.push(
+      on<SmExecRoutedPayload>('sm:exec:routed', (payload) => {
+        const pendingId = payload.clientExecutionId ?? payload.executionId;
+        if (!pendingId) return;
+        perfCommandRouted();
+        const spawn = ptyRouteHandlers.get(pendingId);
+        ptyRouteHandlers.delete(pendingId);
+        pendingExecRequests.delete(pendingId);
+        const cleared = clearedPending.get(pendingId);
+        clearedPending.delete(pendingId);
+        stops.onSettled(pendingId);
+        if (stops.isDismissed(pendingId)) return;
+
+        const processId = ctx.getExecutionProcess(pendingId) ?? cleared?.processId;
+        if (!processId) return;
+
+        let index = -1;
+        let stopped = false;
+        ctx.updateProcessState(processId, (state) => {
+          state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== pendingId);
+          index = state.executions.findIndex((e) => e.id === pendingId);
+          const pending = index >= 0 ? state.executions[index] : undefined;
+          if (pending?.stopRequested) {
+            // Stopped before it was ever started: it ends here, as stopped, with nothing spawned.
+            stopped = true;
+            pending.endTime = new Date();
+            return;
+          }
+          if (index >= 0) state.executions.splice(index, 1);
+        });
+        if (!stopped) ctx.deleteExecutionProcess(pendingId);
+
+        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null);
+        if (ptyId && index >= 0) {
+          // Where the pending block stood, not after commands typed while the route was decided.
+          ctx.updateProcessState(processId, (state) => {
+            const at = state.executions.findIndex((e) => e.id === ptyId);
+            if (at < 0 || at === index) return;
+            const [block] = state.executions.splice(at, 1);
+            state.executions.splice(Math.min(index, state.executions.length), 0, block);
+          });
+        }
+        flushSync();
       })
     );
 
@@ -1081,8 +1260,41 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
 
+    /**
+     * `sm:exec:complete` — a command the backend settled without running it in the session: `cls`
+     * (`terminal:clear` first, then this for the cls block). Nothing listened, so the cls id stayed
+     * pending and mapped. Settles whatever is left of it: the block (if a clear did not take it),
+     * the queue entry, the route.
+     */
+    unsubs.push(
+      on<{ sessionId?: string; executionId?: string; exitCode?: number }>('sm:exec:complete', (payload) => {
+        const executionId = payload.executionId;
+        if (!executionId) return;
+        clearedPending.delete(executionId);
+        pendingExecRequests.delete(executionId);
+        ptyRouteHandlers.delete(executionId);
+        stops.onSettled(executionId);
+        const processId = ctx.getExecutionProcess(executionId);
+        if (!processId) return;
+        ctx.updateProcessState(processId, (state) => {
+          state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
+          state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
+          const exec = state.executions.find((e) => e.id === executionId);
+          if (exec && !exec.endTime) {
+            exec.endTime = new Date();
+            exec.exitCode = payload.exitCode ?? 0;
+          }
+        });
+        ctx.deleteExecutionProcess(executionId);
+        flushSync();
+      })
+    );
+    unsubs.push(() => clearedPending.clear());
+    unsubs.push(() => ptyRouteHandlers.clear());
+
     unsubs.push(
       on<SmExecErrorPayload>('sm:exec:error', function onSmExecError(payload) {
+        clearedPending.delete(payload.executionId);
         if (stops.isDismissed(payload.executionId)) return;
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmExecError(payload));
@@ -1090,6 +1302,7 @@ export function createExecutionActions(ctx: DesktopContext) {
             && retryAfterSessionManagerGone(processId, payload.executionId, () =>
               reportExecError(processId, payload.executionId, payload.error))) return;
         pendingExecRequests.delete(payload.executionId);
+        ptyRouteHandlers.delete(payload.executionId);
         reportExecError(processId, payload.executionId, payload.error);
       })
     );
@@ -1153,16 +1366,8 @@ export function createExecutionActions(ctx: DesktopContext) {
 
         ctx.deleteExecutionProcess(payload.executionId);
 
-        // Refresh command history so ArrowUp can recall what was just run. The legacy
-        // terminal:complete path did this; sm:complete did not, so once execution moved to
-        // the daemon `state.history` stayed empty forever and history recall was dead.
-        for (const desktop of ctx.getDesktops()) {
-          const proc = desktop.processes.find((p) => p.id === processId);
-          if (proc?.sessionId) {
-            send('getHistory', { sessionId: proc.sessionId });
-            break;
-          }
-        }
+        // No history re-fetch here: submit() already appended the command to the in-memory
+        // history. Re-reading it after every completion cost a read of the whole PSReadLine file.
 
         // Keep the status bar cwd in sync after each command (e.g. `cd`). The
         // session server tracks cwd per command and returns it on sm:complete;
@@ -1218,9 +1423,24 @@ export function createExecutionActions(ctx: DesktopContext) {
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents,
+    /**
+     * An execution was bound to its process by something other than `sm:exec:started` — restore
+     * binding a command still running across the reload. Replays the frames held for it.
+     */
+    releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
+    /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
+    endInlinePty,
+    /** A re-initialize: nothing this module holds per execution survives it. */
+    reset() {
+      pendingExecRequests.clear();
+      ptyRouteHandlers.clear();
+      clearedPending.clear();
+    },
     /** Test seam: the retry map is private, and its leaks are inert to every public flow
      *  until the map has grown for the page's whole life. Same contract as the daemon's
      *  ClientDisconnectObservedForTest. */
-    pendingExecRequestCountForTest: () => pendingExecRequests.size
+    pendingExecRequestCountForTest: () => pendingExecRequests.size,
+    /** Test seam: the same, for the PTY-route handlers of in-flight `routePty` execs. */
+    ptyRouteHandlerCountForTest: () => ptyRouteHandlers.size
   };
 }

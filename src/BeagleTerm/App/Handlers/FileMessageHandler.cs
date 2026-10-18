@@ -58,7 +58,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionId);
-            var read = await context.ReadFileAsync(path, await ResolveCwdAsync(context, path));
+            var read = await context.Files.ReadFileAsync(path, await ResolveCwdAsync(context, path));
 
             if (read.Error != null)
                 Reply("file:read:result", ids, new() { ["error"] = read.Error });
@@ -103,7 +103,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionId);
-            var write = await context.WriteFileAsync(path, await ResolveCwdAsync(context, path), request);
+            var write = await context.Files.WriteFileAsync(path, await ResolveCwdAsync(context, path), request);
 
             if (write.Conflict is { } conflict)
                 // Not an error and not a success: nothing was written and the draft is intact. It

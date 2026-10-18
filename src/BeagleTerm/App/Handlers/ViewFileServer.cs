@@ -67,7 +67,7 @@ internal sealed class ViewFileServer
                 as BridgeSessionContext;
             if (sessionContext != null)
             {
-                var (content, mimeType, error) = await sessionContext.ServeFileAsync(filePath, cancellationToken);
+                var (content, mimeType, error) = await sessionContext.Files.ServeFileAsync(filePath, cancellationToken);
                 return error != null
                     ? ServedContent.Error(404, error)
                     : ServedContent.Ok(content!, mimeType!);

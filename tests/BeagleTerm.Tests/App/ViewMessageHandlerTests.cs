@@ -285,7 +285,7 @@ public class ViewMessageHandlerTests
     /// Minimal ISessionContext stub that delegates file ops to the local filesystem.
     /// Only file-related methods are implemented; others throw since they are not exercised.
     /// </summary>
-    private sealed class LocalFileSessionContext : ISessionContext
+    private sealed class LocalFileSessionContext : ISessionContext, ISessionFiles
     {
         public string Id => "test";
         public string? Host => null;
@@ -327,19 +327,17 @@ public class ViewMessageHandlerTests
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public void Cancel() => throw new NotSupportedException();
-        public TabCompletionResult? GetCompletions(string input, int cursorPosition,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
         public Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(string command, string? sessionManagerId = null, CancellationToken ct = default) => throw new NotSupportedException();
-        public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
         public Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
-        public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
         public string? TranspileBash(string command) => throw new NotSupportedException();
         public void ClearScreen() => throw new NotSupportedException();
+        public ISessionFiles Files => this;
+        public ISessionEnvironmentVariables EnvironmentVariables => throw new NotSupportedException();
+        public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+            string path, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+            string path, string? cwd, byte[] content, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
             string command, string arguments, string? workingDirectory = null,
             CancellationToken ct = default) =>

@@ -102,7 +102,7 @@ public class SmReattachTests
                 new { connectionKind = "local", sessionKey = "running-reattach" });
             Assert.False(connected.IsError);
             var id = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
-            var managers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var managers = server.ManagerRegistryForTest.Managers;
             var sm = managers[id];
             var oldClient = GetField<ConcurrentDictionary<string, ServerClient>>(server, "_clients")[sm.ClientId];
             sm.Host.SetVariable("reattachStarted", started);
@@ -243,8 +243,8 @@ public class SmReattachTests
             Assert.False(resp.IsError, $"sm.connect failed: {resp.Error?.Message}");
             var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
-            var reattachIndex = GetField<ConcurrentDictionary<string, string>>(server, "_reattachIndex");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
+            var reattachIndex = server.ManagerRegistryForTest.ReattachIndexForTest;
 
             var sm = sessionManagers[smId];
             var indexKey = sm.IndexKey!;
@@ -288,8 +288,8 @@ public class SmReattachTests
             Assert.False(resp.IsError);
             var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
-            var reattachIndex = GetField<ConcurrentDictionary<string, string>>(server, "_reattachIndex");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
+            var reattachIndex = server.ManagerRegistryForTest.ReattachIndexForTest;
             var sm = sessionManagers[smId];
             var indexKey = sm.IndexKey!;
 
@@ -327,7 +327,7 @@ public class SmReattachTests
             Assert.False(resp.IsError, $"sm.connect failed: {resp.Error?.Message}");
             var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
             var sm = sessionManagers[smId];
             Assert.False(sm.HasLiveProcesses);
 
@@ -389,7 +389,7 @@ public class SmReattachTests
             Assert.False(resp.IsError, resp.Error?.Message);
             var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
             var sm = sessionManagers[smId];
             var processes = GetField<ConcurrentDictionary<string, ManagedProcess>>(sm, "_processes");
             var pty = new IdlePty();
@@ -479,8 +479,7 @@ public class SmReattachTests
             await ctsA.CancelAsync();
             try { await handlerA.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(
-                server, "_sessionManagers");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
             Assert.True(sessionManagers.ContainsKey(smId),
                 "the old client's late cleanup disposed a manager the new client is using");
             var sm = sessionManagers[smId];
@@ -543,8 +542,7 @@ public class SmReattachTests
             var idB = b.Result!.Value.GetProperty("sessionManagerId").GetString();
             Assert.Equal(idA, idB);
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(
-                server, "_sessionManagers");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
             Assert.Single(sessionManagers);
 
             bridgeA.Dispose(); bridgeB.Dispose();
@@ -576,10 +574,9 @@ public class SmReattachTests
             Assert.False(resp.IsError, resp.Error?.Message);
             var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sessionManagers = server.ManagerRegistryForTest.Managers;
             var sm = sessionManagers[smId];
-            var gates = GetField<ConcurrentDictionary<string, SemaphoreSlim>>(
-                GetField<object>(server, "_smHandler"), "_connectGates");
+            var gates = server.ManagerRegistryForTest.KeyLocksForTest;
             var gate = gates[sm.IndexKey!];
 
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));

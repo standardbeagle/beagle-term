@@ -4,6 +4,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { uriHost } from '$lib/utils/source';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
@@ -159,7 +160,7 @@
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
       const kindLabel = kind.toUpperCase();
-      const host = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '') ?? '';
+      const host = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
       const badge = host ? `${kindLabel} ${host}` : kindLabel;
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)

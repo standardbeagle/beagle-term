@@ -30,7 +30,10 @@ import {
   matchesCorrelation,
   inFlightCount,
   RpcError,
-  DEFAULT_RPC_TIMEOUT_MS
+  DEFAULT_RPC_TIMEOUT_MS,
+  MIN_SCALED_SILENCE_MS,
+  scaledSilenceMs,
+  silenceDeadline
 } from './rpc';
 
 function emit(type: string, payload: unknown) {
@@ -277,6 +280,66 @@ describe('deadline on silence', () => {
   });
 });
 
+/**
+ * E2E specs about a deadline firing shorten it (`__beagleTestSilenceScale`) rather than sit out
+ * the production budget. The production budget itself must not move because of that: these pin
+ * the default, and that the override is inert unless set and can only ever shorten.
+ */
+describe('test-only silence scale', () => {
+  type ScaledGlobal = { __beagleTestSilenceScale?: unknown };
+  afterEach(() => {
+    delete (globalThis as ScaledGlobal).__beagleTestSilenceScale;
+  });
+
+  it('pins the production default at 10s, honoured in full when no scale is set', async () => {
+    expect(DEFAULT_RPC_TIMEOUT_MS).toBe(10_000);
+    const promise = tryRequest('demo:thing', {});
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 1);
+    expect(inFlightCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect((await promise).ok).toBe(false);
+  });
+
+  it('shortens request and silenceDeadline budgets by the scale, never below the floor', async () => {
+    (globalThis as ScaledGlobal).__beagleTestSilenceScale = 0.1;
+    expect(scaledSilenceMs(30_000)).toBe(3_000);
+    expect(scaledSilenceMs(10_000)).toBe(MIN_SCALED_SILENCE_MS);
+    // A budget already under the floor is never raised.
+    expect(scaledSilenceMs(1_000)).toBe(1_000);
+
+    const promise = tryRequest('demo:thing', {});
+    vi.advanceTimersByTime(MIN_SCALED_SILENCE_MS);
+    const outcome = await promise;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: RpcError }).error.code).toBe('timeout');
+
+    const fired = vi.fn();
+    const dispose = silenceDeadline('c-1', 30_000, fired);
+    vi.advanceTimersByTime(3_000);
+    expect(fired).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it('a progress tick still keeps a scaled request alive', async () => {
+    (globalThis as ScaledGlobal).__beagleTestSilenceScale = 0.1;
+    const promise = tryRequest('demo:thing', {});
+    const id = lastCorrelationId('demo:thing');
+    // The GUI heartbeat's widest gap is 2s; the floor sits above it.
+    for (let i = 0; i < 5; i += 1) {
+      vi.advanceTimersByTime(2_000);
+      emit('rpc:progress', { correlationId: id });
+    }
+    expect(inFlightCount()).toBe(1);
+    emit('demo:thing:result', { correlationId: id });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([0, -1, 1, 2, Number.NaN, '0.1', null])('ignores a scale of %s', (scale) => {
+    (globalThis as ScaledGlobal).__beagleTestSilenceScale = scale;
+    expect(scaledSilenceMs(30_000)).toBe(30_000);
+  });
+});
+
 describe('transport loss', () => {
   it('fails every in-flight request instead of leaving them hanging', async () => {
     const a = tryRequest('demo:a', {});
@@ -379,5 +442,27 @@ describe('abort', () => {
     const outcome = await tryRequest('demo:thing', {}, { signal: AbortSignal.abort() });
     expect((outcome as { error: RpcError }).error.code).toBe('aborted');
     expect(mockSend).not.toHaveBeenCalledWith('demo:thing', expect.anything());
+    // Nothing was sent, so there is nothing to cancel.
+    expect(mockSend).not.toHaveBeenCalledWith('rpc:cancel', expect.anything());
+  });
+
+  it('tells the backend, so it can stop work nobody will read', async () => {
+    // A superseded completion used to run to the end on the daemon — on the session's runspace,
+    // ahead of the command the user typed next.
+    const controller = new AbortController();
+    const promise = tryRequest('demo:thing', {}, { signal: controller.signal });
+    const correlationId = lastCorrelationId('demo:thing');
+    controller.abort();
+    await promise;
+    expect(mockSend).toHaveBeenCalledWith('rpc:cancel', { correlationId });
+  });
+
+  it('does not cancel a request that already settled', async () => {
+    const controller = new AbortController();
+    const promise = tryRequest('demo:thing', {}, { signal: controller.signal });
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing'), value: 1 });
+    await promise;
+    controller.abort();
+    expect(mockSend).not.toHaveBeenCalledWith('rpc:cancel', expect.anything());
   });
 });

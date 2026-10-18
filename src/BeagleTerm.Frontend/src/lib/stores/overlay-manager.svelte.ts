@@ -13,6 +13,7 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
+import { sendLayoutCommand } from './layout-commands';
 import type { AiChatSession } from './ai-chat.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
@@ -47,8 +48,8 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, initialPromptSent: false,
-  scrollTop: 0, totalCost: 0,
+  isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  providerState: null, scrollTop: 0, totalCost: 0,
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,
@@ -265,7 +266,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // file (absolute path, host) and the version it was based on, and a reload that knew the
     // text but not the file is exactly how a relative path came to be saved somewhere else.
     const identity = kind === 'editor' ? identityPayload(overlayStates.get(desktopId)?.editorIdentity) : {};
-    send('desktop:recordAttachment', {
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: `${kind}:${desktopId}`,
       kind,

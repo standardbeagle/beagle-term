@@ -29,6 +29,9 @@ internal abstract class RpcHandlerBase : IRpcHandler
         _methods[method] = handler;
     }
 
+    /// <summary>Every method this handler serves (the dispatch-ordering coverage test reads it).</summary>
+    internal IEnumerable<string> RegisteredMethods => _methods.Keys;
+
     /// <inheritdoc />
     public async Task HandleAsync(string method, ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

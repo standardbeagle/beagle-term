@@ -160,6 +160,48 @@ public sealed class CopilotAttachOrderingTests
         Assert.Equal("copilot.delta", lines[2].GetProperty("method").GetString());
         Assert.Contains("while-away", lines[2].GetProperty("params").GetProperty("content").GetString());
     }
+
+    /// <summary>
+    /// The copilot half of <c>AcpJournalRegressionTests.AnAttachAfterAnAbandonedReplay_…</c>: an
+    /// attach that finds this client's earlier replay window still open (abandoned — attaches are
+    /// serialised, so it is not running) is announced under its own id, replays, states what is
+    /// live, and reopens live delivery.
+    /// </summary>
+    [Fact]
+    public async Task AnAttachAfterAnAbandonedReplay_IsAnnouncedReplayedAndReopensLiveDelivery()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        handler.SeedDetachedJournalSessionForTest("att-2", "gpt-4.1", JsonRpcProtocol.SerializeNotification(
+            "copilot.delta", new { sessionId = "att-2", content = "history" }));
+        var output = new MemoryStream();
+        var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        clients[client.Id] = client;
+        handler.OpenAbandonedReplayForTest("att-2", client.Id);
+
+        var request = JsonRpcProtocol.TryParseRequest(
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.attach","params":{"sessionId":"att-2","correlationId":"corr-retry"}}""")!;
+        await handler.HandleAsync("copilot.attach", client, request, CancellationToken.None);
+        handler.SendToOwnerForTest("att-2", "copilot.delta", new { sessionId = "att-2", content = "live" });
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        List<string> lines;
+        while (true)
+        {
+            lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (lines.Any(l => l.Contains("\"live\"", StringComparison.Ordinal))) break;
+            Assert.True(DateTime.UtcNow < deadline, "never delivered:\n" + string.Join("\n", lines));
+            await Task.Delay(20);
+        }
+        var created = lines.FindIndex(l => l.Contains("copilot.created", StringComparison.Ordinal)
+                                           && l.Contains("corr-retry", StringComparison.Ordinal));
+        var history = lines.FindIndex(l => l.Contains("\"history\"", StringComparison.Ordinal));
+        var attached = lines.FindIndex(l => l.Contains("copilot.attached", StringComparison.Ordinal));
+        var live = lines.FindIndex(l => l.Contains("\"live\"", StringComparison.Ordinal));
+        Assert.True(created >= 0 && created < history && history < attached && attached < live,
+            string.Join("\n", lines));
+    }
 }
 
 /// <summary>
@@ -204,6 +246,70 @@ public sealed class CopilotSessionExitTests
         // Kept, not dropped, so a reattaching client is told; the sweep is what drops it.
         Assert.Equal(1, handler.PruneExitedSessions(DateTime.UtcNow.AddMinutes(1)));
         Assert.Equal(0, handler.PruneExitedSessions(DateTime.UtcNow.AddMinutes(1)));
+    }
+
+    /// <summary>
+    /// A shutdown belongs to the SDK session that raised it. It was handled by id alone, so the
+    /// late shutdown of a session already gone — the one its own dispose raises during
+    /// <c>copilot.kill</c>, or a killed predecessor's under an id a restart reused — tore down
+    /// whatever lived under that id now, and announced a second <c>copilot.exited</c>.
+    /// </summary>
+    [Fact]
+    public async Task AShutdownRaisedByASessionNoLongerLive_LeavesTheIdsCurrentSessionAlone()
+    {
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedOwnedNullSessionForTest("re-1", "window-a");
+
+        handler.SimulateStaleSessionShutdownForTest("re-1");
+
+        Assert.True(handler.SessionStateForTest("re-1").Live, "the current session's live handle was removed");
+        var list = await CallAsync(handler, """{"jsonrpc":"2.0","id":1,"method":"copilot.list"}""");
+        var entry = list[0].GetProperty("result").GetProperty("sessions").EnumerateArray().Single();
+        Assert.False(entry.GetProperty("exited").GetBoolean());
+        Assert.Equal(0, entry.GetProperty("bufferedNotifications").GetInt32());
+    }
+
+    /// <summary>
+    /// Security rule 3: a turn error the SDK reports names whatever it failed on — a path under
+    /// the user's home, a token file, an internal endpoint — and went to the client verbatim. It
+    /// goes through the same filter ACP's turn errors do, and the original is logged.
+    /// </summary>
+    [Fact]
+    public async Task ASessionError_ReachesTheClientAsAllowlistedText()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        var output = new MemoryStream();
+        await using var owner = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        clients[owner.Id] = owner;
+        handler.SeedOwnedNullSessionForTest("err-1", owner.Id);
+        handler.MarkCreatedForTest("err-1");
+
+        handler.RaiseSessionEventForTest("err-1", new GitHub.Copilot.SDK.SessionErrorEvent
+        {
+            Data = new GitHub.Copilot.SDK.SessionErrorData
+            {
+                ErrorType = "io",
+                Message = "EACCES: open '/home/alice/.copilot/token.json'",
+            },
+        });
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        JsonElement error;
+        while (true)
+        {
+            var line = Encoding.UTF8.GetString(output.ToArray())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(l => l.Contains("copilot.error", StringComparison.Ordinal));
+            if (line is not null) { error = JsonDocument.Parse(line).RootElement.Clone(); break; }
+            Assert.True(DateTime.UtcNow < deadline, "copilot.error was never sent");
+            await Task.Delay(20);
+        }
+        var text = error.GetProperty("params").GetProperty("error").GetString();
+        Assert.DoesNotContain("alice", text);
+        Assert.DoesNotContain("token", text);
+        Assert.Equal(BeagleTerm.Acp.AcpService.PublicFailureText(new InvalidOperationException("x")), text);
     }
 
     [Fact]
@@ -362,6 +468,33 @@ public sealed class CopilotOwnershipTests
         Assert.Equal("copilot.displaced", told.GetProperty("method").GetString());
         Assert.Equal("held-3", told.GetProperty("params").GetProperty("sessionId").GetString());
         Assert.Equal(second.Id, told.GetProperty("params").GetProperty("byClientId").GetString());
+    }
+
+    /// <summary>
+    /// A holder whose read loop has ended is no holder, although it stays registered until its
+    /// disconnect cleanup finishes (a 5s handler drain plus this surface's own awaited cleanup).
+    /// The restore that arrives in that window used to be refused "another client holds this
+    /// session" and offered a takeover against a client that would never send another byte.
+    /// </summary>
+    [Fact]
+    public async Task AttachTakesASessionWhoseHolderStoppedReading_WithoutNamingIt()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        var ownerOutput = new MemoryStream();
+        await using var owner = NewClient(ownerOutput);
+        clients[owner.Id] = owner;
+        handler.SeedOwnedNullSessionForTest("held-4", owner.Id);
+        owner.MarkReadLoopEnded();
+
+        var output = new MemoryStream();
+        await using var restorer = NewClient(output);
+        clients[restorer.Id] = restorer;
+        var attached = await CallAsync(handler, restorer, output,
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.attach","params":{"sessionId":"held-4","correlationId":"c"}}""");
+
+        Assert.True(attached[0].TryGetProperty("result", out _), attached[0].GetRawText());
+        Assert.Equal(restorer.Id, handler.SessionStateForTest("held-4").Owner);
     }
 
     /// <summary>

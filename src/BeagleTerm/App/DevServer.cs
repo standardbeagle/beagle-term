@@ -25,6 +25,30 @@ public sealed class DevServer : IDisposable
         _transport.HttpRequestHandler = HandleHttpRequestAsync;
     }
 
+    // The local daemon's own session-manager counts. The degradation the E2E runner restarts the
+    // backend for is managers accumulating IN THE DAEMON, which none of this process's numbers
+    // show; recorded per batch, these are the evidence for whether that restart is still needed.
+    // Null when the daemon does not answer within 2s — a liveness answer must not wait on it.
+    private async Task<object?> LocalDaemonCountsAsync(CancellationToken cancellationToken)
+    {
+        if (_router.Services.LocalBridgeManager.CurrentBridge is not { } bridge)
+            return null;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            var response = await bridge.SendRequestAsync("health", null, cts.Token);
+            if (response.Result is not { } r)
+                return null;
+            int? Count(string name) => r.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : null;
+            return new { sessionManagers = Count("sessionManagers"), detachedSessionManagers = Count("detachedSessionManagers") };
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     private async Task<bool> HandleHttpRequestAsync(HttpListenerContext context, CancellationToken cancellationToken)
     {
         // Session-file proxy (serves files from local or remote sessions)
@@ -41,11 +65,12 @@ public sealed class DevServer : IDisposable
             {
                 status = bridgeReady ? "ok" : "degraded",
                 localBridgeAvailable = _router.Services.LocalBridgeManager.IsAvailable,
-                sessions = _sessionManager.ListSessions().Count,
+                sessions = _router.SessionContextManager.ListSessions().Count,
                 jobs = _sessionManager.JobManager.GetJobs().Count,
                 processHandleCount = Environment.ProcessId > 0
                     ? System.Diagnostics.Process.GetCurrentProcess().HandleCount
-                    : 0
+                    : 0,
+                daemon = await LocalDaemonCountsAsync(cancellationToken)
             });
             var body = Encoding.UTF8.GetBytes(payload);
             context.Response.StatusCode = bridgeReady ? 200 : 503;

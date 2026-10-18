@@ -81,32 +81,16 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         ReapExitedSessions(_sessions, cutoff, s => s.Exited -= OnSessionExited);
 
     /// <summary>
-    /// The reaping policy, over the session map directly so it is unit-testable without a server.
-    /// <paramref name="onRemoved"/> runs after a session has been won from the map and before it
-    /// is disposed (the caller unhooks its exit handler there).
+    /// The reaping policy over the session map directly, so it is unit-testable without a server:
+    /// the shared <see cref="ExitedPtyRetention.Reap{T}"/>, with "exited" as
+    /// <c>ManagedSession</c> spells it (see its <c>ExitFinalisedAt</c>). <paramref name="onRemoved"/>
+    /// runs after a session has been won from the map and before it is disposed (the caller
+    /// unhooks its exit handler there).
     /// </summary>
     internal static int ReapExitedSessions(
         ConcurrentDictionary<string, ManagedSession> sessions, DateTime cutoff,
         Action<ManagedSession>? onRemoved = null)
-    {
-        var reaped = 0;
-        foreach (var (id, session) in sessions)
-        {
-            if (session.IsRunning) continue;
-            // ExitedAt is stamped only once the exit is finalised (code known, Exited fired); a
-            // session mid-drain has IsRunning=false and no ExitedAt yet, and is left alone.
-            if (session.ExitedAt is not { } exitedAt || exitedAt >= cutoff) continue;
-
-            // Remove first: only the winner of the race disposes, so a concurrent sweep or
-            // session.close can't double-dispose the PTY connection.
-            if (!sessions.TryRemove(id, out var dead)) continue;
-
-            onRemoved?.Invoke(dead);
-            try { dead.Dispose(); } catch { /* best effort — the fd is going away regardless */ }
-            reaped++;
-        }
-        return reaped;
-    }
+        => ExitedPtyRetention.Reap(sessions, cutoff, onRemoved);
 
     /// <summary>
     /// Saves all session metadata to the provided list for crash recovery.
@@ -130,6 +114,13 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
         return infos;
     }
+
+    /// <summary>Public (allowlisted) text for a <c>session.create</c> whose PTY would not start.</summary>
+    internal const string SpawnFailedMessage = "The terminal could not be started";
+
+    /// <summary>The PTY spawn. Test seam, as <see cref="SessionManagerInstance.SpawnPtyAsync"/>.</summary>
+    internal Func<Porta.Pty.PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
+        = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
 
     private async Task HandleSessionCreate(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -193,17 +184,44 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             : null;
         var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
         var (app, commandLine) = AiCliOverride.Resolve(command, args);
+        // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver).
+        var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
 
-        var ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
+        IPtyConnection ptyConnection;
+        try
         {
-            App = app,
-            CommandLine = commandLine,
-            Cols = cols.Value,
-            Rows = rows.Value,
-            Cwd = cwd,
-            Name = $"beagle-session-{sessionId}",
-            Environment = ptyEnv
-        }, cancellationToken);
+            ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
+            {
+                App = executable,
+                CommandLine = commandLine,
+                Cols = cols.Value,
+                Rows = rows.Value,
+                Cwd = cwd,
+                Name = $"beagle-session-{sessionId}",
+                Environment = ptyEnv
+            }, cancellationToken);
+        }
+        catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is
+            ExecutableNotFoundException notFound)
+        {
+            RpcErrorScrub.LogFault("session.create", ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
+                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Any other start failure (a refused cwd, an exhausted pty pool, a ConPTY fault) used
+            // to escape to the dispatcher's catch-all: answered, but not as a session.create
+            // failure the client could tell apart. Fixed text — the exception names host paths
+            // (security rule 3) — and the request's id.
+            RpcErrorScrub.LogFault("session.create", ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, SpawnFailedMessage,
+                    new { command, reason = "spawn-failed" }, cancellationToken);
+            return;
+        }
         // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
         // for other sessions (Porta.Pty omits this — see PtyCloexec).
         BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
@@ -323,21 +341,28 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!request.IsNotification)
+        // Attach held live delivery for the paint, so the paint runs whatever happens to the
+        // reply: a write that throws must not leave the session's output held forever.
+        try
         {
-            await client.WriteResponseAsync(request.Id, new
+            if (!request.IsNotification)
             {
-                sessionId,
-                attached = true,
-                alive = session.IsRunning,
-                name = session.Name,
-                pid = session.Pid,
-                command = session.Command,
-                exitCode = session.ExitCode
-            }, cancellationToken);
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    sessionId,
+                    attached = true,
+                    alive = session.IsRunning,
+                    name = session.Name,
+                    pid = session.Pid,
+                    command = session.Command,
+                    exitCode = session.ExitCode
+                }, cancellationToken);
+            }
         }
-
-        await session.ReplayBufferedOutputAsync();
+        finally
+        {
+            await session.ReplayBufferedOutputAsync();
+        }
     }
 
     private async Task HandleSessionDetach(ServerClient client, JsonRpcRequest request,

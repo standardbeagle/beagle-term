@@ -151,14 +151,14 @@ test.describe('explicit port (workspace://testuser@beagle-test-ssh:2232)', () =>
 });
 
 // ── Direct IP without SSH alias ──────────────────────────────────────────────
-// Tests that workspace://testuser@127.0.0.1:2222 works when the SSH config
+// Tests that workspace://testuser@127.0.0.1:2232 works when the SSH config
 // contains a matching Host entry with IdentityFile. On this test machine,
-// ~/.ssh/config has "Host beagle-test-ssh" with HostName 127.0.0.1 and Port 2222,
+// ~/.ssh/config has "Host beagle-test-ssh" with HostName 127.0.0.1 and Port 2232,
 // but there's no "Host 127.0.0.1" entry — so the backend must fall back to default
 // identity files (~/.ssh/id_ed25519, etc.) or agent forwarding.
 // This test may skip if no default keys can authenticate to the fixture.
 
-test.describe('direct IP (workspace://testuser@127.0.0.1:2222)', () => {
+test.describe('direct IP (workspace://testuser@127.0.0.1:2232)', () => {
   let conn: { context: BrowserContext; page: Page } | null = null;
   // directIpAuthFailed is distinct from fixture unavailability: the fixture IS up
   // but the direct-IP route requires default SSH keys which may not be configured
@@ -168,7 +168,7 @@ test.describe('direct IP (workspace://testuser@127.0.0.1:2222)', () => {
   test.beforeAll(async ({ browser }) => {
     if (skipIfFixtureUnavailable()) return;
     try {
-      conn = await connectWorkspace(browser, 'workspace://testuser@127.0.0.1:2222');
+      conn = await connectWorkspace(browser, 'workspace://testuser@127.0.0.1:2232');
     } catch {
       // Auth failed using default keys — this is expected on machines without a
       // matching SSH key for 127.0.0.1. Skip gracefully, do not fail.

@@ -350,7 +350,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
-        var (bytes, _, error) = await context.ServeFileAsync(remotePath, ct);
+        var (bytes, _, error) = await context.Files.ServeFileAsync(remotePath, ct);
 
         if (error is not null || bytes is null)
         {
@@ -413,7 +413,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         ct.ThrowIfCancellationRequested();
 
         var targetPath = remotePath ?? fileName;
-        var (success, resolvedPath, error) = await context.WriteFileBytesAsync(targetPath, null, content, ct);
+        var (success, resolvedPath, error) = await context.Files.WriteFileBytesAsync(targetPath, null, content, ct);
         sw.Stop();
 
         if (!success || error is not null)

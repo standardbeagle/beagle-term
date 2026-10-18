@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -22,27 +20,23 @@ internal static class ClientDefaultSessionManager
     /// <exception cref="ObjectDisposedException">
     /// The client's disconnect cleanup began while the manager was being built; nothing was kept.
     /// </exception>
-    public static SessionManagerInstance GetOrCreate(
-        ConcurrentDictionary<string, SessionManagerInstance> managers,
-        ConcurrentDictionary<string, HashSet<string>> clientSessions,
-        ServerClient client)
+    public static SessionManagerInstance GetOrCreate(SessionManagerRegistry registry, ServerClient client)
     {
         var id = client.Id;
-        if (managers.TryGetValue(id, out var existing))
+        if (registry.TryGet(id, out var existing))
             return existing;
 
         var sm = new SessionManagerInstance(id, id);
-        if (!managers.TryAdd(id, sm))
+        if (!registry.TryAddUnindexed(sm))
         {
             // Another request from this client won the race; use its manager.
             sm.Dispose();
-            return managers.TryGetValue(id, out var winner)
+            return registry.TryGet(id, out var winner)
                 ? winner
                 : throw new ObjectDisposedException(ClientGoneMessage);
         }
 
-        var sessions = clientSessions.GetOrAdd(id, _ => new HashSet<string>());
-        lock (sessions) { sessions.Add(id); }
+        registry.AddToClient(id, id);
 
         // AFTER the manager is in the client's set: cleanup raises its flag before it reads that
         // set, so whichever of the two runs second sees the other's write. Unlike an sm.connect
@@ -51,14 +45,9 @@ internal static class ClientDefaultSessionManager
         if (!client.DisconnectCleanupStarted)
             return sm;
 
-        lock (sessions)
-        {
-            sessions.Remove(id);
-            if (sessions.Count == 0)
-                clientSessions.TryRemove(new KeyValuePair<string, HashSet<string>>(id, sessions));
-        }
+        registry.RemoveFromClient(id, id);
         // By value: cleanup may have won the remove (and disposed it) already.
-        if (managers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(id, sm)))
+        if (registry.TryRemove(sm))
         {
             try { sm.Dispose(); } catch (Exception ex) { RpcErrorScrub.LogFault("default session manager release", ex); }
         }

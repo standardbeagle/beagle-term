@@ -9,7 +9,7 @@ const { send, desktopStore, getSessionManager } = vi.hoisted(() => ({
 }));
 vi.mock('./desktop.svelte', () => ({ desktopStore }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager } }));
-vi.mock('./messages', () => ({ send }));
+vi.mock('./messages', () => ({ send, discardQueued: vi.fn() }));
 import { recordAgentAttachment } from './agent-attachment';
 
 beforeEach(() => {

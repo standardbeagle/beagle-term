@@ -174,7 +174,7 @@ public sealed class DeployLockOwnershipTests
         return null;
     }
 
-    private static string RunSh(string sh, string home, string script)
+    private static string RunSh(string sh, string home, string script, string? firstOnPath = null)
     {
         var start = new System.Diagnostics.ProcessStartInfo(sh)
         {
@@ -188,7 +188,8 @@ public sealed class DeployLockOwnershipTests
         // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
         start.Environment["HOME"] = home;
         // Git's sh started bare has no coreutils on PATH: mkdir/stat/grep live beside it.
-        start.Environment["PATH"] = Path.GetDirectoryName(sh) + Path.PathSeparator
+        start.Environment["PATH"] = (firstOnPath is null ? "" : firstOnPath + Path.PathSeparator)
+            + Path.GetDirectoryName(sh) + Path.PathSeparator
             + Environment.GetEnvironmentVariable("PATH");
         using var process = System.Diagnostics.Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -279,6 +280,48 @@ public sealed class DeployLockOwnershipTests
             RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
             RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
             Assert.False(Directory.Exists(lockDir));
+        }
+        finally
+        {
+            try { Directory.Delete(home, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [SkippableFact]
+    public void AContendedAcquire_SleepsOnlyBetweenAttempts_NeverAfterTheLast()
+    {
+        // The first acquire of every deploy is a single no-wait attempt (TakeDeployLockAsync), and
+        // the loop used to sleep 0.5s after its last failed attempt too: a contended connect paid
+        // half a second before it could even say who holds the lock. Counted, not timed: `sleep`
+        // is shadowed on PATH by one that records each call.
+        var sh = FindSh();
+        Skip.If(sh is null, "no POSIX sh on this machine");
+        var home = Directory.CreateTempSubdirectory("beagle-deploy-lock-sleep-").FullName;
+        try
+        {
+            var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
+            var bin = Directory.CreateDirectory(Path.Combine(home, "bin")).FullName;
+            var fakeSleep = Path.Combine(bin, "sleep");
+            File.WriteAllText(fakeSleep, "#!/bin/sh\necho slept >> \"$HOME/sleeps\"\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(fakeSleep, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var sleeps = Path.Combine(home, "sleeps");
+            int Sleeps() => File.Exists(sleeps) ? File.ReadAllLines(sleeps).Length : 0;
+
+            var holder = Owner(token: "holder", pid: 11);
+            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+                RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(holder, waitSeconds: 0), bin)));
+            Assert.Equal(0, Sleeps());
+
+            // One attempt: BUSY with the holder, and no sleep at all.
+            var single = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c1"), waitSeconds: 0), bin);
+            Assert.Equal(holder, DeployLockOwner.ParseBusyOutput(single));
+            Assert.Equal(0, Sleeps());
+
+            // A one-second wait is two attempts, so exactly one sleep between them.
+            var waited = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c2"), waitSeconds: 1), bin);
+            Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(waited), waited);
+            Assert.Equal(1, Sleeps());
         }
         finally
         {
@@ -501,7 +544,7 @@ public sealed class DeployLockOwnershipTests
         var owner = Owner(token: "renewing");
 
         var renewal = RemoteConnectionBase.StartDeployLockRenewal(owner,
-            script => { renewals.Enqueue(script); return Task.CompletedTask; },
+            (script, _) => { renewals.Enqueue(script); return Task.CompletedTask; },
             _ => { }, TimeSpan.FromMilliseconds(20));
         var deadline = DateTime.UtcNow + Bound;
         while (renewals.Count < 2 && DateTime.UtcNow < deadline)
@@ -513,6 +556,41 @@ public sealed class DeployLockOwnershipTests
         Assert.True(afterStop >= 2, $"renewed {afterStop} times");
         Assert.All(renewals, script => Assert.Equal(RemoteConnectionBase.RenewDeployLockScript("renewing"), script));
         Assert.Equal(afterStop, renewals.Count);
+    }
+
+    [Fact]
+    public void ARenewal_NeverCreatesTheLock_OnlyRefreshesADirectoryStillThere()
+    {
+        // `touch "$_LOCK"` after the release removed the lock (its grep had passed an instant
+        // before) re-made the lock as a regular FILE: no mkdir could take it and no release
+        // removed it, so every connect waited out the five-minute stale bound.
+        var script = RemoteConnectionBase.RenewDeployLockScript("tok");
+
+        Assert.Contains("[ -d \"$_LOCK\" ] && touch -c \"$_LOCK\"", script);
+        Assert.DoesNotContain("then touch \"$_LOCK\"", script);
+    }
+
+    [Fact]
+    public async Task StoppingTheRenewal_CancelsARenewalStillInFlight()
+    {
+        // DisposeAsync used to wait two seconds for an in-flight renewal and then walk away from
+        // it, so the release that follows could be raced by a renewal landing after it.
+        var inFlight = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renewal = RemoteConnectionBase.StartDeployLockRenewal(Owner(token: "slow"),
+            async (_, ct) =>
+            {
+                inFlight.TrySetResult(ct);
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { ended.TrySetResult(); }
+            },
+            _ => { }, TimeSpan.FromMilliseconds(10));
+
+        var token = await inFlight.Task.WaitAsync(Bound);
+        await renewal.DisposeAsync().AsTask().WaitAsync(Bound);
+
+        Assert.True(token.IsCancellationRequested, "the renewal in flight was not cancelled");
+        Assert.True(ended.Task.IsCompleted, "disposal returned before the in-flight renewal ended");
     }
 
     [Fact]

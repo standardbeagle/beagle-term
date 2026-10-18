@@ -65,6 +65,15 @@ internal sealed class TransportResolver : ITransportResolver
         return false;
     }
 
+    public bool ReplaceOlderServer(string connectionKey)
+    {
+        foreach (var manager in _managers)
+        {
+            if (manager.ReplaceOlderServer(connectionKey)) return true;
+        }
+        return false;
+    }
+
     public bool CancelConnect(string connectionKey)
     {
         var cancelled = false;

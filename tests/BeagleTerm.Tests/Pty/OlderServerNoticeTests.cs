@@ -1,0 +1,179 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.Pty;
+
+/// <summary>
+/// A replace-the-server question nobody answered is not the user declining it. It used to be:
+/// the 60s budget ran out, ConfirmReplaceAsync returned false, the connect logged "Deploy declined
+/// by user" and attached to the running daemon — an OLDER build the user never chose and was
+/// never told about (installed 6078e415 on dev's 37716594, where /claude then failed). The answer
+/// now carries who decided, and a connection that kept an older server records it so its manager
+/// can report it with a replace action.
+/// </summary>
+public class OlderServerNoticeTests
+{
+    private const string Local = "6078e415aaaa";
+    private const string Remote = "37716594bbbb";
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public List<JsonDocument> Sent { get; } = new();
+        public void Send(string message) { lock (Sent) Sent.Add(JsonDocument.Parse(message)); }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        public IReadOnlyList<JsonElement> OfType(string type)
+        {
+            lock (Sent)
+                return Sent.Where(d => d.RootElement.GetProperty("type").GetString() == type)
+                    .Select(d => d.RootElement.GetProperty("payload")).ToList();
+        }
+    }
+
+    private static (CredentialPromptService Service, RecordingTransport Transport) Create(TimeSpan? budget = null)
+    {
+        var transport = new RecordingTransport();
+        var service = new CredentialPromptService(
+            new MessageSender(transport, new JsonSerializerOptions()), new CredentialPromptState());
+        if (budget is { } b) service.ReplacementPromptTimeout = b;
+        return (service, transport);
+    }
+
+    private static async Task<string> RequestIdAsync(RecordingTransport transport)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (transport.OfType("auth:confirm-required") is { Count: > 0 } asked)
+                return asked[0].GetProperty("requestId").GetString()!;
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("no auth:confirm-required was sent");
+    }
+
+    // ---- the GUI confirmer says who decided --------------------------------------------------
+
+    [Fact]
+    public async Task APromptThatTimesOut_IsUnanswered_NotDeclined()
+    {
+        var (service, transport) = Create(TimeSpan.FromMilliseconds(100));
+
+        var answer = await service.AskReplaceAsync("Ubuntu-24.04",
+            new ServerReplacementContext(Local, Remote), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(ServerReplacementAnswer.Unanswered, answer);
+        Assert.Single(transport.OfType("auth:confirm-expired")); // the dialog is taken down
+    }
+
+    [Fact]
+    public async Task ACancelledConnect_IsUnanswered()
+    {
+        var (service, transport) = Create();
+        using var cts = new CancellationTokenSource();
+
+        var asking = service.AskReplaceAsync("k", new ServerReplacementContext(Local, Remote), cts.Token);
+        await RequestIdAsync(transport);
+        cts.Cancel();
+
+        Assert.Equal(ServerReplacementAnswer.Unanswered, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Theory]
+    [InlineData("no", ServerReplacementAnswer.Declined)]
+    [InlineData("yes", ServerReplacementAnswer.Approved)]
+    public async Task AClick_IsTheUsersAnswer(string credential, ServerReplacementAnswer expected)
+    {
+        var (service, transport) = Create();
+
+        var asking = service.AskReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None);
+        service.HandleResponse(await RequestIdAsync(transport), credential);
+
+        Assert.Equal(expected, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Empty(transport.OfType("auth:confirm-expired"));
+    }
+
+    [Fact]
+    public async Task ADismissedDialog_IsADecline_TheUserSawIt()
+    {
+        var (service, transport) = Create();
+
+        var asking = service.AskReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None);
+        service.HandleCancel(await RequestIdAsync(transport));
+
+        Assert.Equal(ServerReplacementAnswer.Declined, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task TheBoolForm_StillReadsEveryNonApprovalAsFalse()
+    {
+        var (service, _) = Create(TimeSpan.FromMilliseconds(50));
+        Assert.False(await service.ConfirmReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task NoConfirmerWired_IsUnanswered()
+    {
+        // Nobody was asked, so nobody declined.
+        Assert.Equal(ServerReplacementAnswer.Unanswered,
+            await RefuseServerReplacement.Instance.AskReplaceAsync("k", default, CancellationToken.None));
+        Assert.False(await RefuseServerReplacement.Instance.ConfirmReplaceAsync("k", default, CancellationToken.None));
+    }
+
+    // ---- the connection records what it kept -------------------------------------------------
+
+    private sealed class FixedAnswer(ServerReplacementAnswer answer) : IServerReplacementConfirmer
+    {
+        public Task<bool> ConfirmReplaceAsync(string connectionKey, ServerReplacementContext context, CancellationToken ct)
+            => Task.FromResult(answer == ServerReplacementAnswer.Approved);
+
+        public Task<ServerReplacementAnswer> AskReplaceAsync(string connectionKey, ServerReplacementContext context, CancellationToken ct)
+            => Task.FromResult(answer);
+    }
+
+    [Theory]
+    [InlineData(ServerReplacementAnswer.Unanswered)]
+    [InlineData(ServerReplacementAnswer.Declined)]
+    public async Task AKeptServer_IsRecordedOnTheConnection_WithWhy(ServerReplacementAnswer answer)
+    {
+        using var connection = new WslConnection(new WslTransportConfig { Distro = "Ubuntu-24.04" })
+        {
+            ReplacementConfirmer = new FixedAnswer(answer)
+        };
+        var decision = ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true);
+
+        Assert.False(await connection.ConfirmDeploymentAsync(decision, Local, Remote, CancellationToken.None));
+
+        var notice = Assert.IsType<OlderServerNotice>(connection.OlderServer);
+        Assert.Equal(answer, notice.Answer);
+        Assert.Equal(Local, notice.LocalVersion);
+        Assert.Equal(Remote, notice.RemoteVersion);
+    }
+
+    [Fact]
+    public async Task AnApprovedReplacement_LeavesNoNotice()
+    {
+        using var connection = new WorkspaceConnection(new WorkspaceTransportConfig { Hostname = "devbox" })
+        {
+            ReplacementConfirmer = new FixedAnswer(ServerReplacementAnswer.Approved)
+        };
+        var decision = ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true);
+
+        Assert.True(await connection.ConfirmDeploymentAsync(decision, Local, Remote, CancellationToken.None));
+        Assert.Null(connection.OlderServer);
+    }
+
+    [Fact]
+    public void ReplaceOlderServer_ForAKeyNobodyOwns_DoesNothing()
+    {
+        using var manager = new WslConnectionManager();
+        Assert.False(manager.ReplaceOlderServer("no-such-distro"));
+        Assert.False(manager.ReplaceOlderServer(""));
+    }
+}

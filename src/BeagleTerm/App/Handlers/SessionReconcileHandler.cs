@@ -11,9 +11,10 @@ namespace BeagleTerm.App.Handlers;
 /// empty session tracking while the persistent local daemon still holds the live
 /// sessions. The frontend sends the process IDs it believes are alive (grouped by
 /// session manager); this handler asks the daemon which of those actually survived via
-/// the per-session-manager <c>sm.reconcile</c> RPC and emits <c>process:exited</c> for
-/// every process the daemon no longer tracks. That flips the terminal's exited guard so
-/// stale keystrokes are never sent to IDs the new backend never heard of.
+/// the per-session-manager <c>sm.reconcile</c> RPC and turns each answer into a
+/// <see cref="ReconcileVerdict"/>: a proven exit becomes <c>process:exited</c>, a manager the
+/// daemon does not know (it restarted) becomes ONE <c>process:interrupted</c> naming the
+/// casualties, and anything unproven is left alone.
 ///
 /// Scope note: this is the LOCAL analog of <see cref="WorkspaceMessageHandler"/>'s
 /// remote reconcile. Only LOCAL session managers are reconciled here — the frontend
@@ -57,17 +58,19 @@ internal sealed class SessionReconcileHandler : IMessageHandler
 
         var reconciled = 0;
         var ended = 0;
+        var interrupted = 0;
 
         foreach (var entry in sessionsEl.EnumerateArray())
         {
             var sessionManagerId = entry.TryGetProperty("sessionManagerId", out var smEl)
-                ? smEl.GetString() : null;
+                && smEl.ValueKind == JsonValueKind.String ? smEl.GetString() : null;
             if (string.IsNullOrEmpty(sessionManagerId)) continue;
 
             var processIds = ReadStringArray(entry, "processIds");
             if (processIds.Count == 0) continue;
 
-            JsonRpcResponse response;
+            JsonRpcResponse? response = null;
+            string? failure = null;
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -76,38 +79,53 @@ internal sealed class SessionReconcileHandler : IMessageHandler
             }
             catch (Exception ex)
             {
-                // A transient RPC failure must NOT mark sessions dead — leave them be.
-                DiagnosticLog.Log($"[SessionReconcileHandler] sm.reconcile failed for {sessionManagerId}: {ex.Message} — skipping entry");
-                continue;
+                // A transient RPC failure must NOT mark sessions dead: it is Unverified below.
+                failure = ex.Message;
             }
 
-            if (response.IsError || response.Result is not { } result)
+            var verdicts = SessionReconciler.FromSmReconcile(response, processIds, failure);
+            var restarted = new List<string>();
+            string? restartedDaemon = null;
+            foreach (var (processId, verdict) in verdicts)
             {
-                DiagnosticLog.Log($"[SessionReconcileHandler] sm.reconcile error for {sessionManagerId}: " +
-                    $"{response.Error?.Message ?? "no result"} — skipping entry");
-                continue;
-            }
-
-            var aliveIds = ReadReconcileIds(result, "alive");
-            var exitedCodes = ReadExitedCodes(result, "exited");
-
-            foreach (var processId in processIds)
-            {
-                if (aliveIds.Contains(processId))
+                switch (verdict)
                 {
-                    reconciled++;
-                    continue;
+                    case ReconcileVerdict.Alive:
+                        reconciled++;
+                        break;
+                    case ReconcileVerdict.Exited exitedVerdict:
+                        // The one verdict that ends a process: the daemon that owns it says so.
+                        _sender.Send("process:exited", new { processId, exitCode = exitedVerdict.ExitCode });
+                        ended++;
+                        break;
+                    case ReconcileVerdict.DaemonRestarted r:
+                        restarted.Add(processId);
+                        restartedDaemon ??= r.DaemonInstanceId;
+                        break;
+                    case ReconcileVerdict.Unverified u:
+                        DiagnosticLog.Log($"[SessionReconcileHandler] {processId} on {sessionManagerId} unverified: {u.Reason} — left as it is");
+                        break;
                 }
+            }
 
-                // Exited (daemon-confirmed) or lost (daemon no longer tracks it): either way
-                // the process is gone, so tell the frontend to stop treating it as live.
-                var exitCode = exitedCodes.TryGetValue(processId, out var code) ? code : (int?)null;
-                _sender.Send("process:exited", new { processId, exitCode });
-                ended++;
+            if (restarted.Count > 0)
+            {
+                // Not exits. A clean `process:exited` for these made the frontend forget their
+                // layout records, so a daemon restart silently erased what the desktop held. The
+                // frontend reports them as an interruption and keeps the records.
+                var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionManagerId"] = sessionManagerId,
+                    ["processIds"] = restarted,
+                    ["reason"] = "daemon-restarted",
+                };
+                if (restartedDaemon is not null) fields["daemonInstanceId"] = restartedDaemon;
+                _sender.Send("process:interrupted", fields);
+                interrupted += restarted.Count;
             }
         }
 
-        DiagnosticLog.Log($"[SessionReconcileHandler] Bridge reconcile: {reconciled} alive, {ended} ended");
+        DiagnosticLog.Log($"[SessionReconcileHandler] Bridge reconcile: {reconciled} alive, {ended} ended, {interrupted} lost to a daemon restart");
     }
 
     private static List<string> ReadStringArray(JsonElement parent, string name)
@@ -122,37 +140,5 @@ internal sealed class SessionReconcileHandler : IMessageHandler
             }
         }
         return result;
-    }
-
-    private static HashSet<string> ReadReconcileIds(JsonElement result, string name)
-    {
-        var ids = new HashSet<string>();
-        if (result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in arr.EnumerateArray())
-            {
-                if (item.TryGetProperty("id", out var idEl) && idEl.GetString() is { } id)
-                    ids.Add(id);
-            }
-        }
-        return ids;
-    }
-
-    private static Dictionary<string, int?> ReadExitedCodes(JsonElement result, string name)
-    {
-        var codes = new Dictionary<string, int?>();
-        if (result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in arr.EnumerateArray())
-            {
-                if (!item.TryGetProperty("id", out var idEl) || idEl.GetString() is not { } id)
-                    continue;
-                int? exitCode = item.TryGetProperty("exitCode", out var ecEl) &&
-                                ecEl.ValueKind == JsonValueKind.Number
-                    ? ecEl.GetInt32() : null;
-                codes[id] = exitCode;
-            }
-        }
-        return codes;
     }
 }

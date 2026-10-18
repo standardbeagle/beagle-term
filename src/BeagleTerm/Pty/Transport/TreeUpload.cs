@@ -453,14 +453,39 @@ public static class StagedPlacementScript
     /// link itself is replaced instead, which is what GNU <c>mv -T</c> does; it is removed first
     /// rather than passing <c>-T</c>, which BSD <c>mv</c> (macOS hosts) does not have.
     /// </para>
+    /// <para>
+    /// Nor THROUGH a symlink at any level below <c>$DST</c>. <c>mkdir -p "$DST/cfg/x"</c> and
+    /// <c>mv -f f "$DST/cfg/authorized_keys"</c> both follow a <c>cfg -&gt; ~/.ssh</c> already on
+    /// the host, so a drop of <c>cfg/authorized_keys</c> overwrote the real one. Every existing
+    /// component under <c>$DST</c> is checked with <c>[ -L ]</c> before anything is created or
+    /// moved — a directory's own name included, since its contents would land behind it — and a
+    /// link refuses the commit, as <see cref="LocalTreeCopy"/> refuses one locally.
+    /// <c>$DST</c> itself is the user's choice and may be (or sit behind) a link.
+    /// POSIX parameter expansion only, so dash and BSD <c>sh</c> run it unchanged.
+    /// </para>
     /// </summary>
     public const string Commit =
         "(cd \"$STG\" && " +
-        "find . -type d -exec sh -c 'for d; do mkdir -p \"$0/$d\" || exit 1; done' \"$DST\" {} + && " +
-        "find . ! -type d -exec sh -c 'for f; do " +
+        "find . -type d -exec sh -c 'for d; do p=$d; " + RefuseLinkedComponents +
+        "mkdir -p \"$0/$d\" || exit 1; done' \"$DST\" {} + && " +
+        "find . ! -type d -exec sh -c 'for f; do p=${f%/*}; " + RefuseLinkedComponents +
         "if [ -d \"$0/$f\" ] && [ ! -L \"$0/$f\" ]; then echo \"$f: a directory is in the way\" >&2; exit 1; fi; " +
         "if [ -L \"$0/$f\" ]; then rm -f \"$0/$f\" || exit 1; fi; " +
         "mv -f \"$f\" \"$0/$f\" || exit 1; done' \"$DST\" {} +)";
+
+    /// <summary>
+    /// Inside <see cref="Commit"/>'s per-entry shell (<c>$0</c> = <c>$DST</c>): walks every
+    /// component of the relative path <c>$p</c> (a <c>find</c> path, <c>./a/b</c>) under <c>$0</c>
+    /// and exits non-zero at the first one that is a symlink. Runs inside single quotes, so it
+    /// carries none.
+    /// </summary>
+    internal const string RefuseLinkedComponents =
+        "r=$0; rest=${p#./}; " +
+        "while [ -n \"$rest\" ] && [ \"$rest\" != . ]; do " +
+        "c=${rest%%/*}; r=$r/$c; " +
+        "if [ -L \"$r\" ]; then echo \"$p: a symbolic link is in the way\" >&2; exit 1; fi; " +
+        "case $rest in */*) rest=${rest#*/};; *) rest=;; esac; " +
+        "done; ";
 }
 
 /// <summary>

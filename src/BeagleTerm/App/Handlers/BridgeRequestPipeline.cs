@@ -1,0 +1,203 @@
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// One request from the frontend to a session server, end to end: route the session manager it
+/// names, acquire (and wire) that host's bridge, send the RPC, and answer every way it can fail on
+/// the request's own <see cref="ReplyScope"/>.
+///
+/// <para>
+/// <c>SmHandler</c> and <c>ProcessHandler</c> each carried their own copy of this —
+/// <c>GetLocalBridgeAsync</c>, <c>GetBridgeForSessionAsync</c>, <c>TryBridgeCallAsync</c> — and the
+/// copies differed in which ids their failures echoed and which channel they used. A bridge that
+/// throws (a daemon killed under it, a timeout) rather than replying used to escape to the
+/// dispatcher's catch-all, whose generic <c>error</c> only an <c>rpc.ts</c> request can match: an
+/// <c>sm:exec</c> or a <c>process:spawn</c> then waited out its whole silence deadline. Here a
+/// fault is always answered on the request's channel, and the caller sees a
+/// <see cref="BridgeReply"/> that says whether anything is left for it to answer.
+/// </para>
+/// </summary>
+internal sealed class BridgeRequestPipeline
+{
+    private readonly SessionManagerBridgeResolver _routes;
+    private readonly Action<ISessionBridge, string?> _wire;
+    private readonly string _logPrefix;
+
+    /// <param name="wire">
+    /// Wires the handler's notification forwarding onto an acquired bridge. Called with the
+    /// session manager id for a remote route (DESIGN-1a correlation-tuple injection) and with null
+    /// for the local one.
+    /// </param>
+    public BridgeRequestPipeline(SessionManagerBridgeResolver routes, Action<ISessionBridge, string?> wire,
+        string logPrefix)
+    {
+        _routes = routes;
+        _wire = wire;
+        _logPrefix = logPrefix;
+    }
+
+    public SessionRoute RouteFor(string? sessionManagerId) => _routes.RouteFor(sessionManagerId);
+
+    /// <summary>
+    /// The bridge for <paramref name="sessionManagerId"/>, along the route
+    /// <see cref="SessionManagerBridgeResolver.RouteFor"/> gives it — the local one for an id
+    /// this backend never registered, on purpose: the local daemon is the judge of whether it
+    /// holds that manager. Null after answering the failure on <paramref name="scope"/>.
+    /// </summary>
+    public async Task<ISessionBridge?> AcquireAsync(string? sessionManagerId, ReplyScope scope)
+    {
+        var route = _routes.RouteFor(sessionManagerId);
+        try
+        {
+            var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config);
+            _wire(bridge, route.IsLocal ? null : sessionManagerId);
+            return bridge;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[{_logPrefix}] {(route.IsLocal ? "Local" : "Remote")} bridge unavailable: {ex}");
+            if (route.IsLocal)
+                // The local route speaks for no particular manager: an unregistered id lands here.
+                scope.WithoutErrorContext("sessionManagerId")
+                    .Error($"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+            else
+                scope.Error($"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Sends one RPC on a bridge that may be dying. A throw is answered here
+    /// (<see cref="BridgeReply.Answered"/>); a reply is handed back for the caller to read.
+    /// </summary>
+    public async Task<BridgeReply> CallAsync(ISessionBridge bridge, string rpcMethod, object? rpcParams,
+        ReplyScope scope, CancellationToken ct = default)
+    {
+        try
+        {
+            return BridgeReply.From(await bridge.SendRequestAsync(rpcMethod, rpcParams, ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller abandoned the request (rpc:cancel): nobody is waiting on an answer, so
+            // there is nothing to send. The bridge has already told the daemon.
+            return BridgeReply.AnsweredReply;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[{_logPrefix}] {rpcMethod} failed on the bridge: {ex}");
+            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}");
+            return BridgeReply.AnsweredReply;
+        }
+    }
+
+    /// <summary><see cref="AcquireAsync"/> then <see cref="CallAsync"/>.</summary>
+    public async Task<BridgeReply> SendAsync(string? sessionManagerId, string rpcMethod, object? rpcParams,
+        ReplyScope scope, CancellationToken ct = default)
+    {
+        var bridge = await AcquireAsync(sessionManagerId, scope);
+        return bridge is null ? BridgeReply.AnsweredReply : await CallAsync(bridge, rpcMethod, rpcParams, scope, ct);
+    }
+}
+
+/// <summary>
+/// What a bridge RPC came back with. Exactly one of: already answered to the frontend (the bridge
+/// could not be reached or threw), refused by the daemon, succeeded with a result, or succeeded
+/// with none — which is NOT success to a caller waiting on an answer (<see cref="BridgeRefusals.NoResult"/>).
+/// </summary>
+internal readonly record struct BridgeReply(bool Answered, JsonRpcError? Refusal, JsonElement? Result)
+{
+    public static readonly BridgeReply AnsweredReply = new(true, null, null);
+
+    public static BridgeReply From(JsonRpcResponse response)
+        => response.IsError ? new(false, response.Error, null) : new(false, null, response.Result);
+
+    public bool IsRefused => !Answered && Refusal is not null;
+
+    /// <summary>The result, when the daemon answered with one.</summary>
+    public bool TryGetResult(out JsonElement result)
+    {
+        if (!Answered && Refusal is null && Result is { } r && r.ValueKind != JsonValueKind.Undefined)
+        {
+            result = r;
+            return true;
+        }
+        result = default;
+        return false;
+    }
+}
+
+/// <summary>
+/// The daemon's STRUCTURED refusals, read in one place. Text is never matched: a refusal is one of
+/// these only when it carries the data that says so, and the daemon's own instance id with it —
+/// an older daemon, or another refusal worded alike, is not this case, and the caller treats it as
+/// "could not verify", never as proof.
+/// </summary>
+internal static class BridgeRefusals
+{
+    /// <summary>The <c>code</c> a refusal carries when the daemon no longer knows the manager.</summary>
+    public const string SessionManagerGoneCode = "session-manager-gone";
+
+    /// <summary>The <c>code</c> a refusal carries when the owning daemon has no such process.</summary>
+    public const string ProcessNotFoundCode = "not-found";
+
+    /// <summary>The <c>code</c> of an attach refused because another client holds the process.</summary>
+    public const string HeldElsewhereCode = "held-elsewhere";
+
+    /// <summary>
+    /// The allowlisted text for "the RPC succeeded and carried no result". A daemon of a slightly
+    /// different build answers <c>result: null</c>, which is not an error: every route used to skip
+    /// its success path and send NOTHING, which the caller cannot tell from a lost reply.
+    /// </summary>
+    public static string NoResult(string rpcMethod) => $"The host returned no result for {rpcMethod}";
+
+    /// <summary>
+    /// The daemon's "session manager not found": the manager it does not know, with its own
+    /// instance id (<c>SmRpcHandler.HandleSmExec</c>, <c>ProcessRpcHandler.HandleProcessSpawn</c>).
+    /// It is what separates "the daemon restarted under this page" from any other refusal, and the
+    /// one case the frontend recovers from by itself: rebind and resend — nothing ran.
+    /// </summary>
+    public static bool IsSessionManagerGone(JsonRpcError? error)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("daemonInstanceId", out _)
+            && data.TryGetProperty("sessionManagerId", out _);
+
+    /// <summary>
+    /// The daemon's "process not found" for exactly <paramref name="processId"/>, with its instance
+    /// id. Only proof when the daemon that said it is the one the request named
+    /// (<see cref="SessionRoute.IsKnown"/>) — the caller's half of the rule.
+    /// </summary>
+    public static bool IsProcessNotFound(JsonRpcError? error, string processId)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("daemonInstanceId", out _)
+            && data.TryGetProperty("processId", out var p)
+            && p.ValueKind == JsonValueKind.String
+            && string.Equals(p.GetString(), processId, StringComparison.Ordinal);
+
+    /// <summary>The client a refused attach names as the process's live holder, if any.</summary>
+    public static string? HolderClientId(JsonRpcError? error)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("holderClientId", out var holder)
+            && holder.ValueKind == JsonValueKind.String
+            && holder.GetString() is { Length: > 0 } id ? id : null;
+
+    /// <summary>
+    /// The daemon's per-process instance id off an RPC result, read defensively: absent, a
+    /// non-string, or blank all mean "unknown", which callers must treat as "cannot prove a
+    /// restart" rather than as a mismatch.
+    /// </summary>
+    public static string? DaemonInstanceId(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object) return null;
+        if (!result.TryGetProperty("daemonInstanceId", out var el)) return null;
+        if (el.ValueKind != JsonValueKind.String) return null;
+        var value = el.GetString();
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static JsonElement? DataOf(JsonRpcError? error)
+        => error?.Data is { ValueKind: JsonValueKind.Object } data ? data : null;
+}

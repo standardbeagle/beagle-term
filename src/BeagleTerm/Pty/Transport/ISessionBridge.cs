@@ -46,6 +46,21 @@ public interface ISessionBridgeManager
     void RemoveBridge(TransportConfig config);
 
     /// <summary>
+    /// Replaces the live bridge for <paramref name="config"/> with a freshly bootstrapped one,
+    /// telling everything attached to the old one, as a reconnect would: the old connection
+    /// raises <c>Disconnected</c> and the new one is announced with <see cref="BridgeReconnected"/>.
+    /// What a deliberate restart (the connection doctor's redeploy / restart-daemon) must use —
+    /// <see cref="RemoveBridge"/> followed by a connect strands every session on the old bridge.
+    /// The default, for a manager with no reconnect machinery, is exactly that pair.
+    /// </summary>
+    async Task<ISessionBridge> ReplaceBridgeAsync(TransportConfig config, CancellationToken ct = default,
+        IProgress<ConnectionProgress>? progress = null)
+    {
+        RemoveBridge(config);
+        return await GetOrCreateBridgeAsync(config, ct, progress).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// True when <see cref="TryGetConnectedBridge"/> answers authoritatively for this manager —
     /// i.e. a null from it really means "not connected right now". The real managers do; a
     /// manager that does not track connection state (test doubles) keeps the default, and callers
@@ -102,6 +117,23 @@ public interface ISessionBridgeManager
     /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
     void Disconnect(string connectionKey) { }
 
+    /// <summary>
+    /// Fired when a connection comes up attached to a session server on an OLDER build than this
+    /// GUI ships, because nobody approved replacing it (declined, or the question went
+    /// unanswered). Raised after the connection's <c>Connected</c> state, so a subscriber can show
+    /// it until the key's next state change.
+    /// </summary>
+    event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached { add { } remove { } }
+
+    /// <summary>
+    /// The user's "replace it now" for a connection that kept an older server: reconnects the key
+    /// as a replacement (<see cref="ReplaceBridgeAsync"/>) with the version question approved for
+    /// that one connect — the click IS the approval, so it is not asked again. Runs in the
+    /// background; the outcome arrives as ordinary connection state. False when this manager does
+    /// not own the key or the key is not on an older server.
+    /// </summary>
+    bool ReplaceOlderServer(string connectionKey) => false;
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
@@ -118,6 +150,13 @@ public interface ISessionBridgeManager
     /// connected (no loop was running, so nobody was waiting).</para>
     /// </summary>
     event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+}
+
+/// <summary>A connection that came up on an older session server (<see cref="ISessionBridgeManager.OlderServerAttached"/>).</summary>
+public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities.OlderServerNotice notice) : EventArgs
+{
+    public string ConnectionKey { get; } = connectionKey;
+    public Utilities.OlderServerNotice Notice { get; } = notice;
 }
 
 /// <summary>Event args for bridge reconnection.</summary>

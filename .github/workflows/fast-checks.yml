@@ -1,6 +1,6 @@
 name: Fast Checks
 
-# The fast feedback tier: the ~45s unit gate (same filter as `tman gate`) plus the
+# The fast feedback tier: the unit gate (~4000 tests, about a minute of test phase) (same filter as `tman gate`) plus the
 # frontend unit tests and svelte-check. dotnet-tests.yml and e2e.yml are the slow tiers —
 # this exists so an obvious breakage fails a PR in minutes instead of half an hour.
 

@@ -705,6 +705,14 @@
     aria-expanded={obj.isExpandable ? isTreeExpanded : undefined}
     tabindex={effectiveFocusId === obj.id ? 0 : -1}
     onfocus={() => { focusedId = obj.id; }}
+    onblur={(e) => {
+      // Focus leaving the tree (the next command, Ctrl+/, a click elsewhere) drops the
+      // highlight; moving between rows or into a row's own buttons and inputs keeps it.
+      // This used to happen only as a side effect of every process update re-copying
+      // `objects`, which reset focusedId in every table on the page.
+      const next = e.relatedTarget as Node | null;
+      if (!next || !gridEl?.contains(next)) focusedId = null;
+    }}
   >
     <div class="cell icons" style="padding-left: {depth * 16}px">
       {#if obj.isExpandable}

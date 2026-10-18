@@ -44,7 +44,8 @@ socket.send(JSON.stringify({
   payload: { sessionManagerId, command: 'htop', cols: 80, rows: 24, correlationId },
 }));
 // Most specs never send this by hand: runCommand(page, 'htop') goes through sm:exec and the
-// backend's pty:resolveCommand decides it needs a PTY (single-source-of-truth rule).
+// backend decides inside that request (`routePty` → `sm:exec:routed`) that it needs a PTY
+// (single-source-of-truth rule).
 ```
 
 ```csharp

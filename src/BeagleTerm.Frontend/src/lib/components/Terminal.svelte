@@ -21,7 +21,8 @@
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
-  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
+  import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
 
   // Connection doctor state
@@ -171,37 +172,22 @@
   }
 
   /**
-   * Resolve a session target string to a PTY process.
-   * Resolution order: exact sessionId match -> case-insensitive name match -> unique prefix match.
-   * Returns the process or null with a reason string.
+   * Brings a PTY tile to the front: its desktop becomes the active tab and the tile its
+   * foreground process. What `/attach` and `/fg` mean for a tile — it already has its own
+   * terminal, so attaching a second block to the same process would take the pipe from it.
+   * The confirmation lands in the tab the command was typed into, before the switch.
    */
-  function resolveSessionTarget(target: string): { session: typeof desktopStore.ptyProcesses[0] | null; error?: string } {
-    const all = desktopStore.ptyProcesses;
-    if (all.length === 0) return { session: null, error: 'No sessions available' };
+  function bringTileForward(command: string, ref: TileRef) {
+    desktopStore.addSystemInfo(command, `Foregrounded "${ref.tile.name}"`);
+    desktopStore.setActiveDesktop(ref.desktopId);
+    desktopStore.foregroundProcess(ref.desktopId, ref.tile.id);
+  }
 
-    // Exact sessionId match
-    const byId = all.find((p) => p.sessionId === target);
-    if (byId) return { session: byId };
-
-    // Case-insensitive name match
-    const lower = target.toLowerCase();
-    const byName = all.filter((p) => p.name.toLowerCase() === lower);
-    if (byName.length === 1) return { session: byName[0] };
-    if (byName.length > 1) {
-      return { session: null, error: `Ambiguous name "${target}": ${byName.map((p) => p.name).join(', ')}` };
-    }
-
-    // Unique prefix match (sessionId or name)
-    const prefixMatches = all.filter(
-      (p) => p.sessionId?.startsWith(target) || p.name.toLowerCase().startsWith(lower)
-    );
-    if (prefixMatches.length === 1) return { session: prefixMatches[0] };
-    if (prefixMatches.length > 1) {
-      const candidates = prefixMatches.map((p) => `${p.name} (${p.sessionId?.slice(0, 8)})`).join(', ');
-      return { session: null, error: `Ambiguous target "${target}": ${candidates}` };
-    }
-
-    return { session: null, error: `No session matching "${target}"` };
+  /** The PTY tile in front on the active desktop, with its desktop — the "current session". */
+  function activeTile(): TileRef | null {
+    const desktopId = desktopStore.activeDesktopId;
+    const tile = desktopStore.activePtyProcess;
+    return desktopId && tile ? { desktopId, tile } : null;
   }
 
   /**
@@ -254,7 +240,7 @@
           desktopStore.addSystemInfo(command, 'No sessions');
         } else {
           const lines = all.map((p, i) => {
-            const active = p.sessionId === desktopStore.activePtySessionId ? ' *' : '';
+            const active = p.id === desktopStore.activePtyProcess?.id ? ' *' : '';
             const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
             return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
           });
@@ -263,14 +249,21 @@
         return true;
       }
 
+      // These resolve a tile by what a current tile actually carries (utils/tile-target.ts): its
+      // own id, its daemon process, its name. They resolved on the legacy `sessionId`, which a
+      // tile from process:spawn or restore never has — so each one failed, and a by-name match
+      // was refused with `undefined` as the reason.
       case '/detach': {
-        const activeId = desktopStore.activePtySessionId;
-        if (!activeId) {
-          desktopStore.addSystemInfo(command, 'No active PTY session to detach');
+        const ref = activeTile();
+        if (!ref) {
+          desktopStore.addSystemError(command, 'No active PTY session to detach');
           return true;
         }
-        desktopStore.detachPtySession(activeId);
-        desktopStore.addSystemInfo(command, `Detached session`);
+        // Detaching keeps the process running and takes it off screen. A legacy pty:* session
+        // is detached in its own id-space; a tile is backgrounded, which is the same act.
+        if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
+        else desktopStore.backgroundProcess(ref.desktopId, ref.tile.id);
+        desktopStore.addSystemInfo(command, `Detached "${ref.tile.name}"`);
         return true;
       }
 
@@ -279,15 +272,12 @@
           desktopStore.addSystemInfo(command, 'Usage: /attach <name|id>');
           return true;
         }
-        const resolved = resolveSessionTarget(rest);
-        if (!resolved.session || !resolved.session.sessionId) {
-          desktopStore.addSystemInfo(command, resolved.error!);
+        const resolved = resolveTileTarget(desktopStore.desktops, rest);
+        if (!resolved.ok) {
+          desktopStore.addSystemError(command, resolved.error);
           return true;
         }
-        createInlinePtyExecution(command, {
-          attachSessionId: resolved.session.sessionId,
-          args: [],
-        });
+        bringTileForward(command, resolved.ref);
         return true;
       }
 
@@ -296,13 +286,15 @@
           desktopStore.addSystemInfo(command, 'Usage: /kill <name|id>');
           return true;
         }
-        const resolved = resolveSessionTarget(rest);
-        if (!resolved.session || !resolved.session.sessionId) {
-          desktopStore.addSystemInfo(command, resolved.error!);
+        const resolved = resolveTileTarget(desktopStore.desktops, rest);
+        if (!resolved.ok) {
+          desktopStore.addSystemError(command, resolved.error);
           return true;
         }
-        desktopStore.closePtySession(resolved.session.sessionId);
-        desktopStore.addSystemInfo(command, `Killed session "${resolved.session.name}"`);
+        // killProcess ends the tile's daemon process (by its session manager), releases its
+        // session, and removes the tile.
+        desktopStore.killProcess(resolved.ref.desktopId, resolved.ref.tile.id);
+        desktopStore.addSystemInfo(command, `Killed session "${resolved.ref.tile.name}"`);
         return true;
       }
 
@@ -311,12 +303,13 @@
           desktopStore.addSystemInfo(command, 'Usage: /rename <new-name>');
           return true;
         }
-        const activeId = desktopStore.activePtySessionId;
-        if (!activeId) {
-          desktopStore.addSystemInfo(command, 'No active PTY session to rename');
+        const ref = activeTile();
+        if (!ref) {
+          desktopStore.addSystemError(command, 'No active PTY session to rename');
           return true;
         }
-        desktopStore.renamePtySession(activeId, rest);
+        if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
+        else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
         desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
         return true;
       }
@@ -422,30 +415,22 @@
 
       case '/fg': {
         if (rest) {
-          const resolved = resolveSessionTarget(rest);
-          if (!resolved.session || !resolved.session.sessionId) {
-            desktopStore.addSystemInfo(command, resolved.error!);
+          const resolved = resolveTileTarget(desktopStore.desktops, rest);
+          if (!resolved.ok) {
+            desktopStore.addSystemError(command, resolved.error);
             return true;
           }
-          createInlinePtyExecution(command, {
-            attachSessionId: resolved.session.sessionId,
-            args: [],
-          });
-        } else {
-          // Foreground first backgrounded session
-          const bg = desktopStore.backgroundedPtyProcesses;
-          if (bg.length === 0) {
-            desktopStore.addSystemInfo(command, 'No backgrounded sessions');
-            return true;
-          }
-          const first = bg[0];
-          if (first.sessionId) {
-            createInlinePtyExecution(command, {
-              attachSessionId: first.sessionId,
-              args: [],
-            });
-          }
+          bringTileForward(command, resolved.ref);
+          return true;
         }
+        // The first backgrounded tile. It used to do nothing at all — not even say so — for a
+        // tile with no legacy session id, which is every current one.
+        const first = ptyTiles(desktopStore.desktops).find((r) => r.tile.state === 'backgrounded');
+        if (!first) {
+          desktopStore.addSystemInfo(command, 'No backgrounded sessions');
+          return true;
+        }
+        bringTileForward(command, first);
         return true;
       }
 
@@ -567,10 +552,10 @@
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
-  ): void {
-    if (!target) return;
+  ): string | null {
+    if (!target) return null;
     const ctx = getContextFor(target);
-    desktopStore.createPtyExecutionOn(target, command, {
+    return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
       host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
@@ -612,49 +597,26 @@
   }
 
   /**
-   * Route a non-slash command to PTY if the backend determines it is a native
-   * executable or TUI command. Returns true if routed to PTY, false if the
-   * caller should fall through to PowerShell execution.
+   * How a command the backend routed to a PTY (`sm:exec:routed`) is opened: as an inline terminal
+   * on the tab it was typed into. The routing itself is the backend's (single-source-of-truth
+   * rule), decided inside the `sm:exec` request — it used to be a separate `pty:resolveCommand`
+   * round trip awaited before every submit, which cost a PowerShell command a trip that decided
+   * nothing.
    */
-  async function routeViaPtyDetection(command: string, target: ExecutionTarget | null): Promise<boolean> {
-    // No tab to run it in: nothing to route, and the caller has nowhere to send it either.
-    if (!target) return false;
-    const ctx = getContextFor(target);
-    // Pass the session manager id: routing is a Get-Command lookup, and it must run in the
-    // runspace the command will actually execute in, or the user's own aliases and functions
-    // are invisible to it.
-    const outcome = await ptyStore.resolveCommand(
-      command,
-      ctx.process?.sessionId ?? undefined,
-      ctx.sessionManagerId
-    );
-
-    // resolveCommand waits behind a running command (up to 30s). Everything below acts on the
-    // tab the command was typed into — never on whichever is in front now. If that tab closed
-    // in the meantime the command is dropped, visibly, rather than run somewhere else.
-    if (!desktopStore.resolveExecutionTarget(target)) {
-      desktopStore.reportDroppedCommand(command);
-      return true;
-    }
-
-    // Resolution failed outright. Report it and stop: falling through to
-    // PowerShell would hang on the same broken bridge, and launching a PTY
-    // would render an empty terminal with no explanation at all.
-    if (outcome.failure) {
-      desktopStore.addSystemError(command, `Could not run "${command}": ${outcome.failure}`, target);
-      return true;
-    }
-
-    if (outcome.recommendPty) {
-      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside
-      // the PowerShell runspace; a PTY execs the binary directly with no shell to expand it,
-      // so spawning the typed token would fail with "could not start terminal process".
-      // The label keeps the user's own text — they typed `cdsp`, not the expansion.
-      const [executable, ...args] = parseCommandLine(outcome.resolvedCommand ?? command);
-      createInlinePtyExecution(command, { command: executable, args }, target);
-      return true;
-    }
-    return false;
+  function ptyRouteFor(command: string, target: ExecutionTarget): PtyRouteHandler {
+    return (resolvedCommand) => {
+      // The route can be decided behind a running command (up to 30s). Everything below acts on
+      // the tab the command was typed into — never on whichever is in front now. If that tab
+      // closed in the meantime the command is dropped, visibly (createPtyExecutionOn reports it),
+      // rather than run somewhere else.
+      //
+      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside the
+      // PowerShell runspace; a PTY execs the binary directly with no shell to expand it, so
+      // spawning the typed token would fail with "could not start terminal process". The label
+      // keeps the user's own text — they typed `cdsp`, not the expansion.
+      const [executable, ...args] = parseCommandLine(resolvedCommand ?? command);
+      return createInlinePtyExecution(command, { command: executable, args }, target);
+    };
   }
 
   /**
@@ -729,11 +691,10 @@
    * 2. AI commands (/summarize, /explain, etc.)
    * 3. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
    * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
-   * 5. Backend PTY detection (resolveCommand) for native executables
-   * 6. Falls through to PowerShell execution (handled by caller)
+   * 5. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
+   *    (`routePty`, with {@link ptyRouteFor} spawning a command that needs a terminal)
    *
    * `target` is the tab the command was typed into, captured by the caller at the keypress.
-   * Steps 1-4 run synchronously inside that keypress; step 5 awaits, so it carries the target.
    */
   async function handleCommandExecute(
     command: string,
@@ -761,7 +722,8 @@
       return true;
     }
 
-    return routeViaPtyDetection(command, target);
+    void target;
+    return false;
   }
 
   // Props using Svelte 5 $props rune
@@ -851,6 +813,7 @@
 
   // Export the execute handler via context so CommandInput can use it
   setContext('terminal-execute-handler', handleCommandExecute);
+  setContext('terminal-pty-route', ptyRouteFor);
 
   let outputContainer: HTMLDivElement;
   let commandInputRef: { focus: () => void } | undefined;
@@ -927,8 +890,11 @@
     desktopStore.recordInlinePtySession(executionId, sessionId);
   }
 
-  function handlePtySessionExited(executionId: string, exitCode: number | null, sessionId?: string) {
-    const live = sessionId ?? desktopStore.getLiveInlinePtySession(executionId);
+  function handlePtySessionExited(executionId: string, exitCode: number | null, _sessionId?: string) {
+    // Read from the store, not the terminal's own id: a `process:exited` is settled by the store
+    // first (it outlives this component, and must end a block whose terminal is unmounted), and a
+    // session it already forgot is not forgotten a second time.
+    const live = desktopStore.getLiveInlinePtySession(executionId);
     desktopStore.completePtyExecution(executionId, exitCode);
     // The session is gone, so drop its restore record — otherwise the next reload
     // resurrects a tile for a dead process.
@@ -982,9 +948,8 @@
     if (shouldYieldToTerminal(event)) return;
 
     // Ctrl+C to cancel current execution
-    if (event.ctrlKey && event.key === 'c' && desktopStore.isExecuting) {
+    if (event.ctrlKey && event.key === 'c' && desktopStore.cancel()) {
       event.preventDefault();
-      desktopStore.cancel();
     }
 
     // Ctrl+L to clear terminal output
@@ -1113,6 +1078,10 @@
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
+        onDock={() => {
+          const outcome = desktopStore.dockTerminal(execution.id);
+          if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+        }}
       />
     {/each}
 

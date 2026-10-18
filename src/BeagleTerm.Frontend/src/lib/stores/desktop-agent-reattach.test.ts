@@ -176,7 +176,8 @@ describe('agent chat reattach on restore', () => {
 
     emit('acp:sessions', {
       sessionManagerId: 'sm-local',
-      sessions: [{ sessionId: 'a-dead', exited: true }]
+      sessions: [{ sessionId: 'a-dead', exited: true }],
+      verdicts: { 'a-dead': { verdict: 'exited' } }
     });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-dead' });
@@ -184,12 +185,46 @@ describe('agent chat reattach on restore', () => {
   });
 
   it('forgets an agent the host no longer knows about at all', async () => {
-    restoreDesktopWithAgents([{ sessionId: 'a-gone', kind: 'acp' }]);
+    restoreDesktopWithAgents([{ sessionId: 'a-gone', kind: 'acp', daemonInstanceId: 'daemon-A' }]);
     await settle();
 
-    emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+    // Recorded under the daemon that answers, and not listed: the backend calls that an exit.
+    emit('acp:sessions', {
+      sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [],
+      verdicts: { 'a-gone': { verdict: 'exited' } }
+    });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-gone' });
+  });
+
+  it('sends each record it verifies, with the daemon it was recorded under, on the list request', async () => {
+    restoreDesktopWithAgents([
+      { sessionId: 'a-1', kind: 'acp', daemonInstanceId: 'daemon-A' },
+      { sessionId: 'a-2', kind: 'acp' }
+    ]);
+    await settle();
+
+    // The backend owns the exited / restarted / unverified rule, so it must be told what to rule
+    // on. A record with no recorded daemon goes without one — never with a guessed id.
+    const [request] = sent('acp:list');
+    expect(request.verify).toEqual(expect.arrayContaining([
+      { id: 'a-1', daemonInstanceId: 'daemon-A' },
+      { id: 'a-2' }
+    ]));
+    expect(request.verify).toHaveLength(2);
+  });
+
+  it('keeps a not-listed record the reply gives no verdict for — a missing answer is never an exit', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-quiet', kind: 'acp', daemonInstanceId: 'daemon-A' }]);
+    await settle();
+
+    // A host or backend that predates `verdicts`: the list alone proves nothing.
+    emit('acp:sessions', { sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [] });
+
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
+    expect(interruptions.reasonFor('a-quiet')).toBe('unverified');
+    expect(interruptions.interruptions[0]).toMatchObject({ sessionIds: ['a-quiet'], reason: 'unverified' });
   });
 
   it('ignores an answer from a different host', async () => {
@@ -287,7 +322,8 @@ describe('agent chat reattach on restore', () => {
 
     emit('sm:processes', {
       sessionManagerId: 'sm-local',
-      processes: [{ id: 'p-dead', kind: 'pty', state: 'exited', name: 'claude' }]
+      processes: [{ id: 'p-dead', kind: 'pty', state: 'exited', name: 'claude' }],
+      verdicts: { 'p-dead': { verdict: 'exited' } }
     });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-dead' });
@@ -364,11 +400,12 @@ describe('agent chat reattach on restore', () => {
   });
 
   /**
-   * A record missing from the live list means one of two opposite things, and only the daemon
-   * instance id separates them: on the SAME daemon the agent exited; on a DIFFERENT daemon the
-   * daemon restarted and took it. The second is a casualty — kept and reported, exactly as the
-   * inline-PTY path does — not a record to forget. Forgetting it silently erased every agent chat
-   * from a desktop on each daemon restart.
+   * A record missing from the live list means one of three things, and the backend's verdict
+   * (SessionReconciler — the one owner of the rule) says which: on the SAME daemon the agent
+   * exited; on a DIFFERENT daemon the daemon restarted and took it; with either side unknown
+   * nothing is proven. A casualty is kept and reported, exactly as the inline-PTY path does —
+   * not a record to forget. Forgetting it silently erased every agent chat from a desktop on each
+   * daemon restart. An unverified one is kept and reported too.
    */
   describe('daemon restart', () => {
     it('keeps and reports an ACP chat lost to a daemon restart instead of forgetting it', async () => {
@@ -378,7 +415,10 @@ describe('agent chat reattach on restore', () => {
       ]);
       await settle();
 
-      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', sessions: [],
+        verdicts: { 'a-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+      });
 
       expect(sent('desktop:forgetAttachment')).toHaveLength(0);
       expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
@@ -403,21 +443,35 @@ describe('agent chat reattach on restore', () => {
       ]);
       await settle();
 
-      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [],
+        verdicts: { 'a-exited': { verdict: 'exited' } }
+      });
 
       expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-exited' });
       expect(interruptions.interruptions).toHaveLength(0);
     });
 
-    it('forgets when the record carries no daemon id — a restart cannot be proven', async () => {
+    it('keeps and reports as unverified a record with no daemon id — neither an exit nor a restart is proven', async () => {
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       restoreDesktopWithAgents([{ sessionId: 'a-old', kind: 'acp' }]);
       await settle();
 
-      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', sessions: [],
+        verdicts: { 'a-old': { verdict: 'unverified', reason: 'the record names no daemon' } }
+      });
 
+      expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+      expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
+      expect(interruptions.reasonFor('a-old')).toBe('unverified');
+      expect(interruptions.interruptions).toHaveLength(1);
+      expect(interruptions.interruptions[0]).toMatchObject({
+        sessionIds: ['a-old'], reason: 'unverified', what: '/acp agent chat'
+      });
+      // Retiring it is the user's decision, and the only path that forgets the record.
+      interruptions.interruptions[0].retire?.('a-old');
       expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-old' });
-      expect(interruptions.interruptions).toHaveLength(0);
     });
 
     it('applies the same split to Copilot and Claude chats', async () => {
@@ -429,8 +483,17 @@ describe('agent chat reattach on restore', () => {
       ]);
       await settle();
 
-      emit('copilot:sessions', { sessionManagerId: 'sm-local', sessions: [] });
-      emit('sm:processes', { sessionManagerId: 'sm-local', processes: [] });
+      emit('copilot:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', sessions: [],
+        verdicts: { 'c-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+      });
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
+        verdicts: {
+          'p-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' },
+          'p-exited': { verdict: 'exited' }
+        }
+      });
 
       expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'p-exited' }]);
       expect(interruptions.reasonFor('c-lost')).toBe('daemon-restarted');
@@ -624,12 +687,15 @@ describe('agent chat reattach on restore', () => {
   it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },
-      { sessionId: 'c-dead', kind: 'copilot' }
+      { sessionId: 'c-dead', kind: 'copilot', daemonInstanceId: 'daemon-A' }
     ]);
     await settle();
 
     emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
-    emit('copilot:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+    emit('copilot:sessions', {
+      sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [],
+      verdicts: { 'c-dead': { verdict: 'exited' } }
+    });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'c-dead' });
     const restores = desktopStore.takePendingAgentRestores('d1');
@@ -695,12 +761,15 @@ describe('agent chat reattach on restore', () => {
 
     it('still forgets the dead one of two and publishes the survivor', async () => {
       restoreDesktopWithAgents([
-        { sessionId: 'a-dead', kind: 'acp' },
-        { sessionId: 'a-live', kind: 'acp' }
+        { sessionId: 'a-dead', kind: 'acp', daemonInstanceId: 'daemon-A' },
+        { sessionId: 'a-live', kind: 'acp', daemonInstanceId: 'daemon-A' }
       ]);
       await settle();
 
-      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-live' }] });
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [{ sessionId: 'a-live' }],
+        verdicts: { 'a-dead': { verdict: 'exited' }, 'a-live': { verdict: 'alive' } }
+      });
 
       expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'a-dead' }]);
       expect(desktopStore.takePendingAgentRestores('d1').map((r) => r.sessionId)).toEqual(['a-live']);

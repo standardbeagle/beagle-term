@@ -109,6 +109,62 @@ public static class JsonRpcProtocol
         JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions).Length;
 
     /// <summary>
+    /// <see cref="SerializedUtf8Length{T}"/> for a caller measuring many values in a row (a
+    /// <c>db.query</c> reply budgets every cell): one reused <see cref="Utf8JsonWriter"/> over a
+    /// writer that counts the bytes and keeps none, so a measurement allocates no array of the
+    /// value's size. Same options and encoder as the protocol, so the count is identical.
+    /// Not thread-safe: one per caller.
+    /// </summary>
+    public sealed class Utf8LengthMeter
+    {
+        private readonly CountingBufferWriter _sink = new();
+        private readonly Utf8JsonWriter _writer;
+
+        public Utf8LengthMeter()
+        {
+            // Everything that changes the BYTES the serializer writes comes from the protocol's own
+            // options; MaxDepth and validation only decide whether it throws.
+            _writer = new Utf8JsonWriter(_sink, new JsonWriterOptions
+            {
+                Encoder = JsonOptions.Encoder,
+                Indented = JsonOptions.WriteIndented,
+                MaxDepth = JsonOptions.MaxDepth == 0 ? 64 : JsonOptions.MaxDepth,
+                SkipValidation = true,
+            });
+        }
+
+        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Budgeting serializes the same contract types the response does")]
+        public int Measure<T>(T value)
+        {
+            _sink.Count = 0;
+            _writer.Reset(_sink);
+            JsonSerializer.Serialize(_writer, value, JsonOptions);
+            _writer.Flush();
+            return checked((int)_sink.Count);
+        }
+
+        /// <summary>Hands out one scratch buffer over and over and counts what is committed to it.</summary>
+        private sealed class CountingBufferWriter : System.Buffers.IBufferWriter<byte>
+        {
+            private byte[] _scratch = new byte[4096];
+            public long Count;
+
+            public void Advance(int count) => Count += count;
+
+            public Memory<byte> GetMemory(int sizeHint = 0) => Scratch(sizeHint);
+
+            public Span<byte> GetSpan(int sizeHint = 0) => Scratch(sizeHint);
+
+            private byte[] Scratch(int sizeHint)
+            {
+                if (sizeHint > _scratch.Length)
+                    _scratch = new byte[Math.Max(sizeHint, _scratch.Length * 2)];
+                return _scratch;
+            }
+        }
+    }
+
+    /// <summary>
     /// Serializes a JSON-RPC error response.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "JSON-RPC uses Dictionary<string, object?> with primitive values")]

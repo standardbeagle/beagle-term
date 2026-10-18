@@ -2,7 +2,7 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
@@ -15,6 +15,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
+  import { isTypingElsewhere } from '$lib/utils/focus-guard';
 
   interface Props {
     /**
@@ -64,6 +65,11 @@
   const executeHandler = getContext<
     ((command: string, target: ExecutionTarget | null) => Promise<boolean>) | undefined
   >('terminal-execute-handler');
+  // How a command the backend routes to a PTY is opened. Present (inside a Terminal), it makes the
+  // submit ask the backend to route in the same request; absent, the command runs in PowerShell.
+  const ptyRouteFor = getContext<
+    ((command: string, target: ExecutionTarget) => PtyRouteHandler) | undefined
+  >('terminal-pty-route');
 
   const overlayManager = getOverlayManager();
 
@@ -74,10 +80,12 @@
    */
   async function handleExecute(command: string) {
     // WHERE this command runs is decided now, at the keypress, and carried through the await
-    // below. The handler's PTY routing can wait up to 30s behind a running command; reading the
-    // active tab after it sent the command to whatever the user had switched to in the meantime
-    // — possibly a different host.
+    // below and into the PTY route. The backend's routing can wait up to 30s behind a running
+    // command; reading the active tab after it sent the command to whatever the user had switched
+    // to in the meantime — possibly a different host.
     const target = desktopStore.captureExecutionTarget();
+    // The keypress is when the user submitted, and what fe.cmd.* measure from.
+    const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
     // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
     // rather than silently enabling bash transpilation.
@@ -97,7 +105,9 @@
 
     // Normal execution, on the captured tab. executeOn drops the command with a notice if that
     // tab closed while the handler was out; it never reroutes it.
-    if (target) desktopStore.executeOn(target, command, bashMode);
+    if (target) {
+      desktopStore.executeOn(target, command, bashMode, submittedAt, ptyRouteFor?.(command, target));
+    }
   }
 
   let inputElement: HTMLTextAreaElement;
@@ -126,6 +136,10 @@
   // left to race the new one.
   let inFlightCompletion: AbortController | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  // Blur hides the dropdown after a grace period (so a click on an item lands first). The timer
+  // must die when focus comes back: left running, a blur-then-refocus followed by Tab within the
+  // grace period opened the dropdown only for the old blur to close it — phantom text, no list.
+  let blurTimer: ReturnType<typeof setTimeout> | null = null;
 
   // PsBash runtime module status — queried per session
   let psBashLoaded = $state(true);
@@ -139,12 +153,18 @@
     clearCompletions();
   }) ?? undefined);
 
+  // The focuses nobody asked for — mount, session ready, command finished — never take the
+  // keyboard from another text field (a tab's rename box commits on blur). See focus-guard.
+  function autoFocus() {
+    if (!isTypingElsewhere(inputElement)) inputElement?.focus();
+  }
+
   // Refocus input when command execution completes
   $effect(() => {
     const isExecuting = desktopStore.isExecuting;
     if (wasExecuting && !isExecuting) {
       // Command just finished - refocus input
-      tick().then(() => inputElement?.focus());
+      tick().then(autoFocus);
     }
     wasExecuting = isExecuting;
   });
@@ -154,7 +174,7 @@
   $effect(() => {
     const ready = desktopStore.isSessionReady;
     if (!wasSessionReady && ready) {
-      tick().then(() => inputElement?.focus());
+      tick().then(autoFocus);
     }
     wasSessionReady = ready;
   });
@@ -217,10 +237,11 @@
   }
 
   onMount(() => {
-    inputElement?.focus();
+    autoFocus();
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (blurTimer) clearTimeout(blurTimer);
       // Settle an in-flight completion rather than leaving it attached to a destroyed input.
       inFlightCompletion?.abort();
       inFlightCompletion = null;
@@ -498,10 +519,9 @@
         break;
 
       case 'c':
-        if (event.ctrlKey && desktopStore.isExecuting) {
-          event.preventDefault();
-          desktopStore.cancel();
-        }
+        // cancel() says whether there was anything to stop, a command still waiting to start
+        // included; otherwise Ctrl+C is left to copy.
+        if (event.ctrlKey && desktopStore.cancel()) event.preventDefault();
         break;
     }
   }
@@ -715,8 +735,18 @@
       oninput={handleInput}
       onscroll={syncOverlayScroll}
       onkeydown={handleKeyDown}
-      onfocus={() => { inputFocused = true; }}
-      onblur={() => { inputFocused = false; setTimeout(() => showDropdown = false, 150); }}
+      onfocus={() => {
+        inputFocused = true;
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+      }}
+      onblur={() => {
+        inputFocused = false;
+        if (blurTimer) clearTimeout(blurTimer);
+        blurTimer = setTimeout(() => {
+          blurTimer = null;
+          if (!inputFocused) showDropdown = false;
+        }, 150);
+      }}
       disabled={!desktopStore.isSessionReady}
       placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length)}
       spellcheck="false"

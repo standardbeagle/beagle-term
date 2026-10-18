@@ -173,6 +173,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
             managed.AttachAndStartReading(client);
         }
+        catch (ExecutableNotFoundException notFound)
+        {
+            // Allowlisted: fixed text around the name the client sent, and it says what to do —
+            // "Internal error" left a /claude panel with nothing to act on.
+            RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
+                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+        }
         catch (Exception ex)
         {
             if (!request.IsNotification)
@@ -250,7 +259,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -393,7 +402,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -457,7 +466,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -506,7 +515,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -550,7 +559,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -594,7 +603,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -638,7 +647,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -672,19 +681,26 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         // process.exited must reach whoever currently holds the process, not a dead connection.
         _processOwners[processId] = client.Id;
 
-        if (!request.IsNotification)
+        // The claim holds live delivery until the resume, so the resume runs whatever happens to
+        // the reply: a write that throws must not leave the process's output held forever.
+        try
         {
-            await client.WriteResponseAsync(request.Id, new
+            if (!request.IsNotification)
             {
-                processId,
-                state = managed.Model.State.ToString(),
-                cols = managed.Model.Cols,
-                rows = managed.Model.Rows,
-                daemonInstanceId = SessionServer.InstanceId
-            }, cancellationToken);
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    processId,
+                    state = managed.Model.State.ToString(),
+                    cols = managed.Model.Cols,
+                    rows = managed.Model.Rows,
+                    daemonInstanceId = SessionServer.InstanceId
+                }, cancellationToken);
+            }
         }
-
-        await managed.ResumeAfterAttachAsync(client);
+        finally
+        {
+            await managed.ResumeAfterAttachAsync(client);
+        }
     }
 
     private void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -771,13 +787,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     /// without an exit event reaching <see cref="OnProcessExited"/> — notably those disposed
     /// wholesale when their session manager is swept — so the index cannot grow unbounded or keep
     /// disposed processes resolvable. Driven from the server's periodic sweep.
+    ///
+    /// Only an exit already REPORTED is pruned (<see cref="ManagedProcess.ExitReported"/>): one
+    /// still draining reads Exited for up to 2s before <see cref="OnProcessExited"/> runs, and
+    /// removing its owner then meant that notification had no recipient.
     /// </summary>
     internal int PruneExitedProcesses()
     {
         var pruned = 0;
         foreach (var (processId, managed) in _processIndex)
         {
-            if (managed.Model.State != ProcessModelState.Exited) continue;
+            if (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported) continue;
             if (!_processIndex.TryRemove(new KeyValuePair<string, ManagedProcess>(processId, managed)))
                 continue;
             _processOwners.TryRemove(processId, out _);
@@ -877,4 +897,11 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>
+    /// The structured half of "Process 'x' not found": which process, and which daemon says so.
+    /// The GUI reads THIS — never the message text — as proof the process is gone
+    /// (<c>BridgeRefusals.IsProcessNotFound</c>), and only from the host the request named.
+    /// </summary>
+    private static object ProcessNotFoundData(string? processId)
+        => new { processId, daemonInstanceId = SessionServer.InstanceId };
 }

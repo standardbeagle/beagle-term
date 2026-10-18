@@ -248,7 +248,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-        var (bytes, mimeType, error) = await _context.ServeFileAsync("/tmp/doc.pdf");
+        var (bytes, mimeType, error) = await _context.Files.ServeFileAsync("/tmp/doc.pdf");
 
         Assert.Null(error);
         Assert.Equal(content, bytes);
@@ -262,7 +262,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, null, new JsonRpcError(-32600, "Access denied")));
 
-        var (bytes, mimeType, error) = await _context.ServeFileAsync("/etc/shadow");
+        var (bytes, mimeType, error) = await _context.Files.ServeFileAsync("/etc/shadow");
 
         Assert.Null(bytes);
         Assert.Null(mimeType);
@@ -276,7 +276,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-        var (bytes, _, error) = await _context.ServeFileAsync("/empty");
+        var (bytes, _, error) = await _context.Files.ServeFileAsync("/empty");
 
         Assert.NotNull(bytes);
         Assert.Empty(bytes);
@@ -289,7 +289,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L,
             JsonDocument.Parse("""{"mimeType":"text/plain","size":0}""").RootElement, null));
 
-        var (bytes, _, error) = await _context.ServeFileAsync("/missing-content");
+        var (bytes, _, error) = await _context.Files.ServeFileAsync("/missing-content");
 
         Assert.Null(bytes);
         Assert.Equal("Empty content from remote", error);
@@ -304,7 +304,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-        var (_, mimeType, error) = await _context.ServeFileAsync("/unknown");
+        var (_, mimeType, error) = await _context.Files.ServeFileAsync("/unknown");
 
         Assert.Null(error);
         Assert.Equal("application/octet-stream", mimeType);

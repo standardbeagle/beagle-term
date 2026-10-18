@@ -13,6 +13,7 @@ import {
   DESTRUCTIVE_WSL_SKIP_REASON,
   isWindows,
 } from '../fixtures';
+import { REMOTE_SERVER_DIR } from '../fixtures/remote-layout';
 
 // A reconnect that cannot succeed must be stoppable by the user, stay stopped, and leave the tab
 // recoverable — never "Reconnecting..." for good. The banner's Cancel sends sm:cancel-reconnect,
@@ -34,7 +35,7 @@ test.describe('WSL reconnect cancel', { tag: '@destructive' }, () => {
   /** Gives the daemon its directory back. Idempotent; runs on every exit path. */
   const restoreHost = () => {
     if (!distro) return;
-    try { inDistro('chmod 755 "$HOME/.beagle-term" 2>/dev/null; true'); } catch { /* best effort */ }
+    try { inDistro(`chmod 755 "$HOME/${REMOTE_SERVER_DIR}" 2>/dev/null; true`); } catch { /* best effort */ }
   };
 
   test.beforeAll(async ({ browser }) => {
@@ -67,7 +68,9 @@ test.describe('WSL reconnect cancel', { tag: '@destructive' }, () => {
 
     try {
       // Unreachable for good: no daemon, and nothing the loop can start or redeploy.
-      inDistro('chmod 000 "$HOME/.beagle-term"; pkill -f \'[S]essionServer.*--daemon\'; true');
+      // The E2E instance's directory and daemon (fixtures/remote-layout.ts); the pattern is
+      // bracketed so it cannot match this sh -c.
+      inDistro(`chmod 000 "$HOME/${REMOTE_SERVER_DIR}"; pkill -f '[.]${REMOTE_SERVER_DIR.slice(1)}/.*--daemon'; true`);
 
       // One desktop, one foreground tab: the WSL one.
       const banner = page.locator('.reconnect-banner');

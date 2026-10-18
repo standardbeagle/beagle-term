@@ -54,9 +54,11 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             .Select(line => JsonDocument.Parse(line).RootElement.Clone())
             .Single(message => message.TryGetProperty("id", out var value) && value.GetInt32() == id);
 
-    private void SendGated(string content) => typeof(AcpRpcHandler)
-        .GetMethod("SendGated", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .Invoke(_handler, ["s", "acp.delta", new { sessionId = "s", content }]);
+    private void SendGated(string content)
+        => _handler.SurfaceForTest.SendGated("s", "acp.delta", new { sessionId = "s", content });
+
+    /// <summary>The tail of session "s"'s send chain, if it has one.</summary>
+    private Task? Chain() => _handler.SurfaceForTest.SendChainForTest("s");
 
     [Theory]
     [InlineData("owner")]
@@ -66,8 +68,8 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     {
         var owner = Client(out var ownerOutput);
         var other = Client(out var otherOutput);
-        var entry = _journal.Register("s", owner.Id, "original-command", "original-cwd");
-        _journal.SetAgentSessionId("s", "original-provider");
+        var entry = _journal.ReserveCreate("s", owner.Id, "original-command", "original-cwd", out _)!;
+        _journal.CommitCreate(entry, "original-provider");
         _handler.MarkCreatedForTest("s");
         _journal.RecordAndResolveOwner("s", "original-transcript");
         if (caller == "detached") _journal.DetachClient(owner.Id);
@@ -223,10 +225,8 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _journal.Attach("s", "owner");
         var entry = _journal.ReserveCreate("s", "owner", "command", "cwd", out var previous);
         Assert.NotNull(entry);
-        Assert.Null(_journal.Attach("s", "owner", out var ownerReplay));
-        Assert.Null(_journal.Attach("s", "other", out var otherReplay));
-        Assert.False(ownerReplay);
-        Assert.False(otherReplay);
+        Assert.Null(_journal.Attach("s", "owner"));
+        Assert.Null(_journal.Attach("s", "other"));
         Assert.Equal("owner", _journal.OwnerOf("s"));
         Assert.Equal("owner", recovered.OwnerClientId);
 
@@ -291,9 +291,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         {
             _handler.MarkCreatedForTest("s");
             Assert.True(writer.Entered.Task.IsCompleted);
-            var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-                .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-            Assert.True(chains.TryGetValue("s", out tail));
+            tail = Chain();
             Assert.NotNull(tail);
             Assert.False(tail.IsCompleted);
             Assert.False(_handler.IsAnnouncedForTest("s"));
@@ -328,15 +326,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _handler.MarkCreatedForTest("s");
         SendGated("before-exit");
         _handler.SimulateAgentExitedForTest("s");
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        if (chains.TryGetValue("s", out var exitTail)) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(_handler.IsAnnouncedForTest("s"));
 
         // The exit drain has returned before the stdout reader delivers this chunk.
         SendGated("late-buffered-output");
 
-        if (chains.TryGetValue("s", out var lateTail)) await lateTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } lateTail) await lateTail.WaitAsync(TimeSpan.FromSeconds(5));
         var expected = new[] { "before-exit", "acp.exited", "late-buffered-output" };
         Assert.False(_handler.IsAnnouncedForTest("s"));
         Assert.NotNull(entry.ExitedAt);
@@ -359,17 +355,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             _journal.Register("s", client.Id, null, null);
             _handler.MarkCreatedForTest("s");
             _handler.SimulateAgentExitedForTest("s");
-            var exitChains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-                .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-            if (exitChains.TryGetValue("s", out var exitTail)) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+            if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
             await _journal.ForgetAsync("s");
             output.SetLength(0);
             output.Position = 0;
         }
         SendGated("obsolete-output");
-        var pending = (ConcurrentDictionary<string, List<(string Method, object Payload)>>)typeof(AcpRpcHandler)
-            .GetField("_pendingNotifications", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        Assert.False(pending.ContainsKey("s"));
+        Assert.False(_handler.SurfaceForTest.HasPendingForTest("s"));
         Assert.Empty(output.ToArray());
         Assert.Null(await _store.LoadAsync("acp", "s"));
 
@@ -381,9 +373,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.False(_handler.IsAnnouncedForTest("s"));
         _journal.CommitCreate(fresh, "new-provider");
         _handler.MarkCreatedForTest("s");
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        await chains["s"].WaitAsync(TimeSpan.FromSeconds(5));
+        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new[] { "new-handshake" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
         Assert.Equal(new[] { "new-handshake" }, (await _store.LoadAsync("acp", "s"))!.Lines.Select(NotificationContent));
@@ -403,9 +393,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         Assert.Equal(summary, recovered.Summarize());
         Assert.Equal(new[] { "recovered-transcript" }, (await _store.LoadAsync("acp", "s"))!.Lines);
-        var pending = (ConcurrentDictionary<string, List<(string Method, object Payload)>>)typeof(AcpRpcHandler)
-            .GetField("_pendingNotifications", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        Assert.False(pending.ContainsKey("s"));
+        Assert.False(_handler.SurfaceForTest.HasPendingForTest("s"));
         Assert.False(_handler.IsAnnouncedForTest("s"));
     }
 
@@ -414,16 +402,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     {
         var client = Client(out var output);
         _journal.Register("s", client.Id, null, null);
-        var correlations = (ConcurrentDictionary<string, string>)typeof(AcpRpcHandler)
-            .GetField("_creatingCorrelation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        correlations["s"] = "handshake-correlation";
+        _handler.SurfaceForTest.SetCreatingCorrelationForTest("s", "handshake-correlation");
         SendGated("held");
 
         _handler.SimulateAgentExitedForTest("s");
 
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        if (chains.TryGetValue("s", out var tail)) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
         var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(new[] { "held", "acp.exited" }, lines.Select(NotificationContent));
         using var exit = JsonDocument.Parse(lines[1]);
@@ -451,9 +435,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         _handler.MarkCreatedForTest("s");
         if (producer is not null) await producer.WaitAsync(TimeSpan.FromSeconds(5));
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        await chains["s"].WaitAsync(TimeSpan.FromSeconds(5));
+        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(producerFinished, "The drain must not hold a lock across notification delivery");
         entry.Attach(client.Id);
         long cursor = 0;
@@ -463,6 +445,114 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.Equal(new[] { "A1", "A2", "B", "C" }, replay.Select(Content));
         Assert.Equal(new[] { "A1", "A2", "B", "C" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Content));
+    }
+
+    /// <summary>
+    /// Attaches are serialised per (client, session) by the dispatcher, so a "replay already in
+    /// flight" for the SAME client is never a replay still running — it is one an earlier attach
+    /// opened and abandoned (its handler failed between the claim and the drain). That branch
+    /// answered without an <c>acp.created</c> for the retry's correlation id, so the chat stayed
+    /// on "Starting…", and left the replay window open, so every live notification after it was
+    /// buffered and never sent. A retried attach is announced under its own id, replays, states
+    /// what is live, and closes the window.
+    /// </summary>
+    [Fact]
+    public async Task AnAttachAfterAnAbandonedReplay_IsAnnouncedReplayedAndReopensLiveDelivery()
+    {
+        var client = Client(out var output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        _journal.DetachClient(client.Id);
+        _journal.RecordAndResolveOwner("s",
+            JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "s", content = "history" }));
+        // The abandoned attempt: claimed, window opened, never drained.
+        _journal.Attach("s", client.Id);
+
+        await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(7, "acp.attach", new { sessionId = "s", correlationId = "corr-retry" }))!,
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        _handler.SendToOwnerForTest("s", "acp.delta", new { sessionId = "s", content = "live" });
+
+        var methods = await WaitForLinesAsync(output, lines => lines.Any(l => l.Contains("\"live\"", StringComparison.Ordinal)));
+        var created = methods.FindIndex(l => l.Contains("acp.created", StringComparison.Ordinal)
+                                             && l.Contains("corr-retry", StringComparison.Ordinal));
+        Assert.True(created >= 0, "the retry must be announced under its own correlation id");
+        var history = methods.FindIndex(l => l.Contains("\"history\"", StringComparison.Ordinal));
+        var attached = methods.FindIndex(l => l.Contains("acp.attached", StringComparison.Ordinal));
+        var live = methods.FindIndex(l => l.Contains("\"live\"", StringComparison.Ordinal));
+        Assert.True(created < history && history < attached && attached < live,
+            string.Join("\n", methods));
+    }
+
+    /// <summary>
+    /// The closing <c>acp.attached</c> is the one statement of what is live, and the chat treats
+    /// what precedes it as history. It was written after the replay window had closed, so a live
+    /// notification raised in between went straight out on the send chain and overtook it: a live
+    /// idle arriving first was taken for history, then <c>attached{busy:true}</c> put the spinner
+    /// back up for a turn that had already ended. It is written inside the window now, and what
+    /// arrived meanwhile follows it.
+    /// </summary>
+    [Fact]
+    public async Task ALiveNotificationRaisedAsTheReplayEnds_FollowsTheClosingAttached()
+    {
+        var client = Client(out var output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        _journal.DetachClient(client.Id);
+        _journal.RecordAndResolveOwner("s",
+            JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "s", content = "history" }));
+        _handler.SurfaceForTest.BeforeAttachedForTest = sessionId =>
+            _handler.SendToOwnerForTest(sessionId, "acp.idle", new { sessionId });
+
+        await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var lines = await WaitForLinesAsync(output, ls => ls.Any(l => l.Contains("acp.idle", StringComparison.Ordinal)));
+        var attached = lines.FindIndex(l => l.Contains("acp.attached", StringComparison.Ordinal));
+        var idle = lines.FindIndex(l => l.Contains("acp.idle", StringComparison.Ordinal));
+        Assert.True(attached >= 0 && attached < idle, string.Join("\n", lines));
+        Assert.Equal(1, lines.Count(l => l.Contains("acp.idle", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A permission request is part of the stream like any other update: the agent asks it about
+    /// the tool call it just announced. It bypassed the created-gate, so during the gate's drain it
+    /// could overtake the very <c>tool_call</c> it was about — or reach a chat that had not bound
+    /// the session yet and be dropped, leaving the agent blocked on a question nobody saw.
+    /// </summary>
+    [Fact]
+    public async Task APermissionRequest_StaysBehindTheCreatedGate_InOrder()
+    {
+        var client = Client(out var output);
+        _journal.Register("s", client.Id, null, null);
+        SendGated("tool-call");
+
+        var acp = (BeagleTerm.Acp.AcpService)typeof(AcpRpcHandler)
+            .GetField("_acp", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
+        var permissionRequested = (Action<string, string>)typeof(BeagleTerm.Acp.AcpService)
+            .GetField("PermissionRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(acp)!;
+        permissionRequested("s", """{"requestId":"r1"}""");
+
+        Assert.Empty(output.ToArray());
+        _handler.MarkCreatedForTest("s");
+        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { "tool-call", "acp.permissionRequest" }, Encoding.UTF8.GetString(output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
+    }
+
+    private static async Task<List<string>> WaitForLinesAsync(MemoryStream output, Func<List<string>, bool> done)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            var lines = Encoding.UTF8.GetString(output.ToArray())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (done(lines)) return lines;
+            Assert.True(DateTime.UtcNow < deadline, "never delivered:\n" + string.Join("\n", lines));
+            await Task.Delay(20);
+        }
     }
 
     [Fact]

@@ -38,6 +38,17 @@ public class RemoteDeployScriptQuotingTests
     }
 
     [Fact]
+    public void WslExtract_ClearsTheInstall_ButKeepsTheDaemonsLogs()
+    {
+        // The daemon logs into its install directory (ServerLog / RemoteHostLayout.ServerLogPath);
+        // a whole-directory rm -rf took the log of the daemon the redeploy was replacing.
+        var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
+
+        Assert.DoesNotContain("rm -rf ~/.beagle-term", script);
+        Assert.Contains("find ~/.beagle-term -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {} +", script);
+    }
+
+    [Fact]
     public void WslExtract_WritesTheVersionMarkerLast_AndOnlyOnSuccess()
     {
         var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
@@ -137,8 +148,8 @@ public class RemoteDeployScriptQuotingTests
         var clear = script.IndexOf("find . -mindepth 1 -maxdepth 1", StringComparison.Ordinal);
         var unpack = script.IndexOf("tar xzf", StringComparison.Ordinal);
         Assert.True(clear > 0 && unpack > clear, script);
-        // The clear spares logs and the upload it is about to unpack, and nothing else.
-        Assert.Contains("! -name '*.log' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
+        // The clear spares logs (and the rotated backup) and the upload it is about to unpack, and nothing else.
+        Assert.Contains("! -name '*.log' ! -name '*.log.1' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
         Assert.DoesNotContain(";", script[clear..unpack]);
     }
 
@@ -188,6 +199,33 @@ public class RemoteDeployScriptQuotingTests
         {
             try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         }
+    }
+
+    [Fact]
+    public void WslDeploy_RecordsItsDeployerBeforeItWrites_AndClearsTheRecordAfter()
+    {
+        // A cancelled WSL connect kills wsl.exe on the Windows side only; the sh -c inside the
+        // distro went on extracting after the lock was released. SSH records its group so the
+        // release can end it — WSL now does the same, at the same points.
+        var script = WslConnection.BuildDeployScript(@"C:\t\payload.tar.gz", "abc", "~/.beagle-term/.version");
+
+        var record = script.IndexOf(RemoteConnectionBase.RecordDeployerScript, StringComparison.Ordinal);
+        var kill = script.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
+        var extract = script.IndexOf("find ~/.beagle-term ", StringComparison.Ordinal);
+        var clear = script.IndexOf(RemoteConnectionBase.ClearDeployerScript, StringComparison.Ordinal);
+        Assert.True(record >= 0 && record < kill && kill < extract && extract < clear, script);
+        Assert.EndsWith(RemoteConnectionBase.ClearDeployerScript, script);
+        Assert.DoesNotContain("pkill", script); // a pattern kill here would match this very shell
+    }
+
+    [Fact]
+    public void WslOrphanKill_UsesTheBracketForm_SoItCannotMatchItsOwnShell()
+    {
+        // Bracketed AND scoped to this instance's install directory (RemoteHostLayoutTests covers
+        // the cross-instance and own-shell matching).
+        using var _ = RemoteHostLayout.UseForTest(null);
+        Assert.Contains("'[.]beagle-term/BeagleTerm[.]SessionServer[.]dll --daemon'", WslConnection.KillOrphanDaemonsScript);
+        Assert.Contains("'[.]beagle-term/workspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
     }
 
     /// <summary>A POSIX sh whose PATH reaches find/tar/gzip (Git's usr/bin on Windows).</summary>

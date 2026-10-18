@@ -66,6 +66,35 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         };
     }
 
+    /// <summary>
+    /// A client stops being a holder the moment its read loop ends — BEFORE the bounded handler
+    /// drain and the disconnect cleanup that follow, during which it is still registered. Every
+    /// takeover check reads <see cref="ServerClient.IsLiveHolder"/>, so a restore arriving in that
+    /// window is not refused on behalf of a client that will never send another byte.
+    /// </summary>
+    [Fact]
+    public async Task AClientIsNoLongerALiveHolder_OnceItsReadLoopEnds_BeforeCleanup()
+    {
+        var clients = GetPrivate<System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>>(_server, "_clients");
+        var conn = await ConnectAsync();
+        await conn.Writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(Interlocked.Increment(ref _requestId), "health"));
+        Assert.NotNull(await conn.Reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        var client = Assert.Single(clients.Values);
+        Assert.True(client.IsLiveHolder);
+
+        var observed = new TaskCompletionSource<(bool Live, bool Registered)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.ClientDisconnectObservedForTest = () =>
+        {
+            _server.ClientDisconnectObservedForTest = null;
+            observed.TrySetResult((client.IsLiveHolder, clients.ContainsKey(client.Id)));
+        };
+        await conn.DisposeAsync();
+
+        var (live, registered) = await observed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(registered, "the window under test is the one before the client is deregistered");
+        Assert.False(live);
+    }
+
     [SkippableFact]
     public async Task AcpCreateInFlight_SurvivesDisconnectAsDetachedAndAttachable()
     {

@@ -353,13 +353,19 @@ public class FileMessageHandlerTests : IDisposable
     /// Stub ISessionContext that delegates file read/write to the local filesystem,
     /// with optional forced error injection for testing error paths.
     /// </summary>
-    private sealed class StubSessionContext : ISessionContext
+    private sealed class StubSessionContext : ISessionContext, ISessionFiles
     {
         public string? ForceReadError { get; set; }
         public string? ForceWriteError { get; set; }
 
         public string Id => "test";
         public string? Host => null;
+        public ISessionFiles Files => this;
+        public ISessionEnvironmentVariables EnvironmentVariables => throw new NotSupportedException();
+        public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+            string path, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+            string path, string? cwd, byte[] content, CancellationToken ct = default) => throw new NotSupportedException();
 
         /// <summary>Returned by the next read instead of touching the filesystem.</summary>
         public FileEditRead? NextRead { get; set; }
@@ -421,17 +427,9 @@ public class FileMessageHandlerTests : IDisposable
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public void Cancel() => throw new NotSupportedException();
-        public TabCompletionResult? GetCompletions(string input, int cursorPosition,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
         public Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(string command, string? sessionManagerId = null, CancellationToken ct = default) => throw new NotSupportedException();
-        public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
         public Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
-        public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
         public string? TranspileBash(string command) => throw new NotSupportedException();
         public void ClearScreen() => throw new NotSupportedException();
         public Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(

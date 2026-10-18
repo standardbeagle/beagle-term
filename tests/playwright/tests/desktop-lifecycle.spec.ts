@@ -58,6 +58,19 @@ function switchTo(page: Page, index: number) {
   return tabs(page).nth(index).click();
 }
 
+/**
+ * Waits for the command on the desktop the user switched AWAY from to finish there: its output
+ * and its idle prompt, in the hidden desktop (inactive desktops stay mounted, App.svelte). That is
+ * the completion arriving while nobody is looking at it, which the fixed sleeps here used to give
+ * time for and never checked.
+ */
+async function waitForCompletionAway(page: Page, marker: string): Promise<void> {
+  const away = page.locator('.desktop-content.hidden');
+  await expect(away, `"${marker}" never completed on the desktop switched away from`)
+    .toContainText(marker, { timeout: 15_000 });
+  await expect(away.locator('textarea')).toHaveAttribute('placeholder', /Enter command/, { timeout: 5_000 });
+}
+
 // ── 1. Command completes correctly after switching away and back ────────
 
 test.describe('Command execution during desktop switch', () => {
@@ -74,8 +87,8 @@ test.describe('Command execution during desktop switch', () => {
     // Switch to Desktop 2
     await createSecondDesktop(page);
 
-    // Wait for command to finish (2s sleep + overhead)
-    await page.waitForTimeout(3000);
+    // The command finishes while Desktop 1 is hidden (was a 3s sleep).
+    await waitForCompletionAway(page, 'survived-switch');
 
     // Switch back to Desktop 1
     await switchTo(page, 0);
@@ -127,8 +140,8 @@ test.describe('Command execution during desktop switch', () => {
     // Desktop 2 command should complete normally
     await expect(executionOutput(page).last()).toContainText('desktop2-done');
 
-    // Wait for Desktop 1 command to finish
-    await page.waitForTimeout(2000);
+    // Desktop 1's command finishes while it is hidden (was a 2s sleep).
+    await waitForCompletionAway(page, 'desktop1-done');
 
     // Switch back — Desktop 1 should also be complete
     await switchTo(page, 0);
@@ -149,7 +162,8 @@ test.describe('Rapid desktop switching', () => {
     // Create Desktop 2
     await createSecondDesktop(page);
 
-    // Rapidly switch back and forth 5 times
+    // Rapidly switch back and forth 5 times. The short pauses are the switching cadence under
+    // test, not a wait for anything.
     for (let i = 0; i < 5; i++) {
       await switchTo(page, 0);
       await page.waitForTimeout(100);
@@ -179,7 +193,7 @@ test.describe('Rapid desktop switching', () => {
     // Create Desktop 2
     await createSecondDesktop(page);
 
-    // Rapidly switch 3 times while command runs
+    // Rapidly switch 3 times while command runs (the pauses are the cadence, not a wait)
     for (let i = 0; i < 3; i++) {
       await switchTo(page, 0);
       await page.waitForTimeout(200);
@@ -187,8 +201,8 @@ test.describe('Rapid desktop switching', () => {
       await page.waitForTimeout(200);
     }
 
-    // Wait for command to finish
-    await page.waitForTimeout(3000);
+    // The command finishes while Desktop 1 is hidden (was a 3s sleep).
+    await waitForCompletionAway(page, 'after-rapid');
 
     // Switch to Desktop 1 — should show completed output
     await switchTo(page, 0);
@@ -248,6 +262,7 @@ test.describe('Overlay state across desktop switch', () => {
     // Switch away and back
     await createSecondDesktop(page);
     await switchTo(page, 0);
+    // KEPT: a window in which an effect loop would have to show itself; it asserts an absence.
     await page.waitForTimeout(1000);
 
     // No Svelte effect loop errors

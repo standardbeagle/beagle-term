@@ -54,11 +54,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
     }
 
-    private const string ServerDirName = ".beagle-term";
+    // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
+    private static string ServerDirName => RemoteServerDirName;
     private const string ServerBinaryName = "workspace-server";
     private const string ServerDllName = "BeagleTerm.SessionServer.dll";
-    private const string ServerPath = $"~/{ServerDirName}/{ServerBinaryName}";
-    private const string ServerDllPath = $"~/{ServerDirName}/{ServerDllName}";
+    private static string ServerPath => $"~/{ServerDirName}/{ServerBinaryName}";
+    private static string ServerDllPath => $"~/{ServerDirName}/{ServerDllName}";
 
     // Per-stage timeouts replace the former single BootstrapTimeoutMs constant.
     // The outer ConnectTimeout is WslConnectionManager's 180s (SSH's is 120s — deliberately not
@@ -67,23 +68,25 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     // the caller before the outer deadline fires.
 
     /// <summary>
-    /// Timeout for the cold-boot warm-up call that runs before the probe.
+    /// Timeout for a connect's FIRST wsl.exe call — the bootstrap probe, run as the "start"
+    /// stage (it used to be a separate warm-up before the probe).
     /// The FIRST wsl.exe invocation against a stopped distro must spin up the WSL2
     /// lightweight VM, boot the distro, and (on systemd distros) bring up the user
     /// session before any command runs. Measured cold-boot on a systemd Ubuntu-24.04
     /// was ~13.5s; loaded machines are worse. This stage absorbs that variable latency
-    /// with a generous budget so the probe — which assumes a warm instance — keeps a
-    /// tight deadline. Well under WslConnectionManager's outer 180s ConnectTimeout.
+    /// with a generous budget so the later probes — which can assume a warm instance —
+    /// keep a tight deadline. Well under WslConnectionManager's outer 180s ConnectTimeout.
     /// </summary>
     internal const int ColdBootTimeoutMs = 60_000;
 
     /// <summary>
-    /// Timeout for the WSL probe call (environment detection, socket status check).
-    /// The probe runs after <see cref="ColdBootTimeoutMs"/> has warmed the instance AND
-    /// the dotnet host, but it still spawns several subprocesses (dotnet --version,
-    /// command -v, cat, test) on an instance that may still be settling its systemd user
-    /// session. 15s absorbs that and transient host load without overrunning the outer
-    /// ConnectTimeout (cold-boot latency proper is the warm-up stage's job, not this one).
+    /// Timeout for a WSL re-probe (environment detection, socket status check) once the first
+    /// call (<see cref="ColdBootTimeoutMs"/>) has booted the instance and started the dotnet
+    /// host: after a confirmation, under the deploy lock, after lock contention. It still spawns
+    /// several subprocesses (dotnet --version, command -v, cat, test) on an instance that may
+    /// still be settling its systemd user session. 15s absorbs that and transient host load
+    /// without overrunning the outer ConnectTimeout (cold-boot latency proper is the first
+    /// call's budget, not this one).
     /// </summary>
     internal const int ProbeTimeoutMs = 15_000;
 
@@ -96,9 +99,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     /// <summary>
     /// Timeout for the daemon-start + socket-wait stage.
-    /// The shell script starts the daemon and exits immediately; socket polling
-    /// is done in .NET (<see cref="PollForSocketAsync"/>) so it is fully subject
-    /// to <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
+    /// The shell script starts the daemon and waits in-shell (up to
+    /// <see cref="DaemonSocketWaitSeconds"/>) for the socket; when it does not report the bind,
+    /// .NET polls for it (<see cref="PollForSocketAsync"/>), fully subject to
+    /// <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
     /// on loaded machines and slow WSL 2 I/O. The outer ConnectTimeout (180s) on
     /// WslConnectionManager is the hard ceiling; each stage must fit within it.
     /// </summary>
@@ -110,13 +114,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private const int SocketPollIntervalMs = 500;
 
     /// <summary>
-    /// Number of 250ms ticks the daemon-launch shell blocks waiting for the socket
-    /// to appear before returning (see <see cref="BuildInvokeDaemon"/>). 120 ticks
-    /// = 30s, a generous ceiling over dotnet's cold-start so the launching wsl.exe
-    /// keeps the WSL2 instance alive through daemon startup. The loop exits early as
-    /// soon as the socket binds (normal case, ~1-3s) or the daemon is confirmed dead.
+    /// How long the daemon-launch shell blocks waiting for the socket before returning (see
+    /// <see cref="BuildDaemonStart"/>): a generous ceiling over dotnet's cold start, so the
+    /// launching wsl.exe keeps the WSL2 instance alive through daemon startup. The wait ends
+    /// early as soon as the socket binds (normal case, ~1-3s) or the daemon is confirmed dead.
     /// </summary>
-    private const int DaemonSocketWaitIterations = 120;
+    internal const int DaemonSocketWaitSeconds = 30;
 
     /// <summary>
     /// Minimum time to keep polling after daemon launch before treating missing
@@ -136,22 +139,6 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// 10s allows slow WSL startup or large error messages to be captured.
     /// </summary>
     private const int StderrCollectionTimeoutMs = 10_000;
-
-    /// <summary>
-    /// Path inside WSL where daemon startup output is captured — a SHELL EXPRESSION (it expands
-    /// <c>$(id -u)</c>), so it is always used double-quoted. Written by invokeDaemon; read by
-    /// <see cref="TryReadDaemonLogAsync"/> on crash or timeout.
-    ///
-    /// <para>It used to be a fixed <c>/tmp/beagle-term-daemon.log</c>, shared by every user,
-    /// instance and checkout on the distro and <c>rm -f</c>'d by every daemon start: an E2E
-    /// instance's start erased the crash log the dev instance was about to read (and another
-    /// user's file made ours unwritable). The uid and the instance name now scope it. The instance
-    /// name is normalised to <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
-    /// </summary>
-    internal static string DaemonLogPathFor(string instanceName)
-        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
-
-    private static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
 
     /// <summary>
     /// Timeout for the health RPC probe used to verify the bridge is alive.
@@ -260,7 +247,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         try
         {
-            await BootstrapAsync(ct, progress);
+            await RunBootstrapSequenceAsync(progress, ct);
             DiagnosticLog.Log("Bootstrap complete, starting bridge");
             progress?.Report(new ConnectionProgress("wsl:bridge", "Opening session bridge..."));
             await StartBridgeAsync(ct);
@@ -367,156 +354,101 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
         bool DaemonProcessAlive = false);
 
-    /// <summary>
-    /// Bootstraps the workspace server:
-    /// Call 1 — Probe: detect environment, versions, socket status
-    /// Call 2 — Deploy + Start: only if needed
-    /// </summary>
-    private async Task BootstrapAsync(CancellationToken ct, IProgress<ConnectionProgress>? progress = null)
+    // --- The bootstrap: RemoteConnectionBase.RunBootstrapSequenceAsync, with WSL's hooks ---
+
+    /// <summary>WSL runs the host's architecture (ARM WSL needs linux-arm64).</summary>
+    private static string TargetRid => RuntimeInformation.ProcessArchitecture switch
     {
-        // Warm-up stage: the first wsl.exe call against a stopped distro pays the full
-        // WSL2 VM + distro + systemd-user-session boot cost (measured ~13.5s cold on
-        // systemd Ubuntu, worse under load), AND the first `dotnet` invocation pays the
-        // host's own cold-start. Warm BOTH here under a generous deadline so the probe —
-        // which runs `dotnet --version` among other things — keeps a tight budget. The
-        // `|| true` keeps this a no-op success when dotnet isn't installed (the probe
-        // then reports MISSING). When the instance is already up this returns sub-second.
+        Architecture.Arm64 => "linux-arm64",
+        _ => "linux-x64"
+    };
+
+    private static BootstrapProbe ToBootstrapProbe(ProbeResult probe) => new(
+        TargetRid, probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
+        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
+
+    private protected override string DeployStage => "wsl:deploy";
+
+    private protected override string HostNoun => "distro";
+
+    private protected override async Task<BootstrapProbe> ProbeForBootstrapAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        // The first wsl.exe call against a stopped distro pays the full WSL2 VM + distro +
+        // systemd-user-session boot cost (measured ~13.5s cold on systemd Ubuntu, worse under
+        // load), AND the first `dotnet` invocation pays the host's own cold-start. That call is
+        // the probe itself, on the cold-boot budget: it used to be a separate warm-up running
+        // `dotnet --version` under ColdBootTimeoutMs followed by the probe running it AGAIN under
+        // ProbeTimeoutMs — two wsl.exe round trips and two dotnet starts on every connect, warm
+        // distro or not. The cold-boot guarantee is the same (the boot and the first dotnet start
+        // are absorbed by a 60s budget, so a cold distro is never failed at the probe's 15s); the
+        // re-probes after a confirmation or a lock wait keep the tight budget, since the instance
+        // is up by then. The probe is read-only and survivable (RemoteProbePrologue), and
+        // `dotnet --version` prints only the version even on a first use (no welcome banner).
+        // The stage stays "wsl:start" — on a cold distro that is what the wait is.
         progress?.Report(new ConnectionProgress("wsl:start", "Starting WSL distro..."));
-        await RunWslAsync(
-            "command -v dotnet >/dev/null 2>&1 && dotnet --version >/dev/null 2>&1; true",
-            ct, ColdBootTimeoutMs, "start");
+        var probe = await ProbeWslAsync(ct, ColdBootTimeoutMs, "start");
 
-        progress?.Report(new ConnectionProgress("wsl:probe", "Probing WSL environment..."));
-        var probe = await ProbeWslAsync(ct);
-
-        // WSL is always linux-x64 (ARM WSL would need linux-arm64)
-        var targetRid = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.Arm64 => "linux-arm64",
-            _ => "linux-x64"
-        };
-
-        // Decide build type: framework-dependent if dotnet >= 10 and FD binaries exist
-        var (embeddedDir, useFd) =
-            Utilities.ServerDeployment.SelectEmbeddedServer(targetRid, probe.DotnetVersion);
-
-        _useFdInvocation = useFd;
         _dotnetPath = probe.DotnetPath;
         // Use probed full path; fall back to common locations, then bare name.
         _setsidPath = probe.SetsidPath ?? "/usr/bin/setsid";
         _userShell = probe.Shell;
+        return ToBootstrapProbe(probe);
+    }
 
-        // Compute local version hash — prefer pre-built .hash file, fall back to runtime compute
-        string? localHash = null;
-        if (embeddedDir is not null)
-        {
-            localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
-        }
+    private protected override async Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
+        => ToBootstrapProbe(await ProbeWslAsync(ct).ConfigureAwait(false));
 
-        // One judge for both transports — see ServerDeployment.Evaluate.
-        var remoteHash = useFd ? probe.VersionFd : probe.VersionSc;
-        var decision = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
-        DiagnosticLog.Log($"WSL deploy decision — needsDeploy={decision.NeedsDeploy} " +
-            $"needsDaemonStart={decision.NeedsDaemonStart} " +
-            $"local={localHash?[..Math.Min(8, localHash.Length)]} " +
-            $"remote={remoteHash?[..Math.Min(8, remoteHash.Length)]}");
+    private protected override void UseServerFlavor(bool frameworkDependent)
+        => _useFdInvocation = frameworkDependent;
 
-        // If no embedded dir and no remote binary/socket, fail
-        if (embeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
-        {
-            var distroHint = _config.Distro is not null ? $" ({_config.Distro})" : "";
-            throw new FileNotFoundException(
-                $"Workspace server not found at {ServerPath}{distroHint} " +
-                "and no embedded server binaries found in app directory. " +
-                "Run scripts/build.sh && scripts/deploy.sh first.");
-        }
+    private protected override Exception ServerNotFound(string rid)
+    {
+        var distroHint = _config.Distro is not null ? $" ({_config.Distro})" : "";
+        return new FileNotFoundException(
+            $"Workspace server not found at {ServerPath}{distroHint} " +
+            "and no embedded server binaries found in app directory. " +
+            "Run scripts/build.sh && scripts/deploy.sh first.");
+    }
 
-        if (decision.IsNoOp)
-        {
-            DiagnosticLog.Log("WSL probe: no deploy needed, daemon running");
-            return; // 1 call total
-        }
+    // Budget: the script's own bounded wait plus room for the round trip.
+    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+        => await RunWslAsync(script, ct, (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
 
-        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
-        // session and agent chat it holds, so the user decides — not the version comparison.
-        // Shared with SSH via RemoteConnectionBase.ConfirmDeploymentAsync. The approval is
-        // re-checked against a fresh probe before it is spent: it was given about a snapshot taken
-        // before a wait on a PERSON, and the distro does not hold still for that.
-        async Task<RemoteServerState> Reprobe(CancellationToken c)
-        {
-            var again = await ProbeWslAsync(c).ConfigureAwait(false);
-            return new RemoteServerState(
-                useFd ? again.VersionFd : again.VersionSc,
-                again.SocketRunning,
-                again.DaemonProcessAlive);
-        }
+    private protected override async Task RunHostCleanupAsync(string script, CancellationToken ct)
+        => await RunWslAsync(script, ct, 10_000, "deploy-lock").ConfigureAwait(false);
 
-        var approved = await ConfirmAndRevalidateDeploymentAsync(
-            decision, embeddedDir, localHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
-
-        if (approved is not { } finalDecision)
-        {
-            progress?.Report(new ConnectionProgress("wsl:deploy",
-                "Keeping the running session server"));
-            return;
-        }
-
-        progress?.Report(new ConnectionProgress("wsl:deploy",
-            finalDecision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
-
-        // Everything from here — kill, extract, start — mutates state that a second GUI process on
-        // this machine (the dev backend beside the installed app, or another checkout) can be
-        // mutating at the same moment against the SAME distro. Nothing arbitrated that: one could
-        // rm -rf ~/.beagle-term while the other was extracting into it, and each one's watchdog
-        // then replaced the other's daemon. The lock is distro-side because the two processes
-        // share nothing else.
-        var deployLock = await AcquireDeployLockAsync(ct).ConfigureAwait(false);
-        if (deployLock is null)
-        {
-            await HandleDeployLockContentionAsync(
-                embeddedDir, localHash, targetRid, useFd, progress, ct).ConfigureAwait(false);
-            return;
-        }
+    /// <summary>
+    /// The distro reads the payload through its own <c>/mnt</c> view, so nothing is uploaded:
+    /// the shipped tar (or, in a dev tree, one built now) is extracted in place.
+    /// </summary>
+    private protected override async Task DeployAndStartAsync(DeployStep step, CancellationToken ct)
+    {
+        var (server, decision) = (step.Server, step.Decision);
+        step.Progress?.Report(new ConnectionProgress(DeployStage,
+            decision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
 
         string? tarPath = null;
         try
         {
-            // Decided again now that nobody else can be deploying: the snapshot above predates the
-            // lock, and the other window may have installed and started this very build meanwhile.
-            if (await RevalidateUnderDeployLockAsync(finalDecision, embeddedDir, localHash, Reprobe, ct)
-                    .ConfigureAwait(false) is not { } lockedDecision)
-            {
-                progress?.Report(new ConnectionProgress("wsl:deploy",
-                    "Another window already deployed the session server"));
-                return;
-            }
-
             // Found or built only now: whether a payload is needed at all is decided under the lock.
-            if (lockedDecision.NeedsDeploy)
+            if (decision.NeedsDeploy)
             {
-                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd);
-                if (tarPath is null && embeddedDir is not null)
+                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(server.Rid, server.UseFd);
+                if (tarPath is null && server.EmbeddedDir is not null)
                 {
                     // Dev mode fallback: create tar at runtime
                     tarPath = Path.Combine(Path.GetTempPath(), $"beagle-wsl-deploy-{Guid.NewGuid():N}.tar.gz");
-                    await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tarPath, ct);
+                    await Utilities.ServerDeployment.CreateTarGzAsync(server.EmbeddedDir, tarPath, ct);
                 }
             }
 
-            // Renewed while it runs, as on SSH: a stage that outlasts the stale bound must not have
-            // its lock judged abandoned under it.
-            await using var renewal = StartDeployLockRenewal(deployLock, RunDeployLockCleanupAsync,
-                message => DiagnosticLog.Log($"{Host}: {message}"));
-            await DeployAndStartDaemonAsync(lockedDecision.NeedsDeploy, lockedDecision.NeedsDaemonStart,
-                tarPath, localHash, useFd, ct);
+            await DeployAndStartDaemonAsync(decision.NeedsDeploy, decision.NeedsDaemonStart,
+                tarPath, server.LocalHash, server.UseFd, ct);
         }
         finally
         {
-            await ReleaseDeployLockAsync(deployLock, RunDeployLockCleanupAsync,
-                    message => DiagnosticLog.Log($"{Host}: {message}"))
-                .ConfigureAwait(false);
-            DeleteRuntimeTar(tarPath, targetRid, useFd);
+            DeleteRuntimeTar(tarPath, server.Rid, server.UseFd);
         }
     }
 
@@ -528,52 +460,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         try { File.Delete(tarPath); } catch { /* best effort */ }
     }
 
-    /// <summary>Takes the distro-side deploy lock — see <see cref="RemoteConnectionBase.TakeDeployLockAsync"/>.</summary>
-    private Task<DeployLockOwner?> AcquireDeployLockAsync(CancellationToken ct) =>
-        TakeDeployLockAsync(
-            async script => await RunWslAsync(script, ct,
-                (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false),
-            RunDeployLockCleanupAsync,
-            message => DiagnosticLog.Log($"{Host}: {message}"));
-
-    private async Task RunDeployLockCleanupAsync(string script) =>
-        await RunWslAsync(script, CancellationToken.None, 10_000, "deploy-lock").ConfigureAwait(false);
-
-    /// <summary>
-    /// Another process is deploying to this distro. Re-probe rather than deploy: on the far side
-    /// of the wait it has usually installed the very build this connect wanted, and a daemon that
-    /// is up is worth more than the newest bytes. Only a distro with nothing serving fails the
-    /// connect, and the manager's backoff retries that.
-    /// </summary>
-    private async Task HandleDeployLockContentionAsync(
-        string? embeddedDir, string? localHash, string targetRid, bool useFd,
-        IProgress<ConnectionProgress>? progress, CancellationToken ct)
-    {
-        progress?.Report(new ConnectionProgress("wsl:deploy",
-            "Another window is deploying to this distro — waiting"));
-
-        var again = await ProbeWslAsync(ct).ConfigureAwait(false);
-        var revised = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, useFd ? again.VersionFd : again.VersionSc,
-            again.SocketRunning, again.DaemonProcessAlive);
-
-        if (revised.IsNoOp || again.SocketRunning)
-        {
-            DiagnosticLog.Log(
-                $"Deploy lock in {Host} is held elsewhere and a daemon is serving — attaching to it");
-            return;
-        }
-
-        throw new InvalidOperationException(
-            $"Another deploy is in progress in {Host} and no session server is running yet.");
-    }
-
     /// <summary>
     /// Single WSL call that probes the environment and returns all bootstrap-relevant info.
     /// </summary>
-    private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct)
+    private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct,
+        int timeoutMs = ProbeTimeoutMs, string stage = "probe")
     {
-        var output = await RunWslAsync(ProbeScript, ct, ProbeTimeoutMs, "probe");
+        var output = await RunWslAsync(ProbeScript, ct, timeoutMs, stage);
         return ParseProbeResult(output);
     }
 
@@ -662,73 +555,24 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// Builds the daemon launch snippet: clear old log, daemonize the server binary,
-    /// then block in-shell until the socket binds (or the daemon is confirmed dead).
-    /// Uses setsid (probed full path) so the daemon outlives the launching WSL session.
-    /// Falls back to nohup + SIGTERM trap when setsid is unavailable.
+    /// The shared daemon start (<see cref="RemoteConnectionBase.DaemonStartScript"/>) for this
+    /// distro: the probed <c>setsid</c> (quoted: it came back from the host), the FD or SC
+    /// command, and WSL's 30s in-shell budget — the wait that keeps the WSL2 instance alive
+    /// through dotnet's cold start. Its report is read by <see cref="AwaitSocketAfterStartAsync"/>,
+    /// which falls back to <see cref="PollForSocketAsync"/> unless the socket is reported bound.
     /// </summary>
-    /// <remarks>
-    /// The in-shell socket wait is load-bearing, not an optimization. wsl.exe spins up
-    /// the WSL2 instance for this call, and WSL2 tears the instance down shortly after
-    /// the launching process exits. dotnet's cold start (~1-3s) is slower than that
-    /// teardown, so if the shell returned immediately after backgrounding the daemon
-    /// (as it did before — relying on .NET-side polling in <see cref="PollForSocketAsync"/>),
-    /// the instance — and the setsid'd daemon with it — was killed before the socket
-    /// bound. setsid creates a new session but does not keep the instance alive. The
-    /// symptom was an empty daemon log and "process exited before socket was ready",
-    /// most reliably on restore (cold instance, no other WSL activity to keep it up).
-    /// Blocking here keeps a live WSL process around through startup; once the socket is
-    /// bound the daemon is self-sustaining and survives subsequent wsl.exe exits.
-    /// </remarks>
-    private string BuildInvokeDaemon(string dotnet)
+    private string BuildDaemonStart()
     {
-        // Try setsid first (preferred: creates new session, immune to SIGHUP and SIGTERM).
-        // Use probed full path (e.g. /usr/bin/setsid) to survive minimal PATH environments.
-        // Fall back to: subshell that ignores SIGTERM+SIGHUP via trap, then nohup for SIGHUP.
-        // Probed paths are quoted: they came back from the host, and an unquoted interpolation
-        // into a shell string is a command-injection seam however unlikely the value.
-        var setsid = PosixShell.Quote(_setsidPath);
-        string daemonCmd = _useFdInvocation
-            ? $"{PosixShell.Quote(dotnet)} {ServerDllPath} --daemon"
-            : $"{ServerPath} --daemon";
-        var expectedFile = _useFdInvocation ? ServerDllName : ServerBinaryName;
-
-        return $"rm -f \"{DaemonLogPath}\"; " +
-               RemoteSocketPathPrologue + "; " +
-               $"if command -v {setsid} > /dev/null 2>&1; then " +
-               $"  {setsid} {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &" +
-               $" else " +
-               $"  (trap '' TERM HUP; nohup {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &); " +
-               $"fi; " +
-               // Block until the socket binds (keeps the WSL2 instance alive through cold
-               // start), breaking early if the daemon process is confirmed gone so a real
-               // startup crash surfaces promptly via the .NET-side log read rather than
-               // stalling the full wait budget. The /proc scan mirrors BuildSocketPollScript
-               // and is setsid-fork tolerant (matches by cmdline, not the launch PID).
-               $"_EXP=\"$(cd ~ && pwd)/{ServerDirName}/{expectedFile}\"; " +
-               "_i=0; _ng=0; " +
-               $"while [ $_i -lt {DaemonSocketWaitIterations} ]; do " +
-               "  [ -S \"$SOCK\" ] && break; " +
-               // Throttle the liveness scan to ~1s (every 4th 250ms tick) to keep it cheap.
-               "  if [ $((_i % 4)) -eq 0 ]; then " +
-               "    _alive=0; " +
-               "    for _p in /proc/[0-9]*; do " +
-               "      [ -r \"$_p/cmdline\" ] || continue; " +
-               "      _c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
-               "      printf '%s' \"$_c\" | grep -F -- \"$_EXP\" >/dev/null 2>&1 || continue; " +
-               "      printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
-               "      _alive=1; break; " +
-               "    done; " +
-               "    if [ $_alive = 1 ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
-               // ~5 consecutive absent scans (~5s) ⇒ daemon crashed during startup; stop.
-               "    [ $_ng -ge 5 ] && break; " +
-               "  fi; " +
-               "  _i=$((_i+1)); sleep 0.25; " +
-               "done";
+        var command = _useFdInvocation
+            ? $"{PosixShell.Quote(_dotnetPath ?? "dotnet")} {ServerDllPath}"
+            : ServerPath;
+        return DaemonStartScript(command, _useFdInvocation ? ServerDllName : ServerBinaryName,
+            DaemonSocketWaitSeconds, PosixShell.Quote(_setsidPath));
     }
 
     /// <summary>
-    /// The deploy step that replaces <c>~/.beagle-term</c> with the payload in
+    /// The deploy step that replaces <c>~/.beagle-term</c> (this instance's directory; its logs are
+    /// kept) with the payload in
     /// <paramref name="tarPath"/> (a Windows path, translated inside the distro by
     /// <c>wslpath</c>).
     ///
@@ -748,8 +592,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         var dir = $"~/{ServerDirName}";
         return
             $"{{ _TAR=$(wslpath {tar}) && [ -n \"$_TAR\" ] && [ -f \"$_TAR\" ] && " +
-            $"rm -rf {dir} && " +
+            // Everything in the directory goes except the daemon's logs (server.log, its rotated
+            // .log.1), as in WorkspaceConnection.BuildExtractScript: a whole-directory rm -rf
+            // took the log of the daemon whose failure the redeploy was often answering.
             $"mkdir -p {dir} && " +
+            $"find {dir} -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {{}} + && " +
             $"tar xzf \"$_TAR\" -C {dir} && " +
             $"{{ if [ -f {dir}/BeagleTerm.SessionServer ]; then mv {dir}/BeagleTerm.SessionServer {dir}/{ServerBinaryName}; fi; }} && " +
             $"chmod +x {dir}/{ServerBinaryName} && " +
@@ -763,97 +610,102 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// Single WSL call that conditionally deploys and/or starts the daemon.
+    /// The deploy step as one in-distro script: record this shell's process group in the held
+    /// lock, stop the daemon by its pid file, replace the install, then clear the record.
+    ///
+    /// <para>
+    /// The record is what lets a cancelled deploy be ENDED. Cancelling a connect kills the
+    /// Windows-side <c>wsl.exe</c>, and the <c>sh -c</c> it started inside the distro is not its
+    /// child in any sense Windows can reach — it went on extracting into <c>~/.beagle-term</c>
+    /// after the lock was released, under whatever deploy took the lock next. The release
+    /// (<see cref="RemoteConnectionBase.RemoveDeployLockScript"/>) ends the recorded group, as it
+    /// always did for SSH. Measured: a <c>wsl.exe -e sh -c</c> shell leads its own session and
+    /// group, apart from WSL's relay, so the group is exactly the deploy.
+    /// </para>
+    /// <para>
+    /// Kill by pid file, never <c>pkill -f</c>, in here: this shell's own command line carries
+    /// the daemon's name, and a pattern kill would end the shell mid-deploy. Orphans without a
+    /// pid file are stopped by a separate call (<see cref="KillOrphanDaemonsScript"/>).
+    /// </para>
+    /// </summary>
+    internal static string BuildDeployScript(string tarPath, string? localHash, string versionFile) =>
+        string.Join("; ",
+            RemoteSocketPathPrologue,
+            RecordDeployerScript,
+            KillDaemonByPidFileScript,
+            BuildExtractScript(tarPath, localHash, versionFile),
+            // Remove any stale PSGallery PsBash install — the version-matched module ships
+            // embedded in the session server and is imported by path at runspace init. A
+            // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
+            Utilities.PsBashDeployment.GetCleanupScript(),
+            // The writing is done; nothing past here needs ending by a release.
+            ClearDeployerScript);
+
+    /// <summary>
+    /// Stops THIS instance's daemons that have no pid file, in an isolated call whose command line
+    /// names no daemon path contiguously — the bracket form (<c>[.]beagle-term/…</c>) is matched by
+    /// the daemon's cmdline but not by the literal <c>[.]</c> in this shell's own. Matched on the
+    /// instance's install directory: the old <c>[w]orkspace-server --daemon</c> stopped every
+    /// instance's daemon in the distro, so a dev build's deploy killed the installed app's.
+    /// </summary>
+    internal static string KillOrphanDaemonsScript => RemoteHostLayout.Current.KillOrphanDaemonsScript;
+
+    /// <summary>
+    /// Deploys and/or starts the daemon, each phase as its own timed call so a failure names the
+    /// stage it happened in.
     /// </summary>
     private async Task DeployAndStartDaemonAsync(
         bool deploy, bool startDaemon, string? tarPath, string? localHash,
         bool useFd, CancellationToken ct)
     {
-        var dotnet = _dotnetPath ?? "dotnet";
-        var invokeDaemon = BuildInvokeDaemon(dotnet);
-        var versionFile = $"~/{ServerDirName}/" + (useFd ? ".version-fd" : ".version");
-
-        var parts = new List<string>();
-
-        // Socket path setup (needed for both deploy kill and daemon start)
-        parts.Add(RemoteSocketPathPrologue);
-
-        if (deploy && tarPath is not null)
+        if (deploy)
         {
-            // Kill existing daemon via PID file (not pkill -f — pkill -f inside a sh -c
-            // script that also contains the daemon binary name in the invokeDaemon string
-            // would match the deploying shell itself and kill it mid-script).
-            parts.Add(
-                KillDaemonByPidFileScript);
+            // Before the deploy, in a call of its own (see KillOrphanDaemonsScript).
+            await RunWslAsync(KillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy");
 
-            parts.Add(BuildExtractScript(tarPath, localHash, versionFile));
-
-            // Remove any stale PSGallery PsBash install — the version-matched module
-            // ships embedded in the session server and is imported by path at runspace
-            // init. A leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
-            parts.Add(Utilities.PsBashDeployment.GetCleanupScript());
+            if (tarPath is not null)
+            {
+                var versionFile = $"~/{ServerDirName}/" + (useFd ? ".version-fd" : ".version");
+                await RunWslAsync(BuildDeployScript(tarPath, localHash, versionFile), ct, DeployTimeoutMs, "deploy");
+            }
         }
 
         if (startDaemon)
         {
-            // invokeDaemon backgrounds the daemon and then blocks in-shell until the
-            // socket binds — this keeps the WSL2 instance alive through dotnet's cold
-            // start (see BuildInvokeDaemon remarks). The follow-up PollForSocketAsync
-            // verifies the bind from .NET and stays cancellation-responsive.
-            parts.Add(invokeDaemon);
-        }
-
-        // Kill orphan daemons (no PID file) in a SEPARATE RunWslAsync call, executed
-        // before the main deploy/start script below. This avoids the pkill self-kill bug:
-        // if pkill ran inside the same sh -c script as invokeDaemon, pkill -f would match
-        // the deploying shell's own cmdline (which contains the daemon binary name as part
-        // of the invokeDaemon string) and kill the shell mid-deploy. Running pkill in its
-        // own isolated sh -c ensures the process cmdline scanned by pkill contains no
-        // daemon binary references, so only actual daemon processes are killed.
-        if (deploy)
-        {
-            await RunWslAsync(
-                "pkill -f '[w]orkspace-server --daemon' 2>/dev/null; " +
-                "pkill -f '[S]essionServer.dll --daemon' 2>/dev/null; " +
-                "sleep 0.3; exit 0",
-                ct, DeployTimeoutMs, "deploy");
-        }
-
-        // If both deploy and daemon-start are needed, split into two staged calls so each
-        // phase gets its own timeout and the error message names the failing stage.
-        if (startDaemon && parts.Count > 0)
-        {
-            // Separate the daemon-start snippet (always the last element when startDaemon=true)
-            // from the deploy snippets so deploy and daemon-start have independent timeouts.
-            var daemonStartIndex = parts.Count - 1; // startDaemon adds the last part
-            var deployParts = parts.Take(daemonStartIndex).ToList();
-            var daemonPart = parts[daemonStartIndex];
-
-            if (deployParts.Count > 0)
-                await RunWslAsync(string.Join("; ", deployParts), ct, DeployTimeoutMs, "deploy");
-
-            // Launch daemon (exits immediately), then poll for socket in .NET so the
-            // CancellationToken can interrupt the wait at any point.
+            // The start backgrounds the daemon and then blocks in-shell until the socket binds —
+            // this keeps the WSL2 instance alive through dotnet's cold start (see
+            // DaemonStartScript).
             using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            await RunWslAsync(daemonPart, daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-            await PollForSocketAsync(daemonCts.Token, ct);
+            var report = await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
+                DaemonStartTimeoutMs, "daemon-start");
+            await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
         }
-        else
+    }
+
+    /// <summary>
+    /// After a <see cref="DaemonStartScript"/>: done if the script itself saw the socket bind, else
+    /// <see cref="PollForSocketAsync"/>.
+    ///
+    /// <para>
+    /// The script's own <c>[ -S "$SOCK" ]</c> on the prologue's socket path is the very test the
+    /// poll makes, already passed, so a <see cref="DaemonStartedMarker"/> report needs no second
+    /// look. Skipping it saves the poll's 800ms initial delay and a <c>wsl.exe</c> round trip on
+    /// every cold start. Anything less than an unambiguous report (a failure, no output, a stray
+    /// line) takes the poll exactly as before — it is what tells a daemon still starting from one
+    /// that died, and what reads the crash log.
+    /// </para>
+    /// </summary>
+    private async Task AwaitSocketAfterStartAsync(string report, CancellationToken ct, CancellationToken userCt)
+    {
+        if (DaemonStartReportedRunning(report))
         {
-            // Only deploy (no daemon start) or only daemon start — single timed call.
-            if (startDaemon)
-            {
-                using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                daemonCts.CancelAfter(DaemonStartTimeoutMs);
-                await RunWslAsync(string.Join("; ", parts), daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-                await PollForSocketAsync(daemonCts.Token, ct);
-            }
-            else
-            {
-                await RunWslAsync(string.Join("; ", parts), ct, DeployTimeoutMs, "deploy");
-            }
+            DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");
+            return;
         }
+        DiagnosticLog.Log($"WSL daemon start did not report a bound socket on {Host} " +
+            $"({DaemonStartFailure(report, DaemonSocketWaitSeconds)}); polling for it");
+        await PollForSocketAsync(ct, userCt);
     }
 
     /// <summary>
@@ -909,21 +761,14 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     private async Task ForceStartDaemonAsync(CancellationToken ct)
     {
-        var dotnet = _dotnetPath ?? "dotnet";
-        var invokeDaemon = BuildInvokeDaemon(dotnet);
-
-        // Kill existing daemon, start fresh one. invokeDaemon blocks in-shell until the
-        // socket binds so the WSL2 instance survives dotnet's cold start (see
-        // BuildInvokeDaemon remarks); PollForSocketAsync then verifies from .NET and
-        // stays cancellation-aware.
+        // Kill the existing daemon, start a fresh one. The start blocks in-shell until the socket
+        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript); its
+        // report is read, and polled behind only when it does not say the socket bound.
         using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
-        await RunWslAsync(
-            RemoteSocketPathPrologue + "; " +
-            KillDaemonByPidFileScript + "; " +
-            $"{invokeDaemon}",
+        var report = await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
             daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-        await PollForSocketAsync(daemonCts.Token, ct);
+        await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
     }
 
     /// <summary>
@@ -1019,6 +864,19 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         consecutiveDeadSamples >= DaemonDeathConsecutiveThreshold &&
         elapsed.TotalMilliseconds >= DaemonDeathGraceMs;
 
+    /// <summary>
+    /// The <c>--attach</c> relay command, run under the user's login shell. Carries the instance
+    /// (<see cref="RemoteHostLayout.WithInstance"/>): the relay computes the daemon's socket path
+    /// itself, and without it a named instance's relay looked in the default instance's directory.
+    /// </summary>
+    internal static string BuildAttachCommand(bool useFdInvocation, string? dotnetPath)
+    {
+        var command = useFdInvocation
+            ? $"{PosixShell.Quote(dotnetPath ?? "dotnet")} {ServerDllPath}"
+            : ServerPath;
+        return $"exec {RemoteHostLayout.Current.WithInstance(command)} --attach";
+    }
+
     internal static string BuildSocketPollScript(bool useFdInvocation)
     {
         var expectedFile = useFdInvocation ? ServerDllName : ServerBinaryName;
@@ -1042,9 +900,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             "fi; " +
             "if [ \"$_ALIVE\" != 1 ]; then " +
             "for _P in /proc/[0-9]*; do " +
-            "[ -r \"$_P/cmdline\" ] || continue; " +
+            // One fork per process to rule it out (see RemoteConnectionBase.DaemonStartScript).
+            "grep -aqF -- \"$_EXPECTED\" \"$_P/cmdline\" 2>/dev/null || continue; " +
             "_CMD=$(tr '\\000' ' ' < \"$_P/cmdline\" 2>/dev/null || true); " +
-            "printf '%s' \"$_CMD\" | grep -F -- \"$_EXPECTED\" >/dev/null 2>&1 || continue; " +
             "printf '%s' \"$_CMD\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
             "_ALIVE=1; break; " +
             "done; " +
@@ -1124,11 +982,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         _bridgeProcess.StartInfo.ArgumentList.Add("--");
         _bridgeProcess.StartInfo.ArgumentList.Add(_userShell);
         _bridgeProcess.StartInfo.ArgumentList.Add("-lc");
-        var dotnet = _dotnetPath ?? "dotnet";
-        var attachCmd = _useFdInvocation
-            ? $"exec {PosixShell.Quote(dotnet)} {ServerDllPath} --attach"
-            : $"exec {ServerPath} --attach";
-        _bridgeProcess.StartInfo.ArgumentList.Add(attachCmd);
+        _bridgeProcess.StartInfo.ArgumentList.Add(BuildAttachCommand(_useFdInvocation, _dotnetPath));
 
         _bridgeProcess.Start();
 
@@ -1288,21 +1142,21 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
     }
 
-    private void CleanupProcess()
-    {
-        TeardownBridge();
+    /// <summary>Tears down the bridge and its wsl.exe relay (order: see TeardownBridge).</summary>
+    private void CleanupProcess() => TeardownBridge();
 
-        if (_bridgeProcess is not null)
+    /// <summary>Kills the <c>wsl.exe --attach</c> relay, which ends the bridge's pipe read.</summary>
+    protected override void CloseRelay()
+    {
+        if (_bridgeProcess is null) return;
+        try
         {
-            try
-            {
-                if (!_bridgeProcess.HasExited)
-                    _bridgeProcess.Kill();
-            }
-            catch { }
-            _bridgeProcess.Dispose();
-            _bridgeProcess = null;
+            if (!_bridgeProcess.HasExited)
+                _bridgeProcess.Kill();
         }
+        catch { }
+        _bridgeProcess.Dispose();
+        _bridgeProcess = null;
     }
 
     public override void Dispose()

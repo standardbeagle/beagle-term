@@ -8,8 +8,8 @@ import { textarea, statusBar, gotoApp } from '../fixtures';
 
 test('app loads with status bar and title', async ({ page }) => {
   await page.goto('/');
-  await page.waitForTimeout(3000);
 
+  // The assertions wait for the app themselves (was a 3s sleep after goto).
   await expect(statusBar(page)).toBeVisible({ timeout: 10_000 });
   await expect(page).toHaveTitle('Beagle Terminal');
 });

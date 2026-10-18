@@ -43,6 +43,32 @@ async function dropOutbound(page: Page, types: string[]): Promise<void> {
   }, types);
 }
 
+/**
+ * The scale these tests put on the page's silence deadlines (rpc.ts `scaledSilenceMs`, honoured in
+ * dev builds only): a 20s budget becomes 2.5s (the floor, above the heartbeat's widest gap), a 30s
+ * one 3s. What each test proves is that an unanswered request ENDS, in a stated error with a way
+ * to try again — not how long the production budget is; that is pinned by rpc.test.ts and by the
+ * git commit test below, which keeps the real 10s default end to end.
+ */
+const SILENCE_SCALE = 0.1;
+
+/**
+ * Shortens every silence deadline the page arms until `clearSilenceScale`. Set it before the
+ * action that arms the deadline and clear it in `finally`: the worker page is shared with every
+ * other spec, and a deadline armed while it is set keeps its shortened budget.
+ */
+async function scaleSilence(page: Page): Promise<void> {
+  await page.evaluate((scale) => {
+    (window as unknown as { __beagleTestSilenceScale?: number }).__beagleTestSilenceScale = scale;
+  }, SILENCE_SCALE);
+}
+
+async function clearSilenceScale(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    delete (window as unknown as { __beagleTestSilenceScale?: number }).__beagleTestSilenceScale;
+  });
+}
+
 /** Delivers a frame to the page as if the backend had sent it. */
 async function deliverInbound(page: Page, frame: { type: string; payload: unknown }): Promise<void> {
   await page.evaluate((f) => {
@@ -64,18 +90,20 @@ async function droppedCorrelation(page: Page, type: string): Promise<string> {
 test('the plugins panel ends an unanswered load in an error, and Retry recovers it', async ({ localPage: page }) => {
   test.setTimeout(90_000);
   await dropOutbound(page, ['plugins:list', 'plugins:refresh']);
+  await scaleSilence(page);
   try {
     await page.locator('.status-bar').getByRole('button', { name: 'PLG' }).click();
     const panel = page.locator('.plugins-panel');
     await expect(panel).toBeVisible({ timeout: 5_000 });
     await expect(panel).toContainText('Loading plugins');
 
-    // The panel's own silence budget (20s): no reply can come, so it must end on its own.
+    // The panel's own silence budget (20s, scaled): no reply can come, so it must end on its own.
     const failed = panel.getByTestId('plugins-load-error');
     await expect(failed, 'the panel stayed on "Loading plugins..." with no answer coming')
       .toBeVisible({ timeout: 30_000 });
     await expect(panel).not.toContainText('Loading plugins');
   } finally {
+    await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
 
@@ -91,9 +119,10 @@ test('the connection doctor ends a silent run in an error, and Run Again runs it
   test.setTimeout(180_000);
   const doctor = page.locator('.doctor-panel');
   await dropOutbound(page, ['workspace:doctor']);
+  await scaleSilence(page);
   try {
     // RFC 5737 TEST-NET-2: no network routes it, so the real run below ends on the backend's own
-    // diagnosis; the dropped one can only end on the panel's deadline (30s of silence).
+    // diagnosis; the dropped one can only end on the panel's deadline (30s of silence, scaled).
     await textarea(page).fill('/doctor beagle@198.51.100.42');
     await textarea(page).press('Enter');
     await expect(doctor).toContainText('Running diagnostics', { timeout: 10_000 });
@@ -101,6 +130,7 @@ test('the connection doctor ends a silent run in an error, and Run Again runs it
       .toContainText('stopped reporting', { timeout: 45_000 });
     await expect(doctor.getByRole('button', { name: 'Run Again' })).toBeVisible();
   } finally {
+    await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
 
@@ -157,12 +187,14 @@ test('background output ends an unanswered load in an error, and Refresh recover
   await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
 
   await dropOutbound(page, ['getBackgroundOutput']);
+  await scaleSilence(page);
   try {
     await card.locator('.card-header').click();
     await expect(card).toContainText('Loading output', { timeout: 5_000 });
     await expect(card.getByTestId('background-output-error'), 'the card stayed on "Loading output..."')
       .toBeVisible({ timeout: 30_000 });
   } finally {
+    await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
 
@@ -179,13 +211,15 @@ test('a file tree whose listing gets no answer says so, and Retry lists it', asy
   const tree = page.locator('.filetree');
   const toggle = page.locator('.status-bar').getByRole('button', { name: 'Toggle file tree' });
   await dropOutbound(page, ['filetree:list']);
+  await scaleSilence(page);
   try {
     await toggle.click();
-    // The list's own silence budget (15s) ends it. The tree used to go from "Loading…" to a blank
+    // The list's own silence budget (15s, scaled) ends it. The tree used to go from "Loading…" to a blank
     // panel — no error, no "empty", nothing to press — and never ask again.
     await expect(tree.getByTestId('filetree-root-retry'), 'an unanswered listing left the tree blank with no way to retry')
       .toBeVisible({ timeout: 30_000 });
   } finally {
+    await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
   await tree.getByTestId('filetree-root-retry').click();
@@ -212,7 +246,8 @@ test('a git commit that gets no answer gives the commit form back', async ({ loc
   try {
     await input.fill('e2e commit');
     await input.press('Enter');
-    // The call's own deadline (10s) ends it; the button must come back, not stay on "...".
+    // The call's own deadline ends it; the button must come back, not stay on "...". Deliberately
+    // NOT scaled: this is the one test that runs rpc.ts's real DEFAULT_RPC_TIMEOUT_MS (10s) end to end.
     await expect(button, 'the Commit button stayed on "..." after an unanswered commit')
       .toHaveText('Commit', { timeout: 25_000 });
     await expect(input).toBeEnabled();
@@ -327,6 +362,7 @@ test('a real row download completes, and a real one cancelled mid-flight leaves 
     await expect(page.locator('.transfer-row-progress', { hasText: /cancelled/i }),
       'Cancel did not end the running download').toBeVisible({ timeout: 5_000 });
     await expect(cancel).toHaveCount(0);
+    // A deliberate window, not a stand-in for a signal: what is asserted is that NO file appears.
     // Long enough for the bridge read to have finished had the cancel not reached the backend.
     await page.waitForTimeout(15_000);
     expect(fs.readdirSync(localDir).filter((f) => f.startsWith('beagle-e2e-big')),
@@ -344,6 +380,7 @@ test('a real row download completes, and a real one cancelled mid-flight leaves 
     await expect(tray.locator('[data-testid="transfers-tray-item"][data-status="active"]')).toHaveCount(0, { timeout: 5_000 });
     await expect(page.locator('.desktop-content:not(.hidden)').getByText('Download cancelled'),
       'the command that started the download never said it was cancelled').toBeVisible({ timeout: 5_000 });
+    // The same deliberate window: nothing may be written after the cancel.
     await page.waitForTimeout(15_000);
     expect(fs.readdirSync(localDir).filter((f) => f.startsWith('beagle-e2e-big')),
       'a download cancelled from the tray still wrote its file').toEqual([]);
@@ -416,16 +453,18 @@ test('a terminal whose start gets no answer ends in an error instead of running 
   const before = await blocks.count();
   // The spawn never reaches the backend, so nothing will ever answer it or heartbeat for it.
   await dropOutbound(page, ['process:spawn']);
+  await scaleSilence(page);
   try {
     await textarea(page).fill('/x cmd');
     await textarea(page).press('Enter');
     await expect(blocks).toHaveCount(before + 1, { timeout: 10_000 });
     const block = blocks.last();
-    // Its 30s silence budget ends it — it used to sit "running" with an empty terminal for good.
+    // Its 30s silence budget (scaled) ends it — it used to sit "running" with an empty terminal for good.
     await expect(block.locator('.error-message'), 'an unanswered terminal start never ended')
       .toBeVisible({ timeout: 60_000 });
     await expect(block.getByTestId('execution-stop')).toHaveCount(0);
   } finally {
+    await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
 });
@@ -650,12 +689,14 @@ test('the attach dialog ends an unanswered session list in an error, and Retry r
     await expect(dialog).toBeVisible({ timeout: 5_000 });
 
     await dropOutbound(page, ['connection:listSessions']);
+    await scaleSilence(page);
     try {
       await dialog.locator('.item-btn').first().click();
       await expect(dialog).toContainText('Fetching sessions', { timeout: 5_000 });
       await expect(dialog.getByTestId('attach-list-retry'), 'the dialog stayed on "Fetching sessions..."')
         .toBeVisible({ timeout: 45_000 });
     } finally {
+      await clearSilenceScale(page);
       await dropOutbound(page, []);
     }
 

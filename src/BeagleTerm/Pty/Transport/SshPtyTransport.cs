@@ -121,6 +121,12 @@ public sealed class SshPtyTransport : IPtyTransport
     /// </summary>
     internal int CredentialPromptTimeoutMs { get; set; } = CredentialPrompter.DefaultPromptTimeoutMs;
 
+    /// <summary>
+    /// Budget for the TCP connect alone (<see cref="WorkspaceConnection.SshTcpConnectTimeoutMs"/>),
+    /// inside <see cref="AuthTimeoutMs"/>. Settable for tests.
+    /// </summary>
+    internal int TcpConnectTimeoutMs { get; set; } = WorkspaceConnection.ResolveTcpConnectTimeoutMs();
+
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
         var destination = SshDestinationBuilder.Build(_config);
@@ -135,6 +141,9 @@ public sealed class SshPtyTransport : IPtyTransport
         using var authCts = CancellationTokenSource.CreateLinkedTokenSource(ct, machine.Token);
         var prompter = CredentialPrompter.Create(
             PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs, machine);
+        // The TCP connect's own shorter clock, as on the workspace:// path — an unanswered SYN is
+        // "host not responding" in seconds, not the whole machine budget.
+        using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
         try
         {
             var explicitSettings = await SshSettingsBuilder
@@ -146,14 +155,22 @@ public sealed class SshPtyTransport : IPtyTransport
                 throw new InvalidOperationException("ConnectOverride completed; it exists only to exercise the failure paths");
             }
             _client = explicitSettings is not null
-                ? new SshClient(explicitSettings)
-                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter));
-            await _client.ConnectAsync(authCts.Token);
+                ? new SshClient(explicitSettings, tcpWatch)
+                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter), tcpWatch);
+            await WorkspaceConnection.ConnectWithinTcpBudgetAsync(
+                _client.ConnectAsync, tcpWatch, $"{_config.Hostname}:{_config.Port}", Host, authCts.Token);
         }
         catch (CredentialPromptTimeoutException ex) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(
                 $"SSH credential prompt for {Host} was not answered within {CredentialPromptTimeoutMs / 1000}s", ex);
+        }
+        catch (ConnectionFailedException ex) when (ex.Reason == ConnectionFailureReason.HostUnreachable)
+        {
+            // Same exception shape the machine budget below has always produced for this PTY.
+            throw new TimeoutException(
+                $"SSH host {Host} is not responding: no answer to the TCP connect within " +
+                $"{TcpConnectTimeoutMs / 1000.0:0.#}s (host unreachable)", ex);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && machine.IsExpired)
         {
@@ -443,7 +460,8 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
     }
 
     /// <summary>
@@ -455,7 +473,35 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        // Matched against the alias the user named, when there was one: OpenSSH evaluates
+        // `Match originalhost` and `%h` against the host as given, before HostName applies.
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.HostAlias ?? config.Hostname, config.Username, config.Port, Environment.UserName,
+                DecideOriginalHost: config.HostAlias is not null));
+    }
+
+    /// <summary>
+    /// The SSH client a workspace (session-server) connection uses: the ONE place it is built.
+    /// Keys that need a passphrase go through explicit settings (asked up front through
+    /// <paramref name="prompter"/>); everything else through <c>~/.ssh/config</c> as
+    /// <see cref="SshConfigPreprocessor"/> prepares it — HostName, Port, User, ProxyJump,
+    /// <c>Match exec</c>. Not connected; the caller connects on its own budget.
+    ///
+    /// <para>The connection doctor used to build its own <c>user@host:port</c> settings and
+    /// ignore the config entirely, so for any host whose route lives in the config (an alias, a
+    /// jump host, a non-default port) it probed a different machine — or none — than the connect
+    /// it was diagnosing.</para>
+    /// </summary>
+    public static async Task<SshClient> CreateClientAsync(
+        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct,
+        SshTcpConnectWatch? tcpWatch = null)
+    {
+        var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
+            .ConfigureAwait(false);
+        if (explicitSettings is not null)
+            return new SshClient(explicitSettings, tcpWatch);
+
+        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter), tcpWatch);
     }
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
@@ -522,7 +568,9 @@ internal static class SshSettingsBuilder
         string display,
         CancellationToken ct = default)
     {
-        if (prompter is null || identityFiles is not { Count: > 0 })
+        // A password-only policy offers no key, so it never needs a key's passphrase asked up
+        // front: the config path (PubkeyAuthentication no, PasswordPrompt) serves it.
+        if (prompter is null || authMethod == SshAuthMethod.Password || identityFiles is not { Count: > 0 })
             return null;
 
         var encryptedKeys = SshKeyAnalyzer.FindEncryptedKeys(identityFiles);
@@ -559,6 +607,9 @@ internal static class SshSettingsBuilder
             // Every prompt on this path has already been answered above, so the library's connect
             // ceiling bounds machine work only.
             ConnectTimeout = TmdsConnectTimeout,
+            // Explicit settings read no config, so this path connects to the parse-time
+            // resolution (TransportConfig.Parse: HostName and Port of the alias's Host blocks),
+            // not the full evaluation the config path gets through SshDestinationBuilder.
             HostName = hostname,
             Port = port,
             UserName = username ?? Environment.UserName,
@@ -576,7 +627,8 @@ internal static class SshSettingsBuilder
     private static SshConfigSettings BuildCore(SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,
         CredentialPrompter? prompter,
-        string display)
+        string display,
+        SshConfigPreprocessor.MatchContext matchContext)
     {
         var settings = new SshConfigSettings
         {
@@ -588,7 +640,7 @@ internal static class SshSettingsBuilder
             HostAuthentication = SshHostKeyPolicy.AcceptNew
         };
 
-        ApplyIsolatedConfig(settings);
+        ApplyConfigFiles(settings, matchContext);
 
         ApplyOptions(settings, authMethod, identityFiles);
 
@@ -640,21 +692,55 @@ internal static class SshSettingsBuilder
             options[SshConfigOption.IdentityFile] = new SshConfigOptionValue(identityFiles);
         }
 
-        // For KeyFile-only auth, disable password
-        if (authMethod == SshAuthMethod.KeyFile)
+        // The profile's policy is a policy, not a hint: each method rules the others out, the way
+        // `ssh -o` options override the config. Agent (the default) leaves the config's own
+        // choices alone.
+        switch (authMethod)
         {
-            options[SshConfigOption.PasswordAuthentication] = "no";
+            case SshAuthMethod.KeyFile:
+                options[SshConfigOption.PasswordAuthentication] = "no";
+                // Only the named key(s): an agent holding several other keys can exhaust the
+                // server's MaxAuthTries before the one the profile names is ever offered — the
+                // usual failure for a key kept outside the default search paths.
+                if (identityFiles is { Count: > 0 })
+                    options[SshConfigOption.IdentitiesOnly] = "yes";
+                break;
+
+            case SshAuthMethod.Password:
+                // Password-only: no key from the agent, the config or the default paths is
+                // offered first (each offer counts against MaxAuthTries, and a host that accepts
+                // one of them would be logged into with a credential the profile did not choose).
+                options[SshConfigOption.PubkeyAuthentication] = "no";
+                options[SshConfigOption.PreferredAuthentications] = "password";
+                break;
         }
 
         settings.Options = options;
     }
 
-    private static void ApplyIsolatedConfig(SshConfigSettings settings)
+    /// <summary>
+    /// The config files Tmds.Ssh reads: the isolated test config when one is set, else its
+    /// defaults (the user's and the system's) — passed through <see cref="SshConfigPreprocessor"/>,
+    /// which decides any <c>Match exec</c> Tmds.Ssh cannot evaluate and leaves every other config
+    /// exactly as it was.
+    /// </summary>
+    private static void ApplyConfigFiles(SshConfigSettings settings, SshConfigPreprocessor.MatchContext matchContext)
+    {
+        var paths = ConfigFilePaths();
+        var prepared = SshConfigPreprocessor.Prepare(paths, matchContext);
+        settings.ConfigFilePaths = prepared.ToList();
+    }
+
+    /// <summary>
+    /// The config files a connect reads, before any rewriting: the isolated test config when
+    /// <see cref="TestConfigEnvironmentVariable"/> is set, else Tmds.Ssh's defaults.
+    /// </summary>
+    internal static IReadOnlyList<string> ConfigFilePaths()
     {
         var configPath = Environment.GetEnvironmentVariable(TestConfigEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(configPath)) return;
-
-        settings.ConfigFilePaths = [Path.GetFullPath(configPath)];
+        return string.IsNullOrWhiteSpace(configPath)
+            ? SshConfigSettings.DefaultConfigFilePaths.ToList()
+            : [Path.GetFullPath(configPath)];
     }
 
     internal static void ApplyIsolatedKnownHosts(SshClientSettings settings)
@@ -668,19 +754,42 @@ internal static class SshSettingsBuilder
 }
 
 /// <summary>
-/// Builds the SSH destination string (user@host:port) from transport config.
+/// The destination (<c>[user@]host[:port]</c>) the SSH client is asked to connect to, beside the
+/// <c>~/.ssh/config</c> files <see cref="SshSettingsBuilder"/> hands it. This is where the
+/// connect's port is decided — for the session-server connect, the raw PTY transport and the
+/// connection doctor alike.
+///
+/// <para>
+/// OpenSSH's order: a port that was named — in the URI, or by the alias's <c>Host</c> block as
+/// <see cref="TransportConfig.Parse(string?)"/> read it — is given, and wins (as <c>ssh -p</c>
+/// does). A port nothing named (<see cref="WorkspaceTransportConfig.PortIsDefaulted"/>) is left
+/// out, so the client takes it from its own evaluation of the config — <c>Match</c> (with
+/// <c>exec</c> decided by <see cref="SshConfigPreprocessor"/>), <c>Include</c> — else 22.
+/// </para>
+/// <para>
+/// It used to give <c>{Port}</c> always, and a URI that named no port parsed to 22 whenever the
+/// one-file parse found no Port: so a Port in an <c>Include</c>d file or a <c>Match</c> block was
+/// overridden by 22 on every connect, though the client had read it.
+/// </para>
+/// <para>
+/// The host stays <see cref="WorkspaceTransportConfig.Hostname"/> — the alias already resolved
+/// through its HostName — so the client does not apply the alias's own <c>Host</c> block itself.
+/// That is deliberate: Tmds.Ssh throws on directives it does not implement (<c>HostKeyAlias</c>,
+/// <c>ForwardAgent</c>, <c>LocalForward</c> …), and handing it the alias would make every such
+/// block, the E2E fixture's included, fail to connect. What it needs from that block, the parse
+/// already supplies (HostName, Port, User, IdentityFile).
+/// </para>
 /// </summary>
 internal static class SshDestinationBuilder
 {
     public static string Build(SshTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
 
     public static string Build(WorkspaceTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
+
+    // An IPv6 literal is bracketed: Tmds.Ssh takes the LAST colon as the port separator, so a bare
+    // "::1" with no port would read as host "::" port 1.
+    private static string Format(string username, string host, int? port)
+        => $"{username}@{(host.Contains(':') ? $"[{host}]" : host)}{(port is { } p ? $":{p}" : "")}";
 }
