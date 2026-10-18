@@ -4,7 +4,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { connectionStore } from '$lib/stores/connection.svelte';
-  import { getConnectionKind } from '$lib/utils/source';
+  import { getConnectionKind, uriHost } from '$lib/utils/source';
   import type { ConnectionKind } from '$lib/types/session-models';
 
   interface Props {
@@ -47,12 +47,12 @@
     if (!proc) return 'local';
     const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
     const kind = sm?.connectionKind ?? 'local';
-    const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
+    const hostname = sm?.connectionUri ? uriHost(sm.connectionUri) : undefined;
     switch (kind) {
       case 'ssh':
-        return hostname ?? sm?.connectionUri ?? 'remote';
+        return hostname ?? 'remote';
       case 'wsl':
-        return sm?.connectionUri?.replace(/^wsl:\/\//, '') ?? 'WSL';
+        return hostname ?? 'WSL';
       case 'docker':
         return sm?.connectionUri?.replace(/^docker:\/\//, '') ?? 'container';
       default:

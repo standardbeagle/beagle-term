@@ -79,6 +79,26 @@ export interface AiChatSession {
   isProcessing: boolean;
   /** Whether the initial prompt has been sent. */
   initialPromptSent: boolean;
+  /**
+   * The create or attach this chat sent and has not seen answered (agent-chat-lifecycle.ts). On
+   * the session, not the component, so a chat remounted while its start is out resumes waiting for
+   * it instead of starting a second agent. A plain field: read from a teardown.
+   */
+  pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
+  /**
+   * The session daemon restarted under this chat's agent (`process:interrupted`, reason
+   * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
+   * not the component, so a remount (a desktop switch) shows the chat as it is instead of
+   * rebinding a pipe that no longer exists. `agentSessionId` is the agent's own conversation id
+   * when it was known (what a Resume continues). A plain field: read from setup and handlers only.
+   */
+  daemonRestarted: { agentSessionId?: string } | null;
+  /**
+   * What the provider keeps about its agent beyond the transcript, across a remount — shaped by
+   * the provider, read by nobody else (ACP: `acp-chat-state.svelte.ts`). On the session because a
+   * desktop switch unmounts the chat while the agent runs on. Cleared by `open()` and `close()`.
+   */
+  providerState: unknown;
   /** Saved scroll position for approximate restoration. */
   scrollTop: number;
   /** Total cost (Claude-specific, 0 for Copilot). */
@@ -211,6 +231,24 @@ export function daemonInstanceIdFor(sessionManagerId: string | null | undefined)
 }
 
 /**
+ * Says, in the transcript, that `count` of the oldest events the agent sent while this chat was
+ * unmounted were not kept (the lifecycle's hold overflowed — agent-chat-lifecycle.ts). Called
+ * before what WAS kept is delivered, so the notice sits where the hole is; the message being
+ * streamed is closed first, so what follows the hole is not glued onto what preceded it.
+ */
+export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count: number): void {
+  session.messages = [
+    ...session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+    {
+      id: crypto.randomUUID(),
+      role: 'system',
+      content: `Part of what the agent sent while this chat was hidden was not kept (${count} updates).`,
+      timestamp: new Date()
+    }
+  ];
+}
+
+/**
  * The activity state of one chat, from the shared session alone. Used by the chat's own ring
  * (AiChat) and by the overlay's tab rings, so a tab and the chat it opens always agree.
  * `now` comes from the caller's clock (the shared `activityClock`, or a test's fixed time).
@@ -251,6 +289,11 @@ export function createAiChatSession(
   // Deliberately NOT $state. Read from a component's teardown, which runs while Svelte has
   // reverted every signal to its pre-batch value — see the interface remarks on `closing`.
   let _closing = false;
+  // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
+  let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  let _daemonRestarted: { agentSessionId?: string } | null = null;
+  // Plain: the provider's own (reactive) object, swapped only by open/close.
+  let _providerState: unknown = null;
   let _backgrounded = $state(false);
   let _status = $state(defaultStatus);
   let _lastResponse = $state('');
@@ -278,6 +321,9 @@ export function createAiChatSession(
   let _turnAbandoned = false;
 
   function reset() {
+    _pendingStart = null;
+    _daemonRestarted = null;
+    _providerState = null;
     _turnAbandoned = false;
     _init = null;
     _backgrounded = false;
@@ -324,6 +370,12 @@ export function createAiChatSession(
     set isProcessing(v) { _isProcessing = v; },
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
+    get pendingStart() { return _pendingStart; },
+    set pendingStart(v) { _pendingStart = v; },
+    get daemonRestarted() { return _daemonRestarted; },
+    set daemonRestarted(v) { _daemonRestarted = v; },
+    get providerState() { return _providerState; },
+    set providerState(v) { _providerState = v; },
     get scrollTop() { return _scrollTop; },
     set scrollTop(v) { _scrollTop = v; },
     get totalCost() { return _totalCost; },
@@ -371,6 +423,9 @@ export function createAiChatSession(
       // match this new one and bind it to a dead backend session.
       _correlationId = crypto.randomUUID();
       _closing = false;
+      _pendingStart = null;
+      _daemonRestarted = null;
+      _providerState = null;
       _turnAbandoned = false;
       _init = init;
       _backgrounded = false;

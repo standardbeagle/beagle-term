@@ -34,6 +34,18 @@ internal sealed class SessionRuntimeProxy
 
     public string SessionManagerId => _sessionManagerId;
 
+    /// <summary>
+    /// The proxy for a registered session's manager: its bridge, addressed by the manager id the
+    /// daemon keys it by (the context's own id when it was registered without one).
+    /// </summary>
+    public static async Task<SessionRuntimeProxy> ForContextAsync(
+        BeagleTerm.PowerShell.BridgeSessionContext context, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var smId = string.IsNullOrEmpty(context.SessionManagerId) ? context.Id : context.SessionManagerId;
+        return new SessionRuntimeProxy(await context.GetSessionBridgeAsync(ct).ConfigureAwait(false), smId);
+    }
+
     public Task<SessionRuntimeResult> ListJobsAsync(CancellationToken ct = default)
         => CallAsync("sm.jobs.list", new { }, ct);
 

@@ -41,8 +41,12 @@ describe('sessionManagerStore', () => {
   });
 
   describe('createSessionManager', () => {
+    // These two never answer the connect. Its 45s silence deadline is a real timer, so the
+    // rejection used to land unhandled in whichever file the reused vitest worker ran 45s later
+    // (two "Unhandled Rejection: sm:connect: no reply" errors, every test green, exit 1).
     it('sends sm:connect with kind, uri, and correlationId', () => {
-      sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
+      sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION)
+        .catch(() => {});
 
       expect(mockSend).toHaveBeenCalledOnce();
       const [type, payload] = mockSend.mock.calls[0];
@@ -53,10 +57,38 @@ describe('sessionManagerStore', () => {
     });
 
     it('sends sm:connect with optional requestedCwd', () => {
-      sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', '/home/user', EPHEMERAL_SESSION);
+      sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', '/home/user', EPHEMERAL_SESSION)
+        .catch(() => {});
 
       const [, payload] = mockSend.mock.calls[0];
       expect(payload.requestedCwd).toBe('/home/user');
+    });
+
+    it('sends no profileId for a connect that names none', () => {
+      sessionManagerStore.createSessionManager('ssh', 'workspace://u@h', undefined, EPHEMERAL_SESSION)
+        .catch(() => {});
+      expect(mockSend.mock.calls[0][1]).not.toHaveProperty('profileId');
+    });
+
+    it('carries a saved profile id to the backend and onto the manager it connects', async () => {
+      // The backend serves the connect from the PROFILE (auth method, key files, alias); the URI
+      // alone is a summary that carries none of it.
+      const promise = sessionManagerStore.createSessionManager(
+        'ssh', 'workspace://deploy@build:22', undefined, EPHEMERAL_SESSION, { profileId: 'prof-1' });
+
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('sm:connect');
+      expect(payload.profileId).toBe('prof-1');
+
+      emit('sm:connected', {
+        correlationId: payload.correlationId,
+        sessionManagerId: 'sm-prof',
+        cwd: '/home/deploy',
+        env: {},
+        shell: 'pwsh'
+      });
+      await promise;
+      expect(sessionManagerStore.getSessionManager('sm-prof')?.profileId).toBe('prof-1');
     });
 
     it('returns a promise that resolves on sm:connected', async () => {

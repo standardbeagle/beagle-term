@@ -163,6 +163,52 @@ public static class CommandAliasResolver
     }
 
     /// <summary>
+    /// A shell started for interactive use — bare <c>bash</c>, <c>bash -l</c>, <c>zsh -i</c>: a
+    /// shell binary followed by flags only, none of them a <c>-c</c> one-shot. A non-flag operand
+    /// (<c>bash script.sh</c>) runs a script, not a session, and is not one.
+    /// </summary>
+    private static bool IsInteractiveShellInvocation(string trimmedSegment, string token)
+    {
+        if (!ShellBinaries.Contains(Path.GetFileNameWithoutExtension(token)))
+            return false;
+        if (IsNonInteractiveShellInvocation(trimmedSegment, token))
+            return false;
+        foreach (var part in trimmedSegment[token.Length..].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part[0] != '-') return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// An interactive shell invocation (<see cref="IsInteractiveShellInvocation"/>) whose name the
+    /// session resolves to something other than the shell, while the host does have the real one.
+    ///
+    /// <para>
+    /// ps-bash shadows the shell names with its own <c>bash</c> — <c>Invoke-BashBash</c>, a nested
+    /// non-interactive transpile that serves <c>bash -c</c> and <c>bash file</c> — so Get-Command
+    /// answers with that, and a bare <c>bash</c> ran in the session: on a WSL or SSH host it failed
+    /// outright ("bash: ps-bash executable not found", the remote has no ps-bash executable), and
+    /// nowhere could it be the interactive shell that was asked for. When the host has the real
+    /// shell, an interactive invocation of it gets a terminal, exactly as an unshadowed
+    /// application does; script and <c>-c</c> invocations keep what the session resolves.
+    /// </para>
+    /// </summary>
+    private static bool IsShadowedInteractiveShell(
+        string trimmedSegment, string token, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        if (!IsInteractiveShellInvocation(trimmedSegment, token))
+            return false;
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = runspace;
+        ps.AddCommand("Get-Command")
+          .AddParameter("Name", token)
+          .AddParameter("CommandType", System.Management.Automation.CommandTypes.Application)
+          .AddParameter("ErrorAction", "SilentlyContinue");
+        return ps.Invoke().Count > 0;
+    }
+
+    /// <summary>
     /// Detects tokens that are PowerShell syntax (not command names).
     /// These should always route to PS SDK, never to PTY or Get-Command.
     /// </summary>
@@ -200,6 +246,8 @@ public static class CommandAliasResolver
     /// </summary>
     public static bool? TryResolveWithoutRunspace(string command)
     {
+        if (IsCompoundCommandLine(command)) return false;
+
         var segments = command.Split(['|', '\n', '\r']);
 
         foreach (var segment in segments)
@@ -227,9 +275,46 @@ public static class CommandAliasResolver
     }
 
     /// <summary>
-    /// Determines whether a command should run in PTY mode or PS SDK.
-    /// Uses Get-Command in the runspace as the source of truth.
+    /// A command line a PTY cannot run: more than one command — a pipeline, <c>;</c>,
+    /// <c>&amp;&amp;</c>/<c>||</c>, a line break, <c>&amp;</c> — or a redirection. Such a line
+    /// always runs in the PowerShell session, whatever its segments are.
+    ///
+    /// <para>
+    /// A PTY execs one program with argv; nothing on that path is a shell. Routing a pipeline
+    /// to it because one segment was native (the old per-segment rule) handed the whole line
+    /// over as arguments: <c>echo piped-payload | node cli.js --print</c> became
+    /// <c>C:\Users\…\echo "piped-payload" "|" "node" …</c>, "could not start terminal process",
+    /// and <c>git log | Select-Object -First 3</c> ran git with <c>|</c> as an argument. The
+    /// session runs a pipeline properly, and its native stages get a stdin that reaches EOF.
+    /// A TUI at the end of a pipeline (<c>git log | less</c>) gets no terminal there — it never
+    /// got one: it got a failed spawn.
+    /// </para>
+    /// <para>
+    /// Decided by the PowerShell tokenizer, never by searching the text: a quoted <c>;</c> or
+    /// <c>|</c> is an argument, and <c>claude "fix it; then test"</c> is one TUI invocation that
+    /// must keep its terminal. Bash-mode lines quote the same way for these operators.
+    /// </para>
     /// </summary>
+    public static bool IsCompoundCommandLine(string command)
+    {
+        SmaLang.Parser.ParseInput(command.Trim(), out var tokens, out _);
+        foreach (var token in tokens)
+        {
+            if (token is SmaLang.RedirectionToken) return true;
+            switch (token.Kind)
+            {
+                case SmaLang.TokenKind.Pipe:
+                case SmaLang.TokenKind.Semi:
+                case SmaLang.TokenKind.NewLine:
+                case SmaLang.TokenKind.AndAnd:
+                case SmaLang.TokenKind.OrOr:
+                case SmaLang.TokenKind.Ampersand:
+                    return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// PTY routing decision plus, when the typed command was an alias or a thin wrapper
     /// function, the command line it actually expands to.
@@ -248,33 +333,55 @@ public static class CommandAliasResolver
     public static PtyRoutingDecision ResolveForPty(
         string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
-        if (!ShouldUsePty(command, runspace))
+        var trimmed = command.Trim();
+
+        // Pipelines and multi-statement input run in the session: a PTY cannot run them.
+        if (trimmed.Length == 0 || IsCompoundCommandLine(trimmed))
             return new PtyRoutingDecision(false, null);
 
-        return new PtyRoutingDecision(true, ExpandCommand(command, runspace));
-    }
-
-    /// <summary>
-    /// Expands a single simple invocation whose head is an alias/wrapper function into the
-    /// underlying command line, preserving both the flags the wrapper pins on and the
-    /// arguments the user typed. Returns null when there is nothing to expand (already a
-    /// concrete command, a pipeline, or anything else not safely rewritable).
-    /// </summary>
-    private static string? ExpandCommand(
-        string command, System.Management.Automation.Runspaces.Runspace runspace)
-    {
-        var trimmed = command.Trim();
-        if (trimmed.Length == 0) return null;
-        // Pipelines and multi-statement input are not ours to rewrite.
-        if (trimmed.IndexOfAny(['|', '\n', '\r', ';']) >= 0) return null;
-
+        // A single simple invocation — the common case. ONE Get-Command of its head serves both
+        // the routing decision and the expansion. They used to be two lookups of the same name,
+        // and a Get-Command for an application searches PATH, on the session's runspace, before
+        // the command can start. Same rules as ShouldUsePty's per-segment loop.
         var spaceIdx = trimmed.IndexOfAny([' ', '\t']);
         var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
         var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
 
-        if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token)) return null;
+        if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token))
+            return new PtyRoutingDecision(false, null);
 
-        var info = LookupCommand(token, runspace);
+        var found = FindCommand(token, runspace);
+        // Not found by Get-Command — route to PTY: the shell has its own PATH. Nothing to expand.
+        if (found.Count == 0) return new PtyRoutingDecision(true, null);
+        if (found[0].BaseObject is not System.Management.Automation.CommandInfo info)
+            return new PtyRoutingDecision(false, null);
+
+        var underlying = ResolveToUnderlyingCommand(info, runspace);
+        var runsNative = underlying.CommandType is System.Management.Automation.CommandTypes.Application
+            or System.Management.Automation.CommandTypes.ExternalScript;
+        if (!runsNative)
+        {
+            // A shadowed interactive shell still gets its terminal; see IsShadowedInteractiveShell.
+            return IsShadowedInteractiveShell(trimmed, token, runspace)
+                ? new PtyRoutingDecision(true, null)
+                : new PtyRoutingDecision(false, null);
+        }
+        if (IsNonInteractiveShellInvocation(trimmed, token))
+            return new PtyRoutingDecision(false, null);
+
+        return new PtyRoutingDecision(true, ExpandCommand(info, userArgs, runspace));
+    }
+
+    /// <summary>
+    /// Expands a single simple invocation whose head (<paramref name="info"/>, already looked
+    /// up) is an alias/wrapper function into the underlying command line, preserving both the
+    /// flags the wrapper pins on and the arguments the user typed. Returns null when there is
+    /// nothing to expand (already a concrete command, or anything not safely rewritable).
+    /// </summary>
+    private static string? ExpandCommand(
+        System.Management.Automation.CommandInfo? info, string userArgs,
+        System.Management.Automation.Runspaces.Runspace runspace)
+    {
         if (info is null) return null;
 
         // Already concrete — nothing to rewrite.
@@ -338,6 +445,8 @@ public static class CommandAliasResolver
 
     public static bool ShouldUsePty(string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
+        if (IsCompoundCommandLine(command)) return false;
+
         var segments = command.Split(['|', '\n', '\r']);
 
         foreach (var segment in segments)
@@ -356,13 +465,7 @@ public static class CommandAliasResolver
 
             // Ask the runspace — aliases, functions, cmdlets, and applications
             // are all registered here (including our injected native aliases).
-            using var ps = System.Management.Automation.PowerShell.Create();
-            ps.Runspace = runspace;
-            ps.AddCommand("Get-Command")
-              .AddParameter("Name", token)
-              .AddParameter("ErrorAction", "SilentlyContinue");
-
-            var result = ps.Invoke();
+            var result = FindCommand(token, runspace);
             if (result.Count == 0)
             {
                 // Command not found by Get-Command — route to PTY.
@@ -382,7 +485,7 @@ public static class CommandAliasResolver
             // (`cdsp` = `claude --dangerously-skip-permissions`) resolved to Alias/Function
             // and did not — so the CLI ran with no TTY, and a TUI that needs one either
             // failed outright or demanded a non-interactive flag (`--print`).
-            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, ps.Runspace);
+            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, runspace);
 
             // Application or ExternalScript → PTY (unless it's a shell -c one-shot)
             if (cmdInfo.CommandType == System.Management.Automation.CommandTypes.Application ||
@@ -393,7 +496,10 @@ public static class CommandAliasResolver
                 return true;
             }
 
-            // Cmdlet, Function, Script, Filter, Configuration → PS SDK
+            // Cmdlet, Function, Script, Filter, Configuration → PS SDK — except a shadowed
+            // interactive shell (IsShadowedInteractiveShell), which is a request for a terminal.
+            if (IsShadowedInteractiveShell(trimmed, token, runspace))
+                return true;
         }
 
         return false;
@@ -458,16 +564,22 @@ public static class CommandAliasResolver
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
 
+        var result = FindCommand(name, runspace);
+        return result.Count > 0
+            ? result[0].BaseObject as System.Management.Automation.CommandInfo
+            : null;
+    }
+
+    /// <summary><c>Get-Command -Name <paramref name="name"/></c> on the runspace; empty when not found.</summary>
+    private static System.Collections.ObjectModel.Collection<System.Management.Automation.PSObject> FindCommand(
+        string name, System.Management.Automation.Runspaces.Runspace runspace)
+    {
         using var ps = System.Management.Automation.PowerShell.Create();
         ps.Runspace = runspace;
         ps.AddCommand("Get-Command")
           .AddParameter("Name", name)
           .AddParameter("ErrorAction", "SilentlyContinue");
-
-        var result = ps.Invoke();
-        return result.Count > 0
-            ? result[0].BaseObject as System.Management.Automation.CommandInfo
-            : null;
+        return ps.Invoke();
     }
 
     /// <summary>

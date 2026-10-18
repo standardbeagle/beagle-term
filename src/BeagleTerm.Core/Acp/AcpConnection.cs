@@ -67,6 +67,15 @@ internal sealed class AcpConnection : IDisposable
 
     internal bool HasExited => _process.HasExited;
 
+    /// <summary>
+    /// UTF-8 WITHOUT a byte-order mark. <see cref="Encoding.UTF8"/> carries one, and on Linux the
+    /// process's stdin writer emits it ahead of the first message: the agent's first line read
+    /// <c>\uFEFF{"jsonrpc":…"initialize"…}</c>, a strict JSON parser rejected it, and the agent
+    /// sat silent until the handshake gave up — every ACP agent on a WSL or SSH host ("started but
+    /// sent nothing for 120 seconds"). Windows does not emit it, so local /acp never showed this.
+    /// </summary>
+    internal static readonly Encoding StdinEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     private AcpConnection(Process process, Action<string>? logger)
     {
         _process = process;
@@ -99,7 +108,7 @@ internal sealed class AcpConnection : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
-            StandardInputEncoding = Encoding.UTF8,
+            StandardInputEncoding = StdinEncoding,
             StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true,
         };

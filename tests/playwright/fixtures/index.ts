@@ -2,6 +2,7 @@ import type { Page, Locator, Browser, BrowserContext } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
+import { FIXTURE_SERVER_DIR } from "./remote-layout";
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -283,18 +284,28 @@ export const autocompleteInput = (page: Page): Locator =>
 
 /**
  * Helper to run a command and wait for completion.
- * Fills the textarea, presses Enter, waits for a new execution to appear,
- * then waits for the textarea to be re-enabled (command finished).
+ * Fills the textarea, presses Enter, waits for a new execution to appear, waits for the daemon
+ * to have STARTED it, then waits for the session to read idle again (command finished).
  */
 export async function runCommand(page: Page, command: string): Promise<void> {
   const ta = textarea(page);
+  const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const execsBefore = await page.locator(`${active}.execution-block`).count();
+  const pendingBefore = await pending.count();
   await ta.fill(command);
   await ta.press("Enter");
-  // Wait for the new execution to appear (command submitted and started)
+  // Wait for the new execution to appear (command submitted)
   await expect(page.locator(`${active}.execution-block`)).toHaveCount(execsBefore + 1, {
     timeout: 15_000,
   });
+  // ...and for the daemon to have started it. A submitted command is a `pending-…` block until
+  // `sm:exec:started`, and the placeholder below still reads "Enter command" in that window — so
+  // on a cold session this helper returned before the command ran: `Set-Location` then `/acp`
+  // started the agent in $HOME, `Set-Content` then `/edit` opened an empty file. Counted against
+  // `pendingBefore` so a block an earlier test left pending cannot hang this one.
+  await expect
+    .poll(() => pending.count(), { timeout: 30_000, message: `"${command}" was never started by the daemon` })
+    .toBeLessThanOrEqual(pendingBefore);
   // Wait for command to complete — the textarea stays enabled during execution
   // (allowing command queueing), so we check the placeholder instead.
   // "Enter command" means the session is idle; "Running" means still executing.
@@ -953,8 +964,16 @@ export async function checkWslClaudeCli(): Promise<boolean> {
   if (process.platform !== "win32") return false;
   try {
     const { execSync } = await import("child_process");
-    execSync(`${wslCommand()} which claude`, { stdio: "pipe" });
-    return true;
+    // An interactive shell, as checkWslAcpAgent does: the CLI's installer puts ~/.local/bin on PATH
+    // in ~/.bashrc, which a plain `wsl which claude` never reads — so the probe skipped exactly the
+    // install that made /claude on WSL fail (the daemon not finding it), and the specs that guard
+    // that fix never ran.
+    const out = execSync(`${wslCommand()} bash -ic "command -v claude"`, {
+      stdio: "pipe",
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    return out.trim().length > 0;
   } catch {
     return false;
   }
@@ -1208,7 +1227,8 @@ export async function checkWorkspaceServer(): Promise<boolean> {
     const { execSync } = await import("child_process");
     const dockerCmd = process.platform === "win32" ? "wsl docker" : "docker";
     const result = execSync(
-      `${dockerCmd} exec beagleterm-ssh-fixture test -x /home/testuser/.beagle-term/workspace-server && echo yes`,
+      // The E2E instance's install directory (remote-layout.ts), where setup.sh pre-deploys.
+      `${dockerCmd} exec beagleterm-ssh-fixture test -x ${FIXTURE_SERVER_DIR}/workspace-server && echo yes`,
       { encoding: "utf8", stdio: "pipe" }
     ).trim();
     return result === "yes";
@@ -1246,10 +1266,13 @@ export async function setupSshWorkspaceSession(
   sshAvailable: boolean;
   workspaceServerDeployed: boolean;
   connected: boolean;
+  /** Why the connect failed. A failed connect is a FAILURE for the caller, never a skip. */
+  connectError?: string;
 }> {
   const sshAvailable = await checkSshFixture();
   let workspaceServerDeployed = false;
   let connected = false;
+  let connectError: string | undefined;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
 
@@ -1258,18 +1281,18 @@ export async function setupSshWorkspaceSession(
   }
 
   if (sshAvailable && workspaceServerDeployed) {
+    // A fresh page restores every desktop earlier specs left in the E2E database and reconnects
+    // them beside this one — an unreachable host among them included — so start from none, as
+    // gotoAppWithConnection does. waitForSession carries the remote cold-connect budget; the
+    // hard 20s race here was below it.
+    await closeAllSessions();
     context = await browser.newContext();
     page = await context.newPage();
     try {
-      await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("workspace connection timeout")), 20_000)
-        ),
-      ]);
+      await waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`);
       connected = true;
-    } catch {
-      connected = false;
+    } catch (err) {
+      connectError = (err as Error).message.split("\n")[0];
       await context.close();
       context = undefined;
       page = undefined;
@@ -1282,6 +1305,7 @@ export async function setupSshWorkspaceSession(
     sshAvailable,
     workspaceServerDeployed,
     connected,
+    connectError,
   };
 }
 

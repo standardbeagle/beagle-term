@@ -43,11 +43,12 @@ public sealed class LayoutService
     private readonly HashSet<string> _removedDesktopIds = new();
     private readonly HashSet<string> _removedProcessIds = new();
 
-    /// <summary>
-    /// Raised after any mutation with the full current layout snapshot.
-    /// The handler bridges this to the <c>desktop:layout</c> broadcast.
-    /// </summary>
-    public event EventHandler<LayoutSnapshot>? LayoutChanged;
+    // There is no change event. Every mutation used to raise one with a FULL snapshot, which
+    // EventBridge serialized — every editor draft included — as a `desktop:layout` broadcast that
+    // nothing in the frontend consumed: every layout mutation is optimistic-local plus a granular
+    // command, and a mutation that needs the backend's contents gets an explicit reply
+    // (`desktop:reattached`). A debounced editor-draft persist paid for that snapshot on every
+    // keystroke pause.
 
     public LayoutService(SessionStore store)
     {
@@ -140,7 +141,6 @@ public sealed class LayoutService
                     _activeDesktopId = id;
                 EnsureAtLeastOneAttachedDesktop();
                 PersistLocked();
-                RaiseLocked();
                 return id;
             }
 
@@ -154,7 +154,6 @@ public sealed class LayoutService
             });
             _activeDesktopId = id;
             PersistLocked();
-            RaiseLocked();
             return id;
         }
     }
@@ -193,7 +192,6 @@ public sealed class LayoutService
                 replacementId is not null && _desktops.All(d => d.Id != replacementId) ? replacementId : null,
                 replacementName);
             PersistLocked();
-            RaiseLocked();
         }
     }
 
@@ -220,7 +218,6 @@ public sealed class LayoutService
             entry.DetachedAt = null;
             _activeDesktopId = id;
             PersistLocked();
-            RaiseLocked();
             return true;
         }
     }
@@ -290,7 +287,6 @@ public sealed class LayoutService
                 if (!wasPending) _removedDesktopIds.Remove(id);
                 throw;
             }
-            RaiseLocked();
         }
     }
 
@@ -344,7 +340,6 @@ public sealed class LayoutService
             if (entry is null || string.IsNullOrWhiteSpace(name)) return;
             entry.Name = name;
             PersistLocked(id);
-            RaiseLocked();
         }
     }
 
@@ -380,7 +375,6 @@ public sealed class LayoutService
                     _desktops[i] = attached[next++];
 
             PersistLocked();
-            RaiseLocked();
         }
     }
 
@@ -396,7 +390,6 @@ public sealed class LayoutService
             if (entry is null || entry.DetachedAt is not null) return;
             _activeDesktopId = id;
             PersistLocked();
-            RaiseLocked();
         }
     }
 
@@ -454,7 +447,6 @@ public sealed class LayoutService
                 PersistLocked();
             else
                 PersistLocked(desktopId);
-            RaiseLocked();
         }
     }
 
@@ -497,11 +489,18 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
-            // Reload first, like every other mutation: an attachment on a desktop this instance
-            // had not seen yet (created over another connection, or by another process) was
-            // silently dropped and never restored before this reloaded on a miss.
-            Load();
+            // Reload only on a miss. An attachment on a desktop this instance had not seen yet
+            // (created over another connection, or by another process) was silently dropped before
+            // a miss reloaded — but a FULL reload on every record (every process, attachment and
+            // layout row of every desktop) is what this path paid on each debounced editor-draft
+            // save. The write below is a single-row upsert keyed by the attachment, so a stale
+            // in-memory view of the OTHER desktops cannot clobber anything.
             var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            if (d is null)
+            {
+                Load();
+                d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            }
             if (d is null) return;
 
             d.Attachments.TryGetValue(attachmentId, out var prior);
@@ -526,7 +525,6 @@ public sealed class LayoutService
 
             d.Attachments[attachmentId] = attachment;
             _store.UpsertDesktopAttachment(attachment);
-            RaiseLocked();
         }
     }
 
@@ -538,13 +536,12 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
-            Load();
-            var removed = false;
+            // No reload: the delete is keyed by the attachment id alone, and dropping it from the
+            // in-memory view (wherever it is) is all the model needs.
             foreach (var d in _desktops)
-                if (d.Attachments.Remove(attachmentId)) removed = true;
+                d.Attachments.Remove(attachmentId);
 
             _store.DeleteDesktopAttachment(attachmentId);
-            if (removed) RaiseLocked();
         }
     }
 
@@ -578,7 +575,6 @@ public sealed class LayoutService
                 if (!wasPending) _removedProcessIds.Remove(processId);
                 throw;
             }
-            RaiseLocked();
         }
     }
 
@@ -593,7 +589,6 @@ public sealed class LayoutService
             if (target.ForegroundProcessId == processId) return;
             target.ForegroundProcessId = processId;
             PersistLocked(desktopId);
-            RaiseLocked();
         }
     }
 
@@ -611,7 +606,8 @@ public sealed class LayoutService
     /// </summary>
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
-        string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null)
+        string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
+        string? name = null)
     {
         lock (_lock)
         {
@@ -623,6 +619,9 @@ public sealed class LayoutService
                 var p = d.Processes[idx];
                 d.Processes[idx] = p with
                 {
+                    // A rename is the user's: it used to stay in the frontend alone, so the
+                    // process came back under its old name on every reload.
+                    Name = string.IsNullOrWhiteSpace(name) ? p.Name : name,
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
@@ -637,7 +636,6 @@ public sealed class LayoutService
                     SessionKey = sessionKey ?? p.SessionKey,
                 };
                 PersistLocked(d.Id);
-                RaiseLocked();
                 return;
             }
         }
@@ -688,8 +686,12 @@ public sealed class LayoutService
             var remembered = _activeDesktopId;
             string? storedActive = null;
 
+            // One snapshot read, three statements, however many desktops there are. This used to
+            // be 3N+1 queries (each desktop's processes, layout blob and attachments separately)
+            // and it runs before EVERY mutation.
+            var rows = _store.ReadLayoutRows();
             _desktops.Clear();
-            foreach (var d in _store.GetAllDesktops())
+            foreach (var (d, layoutJson) in rows.Desktops)
             {
                 var entry = new DesktopEntry
                 {
@@ -699,15 +701,15 @@ public sealed class LayoutService
                     DetachedAt = d.DetachedAt,
                     StoredIsActive = d.IsActive,
                 };
-                foreach (var p in _store.GetProcessesForDesktop(d.Id))
+                foreach (var p in rows.Processes[d.Id])
                 {
                     entry.Processes.Add(p);
                     if (p.IsForeground) entry.ForegroundProcessId = p.Id;
                 }
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
-                entry.Layout = LayoutJson.Deserialize(_store.GetDesktopLayoutJson(d.Id));
-                foreach (var attachment in _store.GetDesktopAttachments(d.Id))
+                entry.Layout = LayoutJson.Deserialize(layoutJson);
+                foreach (var attachment in rows.Attachments[d.Id])
                     entry.Attachments[attachment.AttachmentId] = attachment;
                 _desktops.Add(entry);
 
@@ -820,8 +822,6 @@ public sealed class LayoutService
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
-
-    private void RaiseLocked() => LayoutChanged?.Invoke(this, SnapshotLocked());
 
     /// <summary>
     /// Mirrors the in-memory model to SessionStore: upserts every desktop and process this

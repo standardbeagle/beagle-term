@@ -1,0 +1,510 @@
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// A PTY process owned by a SessionManagerInstance. Wraps an IPtyConnection
+/// and a ProcessModel, forwarding output to an attached client and firing
+/// exit notifications via a callback.
+///
+/// <para>
+/// Output delivery — the ring, the screen, attach/claim, paint, drain, drop markers, the pipes
+/// transcript — is the <see cref="PtyOutputPump"/>'s, shared with <see cref="ManagedSession"/>.
+/// This class owns the process: its model and state transitions, input, resize, exit.
+/// </para>
+/// </summary>
+internal sealed class ManagedProcess : IExitedPtyHolder
+{
+    private readonly IPtyConnection _connection;
+    private readonly Action<string, string, int>? _onExited;
+
+    /// <summary>
+    /// The output state machine. Screen mode when the child has a terminal; pipes mode when it
+    /// speaks a line protocol (usePty: false) — feeding JSONL into a terminal emulator and
+    /// reattaching by painting that "screen" would hand the client hard-wrapped fragments of what
+    /// used to be parseable lines. For a pipe the ring is the transcript, replayed on attach.
+    /// </summary>
+    private readonly PtyOutputPump _pump;
+
+    /// <summary>Id of the client currently holding this process, or null when detached.</summary>
+    public string? AttachedClientId => _pump.AttachedClientId;
+
+    private CancellationTokenSource? _readCts;
+    private Task? _readTask;
+    private int _disposed;
+    private int _exitConfirmed;
+    private readonly object _exitLock = new();
+    private int? _pendingExitCode;
+
+    /// <summary>
+    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event
+    /// thread and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A plain
+    /// non-volatile <c>int?</c> gave no memory barrier, so the poll could miss the write and
+    /// synthesize exitCode=0. Every access goes through <see cref="_exitLock"/> so the read
+    /// loop always observes the real code.
+    /// </summary>
+    private int? PendingExitCode
+    {
+        get { lock (_exitLock) return _pendingExitCode; }
+        set { lock (_exitLock) _pendingExitCode = value; }
+    }
+
+    public ProcessModel Model { get; }
+    public string Id => Model.Id;
+    public bool IsRunning => Model.State == ProcessModelState.Running;
+
+    /// <summary>
+    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
+    /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
+    /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
+    /// as for a PTY: disposing an exited pipe drops its in-memory ring, not its transcript file,
+    /// which <c>process.transcript</c> still reopens.
+    /// </summary>
+    DateTime? IExitedPtyHolder.ExitFinalisedAt =>
+        Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
+
+    /// <summary>
+    /// The exit has been REPORTED: the read loop has finished, so <c>onExited</c> has run (or
+    /// never will), or the process was disposed. The model reads Exited earlier than this — the
+    /// PTY's exit event flips it at once, and the read loop then drains for up to 2s more, because
+    /// a ConPTY reader does not see EOF when its child exits. Anything that takes "Exited" to mean
+    /// "everyone has been told" must ask this instead: the index prune did not, and a sweep landing
+    /// in that window dropped the owner, so the process.exited that followed was addressed to
+    /// nobody and the terminal stayed "running" after its shell had gone.
+    /// </summary>
+    internal bool ExitReported =>
+        Volatile.Read(ref _disposed) == 1 || _readTask is { IsCompleted: true };
+
+    /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
+    internal long BufferedBytes => _pump.BufferedBytes;
+
+    /// <summary>Chunks currently held in the detach buffer (diagnostics/tests).</summary>
+    internal int BufferedChunkCount => _pump.BufferedChunkCount;
+
+    /// <summary>The output pump (tests reach the deliver gate through it).</summary>
+    internal PtyOutputPump Pump => _pump;
+
+    public ManagedProcess(ProcessModel model, IPtyConnection connection,
+        Action<string, string, int>? onExited, bool hasScreen = true)
+        : this(model, connection, onExited,
+            // With a screen, the ring is a hand-off buffer and a fallback — attach paints the
+            // emulator instead, so ProcessMaxBytes suffices. WITHOUT one (a pipes process
+            // speaking a line protocol) the ring IS the reattach mechanism and its bytes ARE the
+            // transcript, so it gets the same replay budget a ManagedSession ring has.
+            hasScreen ? DetachBufferLimits.ProcessMaxBytes : DetachBufferLimits.MaxBytes,
+            hasScreen ? DetachBufferLimits.ProcessMaxChunks : DetachBufferLimits.MaxChunks,
+            hasScreen)
+    {
+    }
+
+    /// <summary>Test seam: lets a test drive overflow without an MB-scale fixture.</summary>
+    internal ManagedProcess(ProcessModel model, IPtyConnection connection,
+        Action<string, string, int>? onExited, long detachBufferMaxBytes, int detachBufferMaxChunks,
+        bool hasScreen = true)
+    {
+        Model = model;
+        _connection = connection;
+        _onExited = onExited;
+        var id = model.Id;
+        _pump = new PtyOutputPump($"Process {id}", hasScreen, model.Cols, model.Rows,
+            detachBufferMaxBytes, detachBufferMaxChunks,
+            data => JsonRpcProtocol.SerializeNotification("process.output", new { processId = id, data }));
+
+        _connection.ProcessExited += OnProcessExited;
+    }
+
+    internal const string TranscriptKind = "pipes";
+
+    /// <summary>The store the ring is mirrored into, keyed by process id. Pipes processes only.</summary>
+    private TranscriptStore? _transcripts;
+
+    /// <summary>
+    /// Mirrors every chunk this process emits into <paramref name="store"/> under its own id, as
+    /// the same base64 lines the ring holds. A restarted daemon cannot reattach the process, but
+    /// it can hand the stream back through <c>process.transcript</c>, which is what lets a
+    /// /claude conversation be read after the CLI that produced it is gone.
+    /// </summary>
+    internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header)
+    {
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
+        store.Begin(TranscriptKind, Model.Id, header);
+        _transcripts = store;
+    }
+
+    /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
+    internal void DeleteTranscript()
+    {
+        _transcripts?.Delete(TranscriptKind, Model.Id);
+        _transcripts = null;
+    }
+
+    /// <summary>
+    /// <see cref="DeleteTranscript"/> that completes when the file is gone and throws if it could
+    /// not be removed. The store is kept on failure, so a retry can still delete it.
+    /// </summary>
+    internal async Task DeleteTranscriptAsync(CancellationToken ct)
+    {
+        if (_transcripts is not { } store) return;
+        await store.DeleteAsync(TranscriptKind, Model.Id, ct);
+        _transcripts = null;
+    }
+
+    /// <summary>
+    /// Attaches a client and starts reading PTY output. Call once after creation.
+    /// </summary>
+    /// <param name="client">
+    /// The initial holder, or null to start reading with nobody attached — used when the spawn
+    /// reply could not be delivered, so the process must not be bound to a client that never
+    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// </param>
+    public void AttachAndStartReading(ServerClient? client)
+    {
+        _pump.BindInitial(client);
+        _readCts = new CancellationTokenSource();
+        _readTask = ReadOutputAsync(_readCts.Token);
+
+        if (PendingExitCode is not null)
+            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    }
+
+    public void WriteInput(string base64Data)
+    {
+        if (Model.State == ProcessModelState.Exited)
+            throw new InvalidOperationException("Process has exited");
+
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64Data); }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(base64Data));
+        }
+        _connection.WriterStream.Write(bytes);
+        _connection.WriterStream.Flush();
+    }
+
+    public void Resize(int cols, int rows)
+    {
+        if (Model.State == ProcessModelState.Exited)
+            throw new InvalidOperationException("Process has exited");
+        if (!TerminalGeometry.IsValid(cols, rows))
+            throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
+
+        _connection.Resize(cols, rows);
+        Model.Cols = cols;
+        Model.Rows = rows;
+        _pump.ResizeScreen(cols, rows);
+    }
+
+    /// <summary>
+    /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
+    /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
+    /// </summary>
+    public Task<PtyTermination.Outcome> TerminateAsync()
+    {
+        if (Model.State == ProcessModelState.Exited)
+            return Task.FromResult(PtyTermination.Outcome.Exited);
+        return Task.Run(() => PtyTermination.Terminate(_connection, KillGrace, KillHardWait));
+    }
+
+    internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _exitConfirmed) != 0) return;
+        await StopConnectionAsync(_connection, cancellationToken);
+        Volatile.Write(ref _exitConfirmed, 1);
+    }
+
+    internal static Task StopConnectionAsync(IPtyConnection connection, CancellationToken cancellationToken) => Task.Run(() =>
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        StopConnection(connection);
+    }, cancellationToken);
+
+    /// <summary>
+    /// The synchronous kill-and-confirm behind <see cref="StopConnectionAsync"/>, for a caller that
+    /// is already synchronous (<c>SessionManagerInstance.Dispose</c>) — it used to block on
+    /// <c>StopConnectionAsync(...).GetAwaiter().GetResult()</c>, which also needed a free thread-pool
+    /// thread to make progress. Bounded: 10s in all — a polite kill, and after 3s of being ignored a
+    /// hard one (<see cref="PtyTermination"/>). A refused polite kill is still reported, not pressed
+    /// past: a strict stop says what failed.
+    /// </summary>
+    internal static void StopConnection(IPtyConnection connection)
+    {
+        if (PtyTermination.Terminate(connection, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(7),
+                rethrowRefusedKill: true) == PtyTermination.Outcome.Unconfirmed)
+            throw new TimeoutException("The process did not confirm its exit");
+    }
+
+    /// <summary>
+    /// Transitions to Backgrounded state. Output is buffered on the server
+    /// instead of forwarded to the attached client.
+    /// </summary>
+    public bool Background()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Backgrounded))
+            return false;
+
+        _pump.PauseForwarding();
+        return true;
+    }
+
+    /// <summary>
+    /// Transitions from Backgrounded back to Running, repaints the screen for the attached
+    /// client, and resumes live forwarding.
+    /// </summary>
+    public async Task<bool> ForegroundAsync()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+            return false;
+
+        await _pump.ResumeForwardingAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// Releases <paramref name="client"/>'s hold on this process, iff it is the one attached.
+    ///
+    /// <para>
+    /// Id-checked for the same reason <c>ManagedSession.DetachIf</c> is: disconnect cleanup runs
+    /// asynchronously after the socket dies, and a reconnecting GUI can attach in between. An
+    /// unconditional detach here would then tear down the FRESH client's attachment moments after
+    /// it was established — the terminal would connect and immediately go dead again.
+    /// </para>
+    /// <para>
+    /// Without this being called on disconnect at all, the state stayed <c>Running</c> with a
+    /// dead client: the model claimed someone was attached and receiving output when nobody was.
+    /// </para>
+    /// </summary>
+    public bool DetachIf(ServerClient client)
+    {
+        if (!_pump.ReleaseIf(client)) return false;
+
+        // Best effort: a process mid-exit cannot go to Detached, and does not need to.
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached);
+        return true;
+    }
+
+    /// <summary>
+    /// Transitions to Detached state. Clears the attached client and buffers
+    /// output on the server. The process stays alive for later reattach.
+    /// </summary>
+    public bool Detach()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached))
+            return false;
+
+        _pump.Release();
+        return true;
+    }
+
+    /// <summary>
+    /// Reattaches a client to a process, brings it up to date, and optionally resizes the PTY.
+    ///
+    /// <para>
+    /// Accepts two cases. The clean one is a state transition into Running (from Detached or
+    /// Backgrounded). The other is a process ALREADY marked Running whose attached client is gone
+    /// or dead — a takeover. That case is not an edge: <c>Running -> Running</c> is not a legal
+    /// transition, so without it every reattach after an app restart or a hard GUI kill failed
+    /// with "Cannot attach process in state 'Running'". The client is nulled when a send faults
+    /// but the state is not always corrected first, and a reconnecting GUI can beat the old
+    /// connection's disconnect cleanup to the punch.
+    /// </para>
+    /// <para>
+    /// A live, healthy client is never displaced unless <paramref name="takeover"/> NAMES it: the
+    /// refusal stops a SECOND GUI from silently stealing a terminal, and a takeover has to be
+    /// informed — the caller passes the daemon-side client id of the holder it expects to displace
+    /// (its own lost bridge's id, learned from <c>health</c>), and a name that does not match the
+    /// current holder is refused like no name at all. A bare flag was honoured unconditionally,
+    /// and on the shared default instance two windows restoring the same desktop stole every PTY
+    /// from each other on every reload. The case this exists for: after an SSH VPN drop the
+    /// host's sshd keeps the forwarded socket open, so the lost bridge's daemon-side client stays
+    /// un-faulted and a plain re-attach from the replacement bridge would be refused. The
+    /// displaced holder is detached (it stops receiving output) and told so with a
+    /// <c>process.displaced</c> notification; the process is not touched. On refusal,
+    /// <see cref="AttachedClientId"/> tells the caller who does hold it.
+    /// </para>
+    /// </summary>
+    public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows, string? takeover = null)
+    {
+        if (!TryClaim(client, cols, rows, takeover)) return false;
+        await ResumeAfterAttachAsync(client);
+        return true;
+    }
+
+    /// <summary>
+    /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
+    /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
+    /// succeeds — the claim holds ALL delivery (paint, transcript replay, live output) until then.
+    ///
+    /// <para>
+    /// Split because the caller has to write its attach RESPONSE between the two: the GUI binds
+    /// its processId on the reply and drops notifications for processes it has not heard of, so
+    /// anything that overtook the reply — a pipes process's replayed transcript, or a live chunk
+    /// that woke the drain — was discarded silently. <c>session.attach</c> and <c>acp.attach</c>
+    /// order it the same way.
+    /// </para>
+    /// </summary>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null)
+    {
+        if (Model.State == ProcessModelState.Exited)
+            return false;
+
+        // The state transition is the claim's own admission, decided under the pump's lock after
+        // the holder check, so a refused transition leaves the holder untouched. Ownership is
+        // checked independently of state: Background() keeps the holder, so a Backgrounded
+        // process is still held, and gating the holder check on Running let a second client
+        // claim it without naming the holder.
+        if (!_pump.TryClaim(client, takeover, holdForPaint: true,
+                admit: () => Model.State == ProcessModelState.Running
+                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                out var displaced))
+        {
+            return false;
+        }
+
+        if (displaced is not null)
+        {
+            ServerLog.Log($"Process {Model.Id}: client {client.Id} took over from live holder {displaced.Id}");
+            // Tell the displaced side, or it just stops receiving output and reads as stalled.
+            // Fire-and-forget: a dead holder faults on the write rather than throwing here.
+            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
+            {
+                processId = Model.Id,
+                sessionManagerId = Model.SessionManagerId,
+                reason = "takeover",
+                byClientId = client.Id
+            }), CancellationToken.None);
+        }
+
+        if (TerminalGeometry.IsValid(cols, rows))
+        {
+            try
+            {
+                Resize(cols!.Value, rows!.Value);
+            }
+            catch { /* Process may have exited between state check and resize */ }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The catch-up half of <see cref="AttachAsync"/>. Call after <see cref="TryClaim"/> returned
+    /// true and — for a request/response attach — after the response has been written. Paints
+    /// the screen (or, for a pipe, replays the transcript from the top) to the holder, releases
+    /// the claim's hold, and drains whatever followed.
+    /// </summary>
+    public Task ResumeAfterAttachAsync(ServerClient client) => _pump.ResumeAsync();
+
+    private async Task ReadOutputAsync(CancellationToken cancellationToken)
+    {
+        var buffer = new byte[4096];
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                int bytesRead;
+                try
+                {
+                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
+                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
+                    // Dispose() Kills+disposes _connection, closing the master fd so
+                    // the orphaned read unblocks.
+                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
+                        _connection.ReaderStream, buffer, cancellationToken);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (IOException) { break; }
+
+                if (bytesRead == 0) break;
+
+                // Every chunk goes through the ring (and the screen), then is drained to the
+                // attached client, if any — see PtyOutputPump.
+                var data = _pump.Append(buffer, bytesRead);
+                // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
+                // slow disk can never stall delivery.
+                _transcripts?.Append(TranscriptKind, Model.Id, data);
+                await _pump.DeliverAsync();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Process {Id} read error: {ex.Message}");
+        }
+
+        // Wait for exit event if it hasn't arrived yet
+        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
+        {
+            for (int i = 0; i < 50 && PendingExitCode is null; i++)
+                await Task.Delay(100);
+        }
+
+        // Synthesize exit if ProcessExited never fired. Use ??= under the lock so a real
+        // exit code arriving concurrently is never clobbered by the synthesized 0.
+        if (PendingExitCode is null)
+        {
+            try
+            {
+                if (_connection.WaitForExit(0))
+                {
+                    lock (_exitLock) _pendingExitCode ??= 0;
+                    ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+                    Model.ExitCode = PendingExitCode ?? 0;
+                }
+            }
+            catch { }
+        }
+
+        if (PendingExitCode is { } exitCode)
+        {
+            if (Model.State != ProcessModelState.Exited)
+            {
+                ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+                Model.ExitCode = exitCode;
+            }
+            _onExited?.Invoke(Model.SessionManagerId, Id, exitCode);
+        }
+    }
+
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    {
+        PendingExitCode = e.ExitCode;
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        Model.ExitCode = e.ExitCode;
+        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        _readCts?.Cancel();
+        _connection.ProcessExited -= OnProcessExited;
+
+        if (Model.State != ProcessModelState.Exited)
+        {
+            // Escalates past an ignored SIGHUP (PtyTermination); no wait after the hard kill —
+            // SIGKILL is not refusable, and the connection is closed next regardless.
+            try { PtyTermination.Terminate(_connection, TimeSpan.FromSeconds(1), TimeSpan.Zero); }
+            catch { }
+        }
+
+        try { _readTask?.Wait(TimeSpan.FromSeconds(1)); }
+        catch { }
+
+        _readCts?.Dispose();
+        _connection.Dispose();
+        // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a waiter parked
+        // behind an in-flight drain takes it, finds no client or a dead process, and returns.
+
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+    }
+}

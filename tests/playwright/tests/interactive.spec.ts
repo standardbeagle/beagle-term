@@ -6,7 +6,7 @@ import {
   gotoAppWithConnection, resetAppState,
   textarea, xtermContainer, activePty, ptyHeader, checkSshFixture,
   getDefaultWslDistro, wslCommand, checkWslFixture, checkWorkspaceServer, focusXterm,
-  isWindows,
+  isWindows, readXtermContent,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -14,6 +14,15 @@ test.describe.configure({ mode: 'serial' });
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
+
+/**
+ * Waits until htop has drawn its function-key bar, so the `q` that follows reaches a running htop
+ * rather than a terminal it has not taken over yet. (Was a 1s sleep.)
+ */
+async function waitForHtopReady(p: Page): Promise<void> {
+  await expect.poll(() => readXtermContent(p), { timeout: 20_000, message: 'htop never drew its screen' })
+    .toMatch(/Quit/);
+}
 
 /**
  * Helper to check if a command is available on the system.
@@ -62,7 +71,7 @@ test.describe('htop (via /x PTY)', () => {
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
     await focusXterm(page);
-    await page.waitForTimeout(1000);
+    await waitForHtopReady(page);
 
     await page.keyboard.press('q');
 
@@ -155,26 +164,36 @@ test.describe('vim (via /x PTY)', () => {
   });
 });
 
+// On Windows `bash` is usually WSL's bash.exe, which opens the developer's DEFAULT distro and runs
+// their ~/.bashrc. One full run failed when that rc's conda crashed at startup and its "send this
+// report? [y/N]" prompt swallowed the keystrokes meant for bash. These tests are about keystroke
+// handling, not anyone's shell setup, so they start bash without rc files and wait for its prompt.
+const CLEAN_BASH = '/x bash --norc --noprofile';
+
 test.describe('PTY keystroke handling', () => {
   test('Arrow keys work in PTY bash', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
 
-    await textarea(page).fill('/x bash');
+    await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 20_000 });
 
     await focusXterm(page);
 
-    await page.keyboard.type('echo "hello');
-    await page.waitForTimeout(200);
-    await page.keyboard.press('ArrowLeft');
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(100);
-    await page.keyboard.type('"');
+    // Typed without its first letter, which the arrows then go back and insert: only a line the
+    // arrows actually edited is a command bash can run, and only bash can print the computed
+    // marker (the typed text says $((40+2)), never 42).
+    const line = 'cho "arrows-$((40+2))"';
+    await page.keyboard.type(line);
+    await expect.poll(() => readXtermContent(page), { timeout: 10_000 }).toContain(line);
+    for (let i = 0; i < line.length; i++) await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type('e');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(500);
+    await expect(xtermContainer(page), 'the arrow-edited line did not run as `echo`')
+      .toContainText('arrows-42', { timeout: 10_000 });
 
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
@@ -190,17 +209,28 @@ test.describe('PTY keystroke handling', () => {
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
 
     await focusXterm(page);
-    await page.waitForTimeout(1000);
+    // pwsh is at its prompt (was a 1s sleep).
+    const prompts = async () => ((await readXtermContent(page)).match(/^PS .*>/gm) ?? []).length;
+    await expect.poll(prompts, { timeout: 30_000, message: 'pwsh never showed a prompt' }).toBeGreaterThan(0);
+    const promptsBefore = await prompts();
 
     // Use Get-Lo (completes to Get-Location) — core cmdlet, no module scan needed.
     // Get-Com triggers heavy module scanning that can leave pwsh busy after Ctrl+C.
     await page.keyboard.type('Get-Lo');
-    await page.waitForTimeout(500);
+    await expect.poll(() => readXtermContent(page), { timeout: 10_000 }).toContain('Get-Lo');
     await page.keyboard.press('Tab');
+    // The completion landed: the word grew past what was typed (was a 1s sleep).
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000, message: 'Tab completed nothing' })
+      .toMatch(/Get-Lo\w+/);
+    // KEPT, deliberately: the completion is drawn before PSReadLine is reading keys again, and a
+    // Ctrl+C that arrives in between is a console signal with no reader — dropped, the line stays,
+    // and `exit` would be appended to it. Nothing on screen marks "reading again" (pressing the
+    // instant the completion showed lost the Ctrl+C in one run of two).
     await page.waitForTimeout(1_000);
     await page.keyboard.press('Control+C');
-    // Wait long enough for pwsh to cancel any in-progress completion and restore prompt.
-    await page.waitForTimeout(2000);
+    // pwsh abandoned the line and is back at a fresh prompt (was a 2s sleep).
+    await expect.poll(prompts, { timeout: 15_000, message: 'Ctrl+C did not return pwsh to its prompt' })
+      .toBeGreaterThan(promptsBefore);
 
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
@@ -211,19 +241,27 @@ test.describe('PTY keystroke handling', () => {
   test('Ctrl+C interrupts command in PTY', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
 
-    await textarea(page).fill('/x bash');
+    await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 20_000 });
 
     await focusXterm(page);
 
-    await page.keyboard.type('sleep 60');
+    // The computed marker prints only once bash runs the line, so the Ctrl+C below reaches a
+    // running sleep rather than a line still being read (was a 500ms sleep).
+    await page.keyboard.type('echo "sleeping-$((40+2))"; sleep 60');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(500);
+    await expect(xtermContainer(page)).toContainText('sleeping-42', { timeout: 10_000 });
     await page.keyboard.press('Control+C');
-    await page.waitForTimeout(500);
+
+    // Proof the interrupt landed: bash runs the next line well inside sleep's 60s. The marker is
+    // computed, so the terminal echoing the typed text cannot satisfy it — only bash can.
+    await page.keyboard.type('echo "after-ctrl-c-$((40+2))"');
+    await page.keyboard.press('Enter');
+    await expect(xtermContainer(page)).toContainText('after-ctrl-c-42', { timeout: 10_000 });
 
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
@@ -250,7 +288,7 @@ async function runHtopAutoptyTest(p: Page) {
   await expect(xtermContainer(p)).toBeVisible({ timeout: 20_000 });
   await expect(ptyHeader(p)).toBeVisible({ timeout: 20_000 });
   await focusXterm(p);
-  await p.waitForTimeout(1000);
+  await waitForHtopReady(p);
 
   await p.keyboard.press('q');
 

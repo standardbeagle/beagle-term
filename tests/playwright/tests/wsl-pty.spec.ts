@@ -159,6 +159,29 @@ test.describe('WSL PTY xterm lifecycle', () => {
     await exitPty(wslPage);
   });
 
+  // ── Test 1b ───────────────────────────────────────────────────────────────────
+
+  test('a bare `bash` (no /x) opens a terminal running the host\'s bash', async () => {
+    test.setTimeout(60_000);
+    if (skipIfUnavailable()) return;
+
+    await resetAppState(wslPage);
+
+    // ps-bash shadows `bash` with a nested, non-interactive transpile, so this line used to run
+    // in the session and fail: "bash: ps-bash executable not found". An interactive shell is a
+    // request for a terminal and gets the host's real one.
+    await textarea(wslPage).fill('bash');
+    await textarea(wslPage).press('Enter');
+    await expect(xtermContainer(wslPage)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(wslPage)).toContainText('$', { timeout: 45_000 });
+    // A marker only the real shell computes: proves it is bash on the host, not the session.
+    await xtermType(wslPage, 'echo "bare-bash-$((6*7))-$(uname -s)"');
+    await expect(xtermContainer(wslPage)).toContainText('bare-bash-42-Linux', { timeout: 10_000 });
+    await expect(wslPage.getByText('ps-bash executable not found')).toHaveCount(0);
+
+    await exitPty(wslPage);
+  });
+
   // ── Test 2 ────────────────────────────────────────────────────────────────────
 
   test('/x bash — echo command produces output in xterm', async () => {

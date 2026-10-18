@@ -189,7 +189,11 @@ public class CopilotServiceIntegrationTests
         await service.CreateSessionAsync();
         client.LastSession!.EmitError("boom");
 
-        Assert.Contains("boom", errors);
+        // Fired — with allowlisted text, not the SDK's own (security rule 3: it names whatever
+        // the SDK failed on). The original goes to the diagnostic log.
+        var error = Assert.Single(errors);
+        Assert.DoesNotContain("boom", error);
+        Assert.Equal(BeagleTerm.Acp.AcpService.PublicFailureText(new InvalidOperationException("boom")), error);
     }
 
     [Fact]

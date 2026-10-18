@@ -1,3 +1,5 @@
+// Heavy (marked + KaTeX + its CSS + DOMPurify): never import this statically from startup code.
+// Chats reach it through `markdown-renderer.svelte.ts`, which loads it on first use.
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
@@ -131,25 +133,4 @@ export function renderMarkdown(content: string): string {
   return sanitizeHtml(html);
 }
 
-/** Decode base64-encoded code from a data attribute. */
-export function decodeCode(encoded: string): string {
-  return decodeURIComponent(escape(atob(encoded)));
-}
-
-/**
- * Handle click events delegated from a markdown-rendered container.
- * Attach this as an onclick handler on the container element.
- * Returns the action and code if a code-block button was clicked.
- */
-export function handleMarkdownClick(
-  event: MouseEvent,
-): { action: 'copy' | 'insert'; code: string } | null {
-  const target = event.target as HTMLElement;
-  if (!target.classList.contains('code-btn')) return null;
-
-  const action = target.dataset.action as 'copy' | 'insert' | undefined;
-  const encoded = target.dataset.code;
-  if (!action || !encoded) return null;
-
-  return { action, code: decodeCode(encoded) };
-}
+export { decodeCode, handleMarkdownClick } from './markdown-actions';

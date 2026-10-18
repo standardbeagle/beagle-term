@@ -517,25 +517,15 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         Assert.False(created.TryGetProperty("error", out _), "create must succeed");
 
         // The GUI goes away — a reload, a crash, a dropped VPN. This is the moment that used to
-        // kill the agent.
-        await first.DisposeAsync();
+        // kill the agent. The daemon learns of it when its read loop sees EOF and releases after
+        // a bounded drain, neither synchronous with the dispose: wait for the release on the same
+        // budget every other drop in this class gets (a 5s poll here failed under suite load).
+        await DropAndAwaitReleaseAsync(first, "survive-1");
 
-        var second = await ConnectAsync();
-
-        // The daemon learns of the disconnect when its read loop sees EOF, which is not
-        // synchronous with the client's dispose; the second client's list can land first. Poll
-        // for the detach rather than assert the race — what is pinned is that it HAPPENS, and
-        // that the agent is still there when it does.
-        JsonElement session = default;
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (true)
-        {
-            var listed = await RequestAsync(second, "acp.list");
-            var sessions = listed.GetProperty("result").GetProperty("sessions").EnumerateArray().ToList();
-            session = Assert.Single(sessions, s => s.GetProperty("sessionId").GetString() == "survive-1");
-            if (!session.GetProperty("attached").GetBoolean() || DateTime.UtcNow > deadline) break;
-            await Task.Delay(50);
-        }
+        await using var second = await ConnectAsync();
+        var listed = await RequestAsync(second, "acp.list");
+        var session = Assert.Single(listed.GetProperty("result").GetProperty("sessions").EnumerateArray(),
+            s => s.GetProperty("sessionId").GetString() == "survive-1");
         Assert.False(session.GetProperty("attached").GetBoolean(), "it must be detached, not owned by a dead client");
         Assert.False(session.GetProperty("exited").GetBoolean(), "the agent must still be running");
     }

@@ -224,36 +224,42 @@ public class AgentSessionJournalTests
     }
 
     [Fact]
-    public void AttachingAgainWhileOwnReplayIsDraining_ReportsIt_AndKeepsTheWindowOpen()
+    public void EveryAttachOpensItsOwnWindow_AndADrainOfAnOlderOneStops()
     {
-        // A retry from the same client whose first replay is still in flight. It must not start
-        // a second replay: the first is still arriving, and both land in one chat.
+        // Attaches are serialised per (client, session), so a window still open when the same
+        // client attaches again was abandoned, not running. The new attach owns a new window; a
+        // drain still holding the old id stops, so the transcript is never handed out twice at once.
         var journal = JournalWithSession("s1", "client-a", out var entry);
         journal.DetachClient("client-a");
         journal.RecordAndResolveOwner("s1", "one");
 
-        Assert.NotNull(journal.Attach("s1", "client-b", out var firstInFlight));
-        Assert.False(firstInFlight);
+        var first = journal.TryAttach("s1", "client-b", null).ReplayWindow;
+        var second = journal.TryAttach("s1", "client-b", null).ReplayWindow;
+        Assert.NotEqual(first, second);
 
-        Assert.NotNull(journal.Attach("s1", "client-b", out var secondInFlight));
-        Assert.True(secondInFlight);
+        long stale = 0, cursor = 0;
+        Assert.Null(entry.TakeReplayBatch(first, ref stale));
+        Assert.Equal(new[] { "one" }, entry.TakeReplayBatch(second, ref cursor));
 
-        // The window is still the first replay's: a live notification is still held, and the
-        // drain still delivers exactly one copy.
+        // Drained but not ended: live sends are still held, so a closing statement written now
+        // cannot be overtaken — and whatever arrives meanwhile is still replayed in order.
         Assert.Null(journal.RecordAndResolveOwner("s1", "two"));
-        long cursor = 0;
-        var batch = entry.TakeReplayBatch("client-b", ref cursor);
-        Assert.Equal(new[] { "one", "two" }, batch);
+        Assert.False(entry.TryEndReplay(second, cursor));
+        Assert.Equal(new[] { "two" }, entry.TakeReplayBatch(second, ref cursor));
+        Assert.True(entry.TryEndReplay(second, cursor));
+        Assert.Equal("client-b", journal.RecordAndResolveOwner("s1", "three"));
     }
 
     [Fact]
-    public void ADifferentClientAttaching_IsNeverReportedAsARepeat()
+    public void ADifferentClientAttaching_SupersedesTheWindow()
     {
-        var journal = JournalWithSession("s1", "client-a", out _);
-        journal.Attach("s1", "client-b", out _);
+        var journal = JournalWithSession("s1", "client-a", out var entry);
+        var b = journal.TryAttach("s1", "client-b", null, _ => false).ReplayWindow;
 
-        journal.Attach("s1", "client-c", out var inFlight);
-        Assert.False(inFlight);
+        var c = journal.TryAttach("s1", "client-c", null, _ => false).ReplayWindow;
+        Assert.NotEqual(b, c);
+        long cursor = 0;
+        Assert.Null(entry.TakeReplayBatch(b, ref cursor));
         Assert.Equal("client-c", journal.OwnerOf("s1"));
     }
 

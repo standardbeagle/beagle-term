@@ -15,9 +15,10 @@ export interface BashModeStatus {
 }
 
 /**
- * The status of `sessionId`, or null when it cannot be told — no reply, a dropped link, or a
- * session the GUI does not hold (a remote tab's module loads on its own host). Null is "unknown",
- * never "failed": the caller must not raise a load-failure warning on it.
+ * The status of `sessionId` — answered by the session manager the tab's commands run on, on
+ * whatever host that is — or null when it cannot be told: no reply, a dropped link, an unknown
+ * session, or a session server too old to report it. Null is "unknown", never "failed": the caller
+ * must not raise a load-failure warning on it.
  */
 export async function queryBashModeStatus(
   sessionId: string,

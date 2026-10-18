@@ -1,0 +1,331 @@
+using BeagleTerm.Terminal;
+using Db = BeagleTerm.Capabilities.DbCapabilityMethods;
+using G = BeagleTerm.Capabilities.GitCapabilityMethods;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Decides which requests must stay in order relative to each other.
+///
+/// <para>
+/// The key is the RESOURCE a request acts on, not its method: two <c>process.input</c> frames for
+/// the same PTY must not reorder, while the same two for different PTYs have no relationship at
+/// all. A request that touches no stream — <c>health</c>, a file read — is unordered and runs
+/// immediately.
+/// </para>
+/// <para>
+/// Every method the daemon serves has an entry in <see cref="Policies"/>, written out by name.
+/// The defects this class has had were all one class, found one method at a time: a method that
+/// fell through a prefix rule onto the wrong resource — <c>process.spawn</c> onto one chain for
+/// every desktop, <c>db.connect</c> onto a chain per stray id, <c>file.write</c> unordered,
+/// <c>filetree.watch</c> racing its unwatch, <c>sm.connect</c> and <c>sm.stop</c> for one desktop
+/// on two unrelated chains, <c>ps.*</c> and <c>sm.*</c> for one runspace on two. A method with no
+/// entry fails <c>DispatchOrderingPolicyTests</c> in the fast gate, so a new one has to say what
+/// it touches before it ships.
+/// </para>
+/// </summary>
+internal static class DispatchOrdering
+{
+    /// <summary>
+    /// What one method's requests are ordered by: a chain key, or null for "touches no stream".
+    /// </summary>
+    /// <param name="request">The request.</param>
+    /// <param name="indexKeyOfManager">See <see cref="KeyFor"/>.</param>
+    internal delegate string? Policy(JsonRpcRequest request, Func<string, string?>? indexKeyOfManager);
+
+    /// <summary>
+    /// Ordering key for a request, or null when it may run concurrently with everything.
+    /// </summary>
+    /// <param name="authenticated">
+    /// Pre-auth requests all share one key. Authentication is a state change every later request
+    /// reads, so letting it race them would let a method be rejected by an auth check that was
+    /// about to pass.
+    /// </param>
+    /// <param name="indexKeyOfManager">
+    /// Maps a live session manager id to the reattach key it was published under, or null
+    /// (<see cref="SessionManagerRegistry.IndexKeyOf"/>). A manager's requests chain on that key,
+    /// so they are ordered with the <c>sm.connect</c> / <c>sm.stop</c> that name the key rather
+    /// than the id.
+    /// </param>
+    public static string? KeyFor(JsonRpcRequest request, bool authenticated,
+        Func<string, string?>? indexKeyOfManager = null)
+    {
+        if (!authenticated) return "auth";
+        // A method nobody registered is answered MethodNotFound at once; it touches nothing.
+        return Policies.TryGetValue(request.Method, out var policy)
+            ? policy(request, indexKeyOfManager)
+            : null;
+    }
+
+    /// <summary>Whether <paramref name="method"/> has an explicit ordering policy.</summary>
+    internal static bool HasPolicy(string method) => Policies.ContainsKey(method);
+
+    /// <summary>Every method with a policy. The gate test checks this against what is registered.</summary>
+    internal static IEnumerable<string> PolicyMethods => Policies.Keys;
+
+    // ---- the policies ----------------------------------------------------------------------
+
+    /// <summary>Touches no stream and no per-client state: runs at once.</summary>
+    private static readonly Policy Unordered = (_, _) => null;
+
+    /// <summary>
+    /// A session manager's runspace and command queue. <c>ps.*</c> and <c>sm.*</c> drive the same
+    /// one, so they are ONE chain per manager, not one per method family: namespacing by family
+    /// let a <c>ps.execute</c> and an <c>sm.exec</c> for one manager reorder. Two execs submitted
+    /// in order must run in that order, and nothing may touch one runspace concurrently. An absent
+    /// id is the client's default session — still a stream, so still ordered (two unnamed
+    /// <c>ps.resolveCommand</c> calls racing on one runspace failed as "Internal error").
+    /// </summary>
+    private static readonly Policy Manager = (r, indexKeyOf) =>
+        ManagerChain(r.GetStringParam("sessionId") ?? r.GetStringParam("sessionManagerId"), indexKeyOf);
+
+    /// <summary>
+    /// A reattach key. <c>sm.connect</c> builds or reattaches the manager published under it, and
+    /// every request for that manager resolves to the same chain (<see cref="ManagerChain"/>), so
+    /// connect, stop, disconnect, exec and the rest for one desktop are one chain. On the client's
+    /// default chain instead, a stop could overtake a connect still queued for its key — find
+    /// nothing, delete the key's transcript, answer found:false — and the connect then built a
+    /// runspace for a desktop whose layout was gone; and every desktop's cold connect (the GUI
+    /// bridge is ONE client) waited for every other desktop's. A new tab's connect is kept clear
+    /// of a stuck agent by being a different resource from acp.*/copilot.*/ai.*.
+    /// </summary>
+    private static readonly Policy Connect = (r, _) => KeyChain(SessionManagerRegistry.IndexKeyFor(
+        r.GetStringParam("sessionKey"), r.GetStringParam("connectionUri")));
+
+    /// <summary>
+    /// <c>sm.stop</c> names exactly one of: a child process (that process's stream, so a stop is
+    /// ordered after keystrokes already sent to it), a persisted key (the key's chain, as
+    /// <see cref="Connect"/>), or a manager id (<see cref="Manager"/>).
+    /// </summary>
+    private static readonly Policy Stop = (r, indexKeyOf) =>
+        r.GetStringParam("processId") is { Length: > 0 } processId ? "process:" + processId
+        : r.GetStringParam("sessionKey") is { Length: > 0 } sessionKey
+            ? KeyChain(SessionManagerRegistry.IndexKeyFor(sessionKey, null))
+        : Manager(r, indexKeyOf);
+
+    /// <summary>
+    /// One agent conversation: a turn stuck on a rate-limited or unresponsive agent holds up only
+    /// that conversation.
+    /// </summary>
+    private static Policy Conversation(string family) => (r, _) => Scoped(family, r.GetStringParam("sessionId"));
+
+    /// <summary>A PTY / pipe byte stream and its geometry: input order IS the user's typing.</summary>
+    private static readonly Policy Process = (r, _) => Scoped("process", r.GetStringParam("processId"));
+
+    /// <summary>The legacy <c>session.*</c> PTY id-space — separate from <c>process.*</c>.</summary>
+    private static readonly Policy Session = (r, _) => Scoped("session", r.GetStringParam("sessionId"));
+
+    /// <summary>
+    /// A spawn names no process — it creates one — so it used to fall to "process:&lt;default&gt;",
+    /// and the GUI bridge is ONE client for every desktop: a spawn parked behind another manager's
+    /// slow work stalled every new tile in every desktop. Spawns into one manager stay ordered
+    /// against each other and against that manager's process list; spawns into different managers
+    /// do not wait on each other.
+    /// </summary>
+    private static readonly Policy SpawnInto = (r, _) =>
+        "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
+
+    /// <summary>
+    /// A database connection. DbRpcHandler keeps one SqliteConnection per connectionId and it is
+    /// not thread-safe: two queries racing on it corrupt each other's state, and one query's
+    /// timeout <c>sqlite3_interrupt</c>s whichever statement the OTHER is running. A request that
+    /// omits the id shares the client's default chain.
+    /// </summary>
+    private static readonly Policy DbConnection = (r, _) => Scoped("db", r.GetStringParam("connectionId"));
+
+    /// <summary>
+    /// <c>db.connect</c> is ALWAYS the default chain, whatever it carries: it opens a connection, it
+    /// does not use one, so a connectionId on it is noise — and honouring that noise gave each such
+    /// connect its own chain, running N connects in parallel against the per-client cap. The cost,
+    /// stated so it is not rediscovered: every unnamed db.* request — connect included — serialises
+    /// on that one key, so a slow query on an unnamed connection delays a new connect until it
+    /// finishes. Safe, and bounded by the query timeout.
+    /// </summary>
+    private static readonly Policy DbConnect = (_, _) => Scoped("db", null);
+
+    /// <summary>
+    /// watch/unwatch mutate the handler's per-client watch table: a fast expand/collapse sends
+    /// watch then unwatch, and unwatch running FIRST leaks the watcher until the client
+    /// disconnects — eating the 64-per-client cap until live updates stop. One chain per
+    /// (session, path).
+    /// </summary>
+    private static readonly Policy FileTreeWatch = (r, _) =>
+        "filetree-watch:" + (r.GetStringParam("sessionId") ?? "") + ":" + (r.GetStringParam("path") ?? "");
+
+    /// <summary>
+    /// net.watch/net.unwatch mutate the handler's one-poller-per-client table: a watch then an
+    /// immediate unwatch must apply in that order, or the poller the unwatch missed lives until the
+    /// client disconnects. One chain (the scheduler is already per client).
+    /// </summary>
+    private static readonly Policy NetWatch = (_, _) => "net-watch";
+
+    /// <summary>
+    /// Mutating git operations serialize per worktree: stage-then-commit issued together must not
+    /// race (index.lock, or the commit landing before the stage it should include).
+    /// </summary>
+    private static readonly Policy GitWrite = (r, _) => "git:" + (r.GetStringParam("cwd") ?? "<default>");
+
+    /// <summary>
+    /// A write is a mutation of one file, so two of them to one path must land in the order they
+    /// were sent: unordered, a quick save-then-save could run the older content last. Keyed by the
+    /// RESOLVED path, exactly as file.write resolves it, so <c>a.txt</c> relative to /home/u and
+    /// <c>/home/u/a.txt</c> are one chain; writes to different files stay concurrent.
+    /// </summary>
+    private static readonly Policy FileWrite = (r, _) =>
+        "file:" + FileWriteKey(r.GetStringParam("path"), r.GetStringParam("cwd"));
+
+    private static readonly IReadOnlyDictionary<string, Policy> Policies = Build();
+
+    private static Dictionary<string, Policy> Build()
+    {
+        var p = new Dictionary<string, Policy>(StringComparer.Ordinal);
+        void Add(Policy policy, params string[] methods)
+        {
+            foreach (var m in methods)
+                if (!p.TryAdd(m, policy)) throw new InvalidOperationException($"duplicate ordering policy: {m}");
+        }
+
+        // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
+        Add(Unordered, "health", "auth", "server.shutdown");
+
+        // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
+        Add(Connect, "sm.connect");
+        Add(Stop, "sm.stop");
+        Add(Manager,
+            "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearHistory",
+            "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren",
+            "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
+            "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
+            "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
+            "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand",
+            "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
+        // Read the daemon's own environment / PSReadLine history file; never a session.
+        Add(Unordered, "ps.resolveEditor", "ps.getHistory");
+
+        // PTY processes (ProcessRpcHandler).
+        Add(SpawnInto, "process.spawn", "process.list");
+        Add(Process,
+            "process.transcript", "process.kill", "process.input", "process.resize",
+            "process.background", "process.foreground", "process.detach", "process.attach");
+        // A one-shot command owns no stream: it runs a child to completion and returns its output.
+        Add(Unordered, "process.run");
+
+        // Legacy PTY sessions (SessionRpcHandler).
+        Add(Session,
+            "session.create", "session.attach", "session.detach", "session.close", "session.list",
+            "session.rename", "session.resize", "session.input");
+
+        // Agent conversations.
+        Add(Conversation("acp"),
+            "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
+            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+        Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
+        Add(Conversation("copilot"),
+            "copilot.create", "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels",
+            "copilot.authStatus", "copilot.list", "copilot.attach", "copilot.detach");
+        // The answer a blocked turn is waiting for: never queued behind that conversation's chain
+        // (a create still awaiting its initial prompt would hold it). It touches only the session's
+        // AgentPermissionPrompts, which is concurrency-safe, and decides exactly the request it names.
+        Add(Unordered, "copilot.permissionResponse");
+
+        // Files.
+        Add(FileWrite, "file.write");
+        Add(Unordered, "file.stat", "file.read", "file.serve");
+        Add(FileTreeWatch, "filetree.watch", "filetree.unwatch");
+        Add(Unordered, "filetree.list", "filetree.stat");
+
+        // Databases.
+        Add(DbConnect, Db.Connect);
+        Add(DbConnection, Db.Query, Db.Schema, Db.Close);
+
+        // Network listeners.
+        Add(NetWatch, "net.watch", "net.unwatch");
+        Add(Unordered, "net.listeners");
+
+        // Git: writes per worktree, reads unordered (they own no state).
+        Add(GitWrite,
+            G.Stage, G.Unstage, G.StageHunk, G.Commit,
+            G.StashPush, G.StashPop, G.StashDrop, G.StashApply,
+            G.TagCreate, G.TagDelete,
+            G.BisectStart, G.BisectGood, G.BisectBad, G.BisectSkip, G.BisectReset,
+            G.Push, G.Pull, G.Fetch,
+            G.Merge, G.MergeAbort, G.MergeContinue,
+            G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
+            G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
+            G.ResolveFile, G.CheckoutConflict);
+        Add(Unordered,
+            G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
+            G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
+            G.ConflictFile);
+
+        // Stateless capability reads.
+        Add(Unordered,
+            BeagleTerm.Capabilities.CapabilityMethods.List,
+            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample);
+
+        return p;
+    }
+
+    // ---- key shapes --------------------------------------------------------------------------
+
+    /// <summary>The chain of a reattach key (<see cref="SessionManagerRegistry.IndexKeyFor"/>).</summary>
+    private static string KeyChain(string indexKey) => "sm-key:" + indexKey;
+
+    /// <summary>
+    /// The chain of a session manager: its reattach key's when it was published under one, so a
+    /// connect or stop naming the key and a request naming the id are ordered together; its own
+    /// id's otherwise; the client's default session's when no id is given.
+    /// </summary>
+    private static string ManagerChain(string? managerId, Func<string, string?>? indexKeyOfManager)
+    {
+        if (string.IsNullOrEmpty(managerId)) return "sm:<default>";
+        return indexKeyOfManager?.Invoke(managerId) is { Length: > 0 } indexKey
+            ? KeyChain(indexKey)
+            : "sm:" + managerId;
+    }
+
+    /// <summary>
+    /// Namespaces a key by id-space so the same id in two id-spaces cannot share a chain.
+    ///
+    /// <para>
+    /// A MISSING id does not mean "no stream" — it means the client's default one. The scheduler
+    /// is already per-client, so one sentinel names "this client's default" without needing the
+    /// client id itself.
+    /// </para>
+    /// </summary>
+    private static string Scoped(string space, string? id)
+        => space + ":" + (string.IsNullOrEmpty(id) ? "<default>" : id);
+
+    private static string FileWriteKey(string? path, string? cwd)
+    {
+        if (string.IsNullOrEmpty(path)) return "<none>";
+        string resolved;
+        // A path the handler will refuse (traversal, an escape) still gets a deterministic key:
+        // its own text. It is refused either way; it only has to stay ordered with its twins.
+        try { resolved = FileRpcHandler.ResolveRemotePath(path, cwd); }
+        catch (Exception) { resolved = path; }
+        // One file, one chain, on a case-insensitive filesystem too.
+        return OperatingSystem.IsWindows() ? resolved.ToUpperInvariant() : resolved;
+    }
+
+    /// <summary>
+    /// Interactive byte-stream traffic: keystrokes and resizes for a PTY or pipe. These are
+    /// always notifications and always cheap, and losing one is user-visible corruption — a
+    /// dropped keystroke, a missed resize — with no error reply to surface (a notification has
+    /// no id). A client whose 32 execution slots are all held by slow requests (file.serve
+    /// waiting on its byte budget, sm.stop, acp.create) still has its typing delivered: these
+    /// bypass the execution-slot wait entirely, bounded as ever by the pending queues and by
+    /// their own ordering chain.
+    /// </summary>
+    public static bool IsByteStreamInput(string method) =>
+        method is "session.input" or "process.input" or "session.resize" or "process.resize";
+
+    /// <summary>
+    /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):
+    /// side-effect-free reads that are superseded at keystroke rate and share a session's chain with
+    /// <c>sm.exec</c>. Cancelling one skips it if still queued and stops its pipeline if running.
+    /// Never add a method that mutates state: a cancel can land at any point in its handler.
+    /// </summary>
+    public static bool IsCancellable(string method) =>
+        method is "sm.getCompletions" or "ps.getCompletions";
+}

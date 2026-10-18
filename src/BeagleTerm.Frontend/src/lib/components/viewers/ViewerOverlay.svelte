@@ -7,7 +7,9 @@
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import TreeViewer from './TreeViewer.svelte';
+  // TreeViewer (and the yaml parser behind it) loads when a tree file is first viewed.
+  import { loadTreeViewer } from '$lib/components/lazy-components';
+  import { describeLoadError } from '$lib/utils/lazy-module';
 
   interface Props {
     filePath: string;
@@ -179,14 +181,26 @@
         <button type="button" class="close-btn" onclick={handleClose}>Close</button>
       </div>
     {:else if resolvedViewer === 'tree'}
-      <TreeViewer
-        filePath={filePath}
-        sessionId={sessionId}
-        {cache}
-        onCacheChange={onCacheChange}
-        onClose={handleClose}
-        {ownsKey}
-      />
+      {#await loadTreeViewer()}
+        <div class="loading-state">
+          <span class="loading-spinner"></span>
+          <span>Opening {fileName}...</span>
+        </div>
+      {:then { default: TreeViewer }}
+        <TreeViewer
+          filePath={filePath}
+          sessionId={sessionId}
+          {cache}
+          onCacheChange={onCacheChange}
+          onClose={handleClose}
+          {ownsKey}
+        />
+      {:catch loadError}
+        <div class="error-state" role="alert">
+          <span class="error-message">Could not load the tree viewer: {describeLoadError(loadError)}</span>
+          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+        </div>
+      {/await}
     {:else if resolvedViewer === 'iframe'}
       <div class="iframe-viewer">
         <div class="viewer-header">

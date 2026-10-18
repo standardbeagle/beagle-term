@@ -5,7 +5,16 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.PowerShell;
 
 /// <summary>
-/// Manages multiple PowerShell sessions
+/// The GUI process's own PowerShell runspaces — which, in the app, is only the plugin runspace
+/// (<see cref="GetOrCreateDefaultSession"/>, built on the first plugin message).
+///
+/// <para>
+/// Tabs do not get one. Every session a tab uses lives in the session server and is reached over
+/// the bridge (<see cref="SessionContextManager"/>). <c>createSession</c> used to build a complete
+/// in-process "companion" host per tab here — 6.6–10.9s each in the installed app, paid for every
+/// tab on every reload — that no command ever ran on. Building one is the most expensive thing
+/// this process can do; do not add a caller that does it on a user's critical path.
+/// </para>
 /// </summary>
 public sealed class SessionManager : IDisposable
 {
@@ -22,8 +31,9 @@ public sealed class SessionManager : IDisposable
 
     public SessionManager()
     {
-        // Create job manager with a function to get the current working directory
-        _jobManager = new BeagleJobManager(() => GetOrCreateDefaultSession().GetCurrentDirectory());
+        // A job starts in the plugin runspace's cwd when there is one. Asking for a cwd must never
+        // BUILD a runspace (seconds), so with none it is the process's own.
+        _jobManager = new BeagleJobManager(() => _defaultSession?.GetCurrentDirectory() ?? Environment.CurrentDirectory);
     }
 
     /// <summary>

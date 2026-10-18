@@ -39,6 +39,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      Local, not in the fork: the bulk ASCII print path is tested against the per-character
+      reference path by switching it off per terminal (Terminal.AsciiFastPath, internal).
+    -->
+    <InternalsVisibleTo Include="BeagleTerm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Unicode.net" Version="2.0.0" />
     <PackageReference Include="Wcwidth" Version="3.0.0" />
   </ItemGroup>

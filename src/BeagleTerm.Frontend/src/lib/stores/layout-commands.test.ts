@@ -1,0 +1,49 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * A layout write that did not land must be heard in the window that made the change. The backend
+ * answers a correlated layout command with `{method}:error`; a failure used to reach nobody and
+ * the window kept showing a layout the database did not hold.
+ */
+
+const { tryRequest, showToast } = vi.hoisted(() => ({ tryRequest: vi.fn(), showToast: vi.fn() }));
+vi.mock('./rpc', () => ({ tryRequest }));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
+
+import { sendLayoutCommand } from './layout-commands';
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+beforeEach(() => {
+  tryRequest.mockReset();
+  showToast.mockReset();
+});
+
+describe('sendLayoutCommand', () => {
+  it('sends through the correlated request layer with the payload as given', async () => {
+    tryRequest.mockResolvedValue({ ok: true, value: {} });
+    sendLayoutCommand('desktop:rename', { id: 'd1', name: 'Work' });
+    await flush();
+    expect(tryRequest).toHaveBeenCalledWith('desktop:rename', { id: 'd1', name: 'Work' });
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('toasts when the backend says the write failed', async () => {
+    tryRequest.mockResolvedValue({
+      ok: false, error: { code: 'backend', message: 'The desktop layout could not be saved' }
+    });
+    sendLayoutCommand('desktop:addProcess', { desktopId: 'd1', process: { id: 'p1' } });
+    await flush();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][1]).toContain('The desktop layout could not be saved');
+  });
+
+  it('says nothing for a dropped link or a silent backend — the write is not known to have failed', async () => {
+    tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'disconnected', message: 'x' } });
+    tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'timeout', message: 'x' } });
+    sendLayoutCommand('desktop:rename', { id: 'd1', name: 'A' });
+    sendLayoutCommand('desktop:rename', { id: 'd1', name: 'B' });
+    await flush();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+});

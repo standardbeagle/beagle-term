@@ -7,6 +7,7 @@
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { sendLayoutCommand } from './layout-commands';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { getConnectionKind } from '$lib/utils/source';
@@ -68,7 +69,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       ctx.setDesktops([...ctx.getDesktops(), desktop]);
       ctx.setActiveDesktopId(desktop.id);
     });
-    send('desktop:create', { id: desktop.id, name: desktop.name });
+    sendLayoutCommand('desktop:create', { id: desktop.id, name: desktop.name });
     return desktop.id;
   }
 
@@ -120,7 +121,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       ]);
     });
 
-    send('desktop:close', replacement
+    sendLayoutCommand('desktop:close', replacement
       ? { id, replacementId: replacement.id, replacementName: replacement.name }
       : { id });
   }
@@ -268,12 +269,12 @@ export function createDesktopCore(ctx: DesktopContext) {
     // reattach — placed by sortOrder among them — landed where the tab USED to be.
     const slots = desktops.map((d) => d.sortOrder);
     ctx.setDesktops(updated.map((d, i) => (d.sortOrder === slots[i] ? d : { ...d, sortOrder: slots[i] })));
-    send('desktop:reorder', { fromIndex, toIndex });
+    sendLayoutCommand('desktop:reorder', { fromIndex, toIndex });
   }
 
   function renameDesktop(id: string, name: string) {
     ctx.updateDesktop(id, (d) => ({ ...d, name }));
-    send('desktop:rename', { id, name });
+    sendLayoutCommand('desktop:rename', { id, name });
   }
 
   function isDesktopExecuting(desktopId: string): boolean {

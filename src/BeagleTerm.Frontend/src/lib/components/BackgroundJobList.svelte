@@ -112,10 +112,16 @@
       on<{ id: number; instanceId: string }>('job:outputAvailable', (payload) => {
         jobs = jobs.map((j) => (j.instanceId === payload.instanceId ? { ...j, hasMoreData: true } : j));
         if (expandedJobId === payload.instanceId) void readOutput(payload.instanceId);
+      }),
+      // Each manager's jobs are listed when THIS page connects it. An unscoped list at mount ran
+      // before any connect, so it fanned out over whatever the backend's registry held — every
+      // manager earlier page loads had left there (sixteen at once in an E2E run), none of them
+      // this page's — and after a backend restart the registry is empty at that moment, so jobs
+      // still running in the daemon never appeared until one of them changed state.
+      on<{ sessionManagerId?: string }>('sm:connected', (payload) => {
+        if (payload.sessionManagerId) send('listJobs', { sessionManagerId: payload.sessionManagerId });
       })
     ];
-
-    send('listJobs', {});
 
     return () => {
       destroyed = true;

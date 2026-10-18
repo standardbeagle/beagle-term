@@ -86,6 +86,10 @@ public sealed class AgentSessionResolutionTests : IDisposable
     [InlineData("acp:attach")]
     public async Task Acp_UnknownSessionManager_FailsOnAcpErrorInsteadOfSpawningLocally(string method)
     {
+        // Short, not zero: the wait loop still runs (and still ends in an error rather than the
+        // local channel), without spending the production 5s on an id that never registers.
+        _acpHandler.ContextWait = TimeSpan.FromMilliseconds(150);
+
         var (type, payload) = await SingleReplyFor(method, """
         { "sessionManagerId": "sm-gone", "sessionId": "acp-1", "correlationId": "corr-a1", "agent": "opencode" }
         """);
@@ -257,6 +261,81 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal("c-1", forwarded[0].GetProperty("payload").GetProperty("sessionId").GetString());
     }
 
+    /// <summary>
+    /// Copilot forwarding is wired once per bridge context, and a context is replaced (disposed)
+    /// every time its session manager reconnects. The wiring map never let go of the dead ones —
+    /// one handler and one context kept alive per reconnect for the life of the window. ACP's
+    /// channels have been pruned on the same event all along (<c>PruneDeadChannels</c>).
+    /// </summary>
+    [Fact]
+    public async Task Copilot_ForwardingOfADisposedContextIsPruned()
+    {
+        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "a" }""").RootElement);
+        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
+
+        // The manager reconnects: its context is disposed and a new one registered under the id.
+        _contextManager.UnregisterSession("wsl-3");
+        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "b" }""").RootElement);
+
+        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
+    }
+
+    /// <summary>
+    /// A session's route is the context it was created or attached on, and a reconnect disposes
+    /// that context and registers a new one under the same session-manager id. The route used to
+    /// stay pinned to the disposed context: input still went out over its old bridge reference,
+    /// but its notification handlers were gone and nothing wired the new one — the chat could ask
+    /// and never hear the answer. The route now follows the session manager to its live context.
+    /// </summary>
+    [Fact]
+    public async Task Copilot_SessionOfAReconnectedManager_IsRebound_AndItsEventsForwardAgain()
+    {
+        _contextManager.RegisterBridgeSession("wsl-4", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-4", "sessionId": "r-1", "correlationId": "a" }""").RootElement);
+
+        _contextManager.UnregisterSession("wsl-4");
+        _contextManager.RegisterBridgeSession("wsl-4", new WslTransportConfig { Distro = "Ubuntu" });
+        _transport.Messages.Clear();
+
+        await _routes["copilot:input"](JsonDocument.Parse(
+            """{ "sessionId": "r-1", "content": "hi", "correlationId": "corr-i" }""").RootElement);
+        _bridgeManager.Bridge.SimulateNotification("copilot.delta", new { sessionId = "r-1", content = "tok" });
+
+        var types = _transport.Messages
+            .Select(m => JsonDocument.Parse(m).RootElement.GetProperty("type").GetString()).ToList();
+        Assert.DoesNotContain("copilot:error", types);
+        Assert.Single(types, t => t == "copilot:delta");
+        // The dead context's forwarding is gone; the live one's is the only one wired.
+        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
+        Assert.Equal(1, _aiChatHandler.RemoteSessionCountForTest);
+    }
+
+    /// <summary>
+    /// A session whose manager did NOT come back has no route: it is answered as unbound (the chat
+    /// offers a reattach) instead of being sent through a disposed context, and the dead route is
+    /// dropped rather than held for the life of the window.
+    /// </summary>
+    [Fact]
+    public async Task Copilot_SessionOfAManagerThatIsGone_IsUnbound_AndItsRouteDropped()
+    {
+        _contextManager.RegisterBridgeSession("wsl-5", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-5", "sessionId": "r-2", "correlationId": "a" }""").RootElement);
+        _contextManager.UnregisterSession("wsl-5");
+
+        var (type, payload) = await ReplyAfterClearing("copilot:input",
+            """{ "sessionId": "r-2", "content": "hi", "correlationId": "corr-i2" }""");
+
+        Assert.Equal("copilot:error", type);
+        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+        Assert.Equal(0, _aiChatHandler.RemoteSessionCountForTest);
+    }
+
     // -- daemonInstanceId travels verbatim, or not at all ----------------------
 
     [Theory]
@@ -270,6 +349,35 @@ public sealed class AgentSessionResolutionTests : IDisposable
 
         Assert.Equal(reply, type);
         Assert.Equal("daemon-abc", payload.GetProperty("daemonInstanceId").GetString());
+    }
+
+    /// <summary>
+    /// Restore's question about the agent chats it recorded — exited, lost to a daemon restart, or
+    /// unproven — is answered by the backend's reconcile rule, per record, not re-decided by the
+    /// frontend from the raw list (see <see cref="RestoreVerdictTests"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("acp:list", "acp:sessions")]
+    [InlineData("copilot:list", "copilot:sessions")]
+    public async Task List_WithRecords_CarriesTheBackendsVerdicts(string method, string reply)
+    {
+        AnswerNextRpc("""
+            { "daemonInstanceId": "d2", "sessions": [
+                { "sessionId": "p-live" },
+                { "sessionId": "p-done", "exited": true } ] }
+            """);
+
+        var (type, payload) = await SingleReplyFor(method, """
+            { "sessionManagerId": "wsl-1", "verify": [
+                { "id": "p-live", "daemonInstanceId": "d2" },
+                { "id": "p-done", "daemonInstanceId": "d2" },
+                { "id": "p-gone", "daemonInstanceId": "d2" },
+                { "id": "p-casualty", "daemonInstanceId": "d1" },
+                { "id": "p-unknown" } ] }
+            """);
+
+        Assert.Equal(reply, type);
+        RestoreVerdictTests.AssertVerdicts(payload, listsExitCodes: false);
     }
 
     /// <summary>

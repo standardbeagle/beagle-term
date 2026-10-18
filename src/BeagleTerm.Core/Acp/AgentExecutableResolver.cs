@@ -86,6 +86,18 @@ public static class AgentExecutableResolver
     /// costs nothing and behaviour is unchanged wherever it already worked.
     /// </remarks>
     public static string Resolve(string command, Action<string>? logger = null)
+        => Resolve(command, logger, ReadPathScope);
+
+    /// <summary>
+    /// <see cref="Resolve(string, Action{string}?)"/> with the Windows User/Machine PATH read
+    /// through <paramref name="readPathScope"/>. Test seam: those scopes live in the registry,
+    /// and the test that covered them used to WRITE the developer's real User PATH to get a
+    /// directory into it — a crash mid-test left it there, and every run raced any other process
+    /// reading or writing that key. Per call rather than a static, so nothing a test injects can
+    /// reach a concurrent production resolve.
+    /// </summary>
+    internal static string Resolve(string command, Action<string>? logger,
+        Func<EnvironmentVariableTarget, string?> readPathScope)
     {
         if (string.IsNullOrWhiteSpace(command))
             return command;
@@ -98,7 +110,7 @@ public static class AgentExecutableResolver
         if (FindOnPath(command, SplitPath(Environment.GetEnvironmentVariable("PATH"))) is { } onPath)
             return onPath;
 
-        foreach (var dir in GetSupplementalPathEntries(logger))
+        foreach (var dir in GetSupplementalPathEntries(logger, readPathScope))
         {
             if (FindInDirectory(command, dir) is not { } resolved) continue;
             logger?.Invoke($"resolved '{command}' outside the inherited PATH: {resolved}");
@@ -121,7 +133,8 @@ public static class AgentExecutableResolver
     /// Unix: the user's shell PATH, which is the only place a ~/.bashrc export appears.
     /// </para>
     /// </summary>
-    private static string[] GetSupplementalPathEntries(Action<string>? logger)
+    private static string[] GetSupplementalPathEntries(Action<string>? logger,
+        Func<EnvironmentVariableTarget, string?> readPathScope)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -129,19 +142,20 @@ public static class AgentExecutableResolver
             // app was running, which is exactly the case that motivates this.
             return
             [
-                .. SplitPath(SafeGetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)),
-                .. SplitPath(SafeGetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine)),
+                .. SplitPath(readPathScope(EnvironmentVariableTarget.User)),
+                .. SplitPath(readPathScope(EnvironmentVariableTarget.Machine)),
             ];
         }
 
         return GetShellPathEntries(logger);
     }
 
-    private static string? SafeGetEnvironmentVariable(string name, EnvironmentVariableTarget target)
+    /// <summary>The live PATH of one scope (User / Machine), or null if it cannot be read.</summary>
+    private static string? ReadPathScope(EnvironmentVariableTarget target)
     {
         // Reading User/Machine scope hits the registry, which can throw under a restricted
         // token or a stripped-down service account. A failure here must not fail the spawn.
-        try { return Environment.GetEnvironmentVariable(name, target); }
+        try { return Environment.GetEnvironmentVariable("PATH", target); }
         catch { return null; }
     }
 
@@ -190,9 +204,21 @@ public static class AgentExecutableResolver
     /// be tried as `opencode.exe`, `.cmd`, and the rest of PATHEXT, which is what the OS
     /// loader does when resolving a bare command itself.
     /// </summary>
+    /// <remarks>
+    /// On Windows a name WITHOUT an extension tries the PATHEXT suffixes before the bare file:
+    /// npm installs a CLI as an extensionless sh script beside its <c>.cmd</c> shim
+    /// (<c>%APPDATA%\npm\claude</c> + <c>claude.cmd</c>), and the extensionless one cannot be
+    /// started — preferring it turned a working shim into "not a valid Win32 application".
+    /// That is also what cmd does with a bare name. A name that HAS an extension is tried as
+    /// given first.
+    /// </remarks>
     internal static string? FindInDirectory(string command, string directory)
     {
-        foreach (var suffix in ExecutableSuffixes())
+        var suffixes = ExecutableSuffixes();
+        if (OperatingSystem.IsWindows() && !Path.HasExtension(command))
+            suffixes = suffixes.Where(s => s.Length > 0).Append(string.Empty);
+
+        foreach (var suffix in suffixes)
         {
             string candidate;
             try { candidate = Path.Combine(directory, command + suffix); }

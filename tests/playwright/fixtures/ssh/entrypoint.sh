@@ -5,26 +5,40 @@ set -e
 
 echo "==> SSH fixture starting (AUTH_MODE=${SSH_AUTH_MODE:-unknown})"
 
-BEAGLE_DIR=/home/testuser/.beagle-term
-SERVER_DLL="$BEAGLE_DIR/BeagleTerm.SessionServer.dll"
-SERVER_BIN="$BEAGLE_DIR/workspace-server"
+# Remote session servers are scoped by instance (RemoteHostLayout): the default instance lives in
+# ~/.beagle-term, a named one in ~/.beagle-term-<name> and is told its name through
+# BEAGLETERM_INSTANCE, which picks its socket directory. setup.sh deploys the E2E backend's
+# instance (`e2e`); a daemon started from that directory WITHOUT the variable would bind the
+# default instance's socket, where the e2e backend never looks.
+start_daemon() {
+    local dir="$1" instance="$2"
+    local dll="$dir/BeagleTerm.SessionServer.dll" bin="$dir/workspace-server"
+    if [ -f "$dll" ]; then
+        echo "==> Starting workspace server daemon (framework-dependent, instance $instance)..."
+        su -c "BEAGLETERM_INSTANCE=$instance PSHOME=/opt/microsoft/powershell/7 dotnet $dll --daemon" testuser &
+        sleep 1
+        echo "==> Workspace server started."
+    elif [ -x "$bin" ]; then
+        echo "==> Starting workspace server daemon (self-contained, instance $instance)..."
+        su -c "BEAGLETERM_INSTANCE=$instance $bin --daemon" testuser &
+        sleep 1
+        echo "==> Workspace server started."
+    fi
+}
 
-# Start the workspace server daemon:
-#   - Framework-dependent: dotnet BeagleTerm.SessionServer.dll --daemon
-#   - Self-contained (legacy): ./workspace-server --daemon
-if [ -f "$SERVER_DLL" ]; then
-    echo "==> Starting workspace server daemon (framework-dependent)..."
-    su -c "PSHOME=/opt/microsoft/powershell/7 dotnet $SERVER_DLL --daemon" testuser &
-    sleep 1
-    echo "==> Workspace server started."
-elif [ -x "$SERVER_BIN" ]; then
-    echo "==> Starting workspace server daemon (self-contained)..."
-    su -c "$SERVER_BIN --daemon" testuser &
-    sleep 1
-    echo "==> Workspace server started."
-else
-    echo "==> No workspace server found — skipping."
-fi
+started=0
+for dir in /home/testuser/.beagle-term /home/testuser/.beagle-term-*; do
+    [ -d "$dir" ] || continue
+    case "$dir" in *.deploy.lock*) continue ;; esac
+    name="${dir##*/.beagle-term}"
+    instance="${name#-}"
+    [ -n "$instance" ] || instance=default
+    if [ -f "$dir/BeagleTerm.SessionServer.dll" ] || [ -x "$dir/workspace-server" ]; then
+        start_daemon "$dir" "$instance"
+        started=1
+    fi
+done
+[ "$started" = 1 ] || echo "==> No workspace server found — skipping."
 
 # Start SSH server in foreground
 exec /usr/sbin/sshd -D -e

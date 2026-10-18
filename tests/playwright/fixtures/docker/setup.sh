@@ -24,11 +24,23 @@ docker_cmd() {
     fi
 }
 
+# Same rule as ssh/setup.sh: no rebuild when the container is running and nothing in this
+# directory changed since the last successful build. BEAGLE_FIXTURE_REBUILD=1 forces it.
+STAMP_FILE="$SCRIPT_DIR/../../.ssh-test-state/docker-pty-build.stamp"
+stamp=$(cd "$SCRIPT_DIR" && find . -maxdepth 1 -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+if [ "${BEAGLE_FIXTURE_REBUILD:-0}" != "1" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$stamp" ] \
+    && docker_cmd inspect beagleterm-docker-fixture --format '{{.State.Running}}' 2>/dev/null | grep -q true; then
+    echo "==> Docker fixture is up and its definition is unchanged; not rebuilding."
+    exit 0
+fi
+
 echo "==> Building Docker test fixture container..."
 compose build
 
 echo "==> Starting Docker fixture container..."
 compose up -d
+mkdir -p "$(dirname "$STAMP_FILE")"
+echo "$stamp" > "$STAMP_FILE"
 
 echo "==> Waiting for container to be ready..."
 for i in {1..15}; do

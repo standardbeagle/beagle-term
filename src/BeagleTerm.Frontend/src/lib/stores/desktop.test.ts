@@ -431,6 +431,50 @@ describe('pty:created error handling', () => {
   });
 });
 
+describe('pty:created from another window', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  // The reply to a correlated request is a broadcast. Adopting one nothing here asked for added
+  // the same terminal as a tile in EVERY window; the window that asked adopts its own reply.
+  it('adds no tile for a correlated reply this window did not ask for', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    const before = desktopStore.desktops[0].processes.length;
+
+    emit('pty:created', {
+      correlationId: 'someone-elses-attach', sessionId: 'pty-x', command: 'htop', name: 'htop',
+      pid: 1, cols: 80, rows: 24, cwd: '/', desktopId
+    });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(before);
+  });
+
+  it('still adds a tile for an uncorrelated pty:created', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    const before = desktopStore.desktops[0].processes.length;
+
+    emit('pty:created', { sessionId: 'pty-y', command: 'htop', name: 'htop', pid: 1, cols: 80, rows: 24, cwd: '/', desktopId });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(before + 1);
+    expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-y')).toBe(true);
+  });
+
+  it('adopts a reply handed over by the window that asked', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.adoptAttachedPty({
+      correlationId: 'mine', sessionId: 'pty-z', command: 'top', name: 'top', pid: 2, cols: 80, rows: 24,
+      cwd: '/', desktopId
+    });
+    expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-z')).toBe(true);
+  });
+});
+
 describe('connection:stateChanged detaches processes on the failed connection key', () => {
   beforeEach(() => {
     handlers.clear();
@@ -667,6 +711,30 @@ describe('desktop:restored focus selection', () => {
     expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'd2-p0');
     // Tabs already open are left alone — no second bootstrap for d1's process.
     expect(mockCreateSessionManager).not.toHaveBeenCalledWith('local', null, undefined, 'd1-p0');
+  });
+
+  it('a tab opened from a saved profile reconnects through that profile on restore', async () => {
+    // Its persisted URI carries no auth method, identity files or alias; reconnecting the URI
+    // alone made a restored key-file or password-only profile an agent connect.
+    mockCreateSessionManager.mockClear();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [
+          {
+            id: 'p-prof', type: 'powershell', name: 'Build box', isForeground: true,
+            sourceKind: 'ssh', sourceUri: 'workspace://deploy@build:22', connectionProfileId: 'prof-1'
+          },
+          { id: 'p-plain', type: 'powershell', name: 'box', sourceKind: 'ssh', sourceUri: 'workspace://box' }
+        ]
+      }]
+    });
+    await Promise.resolve();
+
+    expect(mockCreateSessionManager).toHaveBeenCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, 'p-prof', { profileId: 'prof-1' });
+    // A tab with no profile reconnects by its URI, as before.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'p-plain');
   });
 
   it('puts a reattached desktop back at its sortOrder, where a reload would render it', async () => {
@@ -1057,5 +1125,42 @@ describe('a session attached from another connection', () => {
     expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
     expect(toast).toHaveBeenCalledWith('Command not run', expect.stringContaining('not connected'), 'warning');
     toast.mockRestore();
+  });
+});
+
+/**
+ * A process update copies only what it changes. It used to deep-clone the whole tab — every
+ * execution with every output — on every exec event, and hand every block a new object.
+ */
+describe('updating one execution leaves the others as they were', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{ id: 'p1', type: 'powershell', name: 'PowerShell', isForeground: true }]
+      }]
+    });
+  });
+
+  it('keeps the identity of every execution the update did not touch', async () => {
+    desktopStore.addSystemInfo('one', 'first');
+    await new Promise((r) => setTimeout(r, 2));
+    desktopStore.addSystemInfo('two', 'second');
+    const [first, second] = desktopStore.executionsForDesktop('d1');
+    expect(first.id).not.toBe(second.id);
+
+    desktopStore.updateExecutionRenderState(second.id, { shrunkHeight: '40px' });
+
+    const [firstAfter, secondAfter] = desktopStore.executionsForDesktop('d1');
+    expect(firstAfter).toBe(first);
+    expect(firstAfter.outputs).toBe(first.outputs);
+    expect(secondAfter).not.toBe(second);
+    expect(secondAfter.renderState).toEqual({ shrunkHeight: '40px' });
+    expect(second.renderState).toBeUndefined();
   });
 });

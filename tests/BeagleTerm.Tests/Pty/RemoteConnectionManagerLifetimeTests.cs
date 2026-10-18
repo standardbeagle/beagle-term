@@ -96,9 +96,14 @@ public class RemoteConnectionManagerLifetimeTests
         /// <summary>Every connection state the shared loop raised, in order.</summary>
         public readonly List<ConnectionStateKind> States = new();
 
-        // Recorded through the public event, the way every real subscriber hears it.
+        // Recorded through the public event, the way every real subscriber hears it. The backoff
+        // runs 100x fast: these tests are about what the loop raises and in which order, and
+        // the real schedule (1s, then 2s, ...) was most of their time.
         public FakeManager()
-            => ConnectionStateChanged += (_, e) => { lock (States) States.Add(e.State); };
+        {
+            BackoffTime = new BeagleTerm.Tests.Helpers.CompressedTimeProvider(100);
+            ConnectionStateChanged += (_, e) => { lock (States) States.Add(e.State); };
+        }
 
         public bool Raised(ConnectionStateKind state)
         {
@@ -150,6 +155,22 @@ public class RemoteConnectionManagerLifetimeTests
         /// <summary>Test seam: the shared reconnect loop itself.</summary>
         public Task RunLoopAsync(string key, CancellationTokenSource cts)
             => ReconnectAsync(key, new FakeConfig(key), cts);
+
+        /// <summary>Test seam: "Reconnect now" — a loop that replaces the running one.</summary>
+        public bool Restart(string key) => StartReconnect(key, new FakeConfig(key), supersede: true);
+
+        /// <summary>Test seam: the reconnect loop currently published for the key, if any.</summary>
+        public Task? LoopFor(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : null;
+
+        public void ClearStates()
+        {
+            lock (States) States.Clear();
+        }
+
+        public ConnectionStateKind[] StatesSoFar()
+        {
+            lock (States) return States.ToArray();
+        }
 
         public bool Holds(string key, FakeConnection connection)
             => Connections.TryGetValue(key, out var live) && ReferenceEquals(live, connection);
@@ -403,6 +424,134 @@ public class RemoteConnectionManagerLifetimeTests
 
         Assert.Equal(0, Volatile.Read(ref failed));
         Assert.False(manager.Raised(ConnectionStateKind.Failed));
+    }
+
+    // --- the loop registry: every published loop is cancellable, one loop per key ----------------
+
+    [Fact]
+    public async Task Disconnect_TheInstantADropStartedTheReconnectLoop_CancelsIt()
+    {
+        // StartReconnect published the loop's task synchronously but the loop registered its CTS
+        // later, on a continuation. A Disconnect in that gap found nothing to cancel (and, owning
+        // nothing, did not even say Disconnected) and the loop reconnected the host the user left.
+        using var manager = new FakeManager { ReconnectAttempt = _ => new FakeConnection("distro") };
+        var connection = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        var released = new List<Exception>();
+        manager.BridgeReconnectFailed += (_, e) => { lock (released) released.Add(e.LastException); };
+        manager.ClearStates();
+
+        connection.DeclareDeadByWatchdog(); // evicts and starts the reconnect loop
+        var loop = manager.LoopFor("distro");
+        Assert.NotNull(loop);
+        manager.Disconnect("distro");
+        await loop!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var states = manager.StatesSoFar();
+        Assert.DoesNotContain(ConnectionStateKind.Connected, states);
+        Assert.Equal(ConnectionStateKind.Disconnected, states[^1]);
+        lock (released) Assert.IsType<ReconnectAbandonedException>(Assert.Single(released));
+    }
+
+    [Fact]
+    public async Task Restart_ReplacesADropStartedLoop_AndTheReplacementStaysCancellable()
+    {
+        // SSH's "Reconnect now" built its loop by hand and wrote the CTS slot by key: a drop-started
+        // loop whose CTS registered late overwrote the replacement's, leaving two loops for the key
+        // and one of them beyond CancelReconnect's reach.
+        using var manager = new FakeManager();
+        var connection = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        connection.DeclareDeadByWatchdog();
+        var first = manager.LoopFor("distro");
+        Assert.True(manager.Restart("distro"));
+        var second = manager.LoopFor("distro");
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.NotSame(first, second);
+        await first!.WaitAsync(TimeSpan.FromSeconds(10)); // superseded: ends, silently
+        Assert.Equal(0, Volatile.Read(ref failed));
+
+        manager.CancelReconnect("distro");
+        await second!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, Volatile.Read(ref failed));
+        Assert.Null(manager.LoopFor("distro"));
+    }
+
+    [Fact]
+    public async Task Disconnect_AfterAnAttemptPublished_IsNotFollowedByConnected()
+    {
+        // The attempt's own checks run before and after the publish; a Disconnect landing after
+        // them (cancel, then evict) was followed by the loop's Connected — the host reported as
+        // connected again, after the Disconnected the user asked for.
+        FakeManager? manager = null;
+        manager = new FakeManager
+        {
+            ReconnectAttempt = _ =>
+            {
+                manager!.Disconnect("distro");
+                return new FakeConnection("distro");
+            }
+        };
+        using var _ = manager;
+        var connection = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        var released = new List<Exception>();
+        manager.BridgeReconnectFailed += (_, e) => { lock (released) released.Add(e.LastException); };
+        manager.ClearStates();
+
+        connection.DeclareDeadByWatchdog();
+        await manager.LoopFor("distro")!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var states = manager.StatesSoFar();
+        Assert.DoesNotContain(ConnectionStateKind.Connected, states);
+        Assert.Equal(ConnectionStateKind.Disconnected, states[^1]);
+        lock (released) Assert.IsType<ReconnectAbandonedException>(Assert.Single(released));
+    }
+
+    // --- a deliberate replacement (the doctor's restart / redeploy) ------------------------------
+
+    [Fact]
+    public async Task Replace_TellsWhatWasAttachedToTheOldConnection_AndAnnouncesTheNewOneAsAReconnect()
+    {
+        // The doctor removed the bridge and connected afresh: the removal raised nothing, and the
+        // initial-connect path raises no BridgeReconnected, so every PTY pane kept a disposed
+        // connection that nothing would ever re-attach.
+        using var manager = new FakeManager();
+        var config = new FakeConfig("distro");
+        var old = await manager.GetOrCreateAsync(config);
+        var told = 0;
+        old.Disconnected += (_, _) => Interlocked.Increment(ref told); // a pane on the old bridge
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => announced = e.NewBridge;
+
+        var fresh = await ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.NotSame(old, fresh);
+        Assert.Equal(1, Volatile.Read(ref told));
+        Assert.Same(fresh, announced);
+        Assert.Equal(1, Volatile.Read(ref old.DisposeCount));
+        Assert.Equal(1, SubscriberCount(old, "Disconnected")); // the pane's; the manager's is gone
+        Assert.True(manager.Holds("distro", (FakeConnection)fresh));
+        // For the manager it was a replacement, not a drop: nothing started reconnecting.
+        Assert.Null(manager.LoopFor("distro"));
+    }
+
+    [Fact]
+    public async Task Replace_WhoseSuccessorFails_HandsTheKeyToTheReconnectLoop()
+    {
+        // The panes were told their connection went; they wait for a terminal answer, and the
+        // reconnect loop is what gives one.
+        using var manager = new FakeManager();
+        var config = new FakeConfig("distro");
+        await manager.GetOrCreateAsync(config);
+        manager.Bootstrap = _ => Task.FromException(new IOException("daemon would not start"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.NotNull(manager.LoopFor("distro"));
     }
 
     // --- publishing: a connection that dropped, or a connect that was cancelled -------------------

@@ -150,11 +150,14 @@ public static class ServerDeployment
     /// Computes a version hash at runtime when no pre-built .hash file exists.
     /// Hashes the whole payload, matching what <c>scripts/build.sh</c> writes into the sidecar —
     /// see <see cref="ServerVersionHash.ComputeDirectory"/> for why one DLL was not enough.
+    /// Memoized per payload (<see cref="ServerVersionHash.ComputeDirectoryMemoized"/>): every
+    /// connect and every doctor run lands here when no sidecar was shipped, and re-reading
+    /// 60-140 MB each time bought nothing while the payload had not changed.
     /// </summary>
     public static string? ComputeHashFallback(string rid, bool fd)
     {
         var dir = FindEmbeddedServerDir(rid, fd);
-        return dir is null ? null : ServerVersionHash.ComputeDirectory(dir);
+        return dir is null ? null : ServerVersionHash.ComputeDirectoryMemoized(dir);
     }
 
     /// <summary>

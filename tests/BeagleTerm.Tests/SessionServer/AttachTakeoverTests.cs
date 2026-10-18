@@ -349,13 +349,40 @@ public class AttachTakeoverTests
         Assert.Null(session.AttachedClientId);
     }
 
+    /// <summary>
+    /// A spawn that fails for any reason but "not found" (a refused cwd, an exhausted pty pool, a
+    /// ConPTY fault) used to escape the handler to the dispatcher's catch-all. Answered there, but
+    /// not as a session.create failure: no reason, nothing the client could act on. It is now
+    /// answered here, with fixed text (security rule 3 — the exception names host paths) and the
+    /// request's id.
+    /// </summary>
+    [Fact]
+    public async Task SessionCreate_SpawnFault_IsAnsweredWithAnAllowlistedErrorEchoingTheId()
+    {
+        const string secret = "/home/__SPAWN_SENTINEL__/.cache";
+        var handler = SessionHandlerWith(new ManagedSession("s-x", "t", "bash", "/tmp", new FakePty()));
+        handler.SpawnPtyAsync = (_, _) => throw new IOException($"pty pool exhausted at {secret}");
+        var (client, sink) = NewClient();
+
+        await handler.HandleAsync("session.create", client,
+            Request("session.create", "\"command\": \"bash\", \"cwd\": \"/tmp\", \"cols\": 80, \"rows\": 24"), CancellationToken.None);
+
+        var text = Encoding.UTF8.GetString(sink.Snapshot());
+        Assert.DoesNotContain("__SPAWN_SENTINEL__", text);
+        using var reply = JsonDocument.Parse(text.Trim().Split('\n').Last());
+        Assert.Equal(1, reply.RootElement.GetProperty("id").GetInt32());
+        var error = reply.RootElement.GetProperty("error");
+        Assert.Equal(SessionRpcHandler.SpawnFailedMessage, error.GetProperty("message").GetString());
+        Assert.Equal("spawn-failed", error.GetProperty("data").GetProperty("reason").GetString());
+    }
+
     private static SessionRpcHandler SessionHandlerWith(ManagedSession session)
     {
         var sessions = new ConcurrentDictionary<string, ManagedSession>();
         sessions[session.Id] = session;
         var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
         return new SessionRpcHandler(sessions, new ConcurrentDictionary<string, ServerClient>(), managers,
-            new PsRpcHandler(managers, new ConcurrentDictionary<string, HashSet<string>>()));
+            new PsRpcHandler(new SessionManagerRegistry(managers)));
     }
 
     private static JsonRpcRequest Request(string method, string paramsBody)

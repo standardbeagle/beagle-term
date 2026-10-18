@@ -56,7 +56,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | Type | Payload | Description |
 |------|---------|-------------|
 | `sm:connect` | `{ connectionKind: "local"\|"wsl"\|"ssh", connectionUri?: string, requestedCwd?: string, sessionKey?: string, correlationId?: string }` | Create or attach a session manager |
-| `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object` |
+| `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, routePty?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object`. With `routePty: true` the backend first decides whether it needs a terminal (daemon `sm.execRouted`): if so it is not run and the answer is `sm:exec:routed` instead of `sm:exec:started` |
 | `sm:cancel` | `{ sessionManagerId: string, executionId?: string, force?: boolean, correlationId?: string }` | Cancel the running (or queued) command. Always answered: `sm:cancel:result` / `sm:cancel:error` |
 | `sm:completions` | `{ input: string, cursorPosition: number, requestId?: string, sessionManagerId: string }` | Tab completions |
 | `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
@@ -76,6 +76,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:connecting` | `{ correlationId?: string, sessionManagerId?: string, stage: string, message: string }` | Connect progress |
 | `sm:connected` | `{ sessionManagerId: string, correlationId?: string, ... }` | Session manager ready |
 | `sm:exec:started` | `{ sessionId: string, executionId: string, clientExecutionId?: string }` | Daemon accepted the command |
+| `sm:exec:routed` | `{ route: "pty", resolvedCommand: string \| null, sessionId?: string, clientExecutionId?: string, correlationId?: string }` | Answer to an `sm:exec` sent with `routePty: true` whose command needs a terminal: it was NOT run. The frontend replaces the pending block with an inline PTY spawning `resolvedCommand` (an alias's expansion; null = the command as typed) |
 | `sm:output` | `{ sessionId: string, executionId: string, ... }` | Text output block |
 | `sm:object` | `{ sessionId: string, executionId: string, ... }` | Rich object output |
 | `sm:complete` | `{ sessionId: string, executionId: string, exitCode: number, ... }` | Execution finished (daemon `sm.complete`) |
@@ -274,7 +275,7 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:reattach` | `{ sessionId: string, correlationId: string }` | Retry for a pane frozen by `pty:unverified`. Makes the transport re-run its `session.attach` against the manager's CURRENT bridge (reconnecting first if none is up, bounded at 30 s), naming the lost holder in `takeover`. Not `pty:foreground`, which only resolves an already-live session and cannot re-attach anything. Handled by `ConnectionHandler` — this is connection lifecycle, not terminal I/O |
 | `pty:detach` | `{ sessionId: string }` | Detach the client; the session keeps running |
 | `pty:close` | `{ sessionId: string }` | Close a PTY session |
-| `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list) |
+| `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list). Command submit no longer sends it: `sm:exec { routePty: true }` decides the route in the same request |
 | `pty:iframe:postMessage` | `{ sessionId: string, data: any }` | Forward a postMessage to a terminal socket client |
 | `pty:iframe:release` | `{ sessionId: string }` | Release iframe from frontend side |
 

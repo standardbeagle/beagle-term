@@ -22,7 +22,7 @@ public sealed class LayoutServiceRollbackTests : IDisposable
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.db");
     private readonly SessionStore _store;
 
-    public LayoutServiceRollbackTests() => _store = new SessionStore(_dbPath);
+    public LayoutServiceRollbackTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
 
     public void Dispose() => _store.Dispose();
 

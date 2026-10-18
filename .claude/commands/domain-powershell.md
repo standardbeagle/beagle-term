@@ -66,12 +66,16 @@ Three-tier execution pipeline:
 ## Execution Flow
 
 ```
-Frontend: send("sm:exec", { command, sessionManagerId, executionId, cwd?, bashMode?, correlationId })
+Frontend: send("sm:exec", { command, sessionManagerId, executionId, cwd?, bashMode?, routePty?, correlationId })
   (execution-actions.svelte.ts; the legacy `execute` route is gone — see docs/api/messages.md)
   -> MessageRouter -> SmHandler.HandleSmExecAsync()
      `clear`/`cls` short-circuit to terminal:clear + sm:exec:complete (a VIEW action, never run)
   -> GetBridgeForSessionAsync(sessionManagerId) -> ISessionBridge
   -> bridge.SendRequestAsync("sm.exec", { sessionId, command, cwd, bashMode })
+     routePty (typed commands): statically PowerShell -> sm.exec; otherwise sm.execRouted, which
+     routes under the runspace gate (30s wait behind a running command) and either queues or
+     answers { route: "pty", resolvedCommand } without running -> sm:exec:routed -> the frontend
+     spawns an inline PTY. MethodNotFound (older daemon) -> ps.resolveCommand, then sm.exec.
   -> SessionServer.DispatchAsync() -> SmRpcHandler (sm.exec)
      reply { sessionId, executionId } -> GUI adds clientExecutionId -> sm:exec:started
   -> SessionManagerInstance.ExecuteAsync(command, callbacks)

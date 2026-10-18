@@ -30,10 +30,24 @@ public static class TransportConfigProfileFactory
                 {
                     Hostname = profile.Hostname,
                     Port = profile.Port,
+                    // A profile imported from ~/.ssh/config stores 22 when the import found no
+                    // Port — the same placeholder Parse makes, so it gets the same treatment: the
+                    // connect leaves the port to the config's own evaluation (Match, Include).
+                    // A config that does say 22 loses nothing by it. A hand-made profile's port
+                    // is the user's, and is pinned.
+                    PortIsDefaulted = !string.IsNullOrEmpty(profile.SshConfigHost) && profile.Port == 22,
                     // A blank user is "not given": the SSH config or the current account fills it.
                     Username = string.IsNullOrEmpty(profile.Username) ? null : profile.Username,
+                    // The profile's policy, carried to the connect: a profile saved as key-file
+                    // or password-only must not reach the host as an agent connect, which is what
+                    // a reparse of its URI made of every saved profile.
                     AuthMethod = ParseAuthMethod(profile.AuthMethod),
                     IdentityFiles = ParseIdentityFiles(profile.IdentityFiles),
+                    // An imported profile's alias, beside the HostName it resolved to: the config
+                    // is evaluated against the alias (`Match originalhost`), as `ssh <alias>` does.
+                    HostAlias = !string.IsNullOrEmpty(profile.SshConfigHost)
+                        && !string.Equals(profile.SshConfigHost, profile.Hostname, StringComparison.OrdinalIgnoreCase)
+                        ? profile.SshConfigHost : null,
                 };
 
             case "wsl":

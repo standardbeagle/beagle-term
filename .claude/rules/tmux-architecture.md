@@ -75,8 +75,17 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 
 二本並行。或共其全。或共其無。`BeagleTermPaths` 決之。
 
-- 默（`default`）→ 共庫共伺。第二窗接既行之功。此 tmux 之本意。
-- 命名（`BEAGLETERM_INSTANCE=work`）→ 自有其庫。自有其 socket 域。互不相見。
+- 默（`default`）→ 共庫共伺。第二窗接既行之功。此 tmux 之本意。唯裝之本用之。
+- 命名（`BEAGLETERM_INSTANCE=work`）→ 自有其庫。自有其 socket 域。自有其誌。互不相見。
+- 開發之後端默為 `dev`（`start-backend.ps1`）。E2E 為 `e2e`。故不與裝之本共伺、共庫。
+  `dev` 初啟無庫。則**複製**（非移）默之 `sessions.db` 一次。
 
 **必二者俱隔。** 隔庫而共伺 → 一本猶可由所知之 id 及他本之 PTY。
 隔 socket 而共庫 → 二伺同寫一桌之行。故實例之名唯一。不可分設二旗而致其歧。
+
+**遠主亦隔。** 昔曰「遠伺恆為默」。故裝之本與開發之本共一 `~/.beagle-term`、一 socket、一部署鎖。
+互見異版之伺。互請代之。一問無答。則一本跑於他本之伺上。今 `RemoteHostLayout` 主遠之布局：
+默守舊徑（`~/.beagle-term`、`beagle-term` socket 域、`~/.beagle-term.deploy.lock`）。
+命名者用 `~/.beagle-term-<名>`、`-<名>` socket 域、己之鎖。伺以 `env BEAGLETERM_INSTANCE=` 啟。
+**戒**：host 腳本勿再手書 `.beagle-term`。勿以 `[w]orkspace-server` 之類 pkill — 殺盡諸實例之伺。
+以裝之目錄為式（`[.]beagle-term-dev/…`）。

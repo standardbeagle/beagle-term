@@ -30,7 +30,6 @@ public sealed class BeagleJob : IDisposable
     private readonly ConcurrentQueue<object> _output = new();
     private readonly ConcurrentQueue<string> _errors = new();
     private readonly ConcurrentQueue<string> _warnings = new();
-    private readonly CancellationTokenSource _cts = new();
     // Entries refused by the cap, not yet reported to a reader. Written from PowerShell stream
     // callbacks (any thread) and read/cleared by Receive.
     private int _droppedCount;
@@ -43,7 +42,26 @@ public sealed class BeagleJob : IDisposable
     // Serializes readers with each other. Writers only ever append, so they need no lock for a
     // reader's positions to stay valid.
     private readonly object _readLock = new();
-    private bool _disposed;
+    private volatile bool _disposed;
+
+    // Completion is pushed, not polled: the pipeline's own task ends the job (see Start), and
+    // whoever ends it first — that task, Stop, or Dispose — wins the single Running -> terminal
+    // transition in TryFinish.
+    private readonly object _stateLock = new();
+    private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _stopRequested;
+    private readonly Action<BeagleJob>? _onStateChanged;
+    private readonly Action<BeagleJob>? _onOutputAvailable;
+    // 1 while an output-available notification is scheduled; arrivals inside that window ride it.
+    private int _outputSignalPending;
+
+    /// <summary>
+    /// How long output arrivals are coalesced into one output-available notification. A job
+    /// streaming thousands of lines a second raises a handful of notifications, and a job that
+    /// has gone quiet raises none — the manager used to re-announce pending output every second
+    /// for as long as nobody consumed it, which a cursor reader never does.
+    /// </summary>
+    internal static readonly TimeSpan OutputSignalCoalesce = TimeSpan.FromMilliseconds(200);
 
     public int Id { get; }
     public Guid InstanceId { get; } = Guid.NewGuid();
@@ -54,11 +72,24 @@ public sealed class BeagleJob : IDisposable
     public BeagleJobState State { get; private set; } = BeagleJobState.Running;
     public bool HasMoreData => !_output.IsEmpty || !_errors.IsEmpty || !_warnings.IsEmpty;
 
-    public BeagleJob(int id, string name, string command, string? workingDirectory)
+    /// <summary>Completes when the job leaves <see cref="BeagleJobState.Running"/>.</summary>
+    public Task Finished => _finished.Task;
+
+    /// <param name="onStateChanged">
+    /// Called once, on the job's transition out of Running (never while it is being disposed).
+    /// </param>
+    /// <param name="onOutputAvailable">
+    /// Called after output arrives, coalesced over <see cref="OutputSignalCoalesce"/>.
+    /// </param>
+    public BeagleJob(
+        int id, string name, string command, string? workingDirectory,
+        Action<BeagleJob>? onStateChanged = null, Action<BeagleJob>? onOutputAvailable = null)
     {
         Id = id;
         Name = name;
         Command = command;
+        _onStateChanged = onStateChanged;
+        _onOutputAvailable = onOutputAvailable;
 
         var iss = InitialSessionState.CreateDefault();
         _runspace = RunspaceFactory.CreateRunspace(iss);
@@ -123,16 +154,19 @@ public sealed class BeagleJob : IDisposable
         {
             foreach (var item in ((PSDataCollection<PSObject>)sender!).ReadAll())
                 EnqueueCapped(_output, item?.BaseObject ?? item?.ToString() ?? "null");
+            SignalOutput();
         };
         EventHandler<DataAddedEventArgs> onError = (sender, _) =>
         {
             foreach (var error in ((PSDataCollection<ErrorRecord>)sender!).ReadAll())
                 EnqueueCapped(_errors, error.Exception?.Message ?? error.ToString());
+            SignalOutput();
         };
         EventHandler<DataAddedEventArgs> onWarning = (sender, _) =>
         {
             foreach (var warning in ((PSDataCollection<WarningRecord>)sender!).ReadAll())
                 EnqueueCapped(_warnings, warning.Message);
+            SignalOutput();
         };
 
         _subscriptions.Track(() => _sdkOutput.DataAdded += onOutput, () => _sdkOutput.DataAdded -= onOutput);
@@ -143,43 +177,71 @@ public sealed class BeagleJob : IDisposable
             () => _powershell.Streams.Warning.DataAdded += onWarning,
             () => _powershell.Streams.Warning.DataAdded -= onWarning);
 
-        // Start async execution
-        var asyncResult = _powershell.BeginInvoke<PSObject, PSObject>(null, _sdkOutput);
+        // The pipeline's own task (BeginInvoke/EndInvoke underneath) ends the job. This replaced a
+        // 100ms IsCompleted poll per running job: a job now finishes the moment its pipeline does,
+        // and a long-running job costs nothing while it runs.
+        _powershell.InvokeAsync<PSObject, PSObject>(null, _sdkOutput)
+            .ContinueWith(OnPipelineFinished, CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default);
+    }
 
-        // Monitor completion in background
-        Task.Run(async () =>
+    private void OnPipelineFinished(Task<PSDataCollection<PSObject>> pipeline)
+    {
+        // Read unconditionally: it marks a faulted pipeline's exception observed even on the
+        // stop path, where the fault (PipelineStoppedException) is expected.
+        var fault = pipeline.Exception?.InnerException;
+
+        BeagleJobState final;
+        if (_stopRequested)
+            final = BeagleJobState.Stopped;
+        else if (pipeline.IsFaulted)
+            final = fault is PipelineStoppedException ? BeagleJobState.Stopped : BeagleJobState.Failed;
+        else if (pipeline.IsCanceled)
+            final = BeagleJobState.Stopped;
+        else
         {
-            try
-            {
-                while (!asyncResult.IsCompleted && !_cts.Token.IsCancellationRequested)
-                {
-                    await Task.Delay(100, _cts.Token);
-                }
+            bool hadErrors;
+            try { hadErrors = _powershell.HadErrors; }
+            catch (ObjectDisposedException) { hadErrors = false; }
+            final = hadErrors ? BeagleJobState.Failed : BeagleJobState.Completed;
+        }
+        TryFinish(final);
+    }
 
-                if (_cts.Token.IsCancellationRequested)
-                {
-                    _powershell.Stop();
-                    State = BeagleJobState.Stopped;
-                }
-                else
-                {
-                    _powershell.EndInvoke(asyncResult);
-                    State = _powershell.HadErrors ? BeagleJobState.Failed : BeagleJobState.Completed;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                State = BeagleJobState.Stopped;
-            }
-            catch (Exception)
-            {
-                State = BeagleJobState.Failed;
-            }
-            finally
-            {
-                EndTime = DateTime.UtcNow;
-            }
-        });
+    /// <summary>
+    /// The one Running -> terminal transition. First caller wins; the rest are no-ops, so the
+    /// pipeline's completion arriving after a Stop cannot rewrite Stopped as Failed.
+    /// </summary>
+    private bool TryFinish(BeagleJobState final, bool notify = true)
+    {
+        lock (_stateLock)
+        {
+            if (State != BeagleJobState.Running) return false;
+            // EndTime before State: a reader that sees the terminal state sees when it ended.
+            EndTime = DateTime.UtcNow;
+            State = final;
+        }
+        _finished.TrySetResult();
+        if (notify && !_disposed) _onStateChanged?.Invoke(this);
+        return true;
+    }
+
+    /// <summary>
+    /// Schedules one output-available notification unless one is already pending. The pending
+    /// flag is cleared BEFORE the callback runs, so output arriving during it schedules the next.
+    /// </summary>
+    private void SignalOutput()
+    {
+        if (_onOutputAvailable is null || _disposed) return;
+        if (Interlocked.Exchange(ref _outputSignalPending, 1) == 1) return;
+        _ = RaiseOutputAvailableAsync();
+    }
+
+    private async Task RaiseOutputAvailableAsync()
+    {
+        await Task.Delay(OutputSignalCoalesce).ConfigureAwait(false);
+        Volatile.Write(ref _outputSignalPending, 0);
+        if (!_disposed) _onOutputAvailable?.Invoke(this);
     }
 
     /// <summary>
@@ -187,13 +249,10 @@ public sealed class BeagleJob : IDisposable
     /// </summary>
     public void Stop()
     {
-        if (State == BeagleJobState.Running)
-        {
-            _cts.Cancel();
-            _powershell.Stop();
-            State = BeagleJobState.Stopped;
-            EndTime = DateTime.UtcNow;
-        }
+        if (State != BeagleJobState.Running) return;
+        _stopRequested = true;
+        _powershell.Stop();
+        TryFinish(BeagleJobState.Stopped);
     }
 
     /// <summary>
@@ -290,12 +349,15 @@ public sealed class BeagleJob : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        _cts.Cancel();
+        // A job disposed while running ends Stopped, as it did when a monitor loop noticed the
+        // cancellation — and WaitJob callers are released rather than left on a dead job.
+        _stopRequested = true;
+        TryFinish(BeagleJobState.Stopped, notify: false);
+
         _subscriptions.Dispose();
         _powershell.Dispose();
         try { _runspace.Close(); } catch { /* best effort */ }
         _runspace.Dispose();
-        _cts.Dispose();
     }
 }
 
@@ -338,7 +400,7 @@ public sealed class BeagleJobManager : IDisposable
     private readonly ConcurrentDictionary<int, BeagleJob> _jobs = new();
     private int _nextJobId = 1;
     private readonly Func<string>? _getWorkingDirectory;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Event fired when a job is created
@@ -361,45 +423,32 @@ public sealed class BeagleJobManager : IDisposable
     /// </summary>
     public event Action<int, Guid>? JobOutputAvailable;
 
+    /// <summary>
+    /// No background work of its own: a job reports its own transition and its own output (see
+    /// <see cref="BeagleJob"/>). There is one manager per session manager plus one per spare host,
+    /// so this used to be a 1s polling loop per manager for the life of the daemon, jobs or not.
+    /// </summary>
     public BeagleJobManager(Func<string>? getWorkingDirectory = null)
     {
         _getWorkingDirectory = getWorkingDirectory;
-
-        // Start background polling for state changes
-        Task.Run(PollJobStates);
     }
 
-    private async Task PollJobStates()
+    private void OnJobStateChanged(BeagleJob job)
     {
-        var lastStates = new Dictionary<int, BeagleJobState>();
+        if (_disposed) return;
+        try { JobStateChanged?.Invoke(job); }
+        catch (Exception ex) { Console.Error.WriteLine($"Job state notification error: {ex.Message}"); }
+    }
 
-        while (!_disposed)
-        {
-            try
-            {
-                foreach (var job in _jobs.Values)
-                {
-                    if (!lastStates.TryGetValue(job.Id, out var lastState) || lastState != job.State)
-                    {
-                        lastStates[job.Id] = job.State;
-                        JobStateChanged?.Invoke(job);
-                    }
-
-                    // Notify when output is available (but don't read it to avoid memory issues)
-                    // The UI can then fetch output explicitly via ReceiveJob
-                    if (job.HasMoreData)
-                    {
-                        JobOutputAvailable?.Invoke(job.Id, job.InstanceId);
-                    }
-                }
-
-                await Task.Delay(1000);
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"Job polling error: {ex.Message}");
-            }
-        }
+    /// <summary>
+    /// Signals that output is waiting without reading it — the UI fetches it explicitly
+    /// (ReceiveJob / a cursor read), so a chatty job never copies its output into a notification.
+    /// </summary>
+    private void OnJobOutputAvailable(BeagleJob job)
+    {
+        if (_disposed || !_jobs.ContainsKey(job.Id)) return;
+        try { JobOutputAvailable?.Invoke(job.Id, job.InstanceId); }
+        catch (Exception ex) { Console.Error.WriteLine($"Job output notification error: {ex.Message}"); }
     }
 
     /// <summary>
@@ -411,7 +460,7 @@ public sealed class BeagleJobManager : IDisposable
         var jobName = name ?? $"Job{id}";
         var workingDir = _getWorkingDirectory?.Invoke();
 
-        var job = new BeagleJob(id, jobName, scriptBlock, workingDir);
+        var job = new BeagleJob(id, jobName, scriptBlock, workingDir, OnJobStateChanged, OnJobOutputAvailable);
         _jobs[id] = job;
 
         JobCreated?.Invoke(job);
@@ -473,8 +522,9 @@ public sealed class BeagleJobManager : IDisposable
     {
         if (_jobs.TryGetValue(id, out var job))
         {
+            // A running job announces its own transition to Stopped; one that had already
+            // finished has nothing new to announce (announcing again re-raised "Job Completed").
             job.Stop();
-            JobStateChanged?.Invoke(job);
             return true;
         }
         return false;
@@ -510,13 +560,15 @@ public sealed class BeagleJobManager : IDisposable
         if (!_jobs.TryGetValue(id, out var job))
             return null;
 
-        var startTime = DateTime.UtcNow;
-        while (job.State == BeagleJobState.Running)
+        // A timeout returns the job still Running, as before; no positive timeout waits for good.
+        if (timeoutMs > 0)
         {
-            if (timeoutMs > 0 && (DateTime.UtcNow - startTime).TotalMilliseconds > timeoutMs)
-                return job;
-
-            await Task.Delay(100);
+            try { await job.Finished.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+        else
+        {
+            await job.Finished.ConfigureAwait(false);
         }
 
         return job;

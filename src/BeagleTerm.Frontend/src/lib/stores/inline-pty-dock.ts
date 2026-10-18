@@ -1,0 +1,118 @@
+/**
+ * Docking a terminal that runs INSIDE a block — `htop` typed at a PowerShell prompt.
+ *
+ * Docking is per desktop PROCESS (dock.svelte.ts), and the only place it was offered was the
+ * process taskbar's context menu. A PTY started from the prompt is not a desktop process: it is
+ * a block in the PowerShell process's transcript. So on a tab with one PowerShell process the
+ * taskbar does not even render, and nothing on screen could dock the terminal the user was
+ * looking at — "couldn't dock htop": the dock action never ran, so nothing reached the backend.
+ *
+ * Docking such a terminal promotes it to what docking is defined on: a desktop-level PTY tile on
+ * the same desktop, bound to the SAME daemon process (nothing is respawned; the tile attaches to
+ * the running one), recorded on the tile's own process record — so restore verifies it as a tile —
+ * and then docked. The block leaves the transcript without ending its process, and its inline
+ * attachment record goes, since the tile's record now holds the linkage. A terminal that already
+ * IS a tile's is simply docked.
+ */
+import { send } from '$lib/stores/messages';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import type { DesktopProcess } from '$lib/types/desktop';
+import type { DesktopContext } from './desktop-shared';
+import { fallbackForegroundProcessId } from './desktop-shared';
+import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+
+export interface InlinePtyDockDeps {
+  ctx: DesktopContext;
+  createDesktopPtyTerminal(
+    processId: string,
+    tile: TileCommandSource,
+    opts: { sessionManagerId: string; attachSessionId?: string }
+  ): string | null;
+  dock(desktopId: string, processId: string): void;
+}
+
+export type DockOutcome = { ok: true; processId: string } | { ok: false; reason: string };
+
+export function createInlinePtyDock(deps: InlinePtyDockDeps) {
+  const { ctx } = deps;
+
+  /** Docks the terminal block `executionId` holds. */
+  function dockTerminal(executionId: string): DockOutcome {
+    const ownerId = ctx.getExecutionProcess(executionId);
+    const owner = ownerId ? ctx.ownerOf(ownerId) : undefined;
+    if (!ownerId || !owner) return { ok: false, reason: 'This terminal does not belong to a tab any more.' };
+    const desktopId = owner.desktopId;
+
+    // A tile's own terminal: the tile is the process, so the tile is docked.
+    if (owner.process.type === 'pty') {
+      deps.dock(desktopId, ownerId);
+      moveForegroundOff(desktopId, ownerId);
+      return { ok: true, processId: ownerId };
+    }
+
+    const daemonProcessId = ctx.getLiveInlinePtySession(executionId);
+    if (!daemonProcessId) {
+      return { ok: false, reason: 'This terminal has not started yet — dock it once it is running.' };
+    }
+    const block = ctx.getProcessState(ownerId)?.executions.find((e) => e.id === executionId);
+    const pty = block?.outputs.find((o) => o.type === 'pty');
+    const sessionManagerId = (pty && pty.type === 'pty' ? pty.sessionManagerId : undefined)
+      ?? owner.process.sessionManagerId;
+    if (!block || !pty || pty.type !== 'pty' || !sessionManagerId) {
+      return { ok: false, reason: 'This terminal has no session to dock.' };
+    }
+
+    const tileId = crypto.randomUUID();
+    const tile: DesktopProcess = {
+      id: tileId,
+      type: 'pty',
+      name: pty.command || block.command || 'terminal',
+      command: pty.command ?? '',
+      args: pty.args ?? [],
+      sessionManagerId,
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      // The running process, the daemon that owns it, and the session it lives in — the PowerShell
+      // process's own, keyed on its id — so a reload verifies THIS process on THAT session.
+      daemonProcessId,
+      daemonInstanceId: sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
+      sessionKey: owner.process.sessionKey ?? ownerId,
+      // On the host the prompt ran on: a WSL or SSH terminal stays a WSL or SSH tile.
+      ...(owner.process.source ? { source: { ...owner.process.source } } : {})
+    };
+
+    // Out of the transcript without ending the process: the binding is taken, not killed, and
+    // the block's own unmount is a detach.
+    ctx.takeLiveInlinePtySession(executionId);
+    ctx.updateProcessState(ownerId, (s) => {
+      s.executions = s.executions.filter((e) => e.id !== executionId);
+      s.activeExecutionIds = s.activeExecutionIds.filter((id) => id !== executionId);
+    });
+    ctx.retireExecution(executionId);
+    // The tile's process record holds the linkage now; a second, inline record would be
+    // restored as a second terminal on the same process.
+    send('desktop:forgetAttachment', { id: daemonProcessId });
+
+    ctx.addProcess(desktopId, tile);
+    deps.createDesktopPtyTerminal(tileId, { command: tile.command, args: tile.args }, {
+      sessionManagerId,
+      attachSessionId: daemonProcessId
+    });
+    deps.dock(desktopId, tileId);
+    // addProcess put the new tile in front; docking is "not taking room", so the prompt the
+    // user typed into stays where it was.
+    ctx.setForeground(desktopId, ownerId);
+    return { ok: true, processId: tileId };
+  }
+
+  /** A docked process must not stay the one the desktop shows. */
+  function moveForegroundOff(desktopId: string, processId: string) {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop || desktop.foregroundProcessId !== processId) return;
+    const others = desktop.processes.filter((p) => p.id !== processId);
+    const fallback = fallbackForegroundProcessId(others);
+    if (fallback) ctx.setForeground(desktopId, fallback);
+  }
+
+  return { dockTerminal };
+}

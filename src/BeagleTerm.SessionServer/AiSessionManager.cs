@@ -16,9 +16,10 @@ namespace BeagleTerm.SessionServer;
 /// <see cref="CopilotRpcHandler"/> and the Copilot SDK. <c>/claude</c> goes through
 /// <c>process.spawn</c> and runs on a PTY, because the CLI needs a terminal — see
 /// <c>ClaudeChat.svelte</c>, which speaks <c>process:spawned</c> and <c>processStore.sendInput</c>
-/// and never sends an <c>ai:*</c> message. The whole <c>ai.*</c> surface, including
-/// <c>BridgeSessionContext.CreateAiSessionAsync</c>, has no production caller: only tests and
-/// the bridge plumbing that would carry it if one appeared.
+/// and never sends an <c>ai:*</c> message. The whole <c>ai.*</c> surface has no production
+/// caller: only tests. (The GUI-side passthroughs that would have carried it,
+/// <c>BridgeSessionContext.CreateAiSessionAsync</c> and its input/close siblings, were deleted as
+/// dead when the session's agents became the <c>ISessionAgents</c> sub-context.)
 /// </para>
 /// <para>
 /// It is kept, and kept correct, because a pipe-driven agent is a reasonable thing for this

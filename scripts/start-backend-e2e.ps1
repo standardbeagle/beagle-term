@@ -8,13 +8,14 @@
 # the app, so nothing looks wrong until remote E2E specs fail for reasons nowhere in the
 # diff. If the flag set changes, change it here; both supervisors pick it up.
 #
-# Usage: ./scripts/start-backend-e2e.ps1 [-Port 5280] [-NoWatch]
+# Usage: ./scripts/start-backend-e2e.ps1 [-Port 5280] [-NoWatch] [-NoBuild]
 
 param(
     [int]$Port = 5280,
-    [switch]$NoWatch
+    [switch]$NoWatch,
+    [switch]$NoBuild
 )
 
-& (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch `
+& (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
     -SshTestState -IsolatedRuntime -ClaudeMock -AcpMock -CopilotMock
 exit $LASTEXITCODE

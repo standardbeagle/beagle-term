@@ -58,7 +58,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionId);
-            var (content, isNew, error) = await context.ReadFileAsync(path, await ResolveCwdAsync(context, path));
+            var (content, isNew, error) = await context.Files.ReadFileAsync(path, await ResolveCwdAsync(context, path));
 
             if (error != null)
                 Reply("file:read:result", ids, new() { ["error"] = error });
@@ -85,7 +85,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         {
             var context = _contextResolver(sessionId);
             var (success, resolvedPath, error) =
-                await context.WriteFileAsync(path, await ResolveCwdAsync(context, path), content);
+                await context.Files.WriteFileAsync(path, await ResolveCwdAsync(context, path), content);
 
             if (error != null)
                 Reply("file:write:result", ids, new() { ["error"] = error });

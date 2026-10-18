@@ -353,7 +353,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             }
         }
 
-        Assert.True(source.Contains("< /dev/null"),
+        Assert.True(RemoteConnectionBase.DaemonStartScript("~/.beagle-term/workspace-server", "workspace-server", 30).Contains("--daemon </dev/null"),
             "Daemon launch must redirect stdin from /dev/null to detach from parent pipes.");
 
         // Verify pkill is NOT in the same string literal as the daemon launch command.
@@ -393,16 +393,11 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     [Fact]
     public void BootstrapCommand_WaitsForSocketInShell()
     {
-        var sourceFile = FindWslConnectionSource();
-        if (sourceFile is null)
-        {
-            _output.WriteLine("Skipping: WslConnection.cs source not found");
-            return;
-        }
-
-        var body = ExtractMethodBody(File.ReadAllText(sourceFile), "BuildInvokeDaemon");
-        Assert.False(string.IsNullOrEmpty(body),
-            "Could not locate BuildInvokeDaemon in WslConnection.cs.");
+        // The start is the shared RemoteConnectionBase.DaemonStartScript, on WSL's budget.
+        var body = RemoteConnectionBase.DaemonStartScript(
+            "~/.beagle-term/workspace-server", "workspace-server", WslConnection.DaemonSocketWaitSeconds);
+        Assert.True(WslConnection.DaemonSocketWaitSeconds >= 30,
+            "WSL's in-shell wait must cover dotnet's cold start on a cold distro.");
 
         Assert.Contains("setsid ", body);
 

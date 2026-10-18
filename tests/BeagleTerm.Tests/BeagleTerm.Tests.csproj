@@ -6,7 +6,11 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- Don't build the Svelte frontend when compiling tests — tests never use it -->
+    <!-- NOT what keeps the frontend out of a test build: a property set here is local to this
+         project and never reaches BeagleTerm.csproj, whose BuildFrontend target is the one that
+         runs pnpm. scripts/run-tests.ps1 passes -p:SkipFrontend=true -p:SkipSessionServer=true
+         as GLOBAL properties for that (tman gate/test/testf); a bare `dotnet test` still builds
+         the frontend and the linux payloads. Kept for the projects this one builds itself. -->
     <SkipFrontend>true</SkipFrontend>
   </PropertyGroup>
 

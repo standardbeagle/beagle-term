@@ -17,6 +17,9 @@ import {
   isWindows,
 } from '../fixtures';
 import { execSync } from 'child_process';
+// The E2E backend's install directory on a host (fixtures/remote-layout.ts) — what it deploys
+// into and reads its version marker from; the default ~/.beagle-term is not its.
+import { FIXTURE_SERVER_DIR, REMOTE_SERVER_DIR } from '../fixtures/remote-layout';
 
 /**
  * Stale binary upgrade E2E tests.
@@ -40,7 +43,7 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
   let page: Page;
 
   const CONTAINER = 'beagleterm-ssh-fixture';
-  const BINARY_PATH = '/home/testuser/.beagle-term/workspace-server';
+  const BINARY_PATH = `${FIXTURE_SERVER_DIR}/workspace-server`;
   const docker = process.platform === 'win32' ? 'wsl docker' : 'docker';
 
   function dockerExec(cmd: string): string {
@@ -152,7 +155,7 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
     // is BeagleTerm.SessionServer.dll launched via dotnet, and workspace-server is the small
     // apphost stub the publish still emits (~78 KB). The old ">1 MB" check described the
     // self-contained layout, which this fixture never receives (deployment-topology.md).
-    const dllSize = parseInt(dockerExec(`stat -c%s /home/testuser/.beagle-term/BeagleTerm.SessionServer.dll 2>/dev/null || echo 0`), 10);
+    const dllSize = parseInt(dockerExec(`stat -c%s ${FIXTURE_SERVER_DIR}/BeagleTerm.SessionServer.dll 2>/dev/null || echo 0`), 10);
     expect(dllSize, 'Redeployed daemon dll is missing or truncated').toBeGreaterThan(100 * 1024);
     const stubSize = parseInt(dockerExec(`stat -c%s ${BINARY_PATH} 2>/dev/null || echo 0`), 10);
     expect(stubSize, 'Redeployed launcher is missing or empty').toBeGreaterThan(0);
@@ -184,7 +187,7 @@ test.describe('WSL: stale binary triggers auto-redeploy', { tag: '@destructive' 
     }
   }
 
-  const BINARY_PATH = '~/.beagle-term/BeagleTerm.SessionServer';
+  const BINARY_PATH = `~/${REMOTE_SERVER_DIR}/BeagleTerm.SessionServer`;
 
   async function corruptWslBinary(): Promise<void> {
     wslExec(`printf '\\x00' >> ${BINARY_PATH}`);
@@ -193,7 +196,7 @@ test.describe('WSL: stale binary triggers auto-redeploy', { tag: '@destructive' 
   async function killWslDaemon(): Promise<void> {
     // Both daemon shapes (see killContainerDaemon above); --daemon keeps a bootstrap probe alive.
     wslExec('pkill -f "[w]orkspace-server --daemon" 2>/dev/null; pkill -f "[S]essionServer.dll --daemon" 2>/dev/null || true');
-    wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');
+    wslExec(`rm -f ~/${REMOTE_SERVER_DIR}/.version ~/${REMOTE_SERVER_DIR}/.version-fd 2>/dev/null || true`);
     await new Promise((r) => setTimeout(r, 500));
   }
 
@@ -284,7 +287,7 @@ test.describe('WSL: stale binary triggers auto-redeploy', { tag: '@destructive' 
     // Polled: the previous test's connect can succeed while the redeploy it forced is still
     // running (the marker is the last thing the deploy chain writes, ~15s after the socket).
     const readMarker = () =>
-      wslExec('cat ~/.beagle-term/.version-fd ~/.beagle-term/.version 2>/dev/null || echo MISSING');
+      wslExec(`cat ~/${REMOTE_SERVER_DIR}/.version-fd ~/${REMOTE_SERVER_DIR}/.version 2>/dev/null || echo MISSING`);
     await expect
       .poll(readMarker, { message: '.version or .version-fd file must exist after redeploy', timeout: 60_000 })
       .not.toBe('MISSING');

@@ -8,6 +8,7 @@ import {
   addDesktop,
   sidebar,
 } from '../fixtures';
+import { installBackendSocketSeam, countAttachments, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
  * Two /acp chats on one desktop — the multi-chat model end to end.
@@ -87,6 +88,7 @@ test.describe('two /acp chats on one desktop', () => {
     await closeAllSessions();
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
 
     const markerA = `multi-a-${Date.now()}`;
     const markerB = `multi-b-${Date.now()}`;
@@ -175,18 +177,21 @@ test.describe('two /acp chats on one desktop', () => {
       // ── Closing one leaves the other ──────────────────────────────────────────────────
       await chatTabs(page).nth(tabB).click();
       await expect(shownMessages(page)).toContainText(markerB);
+      const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
       await shown(page).locator('.ai-chat .close-btn').click();
 
       await expect(chatTabs(page), 'the switcher should go once one chat is left').toHaveCount(0, { timeout: 5_000 });
       await expect(shownMessages(page), 'closing B took A with it').toContainText(markerA, { timeout: 5_000 });
       await say(page, `${markerA}-survivor`);
+      // B's close was confirmed: only that forgets its record (agent-close.ts).
+      await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
 
       // ...and the closed one stays closed across another reload, while A comes back.
       await page.goto('/');
       await expect(shown(page), 'the surviving chat did not come back').toBeVisible({ timeout: 30_000 });
       await expect(shownMessages(page)).toContainText(`${markerA}-survivor`, { timeout: 30_000 });
-      // Give restore its verification window before concluding B stayed closed.
-      await page.waitForTimeout(5_000);
+      // Restore's chat verification is done before the flag settles (was a 5s sleep).
+      await waitForRestoreSettled(page);
       await expect(layer(page).locator('.chat-slot'), 'the closed chat was restored').toHaveCount(1);
       await expect(page.locator('.acp-layer')).not.toContainText(markerB);
     } finally {

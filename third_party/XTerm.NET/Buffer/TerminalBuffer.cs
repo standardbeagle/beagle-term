@@ -124,9 +124,14 @@ public class TerminalBuffer
     /// </summary>
     public BufferLine GetBlankLine(AttributeData attr, bool isWrapped = false)
     {
+        return new BufferLine(_cols, BlankCell(attr)) { IsWrapped = isWrapped };
+    }
+
+    private static BufferCell BlankCell(AttributeData attr)
+    {
         var fillCell = BufferCell.Space;
         fillCell.Attributes = attr;
-        return new BufferLine(_cols, fillCell) { IsWrapped = isWrapped };
+        return fillCell;
     }
 
     /// <summary>
@@ -137,9 +142,6 @@ public class TerminalBuffer
     {
         for (int i = 0; i < lines; i++)
         {
-            // Create a new blank line that will be inserted at the bottom of the scroll region
-            var newLine = GetBlankLine(AttributeData.Default, isWrapped);
-
             // Only the full-screen scroll region contributes to scrollback.
             // Top-anchored partial regions reserve rows below the margin and
             // must scroll in place so prompts/status rows are not promoted.
@@ -152,6 +154,24 @@ public class TerminalBuffer
                 // Check if we're at max capacity - if so, yBase stays the same but 
                 // the buffer rotates. If not, yBase increments.
                 var willBeRecycled = _lines.Length >= _lines.MaxLength;
+
+                // The new blank line. When the push is about to evict the oldest line, that line
+                // object is reused rather than dropped and a fresh one allocated: at full
+                // scrollback every line of scrolling output did that, and a line is a cell array
+                // (~40 bytes a cell), so it was the largest allocation in the output path. This is
+                // what xterm.js does too (CircularList.recycle). Nothing holds a line reference
+                // across a write — the list is the only owner.
+                var oldest = willBeRecycled ? _lines[0] : null;
+                BufferLine newLine;
+                if (oldest is not null && oldest.Length == _cols)
+                {
+                    oldest.ResetToBlank(BlankCell(AttributeData.Default), isWrapped);
+                    newLine = oldest;
+                }
+                else
+                {
+                    newLine = GetBlankLine(AttributeData.Default, isWrapped);
+                }
 
                 // Push the new line at the end (bottom of screen in buffer terms)
                 _lines.Push(newLine);
@@ -182,6 +202,7 @@ public class TerminalBuffer
                 // Scroll region is not at top of screen.
                 // Remove line from scroll region top and add blank at bottom.
                 // Use yBase offset for correct absolute positioning.
+                var newLine = GetBlankLine(AttributeData.Default, isWrapped);
                 var scrollRegionStart = _yBase + _scrollTop;
                 var scrollRegionEnd = _yBase + _scrollBottom;
 

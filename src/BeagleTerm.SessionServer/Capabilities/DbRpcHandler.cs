@@ -62,13 +62,19 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     private readonly ConcurrentDictionary<string, ClientConnections> _connections = new();
     private readonly Func<string, SqliteConnection> _open;
     private readonly TimeProvider _time;
+    // How long one query or schema read may run before it is interrupted. Production always uses
+    // DefaultQueryTimeout; the size-budget tests widen it so a loaded machine cannot turn the
+    // refusal they assert into a timeout (the deadline has its own tests, at the production value).
+    private readonly TimeSpan _queryTimeout;
     private readonly ITimer _sweepTimer;
     private int _disposed;
 
-    public DbRpcHandler(Func<string, SqliteConnection>? open = null, TimeProvider? time = null)
+    public DbRpcHandler(Func<string, SqliteConnection>? open = null, TimeProvider? time = null,
+        TimeSpan? queryTimeout = null)
     {
         _open = open ?? OpenReadOnly;
         _time = time ?? TimeProvider.System;
+        _queryTimeout = queryTimeout ?? DefaultQueryTimeout;
         _sweepTimer = TimeProvider.System.CreateTimer(static state => ((DbRpcHandler)state!).SweepIdleConnections(),
             this, SweepInterval, SweepInterval);
         Register(DbCapabilityMethods.Connect, Connect);

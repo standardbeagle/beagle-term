@@ -1,0 +1,243 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// <c>sm:exec</c> with <c>routePty: true</c>: the routing decision that used to be a separate
+/// <c>pty:resolveCommand</c> round trip, folded into the exec. A PowerShell command must cost one
+/// host request and execute; a command that needs a terminal must come back as
+/// <c>sm:exec:routed</c> and execute NOTHING; every answer echoes the request's ids.
+/// </summary>
+public sealed class SmExecRoutingTests : IDisposable
+{
+    private readonly RecordingTransport _transport = new();
+    private readonly ScriptedBridge _bridge = new();
+    private readonly SmHandler _handler;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
+
+    public SmExecRoutingTests()
+    {
+        var sender = new MessageSender(_transport,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), new SessionTransportRegistry());
+        _handler.Register((type, handler) => _routes[type] = handler);
+    }
+
+    public void Dispose() => _handler.Dispose();
+
+    private Task Exec(string command, bool routePty = true)
+        => _routes["sm:exec"](JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            sessionManagerId = "sm-1",
+            command,
+            executionId = "pending-1",
+            correlationId = "c1",
+            routePty,
+        })).RootElement);
+
+    private (string Type, JsonElement Payload) SingleMessage()
+    {
+        var raw = Assert.Single(_transport.Snapshot());
+        using var doc = JsonDocument.Parse(raw);
+        return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+    }
+
+    [Fact]
+    public async Task StaticallyPowerShell_IsOneExec_WithNoResolve()
+    {
+        _bridge.Script["sm.exec"] = () => Result("""{ "sessionId": "sm-1", "executionId": "ex-1" }""");
+
+        await Exec("Write-Output 1");
+
+        Assert.Equal(new[] { "sm.exec" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:started", type);
+        Assert.Equal("ex-1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("pending-1", payload.GetProperty("clientExecutionId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task NeedsTheRunspace_PowerShellRoute_IsOneExecRouted()
+    {
+        _bridge.Script["sm.execRouted"] = () =>
+            Result("""{ "sessionId": "sm-1", "executionId": "ex-2", "route": "ps" }""");
+
+        await Exec("my-function arg");
+
+        Assert.Equal(new[] { "sm.execRouted" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:started", type);
+        Assert.Equal("ex-2", payload.GetProperty("executionId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Theory]
+    [InlineData("htop", null)]
+    [InlineData("vim notes.txt", null)]
+    [InlineData("lg", "lazygit")]
+    public async Task NeedsATerminal_IsRoutedToPty_AndNothingExecutes(string command, string? resolved)
+    {
+        _bridge.Script["sm.execRouted"] = () => Result(JsonSerializer.Serialize(
+            new { sessionId = "sm-1", route = "pty", resolvedCommand = resolved }));
+
+        await Exec(command);
+
+        Assert.Equal(new[] { "sm.execRouted" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:routed", type);
+        Assert.Equal("pty", payload.GetProperty("route").GetString());
+        Assert.Equal(resolved, payload.GetProperty("resolvedCommand").GetString());
+        Assert.Equal("pending-1", payload.GetProperty("clientExecutionId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-1", payload.GetProperty("sessionId").GetString());
+    }
+
+    [Fact]
+    public async Task HostRefusal_AnswersOnTheExecErrorChannel_WithTheRequestsIds()
+    {
+        _bridge.Script["sm.execRouted"] = () => Error(JsonRpcProtocol.InternalError,
+            "The session is busy running a command; try again when it finishes");
+
+        await Exec("htop");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("pending-1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("sm-1", payload.GetProperty("sessionId").GetString());
+    }
+
+    [Fact]
+    public async Task OlderDaemon_PtyCommand_ResolvesFirst_AndExecutesNothing()
+    {
+        _bridge.Script["sm.execRouted"] = () => Error(JsonRpcProtocol.MethodNotFound, "Method not found");
+        _bridge.Script["ps.resolveCommand"] = () => Result("""{ "recommendPty": true, "resolvedCommand": null }""");
+
+        await Exec("htop");
+
+        Assert.Equal(new[] { "sm.execRouted", "ps.resolveCommand" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:routed", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("pending-1", payload.GetProperty("clientExecutionId").GetString());
+    }
+
+    [Fact]
+    public async Task OlderDaemon_PowerShellCommand_ResolvesThenExecutes()
+    {
+        _bridge.Script["sm.execRouted"] = () => Error(JsonRpcProtocol.MethodNotFound, "Method not found");
+        _bridge.Script["ps.resolveCommand"] = () => Result("""{ "recommendPty": false }""");
+        _bridge.Script["sm.exec"] = () => Result("""{ "sessionId": "sm-1", "executionId": "ex-3" }""");
+
+        await Exec("my-function");
+
+        Assert.Equal(new[] { "sm.execRouted", "ps.resolveCommand", "sm.exec" }, _bridge.Sent);
+        Assert.Equal("sm:exec:started", SingleMessage().Type);
+    }
+
+    [Fact]
+    public async Task OlderDaemon_ResolveRefused_IsAnError_NotAGuess()
+    {
+        _bridge.Script["sm.execRouted"] = () => Error(JsonRpcProtocol.MethodNotFound, "Method not found");
+        _bridge.Script["ps.resolveCommand"] = () => Error(JsonRpcProtocol.InternalError, "busy");
+
+        await Exec("htop");
+
+        Assert.Equal(new[] { "sm.execRouted", "ps.resolveCommand" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task WithoutRoutePty_ExecIsUnchanged_EvenForATui()
+    {
+        _bridge.Script["sm.exec"] = () => Result("""{ "sessionId": "sm-1", "executionId": "ex-4" }""");
+
+        await Exec("htop", routePty: false);
+
+        Assert.Equal(new[] { "sm.exec" }, _bridge.Sent);
+        Assert.Equal("sm:exec:started", SingleMessage().Type);
+    }
+
+    private static JsonRpcResponse Result(string json)
+        => new(1L, JsonDocument.Parse(json).RootElement.Clone(), null);
+
+    private static JsonRpcResponse Error(int code, string message)
+        => new(1L, null, new JsonRpcError(code, message));
+
+    // -- Stubs ----------------------------------------------------------------
+
+    /// <summary>Answers each method from <see cref="Script"/>; an unscripted method is a test failure.</summary>
+    private sealed class ScriptedBridge : ISessionBridge
+    {
+        public Dictionary<string, Func<JsonRpcResponse>> Script { get; } = new(StringComparer.Ordinal);
+        public List<string> Sent { get; } = [];
+
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default)
+        {
+            Sent.Add(method);
+            return Script.TryGetValue(method, out var answer)
+                ? Task.FromResult(answer())
+                : throw new InvalidOperationException($"unscripted bridge request: {method}");
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose()
+        {
+            NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs("noop", null));
+            Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("noop"));
+        }
+    }
+
+    private sealed class StubBridgeManager(ISessionBridge bridge) : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class StubResolver : ITransportResolver
+    {
+        public bool TryParse(string? host, out TransportConfig? config)
+        {
+            config = null;
+            return false;
+        }
+
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => null;
+        public bool IsRemoteDaemon(TransportConfig? config) => false;
+        public bool TriggerReconnect(string connectionKey) => false;
+        public bool CancelConnect(string connectionKey) => false;
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

@@ -86,22 +86,10 @@ test.describe('port detected on a remote session', () => {
     // are not weakened to accommodate it.
     test.skip(!sshReady, 'SSH fixture / workspace server unavailable');
 
-    // Opt-in, and NOT yet observed passing — do not read a green suite as covering this.
-    //
-    // The fixture side is solved: `bash scripts/build-session-server-payloads.sh` (from WSL)
-    // publishes the linux payloads without the frontend step, which is what used to block
-    // setup.sh — it refuses to start on a payload older than src/, so a green run cannot mean
-    // "tested code you did not write".
-    //
-    // What remains unverified is the detection itself: with the fixture fresh, the SSH desktop
-    // connects and the drawer renders scoped and empty, so the wiring is right, but no
-    // forward:detected arrives for a listener started on the host. Whether that is the
-    // listener not starting, the watcher not polling it, or a payload/watcher mismatch is
-    // still open. Run with BEAGLE_PORTS_REMOTE_E2E=1 to work on it.
-    test.skip(
-      process.env.BEAGLE_PORTS_REMOTE_E2E !== '1',
-      'remote port detection is opt-in and not yet passing — see comment above'
-    );
+    // This was opt-in for a while, "no forward:detected arrives for a listener started on the
+    // host". The fixture image has no `ss` (iproute2), the watcher's only source, so every
+    // snapshot threw and was caught as "no listeners". NetworkService now reads /proc/net when
+    // ss cannot run (ProcNetListeners) — the same gap on any minimal host a user connects to.
   });
 
   test('appears in its own desktop and not in another', async ({ page }) => {

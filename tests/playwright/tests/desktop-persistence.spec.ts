@@ -1,15 +1,17 @@
 import { test, expect } from '@playwright/test';
 import { closeAllSessions, tabs, activeTab, newTabButton, clickNewDesktop } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
  * Desktop Layout Persistence tests.
  *
  * These test the SQLite-backed desktop save/restore cycle:
  *   1. Create/rename/reorder desktops with ?auto-session (starts a PS session)
- *   2. Wait for the debounced save (500ms → wait 800ms to be safe)
+ *   2. Wait until the backend has applied the layout commands (waitForLayoutPersisted: a
+ *      correlated desktop:restore queued behind them in LayoutHandler's FIFO)
  *   3. Reload to "/" (no ?auto-session) so restoration runs without being
  *      skipped by the auto-session guard
- *   4. Verify the restored DOM state
+ *   4. Wait for the restore to settle (window.__beagleRestoreSettled), then verify the DOM
  *
  * Each test uses its own BrowserContext (test-scoped) because worker-scoped
  * localPage cannot be reloaded independently across tests.
@@ -23,6 +25,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('desktop layout persists across page reload', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       // Start with auto-session to create a local PS session
@@ -33,12 +36,12 @@ test.describe('Desktop Layout Persistence', () => {
       await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
-      // Wait for debounced save to fire
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session so restoration runs cleanly
       await page.goto('/');
-      await page.waitForTimeout(1500); // Let restore complete
+      await waitForRestoreSettled(page);
 
       // Both desktops should be restored
       await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
@@ -50,6 +53,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('multiple desktops with names persist', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -76,12 +80,12 @@ test.describe('Desktop Layout Persistence', () => {
       const tabNames = await tabs(page).locator('.tab-name').allTextContents();
       expect(tabNames).toEqual(names);
 
-      // Wait for debounced save
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       // All three desktops with correct names should be restored
       await expect(tabs(page)).toHaveCount(3, { timeout: 10_000 });
@@ -95,6 +99,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('active desktop restored on reload', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -104,31 +109,32 @@ test.describe('Desktop Layout Persistence', () => {
       await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
-      // Rename tab 1
-      await tabs(page).nth(0).click();
-      await tabs(page).nth(0).dblclick();
+      // Rename both, each waiting for its input to close as the other tests here do. Clicking tab 2
+      // activates a desktop whose session is still coming up, and the command input used to focus
+      // itself when it did — blurring the rename box, whose blur commits: the input closed before
+      // `fill` could reach it (about one run in five). The fix is in the app (focus-guard.ts).
       const renameInput = page.locator('.tab-rename-input');
-      await expect(renameInput).toBeVisible();
-      await renameInput.fill('First');
-      await renameInput.press('Enter');
-
-      // Rename tab 2
-      await tabs(page).nth(1).click();
-      await tabs(page).nth(1).dblclick();
-      await expect(renameInput).toBeVisible();
-      await renameInput.fill('Second');
-      await renameInput.press('Enter');
+      const names = ['First', 'Second'];
+      for (let i = 0; i < names.length; i++) {
+        await tabs(page).nth(i).click();
+        await tabs(page).nth(i).dblclick();
+        await expect(renameInput).toBeVisible({ timeout: 3_000 });
+        await renameInput.fill(names[i]);
+        await renameInput.press('Enter');
+        await expect(renameInput).not.toBeVisible({ timeout: 3_000 });
+      }
+      await expect(tabs(page).locator('.tab-name')).toHaveText(names);
 
       // Make the first tab active (click it)
       await tabs(page).nth(0).click();
       await expect(tabs(page).nth(0)).toHaveClass(/active/);
 
-      // Wait for debounced save
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       // The first tab should be active after restore
       await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
@@ -141,6 +147,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('desktop order preserved after reload', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -161,12 +168,12 @@ test.describe('Desktop Layout Persistence', () => {
         await expect(renameInput).not.toBeVisible({ timeout: 3_000 });
       }
 
-      // Wait for debounced save
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       await expect(tabs(page)).toHaveCount(3, { timeout: 10_000 });
       const restoredNames = await tabs(page).locator('.tab-name').allTextContents();
@@ -179,6 +186,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('renamed desktop persists name', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -196,12 +204,12 @@ test.describe('Desktop Layout Persistence', () => {
       // Verify rename took effect
       await expect(activeTab(page).locator('.tab-name')).toHaveText(customName);
 
-      // Wait for debounced save
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       // The renamed desktop should be restored with its custom name
       await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
@@ -214,6 +222,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('empty state after clearing all desktops', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -228,12 +237,12 @@ test.describe('Desktop Layout Persistence', () => {
       await secondTab.locator('.tab-close').click({ force: true });
       await expect(tabs(page)).toHaveCount(1, { timeout: 5_000 });
 
-      // Wait for debounced save
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session — should get exactly 1 desktop
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       // One desktop should remain (the original one, or a fresh default)
       await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
@@ -245,6 +254,7 @@ test.describe('Desktop Layout Persistence', () => {
   test('rapid desktop create/delete settles correctly', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
 
     try {
       await page.goto('/?auto-session');
@@ -274,13 +284,12 @@ test.describe('Desktop Layout Persistence', () => {
         await expect(renameInput).not.toBeVisible({ timeout: 3_000 });
       }
 
-      // Wait for the debounced save — the rapid mutations should coalesce
-      // into a single final save after the last change + 500ms debounce
-      await page.waitForTimeout(800);
+      // Every layout command sent so far has been applied by the backend.
+      await waitForLayoutPersisted(page);
 
       // Reload without auto-session
       await page.goto('/');
-      await page.waitForTimeout(1500);
+      await waitForRestoreSettled(page);
 
       // Exactly 3 desktops with the correct names should be restored
       await expect(tabs(page)).toHaveCount(3, { timeout: 10_000 });

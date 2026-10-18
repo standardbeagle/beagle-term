@@ -655,10 +655,11 @@ public class BridgeVerifyTests
     private static async Task RunVerifyAsync(
         Func<CancellationToken, Task<string?>> readLine,
         Func<string, CancellationToken, Task> writeLine,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? verifyTimeoutMs = null)
     {
         var config = new WorkspaceTransportConfig { Hostname = "test-host" };
-        using var connection = new WorkspaceConnection(config);
+        using var connection = new WorkspaceConnection(config) { VerifyTimeoutOverrideMs = verifyTimeoutMs };
 
         var bridge = new SessionBridge(readLine, writeLine, "test-host");
         bridge.StartReading();
@@ -760,8 +761,10 @@ public class BridgeVerifyTests
 
         Func<string, CancellationToken, Task> writeLine = (_, _) => Task.CompletedTask;
 
+        // The timeout path, not the SSH budget itself (pinned in SshBridgeDisconnectTests): a
+        // short override instead of waiting out the production 5s.
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => RunVerifyAsync(readLine, writeLine));
+            () => RunVerifyAsync(readLine, writeLine, verifyTimeoutMs: 300));
         Assert.Contains("timed out", ex.Message);
     }
 
@@ -821,54 +824,70 @@ public class DaemonStartSnippetTests
     // this loop iteration. These unit tests verify the shell command text is correct so
     // that runtime behaviour can be reasoned about without live infrastructure.
 
-    [Fact]
-    public void BuildDaemonStartSnippet_ContainsSetsid_NotNohup()
-    {
-        var snippet = WorkspaceConnection.BuildDaemonStartSnippet("/home/user/.beagle-term/workspace-server");
+    // The start is ONE script for both transports now (RemoteConnectionBase.DaemonStartScript);
+    // these pin what each of them relied on.
 
-        Assert.Contains("setsid", snippet);
-        Assert.DoesNotContain("nohup", snippet);
+    private static string Start(string command = "~/.beagle-term/workspace-server", string file = "workspace-server",
+        int waitSeconds = 10, string setsid = "setsid")
+    {
+        // The default instance's layout, whatever instance this test host runs as.
+        using var _ = RemoteHostLayout.UseForTest(null);
+        return RemoteConnectionBase.DaemonStartScript(command, file, waitSeconds, setsid);
     }
 
     [Fact]
-    public void BuildDaemonStartSnippet_ContainsDaemonFlag()
+    public void DaemonStart_UsesSetsid_AndNohupOnlyWhereThereIsNoSetsid()
     {
-        var snippet = WorkspaceConnection.BuildDaemonStartSnippet("/home/user/.beagle-term/workspace-server");
+        // setsid: immune to the SIGHUP some sshd send on channel close and the SIGTERM WSL2 sends
+        // on session exit. nohup alone blocks only SIGHUP — it is the fallback for a host with no
+        // setsid (SSH failed outright there), never the first choice.
+        var script = Start();
 
-        Assert.Contains("--daemon", snippet);
+        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
+        var nohup = script.IndexOf("nohup", StringComparison.Ordinal);
+        Assert.True(setsid > 0, script);
+        Assert.True(nohup > setsid, script);
+        Assert.Contains("if command -v setsid >/dev/null 2>&1; then", script);
+        Assert.Contains("trap '' TERM HUP; nohup", script);
     }
 
     [Fact]
-    public void BuildDaemonStartSnippet_ContainsServerCommand()
+    public void DaemonStart_HandsTheDaemonNoStdin()
     {
-        const string cmd = "/home/deploy/.beagle-term/workspace-server";
-        var snippet = WorkspaceConnection.BuildDaemonStartSnippet(cmd);
-
-        Assert.Contains(cmd, snippet);
+        // An SSH launch gave the daemon the exec channel's stdin.
+        Assert.Equal(2, Start().Split("--daemon </dev/null").Length - 1);
     }
 
     [Fact]
-    public void BuildDaemonStartSnippet_FrameworkDependent_ContainsDotnetCommand()
+    public void DaemonStart_FrameworkDependent_RunsTheDotnetCommand_AndMatchesTheDll()
     {
-        // Framework-dependent invocation: dotnet path + DLL path
-        const string cmd = "dotnet /home/user/.beagle-term/BeagleTerm.SessionServer.dll";
-        var snippet = WorkspaceConnection.BuildDaemonStartSnippet(cmd);
+        var script = Start("'/usr/bin/dotnet' ~/.beagle-term/BeagleTerm.SessionServer.dll", "BeagleTerm.SessionServer.dll");
 
-        Assert.Contains("setsid", snippet);
-        Assert.Contains(cmd, snippet);
-        Assert.DoesNotContain("nohup", snippet);
+        Assert.Contains("'/usr/bin/dotnet' ~/.beagle-term/BeagleTerm.SessionServer.dll --daemon", script);
+        Assert.Contains("_EXP=\"$(cd ~ && pwd)/.beagle-term/BeagleTerm.SessionServer.dll\"", script);
     }
 
     [Fact]
-    public void BuildDaemonStartSnippet_ContainsSocketWaitLoop()
+    public void DaemonStart_WaitsForTheSocketOnTheGivenBudget_AndReportsTheOutcome()
     {
-        var snippet = WorkspaceConnection.BuildDaemonStartSnippet("workspace-server");
-
-        // Socket wait loop that polls for the Unix socket file
-        Assert.Contains("$SOCK", snippet);
-        Assert.Contains("RUNNING", snippet);
-        Assert.Contains("FAILED", snippet);
+        Assert.Contains("while [ $_i -lt 40 ]", Start(waitSeconds: 10));
+        Assert.Contains("while [ $_i -lt 120 ]", Start(waitSeconds: 30));
+        var script = Start();
+        Assert.Contains("[ -S \"$SOCK\" ] && break", script);
+        Assert.EndsWith(
+            $"if [ -S \"$SOCK\" ]; then echo {RemoteConnectionBase.DaemonStartedMarker}; " +
+            $"else echo \"{RemoteConnectionBase.DaemonStartFailedMarker}$(head -5 \"{RemoteConnectionBase.DaemonLogPath}\" 2>/dev/null)\"; fi",
+            script);
     }
+
+    [Theory]
+    [InlineData("RUNNING", null)]
+    [InlineData("banner\nRUNNING\n", null)]
+    [InlineData("FAILED: Unhandled exception. boom", "Unhandled exception. boom")]
+    [InlineData("FAILED: ", "Socket did not appear within 10s")]
+    [InlineData("", "Socket did not appear within 10s")]
+    public void DaemonStartFailure_ReadsTheReport(string output, string? expected)
+        => Assert.Equal(expected, RemoteConnectionBase.DaemonStartFailure(output, 10));
 
     [Fact]
     public void ComputeHashFallback_UnknownRid_ReturnsNull()
