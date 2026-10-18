@@ -291,6 +291,141 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.editorContent).toBeNull();
     expect(overlay.editorDirty).toBe(false);
   });
+
+  // --- B03: the editor is bound to a resolved file, not to a path string ----------------------
+
+  const pinned = {
+    resolvedPath: '/home/u/a/same.txt', baseVersion: 'sha256:aa', textEncoding: 'utf-16le', newline: 'crlf'
+  };
+
+  function lastEditorRecord() {
+    return mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment').at(-1)![1];
+  }
+
+  it('persists the pinned identity with the draft as soon as it is pinned', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorBuffer(overlay, 'unsaved edits', true);
+    mockSend.mockClear();
+
+    manager.updateEditorIdentity(overlay, pinned);
+
+    expect(overlay.editorIdentity?.resolvedPath).toBe('/home/u/a/same.txt');
+    expect(lastEditorRecord().payload).toEqual({
+      path: 'same.txt', ...pinned, draft: 'unsaved edits'
+    });
+  });
+
+  it('records the identity on a clean save too, so a reload saves to the same absolute file', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorIdentity(overlay, pinned);
+    manager.updateEditorBuffer(overlay, 'saved', false);
+
+    expect(lastEditorRecord().payload).toEqual({ path: 'same.txt', ...pinned });
+  });
+
+  it('keeps the pin when the same relative path is reopened over a dirty buffer — a cd does not retarget it', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorIdentity(overlay, pinned);
+    manager.updateEditorBuffer(overlay, 'unsaved edits', true);
+    const generation = overlay.editorGeneration;
+
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+
+    expect(overlay.editorIdentity?.resolvedPath).toBe('/home/u/a/same.txt');
+    expect(overlay.editorContent).toBe('unsaved edits');
+    expect(overlay.editorGeneration).toBe(generation);
+  });
+
+  it('resolves a relative path afresh when it is reopened with nothing unsaved', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorIdentity(overlay, pinned);
+    manager.updateEditorBuffer(overlay, 'clean', false);
+    const generation = overlay.editorGeneration;
+
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBeNull();
+    // A new generation remounts the editor, which re-reads under the session's cwd of now.
+    expect(overlay.editorGeneration).toBe(generation + 1);
+  });
+
+  it('keeps the pin of an absolute path reopened clean — it names the same file wherever the session is', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/home/u/a/same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorIdentity(overlay, pinned);
+    manager.updateEditorBuffer(overlay, 'clean', false);
+
+    manager.openEditor(overlay, '/home/u/a/same.txt', { ownerProcessId: 'proc-1' });
+
+    expect(overlay.editorIdentity?.baseVersion).toBe('sha256:aa');
+  });
+
+  it('drops the pin when another file is opened, and on close', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorIdentity(overlay, pinned);
+    manager.openEditor(overlay, 'other.txt', { ownerProcessId: 'proc-1' });
+    expect(overlay.editorIdentity).toBeNull();
+
+    manager.updateEditorIdentity(overlay, { ...pinned, resolvedPath: '/home/u/a/other.txt' });
+    manager.closeEditor(overlay);
+    expect(overlay.editorIdentity).toBeNull();
+  });
+
+  it('restores a pinned draft with its identity, and a legacy draft without one', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, 'same.txt', { ownerProcessId: null, draft: 'mine', identity: pinned });
+    expect(overlay.editorIdentity?.resolvedPath).toBe('/home/u/a/same.txt');
+    expect(overlay.editorContent).toBe('mine');
+    expect(lastEditorRecord().payload).toEqual({ path: 'same.txt', ...pinned, draft: 'mine' });
+
+    const legacy = manager.getOrCreateOverlay('d2');
+    manager.openEditor(legacy, 'legacy.txt', { ownerProcessId: null, draft: 'old draft' });
+    // No pin: the editor resolves it on read and will not save it without asking (unverified).
+    expect(legacy.editorIdentity).toBeNull();
+    expect(legacy.editorDirty).toBe(true);
+  });
+
+  it('does not carry a pin recorded on one host to a process on another', () => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'proc-local',
+        processes: [{
+          id: 'proc-local', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'local'
+        }],
+        attachments: []
+      }]
+    });
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+
+    manager.openEditor(overlay, 'same.txt', {
+      ownerProcessId: 'proc-local', draft: 'mine', identity: { ...pinned, hostKey: 'wsl:wsl://Ubuntu' }
+    });
+
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBe('mine');
+
+    manager.openEditor(overlay, 'same.txt', {
+      ownerProcessId: 'proc-local', draft: 'mine', identity: { ...pinned, hostKey: 'local' }
+    });
+    expect(overlay.editorIdentity?.hostKey).toBe('local');
+  });
 });
 
 /**

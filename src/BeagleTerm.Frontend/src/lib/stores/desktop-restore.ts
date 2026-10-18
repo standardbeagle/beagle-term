@@ -29,6 +29,7 @@ import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import { identityFromPayload } from '$lib/utils/editor-file';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
@@ -537,7 +538,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
           if (!path) return [];
           const draft = a.kind === 'editor' && typeof a.payload?.draft === 'string'
             ? a.payload.draft : undefined;
-           return [{ kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId } satisfies PendingOverlayRestore];
+          // The editor's pinned file: a draft is restored against the absolute path and version
+          // it was made on, never against what its (possibly relative) path names today.
+          const identity = a.kind === 'editor' ? identityFromPayload(a.payload) : undefined;
+          return [{
+            kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
+            ...(identity ? { identity } : {})
+          } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);
     }

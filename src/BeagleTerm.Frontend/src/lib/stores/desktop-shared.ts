@@ -7,6 +7,7 @@
  */
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { Execution, HistoryEntry } from '$lib/types';
+import type { EditorFileIdentity } from '$lib/utils/editor-file';
 
 export interface TabState {
   executions: Execution[];
@@ -201,6 +202,11 @@ export interface PendingOverlayRestore {
   ownerProcessId?: string | null;
   /** Unsaved editor buffer persisted while dirty. Restored as the buffer, not the file. */
   draft?: string;
+  /**
+   * The file the editor was pinned to (absolute path, host, baseline version, encoding). Absent
+   * for a record written before identities were kept: such a draft restores unverified.
+   */
+  identity?: EditorFileIdentity;
 }
 
 /**
