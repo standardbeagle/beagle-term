@@ -33,6 +33,15 @@ internal sealed class FakeBridge : ISessionBridge
     /// <summary>The token each request was sent with, in order.</summary>
     public List<CancellationToken> SentTokens { get; } = [];
 
+    /// <summary>
+    /// When set, answers a request from its own method and params instead of from
+    /// <see cref="ResponseQueue"/>. Requests released together by <see cref="RequestGate"/> resume
+    /// in an order nothing guarantees (xUnit's synchronization context keeps the continuations
+    /// from running inline, so they go to the pool), and the queue would hand them each other's
+    /// answers.
+    /// </summary>
+    public Func<string, object?, JsonRpcResponse?>? Responder { get; set; }
+
     public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)
     {
@@ -41,6 +50,9 @@ internal sealed class FakeBridge : ISessionBridge
 
         if (RequestGate != null)
             await RequestGate.Task;
+
+        if (Responder?.Invoke(method, @params) is { } answer)
+            return answer;
 
         if (ResponseQueue.Count > 0)
             return ResponseQueue.Dequeue();
@@ -504,14 +516,17 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task ResolvePty_OnASlowBridge_ReturnsToTheCaller_AndConcurrentResolvesHoldNoThread()
     {
-        // Continuations run inline on release, in the order the requests were sent, so the queued
-        // answers below are dequeued deterministically (FakeBridge's queue is not thread-safe).
+        // Each request is answered by what it asked about, not by the order the two resume in once
+        // the gate opens — nothing orders those continuations (see FakeBridge.Responder).
         var gate = new TaskCompletionSource();
         _manager.Bridge.RequestGate = gate;
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(1L, JsonDocument.Parse("""{"recommendPty": true}""").RootElement, null));
-        _manager.Bridge.ResponseQueue.Enqueue(
-            new JsonRpcResponse(2L, JsonDocument.Parse("""{"recommendPty": false}""").RootElement, null));
+        _manager.Bridge.Responder = (_, p) =>
+        {
+            var asksAboutGit = JsonSerializer.Serialize(p).Contains("git status", StringComparison.Ordinal);
+            return new JsonRpcResponse(1L,
+                JsonDocument.Parse(asksAboutGit ? """{"recommendPty": true}""" : """{"recommendPty": false}""").RootElement,
+                null);
+        };
 
         try
         {
