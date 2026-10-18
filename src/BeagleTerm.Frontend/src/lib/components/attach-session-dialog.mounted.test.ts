@@ -92,6 +92,8 @@ afterEach(async () => {
   host = null;
   handlers.clear();
   mockSend.mockReset();
+  mockAdopt.mockReset();
+  mockAdoptPty.mockReset();
   vi.useRealTimers();
 });
 
@@ -137,6 +139,51 @@ describe('attaching a remote session waits for the answer', () => {
     expect(onClose).toHaveBeenCalledOnce();
     // The tab is opened by the window that asked, from its own reply — not by every window's bus.
     expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ correlationId: retryId, sessionId: 'remote-1' }));
+  });
+
+  it('says a session held by another window is in use, and Take over resends naming that holder', async () => {
+    mockAdopt.mockReturnValue('p-adopted');
+    const { el, onClose } = await openSessionList();
+    const correlationId = await pickSession(el);
+    expect(sentOf('connection:attach')[0]).not.toHaveProperty('takeover');
+
+    deliver('connection:attach:error', {
+      correlationId, connectionKey: 'u@box:22', sessionId: 'remote-1',
+      error: 'Session manager is owned by a different client', code: 'held-elsewhere', holderClientId: 'other-gui'
+    });
+    await settle();
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="attach-error"]')?.textContent).toContain('Another window is using this session');
+    (el.querySelector('[data-testid="attach-takeover"]') as HTMLButtonElement).click();
+    await settle();
+
+    const takeover = sentOf('connection:attach').at(-1)!;
+    expect(sentOf('connection:attach')).toHaveLength(2);
+    expect(takeover).toMatchObject({ sessionId: 'remote-1', takeover: 'other-gui' });
+
+    deliver('session:created', { correlationId: takeover.correlationId, sessionId: 'remote-1', sessionKey: 'k', type: 'ps' });
+    await settle();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('offers no Take over for an ordinary failure', async () => {
+    const { el } = await openSessionList();
+    const correlationId = await pickSession(el);
+    deliver('connection:attach:error', { correlationId, error: 'Session manager not found' });
+    await settle();
+    expect(el.querySelector('[data-testid="attach-error"]')?.textContent).toContain('Session manager not found');
+    expect(el.querySelector('[data-testid="attach-takeover"]')).toBeNull();
+  });
+
+  it('stays open with an error when the reply cannot be adopted, instead of opening a fresh shell', async () => {
+    mockAdopt.mockReturnValue(null);
+    const { el, onClose } = await openSessionList();
+    const correlationId = await pickSession(el);
+    deliver('session:created', { correlationId, sessionId: 'remote-1', type: 'ps' });
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="attach-error"]')?.textContent).toContain('did not identify the session');
   });
 
   it('ends in an error when the backend goes silent, not in a dialog that waits forever', async () => {

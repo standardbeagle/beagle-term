@@ -407,7 +407,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // Its presence (even `[]`) is also what marks a tile created by this build: a legacy
               // pre-linkage row has null args, and nothing to spawn or verify.
               ...(isPty && Array.isArray(p.args) ? { args: p.args as string[] } : {}),
-              ...(isPty && p.sessionKey ? { sessionKey: p.sessionKey as string } : {}),
+              // The session-manager key the process connects under, when it is not the process's
+              // own id: a PTY tile's spawn key, or the adopted manager of an attached PowerShell
+              // tab (`adoptAttachedSession`) — without it a reload reconnects that tab under its
+              // own id and the daemon builds a fresh runspace in place of the adopted one.
+              ...(p.sessionKey ? { sessionKey: p.sessionKey as string } : {}),
               ...(isPty && p.daemonProcessId
                 ? {
                     daemonProcessId: p.daemonProcessId as string,
@@ -574,9 +578,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * user's Retry after a failed connect (F9 — a failure used to be placeholder text in a disabled
    * textarea, with nothing that could ever try again), and a transport reconnect (contract C4).
    *
-   * Every process reconnects under its OWN key — the persisted, stable process id — so a restore
-   * reattaches to the same daemon runspace it had before the reload, preserving that tab's cwd,
-   * history and variables. Remote used to do neither half of this: it passed no key (reattaching
+   * Every process reconnects under its OWN key — the persisted, stable process id, or the
+   * persisted `sessionKey` of a tab that adopted an existing manager (an attached session) — so a
+   * restore reattaches to the same daemon runspace it had before the reload, preserving that
+   * tab's cwd, history and variables. Remote used to do neither half of this: it passed no key (reattaching
    * by connectionUri) and, before even reaching that, adopted any already-connected session
    * manager whose URI matched. Both routed every tab on a host into ONE runspace, which is what
    * made a `cd` in one WSL tab move another tab's prompt. The transport connection is still
@@ -603,7 +608,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    return sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
+    return sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.sessionKey ?? p.id).then((result) => {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.

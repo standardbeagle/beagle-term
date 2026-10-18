@@ -55,13 +55,19 @@ export class RpcError extends Error {
   readonly code: RpcFailureCode;
   readonly method: string;
   readonly correlationId: string;
+  /**
+   * The backend's error reply itself, for a `backend` failure that arrived on an error type —
+   * where a structured refusal carries what the message cannot (`code`, `holderClientId`).
+   */
+  readonly payload?: unknown;
 
-  constructor(code: RpcFailureCode, method: string, correlationId: string, message: string) {
+  constructor(code: RpcFailureCode, method: string, correlationId: string, message: string, payload?: unknown) {
     super(message);
     this.name = 'RpcError';
     this.code = code;
     this.method = method;
     this.correlationId = correlationId;
+    this.payload = payload;
   }
 }
 
@@ -305,7 +311,8 @@ export function tryRequest<TResult = unknown>(
             'backend',
             method,
             correlationId,
-            errorTextOf(payload) ?? `${method} failed`
+            errorTextOf(payload) ?? `${method} failed`,
+            payload
           )
         })
       );
