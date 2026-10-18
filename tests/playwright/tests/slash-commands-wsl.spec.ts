@@ -210,7 +210,13 @@ test.describe('slash commands from WSL session', () => {
     await wslPage.keyboard.type('Modified remote content');
 
     await editorSaveBtn(wslPage).click();
-    await expect(editorSaveBtn(wslPage)).toBeDisabled({ timeout: 5000 });
+    // A disabled Save no longer proves the save landed: it is also disabled while a conflict
+    // banner is up (B04). The buffer reading clean, with no conflict, is what a completed save
+    // looks like — and closing before that point closes over an unsaved buffer.
+    await expect(wslPage.locator('.desktop-content:not(.hidden) .file-editor .modified-indicator'),
+      'the save did not complete').toHaveCount(0, { timeout: 10_000 });
+    await expect(wslPage.locator('.desktop-content:not(.hidden) .file-editor .editor-conflict'),
+      'the save was refused as a conflict').toHaveCount(0);
 
     await editorCloseBtn(wslPage).click();
     await expect(fileEditor(wslPage)).not.toBeVisible({ timeout: 5000 });
