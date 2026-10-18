@@ -52,5 +52,14 @@ export function getHostname(sessionManagerId?: string): string | undefined {
   if (!sessionManagerId) return undefined;
   const sm = sessionManagerStore.getSessionManager(sessionManagerId);
   if (!sm?.connectionUri) return undefined;
-  return sm.connectionUri.replace(/^[a-z]+:\/\//, '');
+  return uriHost(sm.connectionUri);
+}
+
+/**
+ * A connection URI without its scheme — the host part the UI labels a tab with. The scheme is
+ * case-insensitive (the backend parses `WORKSPACE://` like `workspace://`), and six hand-written
+ * copies of a lowercase-only strip used to label such a tab with the whole URI.
+ */
+export function uriHost(uri: string): string {
+  return uri.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
 }

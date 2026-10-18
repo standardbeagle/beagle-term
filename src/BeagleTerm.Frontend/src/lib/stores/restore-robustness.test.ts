@@ -268,40 +268,58 @@ describe('a failed liveness list means "could not verify", never "gone"', () => 
   });
 });
 
-// --- C3: forget-on-missing only when the daemon proves it is the same daemon ---
+// --- C3: forget-on-missing only when the backend's verdict proves an exit ---
 
-describe('the list\'s own daemonInstanceId decides forget vs casualty', () => {
+/**
+ * The daemon comparison is the backend's (SessionReconciler): the list request carries each
+ * record and the daemon it was recorded under (`verify`), and the reply carries a verdict per
+ * record (`verdicts`). The frontend acts on the verdict; it no longer compares daemon ids itself.
+ */
+describe('the backend\'s verdict decides forget vs casualty', () => {
   const withPty = (daemonInstanceId: string | null) => desktopWire({
     attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
       daemonInstanceId }]
   });
 
-  async function restoreAndList(recordedDaemon: string | null, listDaemon?: string) {
+  async function restoreAndList(recordedDaemon: string | null, listDaemon: string, verdict: Record<string, unknown>) {
     answerActiveList();
     emit('desktop:restored', { desktops: [withPty(recordedDaemon)] });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon,
+      verdicts: { 'p-top': verdict }
+    });
     await settle();
   }
 
+  it('asks about the record under the daemon it was recorded on', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [withPty('daemon-A')] });
+    await settle();
+
+    expect(sent('sm:list-processes').at(-1)?.verify).toEqual([{ id: 'p-top', daemonInstanceId: 'daemon-A' }]);
+  });
+
   it('forgets a session that exited on the SAME daemon', async () => {
-    await restoreAndList('daemon-A', 'daemon-A');
+    await restoreAndList('daemon-A', 'daemon-A', { verdict: 'exited' });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-top' });
     expect(interruptions.reasonFor('p-top')).toBeUndefined();
   });
 
   it('keeps and reports one lost to a DIFFERENT daemon', async () => {
-    await restoreAndList('daemon-A', 'daemon-B');
+    await restoreAndList('daemon-A', 'daemon-B', { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' });
 
     expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     expect(interruptions.reasonFor('p-top')).toBe('daemon-restarted');
   });
 
-  it('falls back to forget-on-missing when the record predates the id', async () => {
-    await restoreAndList(null, 'daemon-B');
+  it('keeps and reports as unverified a record that predates the id', async () => {
+    await restoreAndList(null, 'daemon-B', { verdict: 'unverified', reason: 'the record names no daemon' });
 
-    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-top' });
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(interruptions.reasonFor('p-top')).toBe('unverified');
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId === 'p-top')).toBe(false);
   });
 });
 
@@ -317,7 +335,10 @@ describe('a daemon-restart tombstone can be cleared for good', () => {
       })]
     });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW' });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW',
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-NEW' } }
+    });
     await settle();
   }
 
@@ -333,7 +354,10 @@ describe('a daemon-restart tombstone can be cleared for good', () => {
 
   it('does not stack a second tombstone when the verification runs again', async () => {
     await restoreLostPty();
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW' });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW',
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-NEW' } }
+    });
     await settle();
 
     expect(desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top')).toHaveLength(1);
@@ -486,7 +510,10 @@ describe('a link that comes back re-runs the connects', () => {
       })]
     });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B' });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B',
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
     await settle();
     expect(interruptions.interruptions).toHaveLength(1);
     const listsBefore = sent('sm:list-processes').length;
@@ -495,7 +522,10 @@ describe('a link that comes back re-runs the connects', () => {
     await settle();
     // Nothing left to verify for this pane, so nothing is asked and nothing is reported.
     expect(sent('sm:list-processes')).toHaveLength(listsBefore);
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B' });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B',
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
     await settle();
 
     expect(interruptions.interruptions).toHaveLength(1);
@@ -692,7 +722,7 @@ describe('a restored process killed while its connect is out', () => {
 // --- a terminal started in this page, then the daemon restarts ---
 
 describe('an inline terminal started in this page', () => {
-  async function startHtopThenReconnect(listDaemon: string) {
+  async function startHtopThenReconnect(listDaemon: string, verdict: Record<string, unknown>) {
     answerActiveList();
     emit('desktop:restored', { desktops: [desktopWire()] });
     await settle();
@@ -703,13 +733,16 @@ describe('an inline terminal started in this page', () => {
     emit('connection:stateChanged', { connectionKey: 'local', state: 'disconnected' });
     emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
     await settle();
-    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon,
+      verdicts: { 'p-htop': verdict }
+    });
     await settle();
     return executionId;
   }
 
   it('is reported lost, with its block closed, when the daemon that answers is a different one', async () => {
-    const executionId = await startHtopThenReconnect('daemon-B');
+    const executionId = await startHtopThenReconnect('daemon-B', { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' });
 
     expect(interruptions.reasonFor('p-htop')).toBe('daemon-restarted');
     const executions = desktopStore.executionsForDesktop('d1');
@@ -720,7 +753,16 @@ describe('an inline terminal started in this page', () => {
   });
 
   it('is left to its own exit event when the SAME daemon simply does not list it', async () => {
-    const executionId = await startHtopThenReconnect('daemon-A');
+    const executionId = await startHtopThenReconnect('daemon-A', { verdict: 'exited' });
+
+    expect(interruptions.reasonFor('p-htop')).toBeUndefined();
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)?.endTime).toBeUndefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('is left to its own exit event, unreported, when the backend cannot verify it either', async () => {
+    // The block on screen is the live view; only a proven restart ends it from here.
+    const executionId = await startHtopThenReconnect('daemon-A', { verdict: 'unverified' });
 
     expect(interruptions.reasonFor('p-htop')).toBeUndefined();
     expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)?.endTime).toBeUndefined();

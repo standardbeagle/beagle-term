@@ -67,16 +67,42 @@ public static class SocketPathBuilder
     /// instance, <c>-{name}</c> otherwise. Public so discovery can enumerate sibling namespaces
     /// with the same rule rather than a second copy of it.
     /// </summary>
-    public static string InstanceSuffix()
-        => BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{BeagleTermPaths.InstanceName}";
+    public static string InstanceSuffix() => InstanceSuffixFor(BeagleTermPaths.InstanceName);
+
+    /// <summary>
+    /// <see cref="InstanceSuffix"/> for a named instance rather than this process's. Public for the
+    /// remote host scripts, which must name the socket directory a daemon started under that
+    /// instance binds (<c>RemoteHostLayout</c>) — the same rule, never a second copy of it.
+    /// </summary>
+    public static string InstanceSuffixFor(string? instance)
+    {
+        var name = BeagleTermPaths.Normalize(instance);
+        return string.Equals(name, BeagleTermPaths.DefaultInstance, StringComparison.Ordinal)
+            ? string.Empty
+            : $"-{name}";
+    }
 
     /// <summary>
     /// The instance suffix with the name replaced by an 8-hex digest of itself, for hosts whose
     /// socket directory leaves no room for a full-length instance name (a 24-character name plus
     /// a long profile path). Deterministic, so every process derives the same directory.
     /// </summary>
-    private static string CompactInstanceSuffix()
-        => BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{ShortDigest(BeagleTermPaths.InstanceName)[..8]}";
+    private static string CompactInstanceSuffix() => CompactInstanceSuffixFor(BeagleTermPaths.InstanceName);
+
+    /// <summary><see cref="CompactInstanceSuffix"/> for a named instance (see <see cref="InstanceSuffixFor"/>).</summary>
+    public static string CompactInstanceSuffixFor(string? instance)
+    {
+        var name = BeagleTermPaths.Normalize(instance);
+        return string.Equals(name, BeagleTermPaths.DefaultInstance, StringComparison.Ordinal)
+            ? string.Empty
+            : $"-{ShortDigest(name)[..8]}";
+    }
+
+    /// <summary>
+    /// The name <see cref="Build"/> substitutes for <paramref name="socketName"/> when the natural
+    /// path does not fit. Public for the same reason as <see cref="InstanceSuffixFor"/>.
+    /// </summary>
+    public static string ShortSocketName(string socketName) => ShortDigest(socketName);
 
     /// <summary>
     /// Builds the full path for a named Unix domain socket.

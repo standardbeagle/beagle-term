@@ -240,7 +240,12 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
                 // the same fact the abandonment sweep consults, not a guess.
                 isRunning = sm.IsExecuting,
                 hasRunningJobs = sm.HasRunningJobs,
-                cwd = sm.Cwd
+                cwd = sm.Cwd,
+                // Whether THIS manager's runspace loaded PsBash — the one its bash-mode commands
+                // are transpiled for and run on. The GUI's bash toggle warns from this; it used to
+                // read a GUI-side runspace no command ran on. Fixed at construction, so no gate.
+                psBashLoaded = sm.Host.PsBashModuleLoaded,
+                psBashError = sm.Host.PsBashLoadError
             }, ct);
         });
 

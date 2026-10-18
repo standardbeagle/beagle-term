@@ -10,6 +10,7 @@ import {
   acpChatMessages,
   acpChatInput,
 } from '../fixtures';
+import { countAttachments, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 // The /acp channel attaches a two-way ACP pipe to whichever CLI is named after the command.
 // These tests need a deterministic agent on the other end, so they run against the mock ACP
@@ -86,6 +87,22 @@ test.describe('/acp command', () => {
       acpChatMessages(page),
       'the session did not survive to a second turn'
     ).toContainText(/second question/i, { timeout: 30_000 });
+  });
+
+  // The markdown renderer (marked + KaTeX) is not in the startup bundle: AiChat loads it on first
+  // use and shows plain text until it lands. A reply must still end up formatted — bold as
+  // <strong>, inline math through KaTeX — or the lazy load has silently become "never".
+  test('a reply renders markdown and math once the lazy renderer loads', async ({ localPage: page }) => {
+    await openAcp(page);
+
+    await acpChatInput(page).fill('**boldword** and $x^2$');
+    await acpChatInput(page).press('Enter');
+
+    const reply = acpChatMessages(page).locator('.message.assistant .message-content').last();
+    await expect(reply.locator('strong'), 'bold in the reply did not render as markdown')
+      .toHaveText('boldword', { timeout: 30_000 });
+    await expect(reply.locator('.katex').first(), 'inline math in the reply did not render through KaTeX')
+      .toBeVisible({ timeout: 10_000 });
   });
 
   // The point of `/acp <cli>`: the text after the command names the CLI the pipe attaches to.
@@ -243,12 +260,15 @@ test.describe('/acp command', () => {
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
     await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toBeVisible({ timeout: 30_000 });
+    const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
     await acpChat(page).getByTestId('chat-close').click();
     await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
     await expect(textarea(page)).toBeEnabled();
-    // The close is confirmed in the background; give it its bound before concluding no failure.
-    await page.waitForTimeout(6_000);
+    // The close is confirmed in the background, and only a CONFIRMED close forgets the chat's
+    // desktop record (agent-close.ts) — a failed one keeps it and raises the toast instead. So the
+    // record going is the confirmation itself, and no failure can follow it. (Was a 6s sleep.)
+    await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
     await expect(page.getByText('Could not close the agent')).toHaveCount(0);
   });
 
@@ -262,16 +282,19 @@ test.describe('/acp command', () => {
     await acpChatInput(page).fill(marker);
     await acpChatInput(page).press('Enter');
     await expect(acpChatMessages(page)).toContainText(marker, { timeout: 30_000 });
+    const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
     await acpChatCloseBtn(page).click();
     await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+    // The close reached the agent: only a confirmed acp:close forgets the record (agent-close.ts).
+    await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
 
     // Restore path (no ?auto-session), the same one acp-reconnect.spec.ts proves DOES bring a
     // still-open chat back.
     await page.goto('/');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    // Give restore its full verification window before concluding nothing reopened.
-    await page.waitForTimeout(5_000);
+    // Restore's chat verification is done before the flag settles (was a 5s sleep).
+    await waitForRestoreSettled(page);
     await expect(
       acpChat(page),
       'the chat the user closed was reopened by restore — acp:close was never sent'

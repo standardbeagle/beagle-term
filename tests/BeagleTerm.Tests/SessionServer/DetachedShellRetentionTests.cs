@@ -68,7 +68,7 @@ public class DetachedShellRetentionTests
             Assert.False(connect.IsError, connect.Error?.Message);
             var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-            var managers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var managers = server.ManagerRegistryForTest.Managers;
             var sm = managers[smId];
             Assert.True(sm.UserOwned, "a connect with a sessionKey is a desktop pane's shell");
 
@@ -114,6 +114,52 @@ public class DetachedShellRetentionTests
     }
 
     [Fact]
+    public async Task AShellAdoptedThroughSmAttachIsKeptAsAUserShellAfterTheAdopterGoesAway()
+    {
+        var server = NewServer();
+        try
+        {
+            const string sessionKey = "desktop-pane-b02-adopted";
+            var (bridge, cts, handler) = await ConnectAsync(server);
+            var connect = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
+            Assert.False(connect.IsError, connect.Error?.Message);
+            var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+            var managers = server.ManagerRegistryForTest.Managers;
+            var sm = managers[smId];
+            await RunAsync(sm, "$global:b02Adopted = 'adopted-kept'");
+            await DropAsync(bridge, cts, handler);
+
+            // Another window resumes the shell from the attach dialog (B07), then goes away too.
+            var (adopter, adopterCts, adopterHandler) = await ConnectAsync(server);
+            var attach = await adopter.SendRequestAsync("sm.attach", new { sessionManagerId = smId });
+            Assert.False(attach.IsError, attach.Error?.Message);
+            var adoptedKey = attach.Result!.Value.GetProperty("sessionKey").GetString()!;
+            Assert.Equal(sessionKey, adoptedKey);
+            Assert.True(sm.UserOwned, "a shell adopted through sm.attach is a user's shell");
+            await DropAsync(adopter, adopterCts, adopterHandler);
+            Assert.NotNull(sm.DisconnectedAt);
+
+            SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromDays(30));
+            server.SweepAbandonedSessionManagers();
+            Assert.True(managers.TryGetValue(smId, out var kept) && ReferenceEquals(kept, sm),
+                "the sweep disposed a detached shell another window had adopted");
+
+            // The adopter's reload connects under the key sm.attach handed it: the same shell.
+            var (bridge3, cts3, handler3) = await ConnectAsync(server);
+            var again = await bridge3.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey = adoptedKey });
+            Assert.False(again.IsError, again.Error?.Message);
+            Assert.True(again.Result!.Value.GetProperty("reattached").GetBoolean());
+            Assert.Equal(smId, again.Result!.Value.GetProperty("sessionManagerId").GetString());
+            Assert.Equal("adopted-kept", sm.GetVariableValue("b02Adopted")?.ToString());
+            await DropAsync(bridge3, cts3, handler3);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task AKeylessManagerIsStillSweptOnceAgedAndIdle()
     {
         var server = NewServer();
@@ -123,7 +169,7 @@ public class DetachedShellRetentionTests
             var connect = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local" });
             Assert.False(connect.IsError, connect.Error?.Message);
             var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
-            var managers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var managers = server.ManagerRegistryForTest.Managers;
             Assert.False(managers[smId].UserOwned);
 
             await DropAsync(bridge, cts, handler);
@@ -152,7 +198,7 @@ public class DetachedShellRetentionTests
             var connect = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
             Assert.False(connect.IsError, connect.Error?.Message);
             var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
-            var managers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var managers = server.ManagerRegistryForTest.Managers;
             await DropAsync(bridge, cts, handler);
 
             // Inside the limit (but past the keyless TTL): kept.
@@ -179,7 +225,7 @@ public class DetachedShellRetentionTests
                 e => e.Kind == HistoryEntryKind.System && JsonSerializer.Serialize(e.Data).Contains("shell-expired"));
 
             // Reported once: the connect after that one is an ordinary reattach.
-            Assert.Null(retention.TakeExpired(SmRpcHandler.SessionKeyPrefix + sessionKey));
+            Assert.Null(retention.TakeExpired(SessionManagerRegistry.IndexKeyFor(sessionKey, null)));
             await DropAsync(bridge2, cts2, handler2);
         }
         finally

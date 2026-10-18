@@ -18,6 +18,24 @@ public enum ProfileChangeKind
 }
 
 /// <summary>
+/// A change refused because the profile was imported from <c>~/.ssh/config</c>, which owns it.
+/// The message is composed HERE, from the attempted change, so it is safe to show the user
+/// verbatim (<c>ErrorSanitizer</c> allowlists the type). It was a bare
+/// <see cref="InvalidOperationException"/>, which the sanitizer rightly hides — so the user saw
+/// "The request failed on the backend" for a refusal whose whole point is telling them where to
+/// make the edit instead.
+/// </summary>
+public sealed class ReadOnlyProfileException : InvalidOperationException
+{
+    public ReadOnlyProfileException(bool delete)
+        : base(delete
+            ? "This connection was imported from your SSH config and cannot be deleted here; remove its Host entry from ~/.ssh/config instead."
+            : "This connection was imported from your SSH config and is read-only; edit its Host entry in ~/.ssh/config instead.")
+    {
+    }
+}
+
+/// <summary>
 /// Service layer over SessionStore for connection profile management.
 /// Provides validation, SSH config import/sync, and WSL/Docker detection.
 /// </summary>
@@ -43,10 +61,16 @@ public sealed class ConnectionProfileService
     /// </summary>
     public ConnectionProfile Create(ConnectionProfile profile)
     {
-        Validate(profile);
+        // Before Validate: a client that sent an alias INSTEAD of a hostname must hear why the
+        // alias was refused, not "Hostname is required" — which is what the editor's SSH Config
+        // Host field produced. SshConfigHost marks an IMPORTED profile (read-only, synced with
+        // the config, deleted when its Host goes); a manual profile names an alias in Hostname.
+        if (!string.IsNullOrEmpty(profile.SshConfigHost))
+            throw new ArgumentException(
+                "SshConfigHost is set only by importing from SSH config. To connect through an " +
+                "SSH config alias, enter the alias as the Hostname.");
 
-        if (profile.SshConfigHost is not null)
-            throw new ArgumentException("Manual profiles cannot have SshConfigHost set");
+        Validate(profile);
 
         var now = DateTime.UtcNow;
         var created = profile with
@@ -77,12 +101,18 @@ public sealed class ConnectionProfileService
             ?? throw new KeyNotFoundException($"Profile '{profile.Id}' not found");
 
         if (existing.SshConfigHost is not null)
-            throw new InvalidOperationException(
-                "SSH-config-sourced profiles are read-only; edit ~/.ssh/config instead");
+            throw new ReadOnlyProfileException(delete: false);
 
         Validate(profile);
 
-        var updated = profile with { UpdatedAt = DateTime.UtcNow, CreatedAt = existing.CreatedAt };
+        // The provenance is the store's, never the client's: an update that carried an alias would
+        // otherwise turn a manual profile into an "imported" one that the next sync deletes.
+        var updated = profile with
+        {
+            SshConfigHost = existing.SshConfigHost,
+            UpdatedAt = DateTime.UtcNow,
+            CreatedAt = existing.CreatedAt,
+        };
         _store.UpsertConnectionProfile(updated);
         ProfileChanged?.Invoke(this, new ProfileChangedEventArgs
         {
@@ -112,8 +142,7 @@ public sealed class ConnectionProfileService
             return false;
 
         if (existing.SshConfigHost is not null)
-            throw new InvalidOperationException(
-                "SSH-config-sourced profiles are read-only; remove the Host from ~/.ssh/config instead");
+            throw new ReadOnlyProfileException(delete: true);
 
         var result = _store.DeleteConnectionProfile(id);
         if (result)

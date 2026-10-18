@@ -448,16 +448,83 @@ public class ClientDispatchSchedulerTests
     {
         // sm.stop may name its manager only by the persisted key. Keyed on the client's default
         // chain instead, it could overtake an sm.exec already queued on the manager it stops.
-        string? Resolve(string key) => key == "saved-1" ? "sm-live" : null;
-        var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-live"}"""), true, Resolve);
-        var stop = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-1"}"""), true, Resolve);
-        var coldA = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, Resolve);
-        var coldB = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, Resolve);
-        var fallback = DispatchOrdering.KeyFor(Request("sm.exec", "{}"), true, Resolve);
+        string? IndexKeyOf(string id) => id == "sm-live" ? "key:saved-1" : null;
+        var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-live"}"""), true, IndexKeyOf);
+        var stop = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-1"}"""), true, IndexKeyOf);
+        var coldA = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, IndexKeyOf);
+        var coldB = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, IndexKeyOf);
+        var fallback = DispatchOrdering.KeyFor(Request("sm.exec", "{}"), true, IndexKeyOf);
 
         Assert.Equal(exec, stop);
         Assert.Equal(coldA, coldB);
         Assert.NotEqual(fallback, coldA);
+    }
+
+    [Fact]
+    public void ConnectStopAndDisconnectForOneSessionKeyShareOneChain()
+    {
+        // The GUI's sm.connect names only a sessionKey. Its stop (desktop shutdown) names the
+        // same key — or, once the connect has answered, the manager id. All of them, and the
+        // manager's own traffic, must be one chain: a stop that overtook a connect still queued
+        // for the key found nothing, deleted the key's transcript, answered found:false, and the
+        // connect then built a runspace for a desktop whose layout was already gone.
+        string? IndexKeyOf(string id) => id == "sm-live" ? "key:desk-1" : null;
+        var connect = DispatchOrdering.KeyFor(Request("sm.connect",
+            """{"connectionKind":"local","sessionKey":"desk-1"}"""), true, IndexKeyOf);
+        var stopByKey = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"desk-1"}"""), true, IndexKeyOf);
+        var stopById = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionManagerId":"sm-live"}"""), true, IndexKeyOf);
+        var disconnect = DispatchOrdering.KeyFor(Request("sm.disconnect", """{"sessionManagerId":"sm-live"}"""), true, IndexKeyOf);
+        var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-live"}"""), true, IndexKeyOf);
+
+        Assert.NotNull(connect);
+        Assert.Equal(connect, stopByKey);
+        Assert.Equal(connect, stopById);
+        Assert.Equal(connect, disconnect);
+        Assert.Equal(connect, exec);
+
+        // A keyless (URI-indexed) connect and the manager it publishes are one chain too.
+        string? UriKeyOf(string id) => id == "sm-uri" ? "uri:local://localhost" : null;
+        Assert.Equal(
+            DispatchOrdering.KeyFor(Request("sm.connect", """{"connectionKind":"local"}"""), true, UriKeyOf),
+            DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-uri"}"""), true, UriKeyOf));
+    }
+
+    [Fact]
+    public void ConnectsForDifferentSessionKeysDoNotQueueBehindEachOther()
+    {
+        // The GUI bridge is ONE client for every desktop. Keyed on the client's default chain,
+        // every desktop's sm.connect waited for every other one: a restore of N desktops took the
+        // sum of their cold connects, and a reattach that needs milliseconds sat behind a cold
+        // build of seconds. (Host construction is serialized where it matters, by
+        // PowerShellWarmup, not by the dispatcher.)
+        var a = DispatchOrdering.KeyFor(Request("sm.connect",
+            """{"connectionKind":"local","sessionKey":"desk-1"}"""), true);
+        var b = DispatchOrdering.KeyFor(Request("sm.connect",
+            """{"connectionKind":"local","sessionKey":"desk-2"}"""), true);
+        var unnamed = DispatchOrdering.KeyFor(Request("sm.exec", """{"command":"ls"}"""), true);
+
+        Assert.NotEqual(a, b);
+        Assert.NotEqual(a, unnamed);
+    }
+
+    [Fact]
+    public void PsAndSmRequestsForOneManagerShareOneChain()
+    {
+        // ps.* and sm.* drive the same runspace and the same command queue; namespacing their
+        // chains by method family let a ps.execute and an sm.exec for one manager reorder.
+        foreach (var indexKey in new[] { "key:desk-1", null })
+        {
+            string? IndexKeyOf(string id) => id == "m1" ? indexKey : null;
+            var smExec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"m1"}"""), true, IndexKeyOf);
+            Assert.NotNull(smExec);
+            Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("ps.execute", """{"sessionId":"m1"}"""), true, IndexKeyOf));
+            Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("ps.getCompletions", """{"sessionId":"m1"}"""), true, IndexKeyOf));
+            Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("sm.getCompletions", """{"sessionManagerId":"m1"}"""), true, IndexKeyOf));
+            Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("sm.jobs.list", """{"sessionManagerId":"m1"}"""), true, IndexKeyOf));
+        }
+        // The unnamed default session is one stream across both families as well.
+        Assert.Equal(DispatchOrdering.KeyFor(Request("sm.exec", "{}"), true),
+            DispatchOrdering.KeyFor(Request("ps.execute", "{}"), true));
     }
 
     [Fact]
@@ -494,8 +561,7 @@ public class ClientDispatchSchedulerTests
     {
         // The property the original hang was about: a new tab must not queue behind a stuck
         // agent turn. That comes from being a different FAMILY, not from being unordered —
-        // sm.connect is still keyed, because its handler resolves a missing sessionId to the
-        // client's default session and touches it.
+        // sm.connect is still keyed: by the reattach key it builds or reattaches.
         var connect = DispatchOrdering.KeyFor(Request("sm.connect", """{"connectionKind":"wsl"}"""), true);
         var agent = DispatchOrdering.KeyFor(Request("acp.input", """{"sessionId":"s1"}"""), true);
 

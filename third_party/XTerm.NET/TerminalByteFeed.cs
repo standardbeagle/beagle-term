@@ -77,7 +77,7 @@ public sealed class TerminalByteFeed
 
         var written = _decoder.GetChars(bytes, _chars.AsSpan(), flush: false);
         if (written > 0)
-            _terminal.Write(new string(_chars, 0, written));
+            _terminal.Write(_chars.AsSpan(0, written));
     }
 
     /// <summary>
@@ -102,7 +102,7 @@ public sealed class TerminalByteFeed
     {
         var written = _decoder.GetChars(ReadOnlySpan<byte>.Empty, _chars.AsSpan(), flush: true);
         if (written > 0)
-            _terminal.Write(new string(_chars, 0, written));
+            _terminal.Write(_chars.AsSpan(0, written));
     }
 
     /// <summary>

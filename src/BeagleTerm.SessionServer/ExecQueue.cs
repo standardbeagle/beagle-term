@@ -88,10 +88,17 @@ internal sealed class ExecQueue
     public static long BytesOf(string? command, string? cwd = null) =>
         ((long)(command?.Length ?? 0) + (cwd?.Length ?? 0)) * sizeof(char);
 
-    /// <summary>The client-facing reason for a refused enqueue.</summary>
-    public static string RefusalMessage(EnqueueResult result) => result == EnqueueResult.TooLarge
-        ? "Command queue is full: the commands already waiting are too large"
-        : "Command queue is full";
+    /// <summary>
+    /// The client-facing reason for a refused enqueue. A queue is retired only when its manager
+    /// is stopping, so that refusal is the allowlisted stopping text — "Command queue is full"
+    /// told the user to wait and retry a session that was going away.
+    /// </summary>
+    public static string RefusalMessage(EnqueueResult result) => result switch
+    {
+        EnqueueResult.TooLarge => "Command queue is full: the commands already waiting are too large",
+        EnqueueResult.Retired => SessionManagerInstance.StoppingMessage,
+        _ => "Command queue is full",
+    };
 
     /// <param name="work">The item to run in its turn.</param>
     /// <param name="retainedBytes">
@@ -204,18 +211,44 @@ internal sealed class ExecQueue
         return items.Count;
     }
 
+    private TaskCompletionSource? _idle;
+
+    /// <summary>
+    /// Completes when nothing is running and nothing is waiting (<see cref="IsIdle"/>). For a stop
+    /// that has failed the waiting items and must also let the item IN FLIGHT finish reporting
+    /// before its manager is disposed. The caller bounds the wait: an item that never ends (a
+    /// pipeline that would not stop) never makes the queue idle.
+    /// </summary>
+    public Task WhenIdleAsync()
+    {
+        lock (_lock)
+        {
+            if (!_draining && _waiting.Count == 0) return Task.CompletedTask;
+            return (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     private async Task DrainAsync()
     {
         while (true)
         {
             (Func<Task> Work, long Bytes, string? Tag) next;
+            TaskCompletionSource? idle = null;
+            bool done;
             lock (_lock)
             {
-                if (!_waiting.TryDequeue(out next))
+                done = !_waiting.TryDequeue(out next);
+                if (done)
                 {
                     _draining = false;
-                    return;
+                    idle = _idle;
+                    _idle = null;
                 }
+            }
+            if (done)
+            {
+                idle?.TrySetResult(); // outside the lock
+                return;
             }
             try { await next.Work(); }
             catch (Exception ex)

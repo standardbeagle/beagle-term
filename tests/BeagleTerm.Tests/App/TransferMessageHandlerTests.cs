@@ -703,7 +703,7 @@ public class TransferMessageHandlerTests
     /// <summary>
     /// ISessionContext stub for transfer tests, backed by the local filesystem.
     /// </summary>
-    private sealed class LocalFileContext : ISessionContext
+    private sealed class LocalFileContext : ISessionContext, ISessionFiles
     {
         public string Id => "test-local";
         public string? Host => null;
@@ -750,24 +750,13 @@ public class TransferMessageHandlerTests
             return (content, info.Length > maxSize, info.Length, null);
         }
 
-        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-            string path, string? cwd, CancellationToken ct = default)
-        {
-            if (!File.Exists(path))
-                return Task.FromResult<(string?, bool, string?)>((null, false, "File not found"));
-            var content = File.ReadAllText(path);
-            return Task.FromResult<(string?, bool, string?)>((content, false, null));
-        }
+        public Task<FileEditRead> ReadFileAsync(
+            string path, string? cwd, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
-        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-            string path, string? cwd, string content, CancellationToken ct = default)
-        {
-            var dir = System.IO.Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(path, content);
-            return Task.FromResult<(bool, string?, string?)>((true, path, null));
-        }
+        public Task<FileEditWrite> WriteFileAsync(
+            string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
             string command, string arguments, string? workingDirectory = null,
@@ -782,18 +771,13 @@ public class TransferMessageHandlerTests
             Action<ObjectData> onObject, Action<string> onError,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public void Cancel() => throw new NotSupportedException();
-        public TabCompletionResult? GetCompletions(string input, int cursorPosition,
-            CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(string command, string? sessionManagerId = null, CancellationToken ct = default) => throw new NotSupportedException();
-        public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
         public Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
-        public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
         public string? TranspileBash(string command) => throw new NotSupportedException();
         public void ClearScreen() => throw new NotSupportedException();
+        public ISessionFiles Files => this;
+        public ISessionEnvironmentVariables EnvironmentVariables => throw new NotSupportedException();
         public void Dispose() { }
     }
 

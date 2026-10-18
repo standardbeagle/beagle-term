@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Acp;
 using BeagleTerm.Copilot;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
@@ -28,11 +29,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     private readonly ConcurrentDictionary<string, BridgeSessionContext> _remoteSessions = new();
 
     /// <summary>
-    /// Bridge contexts we have wired copilot.* notification forwarding on, with the
-    /// handler instance so it can be detached. The bridge survives GUI reconnects, so
-    /// the subscription MUST be reversed on Dispose — see .claude/rules/event-subscriptions.md.
+    /// Bridge contexts we have wired copilot.* notification forwarding on, with the tracked
+    /// subscription so it can be undone. The bridge survives GUI reconnects, so the subscription
+    /// MUST be reversed on Dispose — see .claude/rules/event-subscriptions.md — and a disposed
+    /// context's is undone when it is noticed (<see cref="PruneDeadForwarding"/>).
     /// </summary>
-    private readonly ConcurrentDictionary<BridgeSessionContext, EventHandler<WorkspaceNotificationEventArgs>> _wiredContexts = new();
+    private readonly ConcurrentDictionary<BridgeSessionContext, IDisposable> _wiredContexts = new();
     private readonly EventSubscriptionTracker _tracker = new();
 
     /// <summary>
@@ -54,6 +56,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ["copilot.compactionStart"] = "copilot:compactionStart",
             ["copilot.compactionComplete"] = "copilot:compactionComplete",
             ["copilot.inputRequest"] = "copilot:inputRequest",
+            // A tool the agent wants to run, waiting for the user (copilot:permissionResponse),
+            // and the decision that settled it — the user's, or a release when the session ended.
+            ["copilot.permissionRequest"] = "copilot:permissionRequest",
+            ["copilot.permissionResolved"] = "copilot:permissionResolved",
             // The daemon's closing statement after an attach replay: what is live NOW (exited,
             // recovered from a previous daemon). Same role as acp.attached.
             ["copilot.attached"] = "copilot:attached",
@@ -106,6 +112,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         register("copilot:input", HandleCopilotInputAsync);
         register("copilot:close", HandleCopilotCloseAsync);
         register("copilot:abort", HandleCopilotAbortAsync);
+        register("copilot:permissionResponse", HandleCopilotPermissionResponseAsync);
         register("copilot:listModels", HandleCopilotListModelsAsync);
         register("copilot:authStatus", HandleCopilotAuthStatusAsync);
         register("copilot:list", HandleCopilotListAsync);
@@ -126,14 +133,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         var remote = ResolveRemoteContext(sessionManagerId);
         if (remote is not null || string.IsNullOrEmpty(sessionManagerId)) return remote;
 
-        var deadline = DateTime.UtcNow + ContextWait;
-        while (DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50);
-            remote = ResolveRemoteContext(sessionManagerId);
-            if (remote is not null) return remote;
-        }
-        return null;
+        return await _contextManager.WaitForContextAsync(sessionManagerId, ContextWait);
     }
 
     /// <summary>
@@ -165,8 +165,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             object sessions = Array.Empty<object>();
             string? daemonInstanceId = null;
-            if (remote is not null && await remote.ListCopilotSessionsAsync() is { } result)
+            JsonElement listResult = default;
+            if (remote is not null && await remote.Agents.ListCopilotSessionsAsync() is { } result)
             {
+                listResult = result;
                 if (result.TryGetProperty("sessions", out var sessionsEl))
                     sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
                 daemonInstanceId = SmHandler.DaemonInstanceId(result);
@@ -180,6 +182,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // Verbatim when the host sent it, absent otherwise — see acp:sessions for why an
             // unknown id must not be read as a mismatch.
             if (daemonInstanceId is not null) fields["daemonInstanceId"] = daemonInstanceId;
+            // Restore's records, each with the reconcile rule's verdict — see acp:sessions.
+            if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+                fields["verdicts"] = SessionReconciler.ToWire(SessionReconciler.FromAgentList(listResult, records));
             ids.MergeInto(fields);
             _sender.Send("copilot:sessions", fields);
         }
@@ -231,7 +236,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             _remoteSessions[sessionId] = remote;
             var takeover = payload.TryGetProperty("takeover", out var tk) && tk.ValueKind == JsonValueKind.String
                 ? tk.GetString() : null;
-            await remote.AttachCopilotSessionAsync(sessionId, correlationId, takeover: takeover);
+            await remote.Agents.AttachCopilotSessionAsync(sessionId, correlationId, takeover: takeover);
         }
         catch (BeagleTerm.Acp.AgentSessionHeldException ex)
         {
@@ -325,6 +330,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ? smElement.GetString()
             : null;
 
+        // "ask" unless the page explicitly chose otherwise; parsed (not forwarded raw) so only the
+        // exact opt-in reaches the daemon as one.
+        var permissionMode = ReadPermissionMode(payload);
+
         var sessionId = Guid.NewGuid().ToString();
         if (IsUnknownSessionManager(sessionManagerId))
         {
@@ -362,8 +371,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 // flag: it dies with the GUI.)
                 var ephemeral = payload.TryGetProperty("ephemeral", out var ephemeralEl)
                     && ephemeralEl.ValueKind == JsonValueKind.True;
-                await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
-                    resumeSessionId: resumeSessionId, ephemeral: ephemeral);
+                await remote.Agents.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
+                    resumeSessionId: resumeSessionId, ephemeral: ephemeral,
+                    permissionMode: permissionMode == AgentPermissionMode.ApproveAll ? "approveAll" : "ask");
             }
             catch (Exception ex)
             {
@@ -382,7 +392,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             await _copilotService.CreateSessionAsync(
-                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId);
+                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId, permissionMode);
         }
         catch (Exception ex)
         {
@@ -419,7 +429,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             await _copilotService.CreateSessionAsync(
-                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId);
+                initialPrompt, await GetLocalSystemContextAsync(sessionManagerId), model, sessionId,
+                ReadPermissionMode(payload));
         }
         catch (Exception ex)
         {
@@ -472,6 +483,15 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     {
         if (_wiredContexts.ContainsKey(ctx))
             return;
+        PruneDeadForwarding();
+        WireForwarding(ctx);
+    }
+
+    /// <summary>Wires <paramref name="ctx"/>'s forwarding once. No pruning: see <see cref="LiveRoute"/>.</summary>
+    private void WireForwarding(BridgeSessionContext ctx)
+    {
+        if (_wiredContexts.ContainsKey(ctx))
+            return;
 
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
         {
@@ -492,13 +512,85 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to forward {e.Method}: {ex.Message}"); }
         };
 
-        if (_wiredContexts.TryAdd(ctx, handler))
+        lock (_wiredContexts)
         {
-            _tracker.Track(
+            if (_wiredContexts.ContainsKey(ctx)) return;
+            _wiredContexts[ctx] = _tracker.Track(
                 () => ctx.SubscribeNotifications(handler),
                 () => ctx.UnsubscribeNotifications(handler));
         }
     }
+
+    /// <summary>
+    /// Unwires the forwarding of contexts that have been disposed — a session manager that
+    /// reconnected was re-registered under a new context. Without this the map, and the tracker
+    /// behind it, held one dead context and one handler per reconnect for the life of the window.
+    /// The same event <c>AcpMessageHandler.PruneDeadChannels</c> has always pruned on.
+    /// </summary>
+    private void PruneDeadForwarding()
+    {
+        UnwireDisposed();
+
+        // The routes of those contexts follow their session manager to its live context, or go.
+        foreach (var (sessionId, ctx) in _remoteSessions)
+        {
+            if (ctx.IsDisposed) LiveRoute(sessionId, ctx);
+        }
+    }
+
+    /// <summary>
+    /// The context a routed session is served by NOW. A route is recorded against the context the
+    /// session was created or attached on, and a session manager that reconnects has that context
+    /// disposed and a new one registered under its id. The route used to stay pinned to the
+    /// disposed one: input still went out over its stale bridge reference, but its notification
+    /// handlers had been removed and nothing wired the new context's — a chat that could ask and
+    /// never hear the answer — and the dead context was held for the life of the window.
+    ///
+    /// <para>
+    /// So a disposed context's route is rebound to the live context registered under the same
+    /// session-manager id (forwarding wired on it), and when there is none the route is DROPPED:
+    /// the session manager is not connected, which is "unbound" — the chat is told so and offers a
+    /// reattach — never a send through a context that has been torn down.
+    /// </para>
+    /// </summary>
+    private BridgeSessionContext? LiveRoute(string sessionId, BridgeSessionContext ctx)
+    {
+        if (!ctx.IsDisposed) return ctx;
+        UnwireDisposed();
+
+        if (!string.IsNullOrEmpty(ctx.SessionManagerId)
+            && _contextManager.TryGetContext(ctx.SessionManagerId) is BridgeSessionContext current
+            && !current.IsDisposed)
+        {
+            // Wired before the route moves, so no notification for the session finds the route on
+            // a context that cannot forward it.
+            WireForwarding(current);
+            _remoteSessions.TryUpdate(sessionId, current, ctx);
+        }
+        else
+        {
+            _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
+        }
+
+        // Whatever a concurrent rebind left behind, provided it is live.
+        return _remoteSessions.TryGetValue(sessionId, out var now) && !now.IsDisposed ? now : null;
+    }
+
+    /// <summary>Unwires the forwarding of every disposed context; its handlers are dead already.</summary>
+    private void UnwireDisposed()
+    {
+        foreach (var (ctx, _) in _wiredContexts)
+        {
+            if (!ctx.IsDisposed) continue;
+            if (_wiredContexts.TryRemove(ctx, out var subscription)) subscription.Dispose();
+        }
+    }
+
+    /// <summary>Test seam: how many bridge contexts have Copilot forwarding wired.</summary>
+    internal int WiredContextCountForTest => _wiredContexts.Count;
+
+    /// <summary>Test seam: how many sessions hold a remote route.</summary>
+    internal int RemoteSessionCountForTest => _remoteSessions.Count;
 
     /// <summary>
     /// Where an existing session is served: its remote route, the in-GUI service when that holds
@@ -515,7 +607,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private CopilotRoute? RouteFor(string sessionId)
     {
-        if (_remoteSessions.TryGetValue(sessionId, out var ctx)) return new CopilotRoute(ctx);
+        if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+        {
+            // A route through a disposed context is rebound to its manager's live one, or is no
+            // route at all — never a send through the dead context (see LiveRoute).
+            return LiveRoute(sessionId, ctx) is { } live ? new CopilotRoute(live) : null;
+        }
         return _copilotService.HasSession(sessionId) ? new CopilotRoute(null) : null;
     }
 
@@ -551,7 +648,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             if (route.Remote is { } ctx)
-                await ctx.SendCopilotMessageAsync(sessionId, content);
+                await ctx.Agents.SendCopilotMessageAsync(sessionId, content);
             else
                 await _copilotService.SendMessageAsync(sessionId, content);
         }
@@ -581,7 +678,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // AcpMessageHandler.HandleCloseAsync. A failed kill keeps the session reachable here.
             if (route.Remote is { } ctx)
             {
-                await ctx.KillCopilotSessionAsync(sessionId);
+                await ctx.Agents.KillCopilotSessionAsync(sessionId);
                 _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
             }
             else
@@ -612,7 +709,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             if (route.Remote is { } ctx)
-                await ctx.AbortCopilotSessionAsync(sessionId);
+                await ctx.Agents.AbortCopilotSessionAsync(sessionId);
             else
                 await _copilotService.AbortAsync(sessionId);
         }
@@ -620,6 +717,72 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAbortAsync failed: {ex}");
             _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to abort Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
+        }
+    }
+
+    /// <summary>Allowlisted text for an answer that named a permission request nothing is waiting on.</summary>
+    internal const string PermissionNotPendingError =
+        "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited";
+
+    /// <summary>
+    /// A create's permission mode. Only the exact <c>"approveAll"</c> opts a session out of being
+    /// asked; anything else, including nothing, is <see cref="AgentPermissionMode.Ask"/>.
+    /// </summary>
+    private static AgentPermissionMode ReadPermissionMode(JsonElement payload) =>
+        AgentPermissionPrompts.ParseMode(payload.TryGetProperty("permissionMode", out var el)
+            && el.ValueKind == JsonValueKind.String ? el.GetString() : null);
+
+    /// <summary>
+    /// The user's answer to a <c>copilot:permissionRequest</c>: <c>{sessionId, requestId,
+    /// decision}</c>. Every failure is reported on <c>copilot:error</c> WITH the requestId: the
+    /// chat dismissed its card on the click, and the requestId is how it knows which one to put back.
+    /// </summary>
+    private async Task HandleCopilotPermissionResponseAsync(JsonElement payload)
+    {
+        if (RequireSessionId(payload, "copilot:permissionResponse", "copilot:error") is not { } sessionId) return;
+        var requestId = payload.TryGetProperty("requestId", out var reqEl) && reqEl.ValueKind == JsonValueKind.String
+            ? reqEl.GetString() : null;
+        var correlationId = payload.TryGetProperty("correlationId", out var corrEl) && corrEl.ValueKind == JsonValueKind.String
+            ? corrEl.GetString() : null;
+
+        void Fail(string error) => _sender.Send("copilot:error", new Dictionary<string, object?>
+        {
+            ["sessionId"] = sessionId,
+            ["requestId"] = requestId,
+            ["correlationId"] = correlationId,
+            ["error"] = error,
+        });
+
+        if (string.IsNullOrEmpty(requestId))
+        {
+            Fail("copilot:permissionResponse needs a requestId");
+            return;
+        }
+        var decisionName = payload.TryGetProperty("decision", out var decEl) && decEl.ValueKind == JsonValueKind.String
+            ? decEl.GetString() : null;
+        if (!AgentPermissionPrompts.TryParseDecision(decisionName, out var decision))
+        {
+            Fail("Unknown permission decision; expected 'approve', 'deny' or 'cancel'");
+            return;
+        }
+
+        if (RouteFor(sessionId) is not { } route)
+        {
+            Fail(UnboundSessionError);
+            return;
+        }
+
+        try
+        {
+            if (route.Remote is { } ctx)
+                await ctx.Agents.RespondCopilotPermissionAsync(sessionId, requestId, AgentPermissionPrompts.WireName(decision));
+            else if (!_copilotService.RespondPermission(sessionId, requestId, decision))
+                Fail(PermissionNotPendingError);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AiChatMessageHandler] copilot:permissionResponse failed for {sessionId}: {ex}");
+            Fail($"The permission answer was not delivered: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -656,7 +819,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             if (remote is not null)
             {
                 // Verbatim: the daemon already answers in the wire shape ({ id, name }).
-                models = await remote.ListCopilotModelsAsync() is { ValueKind: JsonValueKind.Object } result
+                models = await remote.Agents.ListCopilotModelsAsync() is { ValueKind: JsonValueKind.Object } result
                     && result.TryGetProperty("models", out var modelsEl) && modelsEl.ValueKind == JsonValueKind.Array
                     ? JsonSerializer.Deserialize<object>(modelsEl.GetRawText())!
                     : Array.Empty<object>();
@@ -701,7 +864,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             bool? isAuthenticated;
             if (remote is not null)
             {
-                var result = await remote.GetCopilotAuthStatusAsync();
+                var result = await remote.Agents.GetCopilotAuthStatusAsync();
                 if (result is not { ValueKind: JsonValueKind.Object } auth)
                     throw new InvalidOperationException("copilot.authStatus returned no result");
                 status = auth.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.String

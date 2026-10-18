@@ -1,0 +1,39 @@
+/**
+ * Layout commands whose failure the user must hear about.
+ *
+ * Every layout mutation is optimistic: the frontend changes what it shows and sends a granular
+ * `desktop:*` command. A write that did not land (the database locked by another process past the
+ * store's busy timeout, a broken store) used to reach nobody — the backend's catch-all answered
+ * with the ids of a payload that carried none — so the window went on showing a layout the
+ * database did not hold, and the next reload silently "undid" it. Sent through `rpc.ts`, the
+ * command carries a correlation id, the backend answers `{method}:result` / `{method}:error`, and
+ * an error becomes a toast in the window that made the change and nowhere else.
+ *
+ * A dropped link or a silent backend is not reported here: the connection UI already says the
+ * link is down, and the command is not known to have failed.
+ */
+
+import { tryRequest } from './rpc';
+import { notificationStore } from './notifications.svelte';
+
+export type LayoutCommand =
+  | 'desktop:create'
+  | 'desktop:close'
+  | 'desktop:rename'
+  | 'desktop:reorder'
+  | 'desktop:addProcess'
+  | 'desktop:removeProcess'
+  | 'desktop:updateProcess'
+  | 'desktop:recordAttachment';
+
+export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, unknown>): void {
+  void tryRequest(type, payload).then((outcome) => {
+    if (outcome.ok || outcome.error.code !== 'backend') return;
+    notificationStore.showToast(
+      'Desktop layout not saved',
+      `${outcome.error.message}. This change may be gone after a reload.`,
+      'warning',
+      { groupKey: 'layout:not-saved' }
+    );
+  });
+}

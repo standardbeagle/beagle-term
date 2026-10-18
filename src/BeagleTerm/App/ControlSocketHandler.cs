@@ -7,8 +7,8 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.App;
 
 /// <summary>
-/// Wires control socket handlers. Routes execution through ISessionContext
-/// where possible, falling back to SessionManager for list operations.
+/// Wires control socket handlers. Everything routes through the registered session contexts —
+/// the sessions the GUI's tabs use, wherever they run — never a GUI-side runspace.
 /// </summary>
 internal sealed class ControlSocketHandler
 {
@@ -32,8 +32,7 @@ internal sealed class ControlSocketHandler
         var context = _services.SessionContextManager.GetContextForSession(sessionId);
         if (context is not BridgeSessionContext bridge)
             throw new InvalidOperationException("Session is not available");
-        var smId = string.IsNullOrEmpty(bridge.SessionManagerId) ? bridge.Id : bridge.SessionManagerId;
-        return new SessionRuntimeProxy(await bridge.GetSessionBridgeAsync().ConfigureAwait(false), smId);
+        return await SessionRuntimeProxy.ForContextAsync(bridge).ConfigureAwait(false);
     }
 
     public void Wire()
@@ -70,14 +69,17 @@ internal sealed class ControlSocketHandler
             };
         };
 
+        // The sessions the GUI routes — every tab's, local and remote — with the cwd last reported
+        // by the host the session runs on. This used to list the GUI's in-process companion
+        // runspaces (local tabs only), whose cwd never moved, since no command ever ran on them.
         _services.ControlSocket.SessionListHandler = () =>
         {
-            return _services.SessionManager.ListSessions()
+            return _services.SessionContextManager.ListSessions()
                 .Select(s => new ControlSessionInfo
                 {
                     Id = s.Id,
-                    Name = s.Name,
-                    Cwd = s.GetCurrentDirectory()
+                    Name = s.ConnectionKey,
+                    Cwd = s.CachedLocation.Cwd ?? string.Empty
                 })
                 .ToList();
         };
@@ -128,7 +130,7 @@ internal sealed class ControlSocketHandler
                     ? await SessionCwd.ResolveAsync(bridge).ConfigureAwait(false) ?? string.Empty
                     : string.Empty,
                 IsRunning = isRunning,
-                SessionCount = _services.SessionManager.ListSessions().Count,
+                SessionCount = _services.SessionContextManager.ListSessions().Count,
                 Pid = Environment.ProcessId
             };
         };

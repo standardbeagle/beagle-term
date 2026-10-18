@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using BeagleTerm.Acp;
 using GitHub.Copilot.SDK;
 
 namespace BeagleTerm.Copilot;
@@ -61,13 +62,24 @@ public sealed class CopilotService : IAsyncDisposable
     public event Action<string, string>? UserInputRequested; // sessionId, question
 
     /// <summary>
-    /// Creates a new Copilot chat session.
+    /// Fired when the agent asks permission to run a tool. The SDK waits until
+    /// <see cref="RespondPermission"/> answers that request id (or the session ends).
+    /// </summary>
+    public event Action<string, AgentPermissionPrompt>? PermissionRequested; // sessionId, prompt
+
+    /// <summary>Fired when a permission request is decided: sessionId, requestId, decision wire name.</summary>
+    public event Action<string, string, string>? PermissionResolved;
+
+    /// <summary>
+    /// Creates a new Copilot chat session. Tool permissions are asked (<see cref="PermissionRequested"/>)
+    /// unless <paramref name="permissionMode"/> is the explicit <see cref="AgentPermissionMode.ApproveAll"/>.
     /// </summary>
     public async Task<string> CreateSessionAsync(
         string? initialPrompt = null,
         string? systemContext = null,
         string? model = null,
-        string? sessionId = null)
+        string? sessionId = null,
+        AgentPermissionMode permissionMode = AgentPermissionMode.Ask)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -93,11 +105,9 @@ public sealed class CopilotService : IAsyncDisposable
                     Mode = SystemMessageMode.Append
                 },
                 InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
-                // The SDK requires a permission handler. BeagleTerm auto-approves
-                // (mirrors OnUserInputRequest's non-interactive posture); the desktop
-                // permission UX flows through the ACP/Claude channels, not Copilot.
-                OnPermissionRequest = (request, invocation) =>
-                    Task.FromResult(new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved }),
+                // Asks, as the daemon's CopilotRpcHandler does: this used to approve every tool
+                // call unseen. Unrestricted approval only as the explicit create-time mode.
+                OnPermissionRequest = (request, invocation) => AskPermissionAsync(sessionId, wrapper, permissionMode, request),
                 OnUserInputRequest = async (request, invocation) =>
                 {
                     UserInputRequested?.Invoke(sessionId, request.Question ?? "");
@@ -164,7 +174,12 @@ public sealed class CopilotService : IAsyncDisposable
                             break;
 
                         case SessionErrorEvent err:
-                            ErrorOccurred?.Invoke(sessionId, err.Data.Message ?? "Unknown error");
+                            // Security rule 3, as in the daemon's CopilotRpcHandler: the SDK's
+                            // text is logged, and what reaches the client is allowlisted.
+                            BeagleTerm.App.DiagnosticLog.Log(
+                                $"[CopilotService] session {sessionId} error ({err.Data.ErrorType}): {err.Data.Message}");
+                            ErrorOccurred?.Invoke(sessionId, BeagleTerm.Acp.AcpService.PublicFailureText(
+                                new InvalidOperationException(err.Data.Message ?? string.Empty)));
                             break;
                     }
                 }
@@ -215,6 +230,43 @@ public sealed class CopilotService : IAsyncDisposable
         await session.SendAsync(new MessageOptions { Prompt = content }).ConfigureAwait(false);
     }
 
+    private async Task<PermissionRequestResult> AskPermissionAsync(
+        string sessionId, CopilotSessionWrapper wrapper, AgentPermissionMode mode, PermissionRequest request)
+    {
+        if (mode == AgentPermissionMode.ApproveAll)
+            return new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved };
+
+        var (prompt, decisionTask) = wrapper.Permissions.Open(request.Kind, request.ToolCallId, request.ExtensionData);
+        PermissionRequested?.Invoke(sessionId, prompt);
+        var decision = await decisionTask.ConfigureAwait(false);
+        PermissionResolved?.Invoke(sessionId, prompt.RequestId, AgentPermissionPrompts.WireName(decision));
+
+        if (decision == AgentPermissionDecision.Cancel && wrapper.Session is { } session)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await session.AbortAsync().ConfigureAwait(false); }
+                catch (Exception ex) { Debug.WriteLine($"[CopilotService] Abort after cancelled permission failed: {ex.Message}"); }
+            });
+        }
+        return new PermissionRequestResult
+        {
+            Kind = decision switch
+            {
+                AgentPermissionDecision.Approve => PermissionRequestResultKind.Approved,
+                AgentPermissionDecision.Deny or AgentPermissionDecision.Cancel => PermissionRequestResultKind.DeniedInteractivelyByUser,
+                _ => PermissionRequestResultKind.DeniedCouldNotRequestFromUser,
+            }
+        };
+    }
+
+    /// <summary>
+    /// Answers one pending permission request. False when that request is not waiting — already
+    /// answered, released, or the session is unknown — so the caller reports it rather than "ok".
+    /// </summary>
+    public bool RespondPermission(string sessionId, string requestId, AgentPermissionDecision decision) =>
+        _sessions.TryGetValue(sessionId, out var wrapper) && wrapper.Permissions.Respond(requestId, decision);
+
     /// <summary>
     /// Whether this service holds the session — so a caller can tell "not mine" from "closed",
     /// which <see cref="CloseSessionAsync"/> (a no-op for an unknown id) cannot.
@@ -232,6 +284,8 @@ public sealed class CopilotService : IAsyncDisposable
             throw new KeyNotFoundException($"Copilot session not found: {sessionId}");
 
         var session = wrapper.Session ?? throw new InvalidOperationException($"Copilot session {sessionId} not yet initialized");
+        // Stopping the turn refuses the tool it was waiting to run (not final: it may ask again).
+        wrapper.Permissions.ReleaseAll(final: false);
         await session.AbortAsync().ConfigureAwait(false);
     }
 
@@ -260,6 +314,8 @@ public sealed class CopilotService : IAsyncDisposable
     {
         if (_sessions.TryRemove(sessionId, out var wrapper))
         {
+            Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+            wrapper.Permissions.ReleaseAll();
             if (wrapper.Session is { } session)
             {
                 try { await session.AbortAsync().ConfigureAwait(false); }
@@ -337,6 +393,8 @@ public sealed class CopilotService : IAsyncDisposable
 
         foreach (var wrapper in sessions)
         {
+            Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+            wrapper.Permissions.ReleaseAll();
             try
             {
                 if (wrapper.Session != null)
@@ -380,6 +438,8 @@ public sealed class CopilotService : IAsyncDisposable
         public ICopilotSession? Session { get; set; }
         /// <summary>Field (not property) so Interlocked.Exchange can be used for thread-safe swap.</summary>
         public TaskCompletionSource<UserInputResponse>? PendingInputRequest;
+        /// <summary>Tool permission requests waiting for the user's answer.</summary>
+        public AgentPermissionPrompts Permissions { get; } = new();
         /// <summary>Per-session mapping from ToolCallId to ToolName, cleaned up when session is disposed.</summary>
         public readonly ConcurrentDictionary<string, string> ToolCallIdToName = new();
     }

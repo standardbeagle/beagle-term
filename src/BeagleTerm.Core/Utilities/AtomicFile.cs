@@ -15,8 +15,19 @@ public static class AtomicFile
         WriteAllBytesAsync(path, new System.Text.UTF8Encoding(false).GetBytes(content), cancellationToken);
 
     /// <summary>Stream contents into a temp file via <paramref name="writer"/>, then atomically replace <paramref name="path"/>.</summary>
-    public static async Task WriteAsync(string path, Func<Stream, CancellationToken, Task> writer,
+    public static Task WriteAsync(string path, Func<Stream, CancellationToken, Task> writer,
         CancellationToken cancellationToken = default)
+        => WriteAsync(path, writer, beforeReplace: null, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="WriteAsync(string, Func{Stream, CancellationToken, Task}, CancellationToken)"/>,
+    /// with <paramref name="beforeReplace"/> awaited after the temp file is complete and flushed and
+    /// immediately before it is swapped in. A conditional write re-verifies its precondition there,
+    /// which shrinks the window in which another writer can slip in to the rename itself. If the
+    /// callback throws, the temp file is removed and the destination is untouched.
+    /// </summary>
+    public static async Task WriteAsync(string path, Func<Stream, CancellationToken, Task> writer,
+        Func<CancellationToken, Task>? beforeReplace, CancellationToken cancellationToken = default)
     {
         // Write through a symlink rather than replacing the link itself.
         var target = path;
@@ -53,6 +64,9 @@ public static class AtomicFile
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 stream.Flush(flushToDisk: true);
             }
+
+            if (beforeReplace is not null)
+                await beforeReplace(cancellationToken).ConfigureAwait(false);
 
             if (File.Exists(target))
             {

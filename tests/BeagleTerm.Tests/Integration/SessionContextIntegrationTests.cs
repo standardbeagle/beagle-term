@@ -136,47 +136,6 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
         Assert.Equal(expectedPath, cwd);
     }
 
-    // --- Tab Completion ---
-
-    [Theory]
-    [MemberData(nameof(ContextTypes))]
-    public async Task GetCompletions_ReturnsResultsForKnownPrefix(string contextType)
-    {
-        var ctx = GetContext(contextType);
-
-        // Remote context needs a prior execute to initialize the PS host
-        if (contextType == "Remote")
-        {
-            await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
-        }
-
-        var result = ctx.GetCompletions("Get-Chi", 7);
-
-        // Should return at least Get-ChildItem
-        Assert.NotNull(result);
-        Assert.NotEmpty(result!.Completions);
-        Assert.Contains(result.Completions, c => c.CompletionText.Contains("Get-ChildItem"));
-    }
-
-    [Theory]
-    [MemberData(nameof(ContextTypes))]
-    public async Task GetCompletions_ReturnsNullForGarbage(string contextType)
-    {
-        var ctx = GetContext(contextType);
-
-        // Remote context needs a prior execute to initialize the PS host
-        if (contextType == "Remote")
-        {
-            await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
-        }
-
-        // Completions for gibberish -- may return null or empty
-        var result = ctx.GetCompletions("xyzzy-nonexistent-cmdlet-zzz", 28);
-
-        if (result != null)
-            Assert.Empty(result.Completions);
-    }
-
     // --- ResolvePtyAsync ---
 
     [Theory]
@@ -225,25 +184,6 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
         // NOTE: no prior Execute needed — the fast path bypasses PS initialization entirely.
         var (result, _) = await ctx.ResolvePtyAsync("ls");
         Assert.False(result, "ls must use PowerShell (Get-ChildItem), never PTY");
-    }
-
-    // --- ResolveEditor ---
-
-    [Theory]
-    [MemberData(nameof(ContextTypes))]
-    public async Task ResolveEditor_ReturnsNonEmptyEditor(string contextType)
-    {
-        var ctx = GetContext(contextType);
-
-        // Remote context needs a prior execute to initialize the PS host
-        if (contextType == "Remote")
-        {
-            await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
-        }
-
-        var (editor, args) = ctx.ResolveEditor();
-        Assert.False(string.IsNullOrEmpty(editor));
-        Assert.NotNull(args);
     }
 
     // --- GetHistory ---

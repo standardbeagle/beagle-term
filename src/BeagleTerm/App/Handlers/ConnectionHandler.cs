@@ -58,6 +58,7 @@ internal sealed class ConnectionHandler : IMessageHandler
     {
         register("connection:reconnect", p => { HandleConnectionReconnect(p); return Task.CompletedTask; });
         register("connection:cancelReconnect", p => { HandleConnectionCancelReconnect(p); return Task.CompletedTask; });
+        register("connection:replaceServer", p => { HandleReplaceOlderServer(p); return Task.CompletedTask; });
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
@@ -168,6 +169,29 @@ internal sealed class ConnectionHandler : IMessageHandler
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["triggered"] = triggered });
     }
 
+    /// <summary>
+    /// "Replace it now" on a connection that kept an older session server
+    /// (<c>connection:olderServerAttached</c>). The click is the approval; the replacement runs in the
+    /// background and reports through ordinary connection state. Answered either way, saying
+    /// whether anything was started.
+    /// </summary>
+    private void HandleReplaceOlderServer(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:replaceServer", ids, "connection:replaceServer requires connectionKey");
+            return;
+        }
+
+        var started = _transportResolver?.ReplaceOlderServer(connectionKey) ?? false;
+        DiagnosticLog.Log($"[ConnectionHandler] connection:replaceServer for '{connectionKey}': " +
+                          (started ? "replacing the older session server" : "nothing to replace"));
+        _sender.Reply("connection:replaceServer", ids,
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["started"] = started });
+    }
+
     private void HandleConnectionCancelReconnect(JsonElement payload)
     {
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
@@ -246,6 +270,12 @@ internal sealed class ConnectionHandler : IMessageHandler
         return dict;
     }
 
+    /// <summary>A non-blank string property of an RPC result, or null.</summary>
+    private static string? StringOf(JsonElement? result, string name)
+        => result is { ValueKind: JsonValueKind.Object } r
+            && r.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            && el.GetString() is { Length: > 0 } value ? value : null;
+
     private async Task HandleConnectionListSessions(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
@@ -320,16 +350,42 @@ internal sealed class ConnectionHandler : IMessageHandler
             var config = host.Config;
             if (sessionType == "ps")
             {
-                // For PS sessions: verify the session is alive on the remote, then register locally
-                var verifyResponse = await host.Bridge.SendRequestAsync("ps.execute",
-                    new { sessionId, command = "Get-Location | Select-Object -ExpandProperty Path" });
+                // A PowerShell session is a daemon session manager, and attaching one means
+                // adopting THAT manager — its variables, functions and cwd. This used to verify the
+                // id with a ps.execute (running a command in someone's shell to find out whether it
+                // existed) and answer with the id alone; the tab the frontend then opened connected
+                // under its own new key, and the daemon, which indexes managers by key, built a
+                // fresh runspace. sm.attach hands the manager over and names the key it is
+                // published under, which the tab connects and reconnects with from here on.
+                var attachParams = new Dictionary<string, object?> { ["sessionManagerId"] = sessionId };
+                // Only a STRING naming the holder to displace, as process:attach forwards it: the
+                // daemon refuses a live foreign holder unless the caller names it.
+                if (payload.TryGetProperty("takeover", out var takeoverEl)
+                    && takeoverEl.ValueKind == JsonValueKind.String
+                    && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
+                    attachParams["force"] = takeoverHolder;
 
-                // The ps.execute response only confirms the session is valid; the actual CWD
-                // arrives with the ps.complete notification, so start from ~.
-                const string cwd = "~";
-                if (verifyResponse.IsError)
+                var attached = await host.Bridge.SendRequestAsync("sm.attach", attachParams);
+                if (attached.IsError)
                 {
-                    Fail($"Remote session not found or not alive: {verifyResponse.Error?.Message ?? "unknown error"}");
+                    // A refusal naming a live holder is "held elsewhere" — the shell is alive in
+                    // another window — and carries the holder so the user can take it over.
+                    var holder = BridgeRefusals.HolderClientId(attached.Error);
+                    _sender.ReplyAs("connection:attach:error", ids, Fields(
+                        ("connectionKey", connectionKey), ("sessionId", sessionId),
+                        ("error", attached.Error?.Message ?? "sm.attach failed"),
+                        ("code", holder is not null ? BridgeRefusals.HeldElsewhereCode : null),
+                        ("holderClientId", holder)));
+                    return;
+                }
+
+                var result = attached.Result;
+                var sessionKey = StringOf(result, "sessionKey");
+                if (sessionKey is null)
+                {
+                    // Without the key the tab could only connect under a new one — the fresh
+                    // runspace this exists to prevent. Say so rather than open it.
+                    Fail(BridgeRefusals.NoResult("sm.attach"));
                     return;
                 }
 
@@ -337,9 +393,12 @@ internal sealed class ConnectionHandler : IMessageHandler
 
                 var name = $"WS: {config.HostLabel}";
 
-                DiagnosticLog.Log($"[ConnectionHandler] connection:attach PS session={sessionId} connection={connectionKey}");
-                _sender.ReplyAs("session:created", ids, Fields(("sessionId", sessionId), ("name", name),
-                    ("host", connectionKey), ("desktopId", desktopId), ("type", "ps"), ("cwd", cwd)));
+                DiagnosticLog.Log($"[ConnectionHandler] connection:attach PS session={sessionId} " +
+                    $"key={sessionKey} connection={connectionKey}");
+                _sender.ReplyAs("session:created", ids, Fields(("sessionId", sessionId),
+                    ("sessionManagerId", sessionId), ("sessionKey", sessionKey), ("name", name),
+                    ("host", connectionKey), ("desktopId", desktopId), ("type", "ps"),
+                    ("cwd", StringOf(result, "cwd") ?? "~")));
             }
             else
             {
@@ -350,7 +409,8 @@ internal sealed class ConnectionHandler : IMessageHandler
                 var session = await _ptySessionManager.AttachRemoteSessionAsync(
                     config, sessionId, cols, rows);
 
-                _sessionContextManager.RegisterBridgeSession(session.Id, config);
+                // The daemon lists it under the id it was attached from, not the local PTY id.
+                _sessionContextManager.RegisterBridgeSession(session.Id, config, daemonListedId: sessionId);
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PTY session={session.Id} connection={connectionKey}");
                 _ptyCreatedSent.TryAdd(session.Id, 0);

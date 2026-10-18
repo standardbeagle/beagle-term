@@ -341,7 +341,7 @@ public sealed class GitDagService : GitServiceBase
 
             refs.Add(r);
 
-            if (r.StartsWith("tag: "))
+            if (r.StartsWith("tag: ", StringComparison.Ordinal))
                 tags.Add(r["tag: ".Length..]);
             else if (r != "HEAD" && !r.Contains("->"))
                 branches.Add(r);

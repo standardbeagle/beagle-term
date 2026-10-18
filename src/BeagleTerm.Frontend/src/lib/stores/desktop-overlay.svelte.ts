@@ -18,6 +18,7 @@
 import { tick } from 'svelte';
 import { createAiChatSession, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import type { IframeRequestPayload } from '$lib/types';
+import type { EditorFileIdentity } from '$lib/utils/editor-file';
 
 export type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
 
@@ -66,6 +67,11 @@ export interface DesktopOverlayState {
   // File editor unsaved buffer (survives desktop switches)
   editorContent: string | null;
   editorDirty: boolean;
+  // The file the editor is bound to (absolute path, host, baseline version, encoding), pinned on
+  // first read so a later cwd change, reconnect or restart cannot retarget the save.
+  editorIdentity: EditorFileIdentity | null;
+  // Bumped to remount the editor on the same (owner, path) key — a clean relative reopen.
+  editorGeneration: number;
   // File viewer overlay (/view command)
   viewerFilePath: string | null;
   // The desktop process the viewer was opened from: its durable owner, resolved to a session at use
@@ -217,6 +223,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _editorOwnerProcessId = $state<string | null>(null);
   let _editorContent = $state<string | null>(null);
   let _editorDirty = $state(false);
+  let _editorIdentity = $state<EditorFileIdentity | null>(null);
+  let _editorGeneration = $state(0);
   let _viewerFilePath = $state<string | null>(null);
   let _viewerOwnerProcessId = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
@@ -371,6 +379,10 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set editorContent(v) { _editorContent = v; },
     get editorDirty() { return _editorDirty; },
     set editorDirty(v) { _editorDirty = v; },
+    get editorIdentity() { return _editorIdentity; },
+    set editorIdentity(v) { _editorIdentity = v; },
+    get editorGeneration() { return _editorGeneration; },
+    set editorGeneration(v) { _editorGeneration = v; },
     get viewerFilePath() { return _viewerFilePath; },
     set viewerFilePath(v) { _viewerFilePath = v; },
     get viewerOwnerProcessId() { return _viewerOwnerProcessId; },

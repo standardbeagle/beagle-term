@@ -1,0 +1,66 @@
+/**
+ * What an `/acp` chat knows about its agent beyond the shared transcript — the open permission
+ * prompt, the tool calls and plan the transcript's tool markers render from, the agent's own
+ * settings — kept on the chat's SESSION (`AiChatSession.providerState`) rather than in the
+ * component.
+ *
+ * A desktop switch unmounts the chat while its agent runs on, and everything held in the
+ * component went with it: the remount showed tool markers with nothing behind them, lost the
+ * agent's settings, and dropped a permission prompt the agent was still blocked on — the card gone
+ * and the ring back to "working" (`providerNeedsInput` is written from this prompt). The messages
+ * already lived on the session; this is the rest of what a remount must find where it left it.
+ * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
+ */
+import { createAcpActivity } from './acp-activity.svelte';
+import type { AiChatSession } from './ai-chat.svelte';
+
+export interface AcpConfigChoice { value: string; name?: string }
+export interface AcpConfigOption {
+  id: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  currentValue?: string;
+  options?: AcpConfigChoice[];
+}
+
+export interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
+export interface AcpPermissionPrompt {
+  requestId: string;
+  title: string;
+  options: AcpPermissionOption[];
+  /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
+  failure?: string;
+}
+
+export function createAcpChatState() {
+  let pendingPermission = $state<AcpPermissionPrompt | null>(null);
+  let configOptions = $state<AcpConfigOption[]>([]);
+  let reasoningContent = $state('');
+
+  return {
+    /** Live view of the agent's work, built from the raw acp:update stream. */
+    activity: createAcpActivity(),
+    /** Tool batches already given a marker in the transcript. */
+    placedBatches: new Set<string>(),
+    /** The prompt on screen, or null. */
+    get pendingPermission() { return pendingPermission; },
+    set pendingPermission(v) { pendingPermission = v; },
+    /** Settings the agent reports about itself (opencode: model / mode / effort). */
+    get configOptions() { return configOptions; },
+    set configOptions(v) { configOptions = v; },
+    get reasoningContent() { return reasoningContent; },
+    set reasoningContent(v) { reasoningContent = v; },
+    /** The prompt last answered, until the turn moves on. Plain: handlers only. */
+    answeredPermission: null as AcpPermissionPrompt | null,
+    /** The last permission request seen in a replay. Plain: handlers only. */
+    lastReplayedPermission: null as Omit<AcpPermissionPrompt, 'failure'> | null
+  };
+}
+
+export type AcpChatState = ReturnType<typeof createAcpChatState>;
+
+/** The ACP state kept on `session`, created on first use; a fresh `open()` starts a fresh one. */
+export function acpChatStateOf(session: Pick<AiChatSession, 'providerState'>): AcpChatState {
+  return (session.providerState ??= createAcpChatState()) as AcpChatState;
+}

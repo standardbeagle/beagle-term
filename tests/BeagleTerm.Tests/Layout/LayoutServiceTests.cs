@@ -15,7 +15,7 @@ public class LayoutServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-layout-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "sessions.db");
-        _store = new SessionStore(_dbPath);
+        _store = new SessionStore(TempStore.Migrated(_dbPath));
     }
 
     public void Dispose()
@@ -334,22 +334,6 @@ public class LayoutServiceTests : IDisposable
 
         var p = svc.GetLayout().Desktops[0].Processes[0];
         Assert.Equal("exited", p.State);
-    }
-
-    // -- Events ---------------------------------------------------------------
-
-    [Fact]
-    public void Mutations_RaiseLayoutChanged()
-    {
-        var svc = new LayoutService(_store);
-        svc.GetLayout();
-        LayoutSnapshot? last = null;
-        svc.LayoutChanged += (_, s) => last = s;
-
-        svc.CreateDesktop("X");
-
-        Assert.NotNull(last);
-        Assert.Contains(last!.Desktops, d => d.Name == "X");
     }
 
     // -- Durability -----------------------------------------------------------

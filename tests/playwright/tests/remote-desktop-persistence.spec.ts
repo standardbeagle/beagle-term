@@ -31,6 +31,7 @@ import {
   checkSshFixture,
   checkWorkspaceServer,
 } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted, countAttachments } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -77,6 +78,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
 
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     try {
       // Desktop 1 → WSL, Desktop 2 → SSH workspace.
       await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
@@ -88,7 +90,8 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await runCommand(page, 'Write-Output "ssh-desktop-marker"');
 
       await expect(tabs(page)).toHaveCount(2);
-      await page.waitForTimeout(1_000); // debounced layout save
+      // Both desktops are in the backend's layout (was a 1s "debounced save" sleep).
+      await waitForLayoutPersisted(page, (desktops) => desktops.filter((d) => !d.detachedAt).length >= 2);
 
       await reloadIntoRestore(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 60_000 });
@@ -123,6 +126,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
 
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     try {
       await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 30_000 });
@@ -133,7 +137,8 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
         timeout: 30_000,
       });
 
-      await page.waitForTimeout(1_000);
+      // Every layout command the page sent is applied (was a 1s sleep).
+      await waitForLayoutPersisted(page);
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 120_000 });
 
@@ -157,6 +162,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
 
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     try {
       await waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
       await expect(connLabel(page)).toContainText('beagle-test-ssh', { timeout: 30_000 });
@@ -167,7 +173,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
         timeout: 30_000,
       });
 
-      await page.waitForTimeout(1_000);
+      await waitForLayoutPersisted(page);
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText('beagle-test-ssh', { timeout: 120_000 });
 
@@ -189,6 +195,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
 
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     try {
       await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 30_000 });
@@ -199,7 +206,8 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
         timeout: 60_000,
       });
 
-      await page.waitForTimeout(1_000);
+      // The PTY's desktop record, which restore reattaches from, is persisted (was a 1s sleep).
+      await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'pty') > 0);
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 120_000 });
 
@@ -219,6 +227,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
 
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     try {
       await waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
       await expect(connLabel(page)).toContainText('beagle-test-ssh', { timeout: 30_000 });
@@ -228,7 +237,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
         timeout: 60_000,
       });
 
-      await page.waitForTimeout(1_000);
+      await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'pty') > 0);
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText('beagle-test-ssh', { timeout: 120_000 });
 

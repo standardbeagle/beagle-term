@@ -340,9 +340,9 @@ test.describe('Connection Profile Management', () => {
     const addBtn = page.locator('.profile-list-actions .action-btn', { hasText: '+ Add' });
     await addBtn.click();
 
-    // Fill name but leave hostname AND sshConfigHost empty
+    // Fill name but leave hostname empty (an ~/.ssh/config alias goes in the hostname field too)
     await page.locator('#ce-name').fill('No Host Server');
-    // Kind defaults to SSH; hostname and sshConfigHost are empty
+    // Kind defaults to SSH; hostname is empty
 
     // Try to save
     const saveBtn = page.locator('.action-btn.primary', { hasText: 'Save' });
@@ -350,7 +350,7 @@ test.describe('Connection Profile Management', () => {
 
     // Should show error about hostname being required
     const errorMsg = page.locator('.test-result.err');
-    await expect(errorMsg).toContainText('Hostname or SSH Config Host is required', { timeout: 3_000 });
+    await expect(errorMsg).toContainText('Hostname is required', { timeout: 3_000 });
 
     await closeConnectionEditor(page);
   });

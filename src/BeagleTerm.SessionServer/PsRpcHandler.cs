@@ -16,24 +16,20 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal sealed class PsRpcHandler : RpcHandlerBase
 {
-    private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
-    private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions;
+    private readonly SessionManagerRegistry _registry;
 
     /// <summary>
     /// Returns session manager metadata for session.list reporting.
     /// </summary>
     internal IEnumerable<(string SessionId, SessionManagerInstance Manager)> GetAllManagers()
     {
-        foreach (var (id, sm) in _sessionManagers)
+        foreach (var (id, sm) in _registry.Managers)
             yield return (id, sm);
     }
 
-    public PsRpcHandler(
-        ConcurrentDictionary<string, SessionManagerInstance> sessionManagers,
-        ConcurrentDictionary<string, HashSet<string>> clientPsSessions)
+    public PsRpcHandler(SessionManagerRegistry registry)
     {
-        _sessionManagers = sessionManagers;
-        _clientPsSessions = clientPsSessions;
+        _registry = registry;
 
         Register("ps.execute", HandlePsExecute);
         Register("ps.cancel", HandlePsCancel);
@@ -50,7 +46,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
     /// <summary>The client's default (unnamed) session manager, built on first use.</summary>
     private SessionManagerInstance GetOrCreateDefaultSessionManager(ServerClient client) =>
-        ClientDefaultSessionManager.GetOrCreate(_sessionManagers, _clientPsSessions, client);
+        ClientDefaultSessionManager.GetOrCreate(_registry, client);
 
     /// <summary>Same text <c>sm.exec</c> answers with; the frontend keys its recovery on it.</summary>
     internal const string SessionManagerNotFoundMessage = "Session manager not found";
@@ -75,7 +71,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         var named = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(named))
             return GetOrCreateDefaultSessionManager(client);
-        if (_sessionManagers.TryGetValue(named, out var existing))
+        if (_registry.TryGet(named, out var existing))
             return existing;
 
         if (!request.IsNotification)
@@ -111,22 +107,16 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// </remarks>
     private SessionManagerInstance GetSessionManagerForResolve(string sessionId, ServerClient client)
     {
-        if (_sessionManagers.TryGetValue(sessionId, out var exact))
+        if (_registry.TryGet(sessionId, out var exact))
             return exact;
 
-        if (_clientPsSessions.TryGetValue(client.Id, out var owned))
+        foreach (var candidate in _registry.ClientSessionIds(client.Id))
         {
-            string[] candidates;
-            lock (owned) { candidates = owned.ToArray(); }
-
-            foreach (var candidate in candidates)
+            if (_registry.TryGet(candidate, out var sm))
             {
-                if (_sessionManagers.TryGetValue(candidate, out var sm))
-                {
-                    ServerLog.Log($"ps.resolveCommand: session '{sessionId}' not registered; " +
-                        $"resolving in this client's session '{candidate}' instead");
-                    return sm;
-                }
+                ServerLog.Log($"ps.resolveCommand: session '{sessionId}' not registered; " +
+                    $"resolving in this client's session '{candidate}' instead");
+                return sm;
             }
         }
 
@@ -377,7 +367,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-        if (_sessionManagers.TryGetValue(sessionId, out var sm))
+        if (_registry.TryGet(sessionId, out var sm))
         {
             // Cancelling ends someone's running command, so it is guarded as sm.cancel is.
             if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
@@ -397,7 +387,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         var cursorPosition = GetIntParam(request, "cursorPosition") ?? input.Length;
 
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-        if (!_sessionManagers.TryGetValue(sessionId, out var sm))
+        if (!_registry.TryGet(sessionId, out var sm))
         {
             if (!request.IsNotification)
                 await client.WriteResponseAsync(request.Id, (object?)null, cancellationToken);
@@ -423,7 +413,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         var path = request.GetStringParam("path") ?? "";
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
 
-        if (!_sessionManagers.TryGetValue(sessionId, out var sm))
+        if (!_registry.TryGet(sessionId, out var sm))
         {
             if (!request.IsNotification)
                 await client.WriteResponseAsync(request.Id, new { children = Array.Empty<object>() }, cancellationToken);
@@ -495,7 +485,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // The session's environment when the request names one: `$env:EDITOR = 'code -w'` typed in
         // that session is what it means by "my editor". Without one, the daemon's.
         var sm = request.GetStringParam("sessionId") is { Length: > 0 } named
-            && _sessionManagers.TryGetValue(named, out var found) ? found : null;
+            && _registry.TryGet(named, out var found) ? found : null;
         Func<string, string?> getEnv = sm is null ? Environment.GetEnvironmentVariable : sm.Env.Get;
 
         // Check $EDITOR environment variable first
@@ -773,43 +763,40 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// </summary>
     internal void CleanupClient(string clientId)
     {
-        if (!_clientPsSessions.TryRemove(clientId, out var psSessionIds))
+        if (_registry.TakeClientSessions(clientId) is not { } psSessionIds)
             return;
 
-        lock (psSessionIds)
+        foreach (var psSessionId in psSessionIds)
         {
-            foreach (var psSessionId in psSessionIds)
+            if (!_registry.TryGet(psSessionId, out var sm))
+                continue;
+
+            // Id-checked, like every sibling detach (ManagedSession.DetachIf,
+            // ManagedProcess.DetachIf, AgentSessionEntry.DetachIf, the value-conditional
+            // _processOwners remove). A VPN blip gives the GUI a NEW bridge client that
+            // sm.connect-reattaches this manager before the host's sshd faults the old
+            // socket; the old client's cleanup then arrives last. Unconditional, it stamped
+            // DisconnectedAt on a live, attached manager (swept ~10min later) or disposed it
+            // outright — and the user's next sm.exec landed in a fresh empty runspace with
+            // the wrong cwd, no env and no history.
+            if (!sm.IsOwnedBy(clientId))
+                continue;
+
+            if (sm.ConnectionUri is not null || sm.HasLiveWork)
             {
-                if (!_sessionManagers.TryGetValue(psSessionId, out var sm))
-                    continue;
-
-                // Id-checked, like every sibling detach (ManagedSession.DetachIf,
-                // ManagedProcess.DetachIf, AgentSessionEntry.DetachIf, the value-conditional
-                // _processOwners remove). A VPN blip gives the GUI a NEW bridge client that
-                // sm.connect-reattaches this manager before the host's sshd faults the old
-                // socket; the old client's cleanup then arrives last. Unconditional, it stamped
-                // DisconnectedAt on a live, attached manager (swept ~10min later) or disposed it
-                // outright — and the user's next sm.exec landed in a fresh empty runspace with
-                // the wrong cwd, no env and no history.
-                if (!sm.IsOwnedBy(clientId))
-                    continue;
-
-                if (sm.ConnectionUri is not null || sm.HasLiveWork)
-                {
-                    // Reattachable: keep alive, detach for later reattach. Stays in
-                    // _sessionManagers + _reattachIndex so sm.connect finds it.
-                    //
-                    // A manager WITHOUT a ConnectionUri is normally disposed here, but not while
-                    // it owns live work: a process spawned under it is reachable by id through
-                    // process.attach, and an executing command or job is the same
-                    // ownership-is-not-lifetime case the sweep guards. Marked detached instead,
-                    // it is reaped by SweepAbandonedSessionManagers once that work has ended.
-                    sm.MarkDisconnectedIf(clientId);
-                }
-                else if (_sessionManagers.TryRemove(psSessionId, out var dead))
-                {
-                    dead.Dispose();
-                }
+                // Reattachable: keep alive, detach for later reattach. Stays registered
+                // and indexed so sm.connect finds it.
+                //
+                // A manager WITHOUT a ConnectionUri is normally disposed here, but not while
+                // it owns live work: a process spawned under it is reachable by id through
+                // process.attach, and an executing command or job is the same
+                // ownership-is-not-lifetime case the sweep guards. Marked detached instead,
+                // it is reaped by SweepAbandonedSessionManagers once that work has ended.
+                sm.MarkDisconnectedIf(clientId);
+            }
+            else if (_registry.TryRemove(sm))
+            {
+                sm.Dispose();
             }
         }
     }

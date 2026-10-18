@@ -435,4 +435,47 @@ public class JsonRpcProtocolTests
         Assert.Equal(-32000, JsonRpcProtocol.AuthRequired);
         Assert.Equal(-32001, JsonRpcProtocol.AuthFailed);
     }
+
+    /// <summary>
+    /// The reused meter the db.query budget runs on must count exactly what the protocol
+    /// serializer writes — the budget tests depend on it to the byte. Values chosen to hit the
+    /// encoder's escaping (quotes, control characters, HTML-sensitive characters, non-ASCII, a
+    /// lone surrogate, an astral character) and values longer than the meter's scratch buffer,
+    /// measured one after another on ONE meter so state carried between measurements shows.
+    /// </summary>
+    [Fact]
+    public void Utf8LengthMeter_MatchesSerializedUtf8Length_ForEveryShape()
+    {
+        var long1 = new string('x', 10_000);
+        var longEscaped = string.Concat(Enumerable.Repeat("\"<\né\U0001F600", 5_000));
+        var values = new object[]
+        {
+            BeagleTerm.Capabilities.DbScalar.Null(),
+            BeagleTerm.Capabilities.DbScalar.Text(""),
+            BeagleTerm.Capabilities.DbScalar.Text("plain"),
+            BeagleTerm.Capabilities.DbScalar.Text("q\"uote\\back\tTab\u0001ctl<html>&'amp"),
+            BeagleTerm.Capabilities.DbScalar.Text("café 中文 \U0001F600 \ud800lone"),
+            BeagleTerm.Capabilities.DbScalar.Text(long1),
+            BeagleTerm.Capabilities.DbScalar.Text(longEscaped),
+            BeagleTerm.Capabilities.DbScalar.TruncatedText("abc", 2_000_000),
+            BeagleTerm.Capabilities.DbScalar.Real(3.141592653589793),
+            BeagleTerm.Capabilities.DbScalar.Real(-0.0),
+            BeagleTerm.Capabilities.DbScalar.Real(1e300),
+            BeagleTerm.Capabilities.DbScalar.Integer("-9223372036854775808"),
+            BeagleTerm.Capabilities.DbScalar.Blob(Convert.ToBase64String(new byte[] { 1, 2, 3, 250 }), 4, false),
+            new BeagleTerm.Capabilities.DbColumn("col \"name\"", "TEXT"),
+            new BeagleTerm.Capabilities.DbColumn("n", null),
+            new BeagleTerm.Capabilities.DbRow([]),
+            BeagleTerm.Capabilities.DbScalar.Text("short-after-long"),
+        };
+
+        var meter = new JsonRpcProtocol.Utf8LengthMeter();
+        foreach (var value in values)
+        {
+            Assert.Equal(JsonRpcProtocol.SerializedUtf8Length(value), meter.Measure(value));
+            // Generic T as the budget calls it (static type, not object) must agree too.
+            if (value is BeagleTerm.Capabilities.DbScalar scalar)
+                Assert.Equal(JsonRpcProtocol.SerializedUtf8Length(scalar), meter.Measure(scalar));
+        }
+    }
 }

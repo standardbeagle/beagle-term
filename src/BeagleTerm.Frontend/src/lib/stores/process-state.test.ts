@@ -145,19 +145,23 @@ describe('createPowerShellProcess', () => {
     expect(proc!.sessionManagerId).toBe('sm-ssh');
   });
 
-  it('defers process creation for local sessions until sessionManager resolves', async () => {
+  it('a local process is the foreground at once, and binds its session when the connect lands', async () => {
     const desktopId = desktopStore.desktops[0].id;
     desktopStore.createPowerShellProcess(desktopId);
 
-    // Before promise resolves, no foreground process
-    expect(foregroundProcess()).toBeNull();
+    // Before the connect resolves: the tab is already in front, as a stub with no session, so a
+    // command typed now cannot land on the desktop's previous foreground.
+    const stub = foregroundProcess();
+    expect(stub).not.toBeNull();
+    expect(stub!.sessionManagerId).toBeUndefined();
+    expect(stub!.connectionStatus).toBe('Connecting...');
 
-    // After promise resolves
     await Promise.resolve();
     setupSessionManager('sm-local-default', 'local', null);
     const proc = foregroundProcess();
-    expect(proc).not.toBeNull();
+    expect(proc!.id).toBe(stub!.id);
     expect(proc!.sessionManagerId).toBe('sm-local-default');
+    expect(proc!.connectionStatus).toBeUndefined();
   });
 
   it('names remote process from connectionUri hostname', () => {
@@ -436,6 +440,36 @@ describe('createAndConnectProcess records a failed connect', () => {
     expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-retried');
   });
 
+  it('a profile tab connects through its profile, and so does its Retry', async () => {
+    // A saved key-file / password-only profile's URI says nothing about how it authenticates; the
+    // profile id is what makes the backend connect with the profile's policy. The retry is the
+    // restore path's rebind, so it proves that path reads the id off the process too.
+    mockCreateSessionManager.mockReturnValueOnce(Promise.reject(new Error('Permission denied (publickey)')));
+    desktopStore.createAndConnectProcess('d1', 'ssh', 'workspace://deploy@build:22', 'build', { profileId: 'prof-key' });
+    const stub = desktopStore.desktops[0].processes[0];
+    expect(stub.connectionProfileId).toBe('prof-key');
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, stub.id, { profileId: 'prof-key' });
+    await settle();
+    expect(restoreStatus.connectFailure(stub.id)?.message).toBe('Permission denied (publickey)');
+
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-prof' }));
+    restoreStatus.retryConnect(stub.id);
+    await settle();
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith(
+      'ssh', 'workspace://deploy@build:22', undefined, stub.id, { profileId: 'prof-key' });
+    expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-prof');
+  });
+
+  it('a process opened on a profile-connected manager records the profile for restore', () => {
+    mockGetSessionManager.mockImplementation((smId: string) => smId === 'sm-p'
+      ? { id: 'sm-p', connectionKind: 'ssh', connectionUri: 'workspace://deploy@build:22', profileId: 'prof-pw' }
+      : undefined);
+    desktopStore.createPowerShellProcess('d1', 'sm-p', 'proc-p');
+    const proc = desktopStore.desktops[0].processes.find((p) => p.id === 'proc-p');
+    expect(proc?.connectionProfileId).toBe('prof-pw');
+  });
+
   it('records nothing for a stub that was killed before the connect failed', async () => {
     let rejectConnect: (e: Error) => void = () => {};
     mockCreateSessionManager.mockReturnValueOnce(new Promise((_, rej) => { rejectConnect = rej; }));
@@ -519,7 +553,7 @@ describe('an auto-session opened onto a restored desktop', () => {
     await settle();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
     expect(mockSend).toHaveBeenCalledWith('workspace:openTab',
-      { host: 'workspace://testuser@beagle-test-ssh', processId: id, sessionManagerId: 'sm-auto' });
+      expect.objectContaining({ host: 'workspace://testuser@beagle-test-ssh', processId: id, sessionManagerId: 'sm-auto' }));
   });
 
   it('a failed open leaves no tab behind, and says so', async () => {
@@ -560,7 +594,7 @@ describe('closing the last desktop', () => {
     expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['only']);
 
     const close = mockSend.mock.calls.find((c) => c[0] === 'desktop:close')![1];
-    expect(close).toEqual({ id: 'only', replacementId: replacement.id, replacementName: replacement.name });
+    expect(close).toEqual(expect.objectContaining({ id: 'only', replacementId: replacement.id, replacementName: replacement.name }));
   });
 });
 
@@ -630,5 +664,29 @@ describe('killProcess kills the server-side PTY', () => {
     desktopStore.killProcess('d1', tile.id);
 
     expect(desktopStore.desktops.find((d) => d.id === 'd1')!.processes).toHaveLength(0);
+  });
+});
+
+describe('renaming a process', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [
+        { id: 'p1', name: 'PowerShell', type: 'powershell', state: 'running', sortOrder: 0 }
+      ] }]
+    }));
+  });
+
+  // The rename lived in the frontend alone, so the process came back under its old name on reload.
+  it('persists the new name to the backend layout', () => {
+    desktopStore.renameProcess('d1', 'p1', 'build box');
+
+    const update = mockSend.mock.calls.find((c) => c[0] === 'desktop:updateProcess');
+    expect(update, 'the rename was never sent to the backend').toBeDefined();
+    expect(update![1]).toEqual(expect.objectContaining({ processId: 'p1', name: 'build box' }));
+    expect(desktopStore.desktops[0].processes.find((p) => p.id === 'p1')?.name).toBe('build box');
   });
 });

@@ -10,10 +10,17 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const { handlers, mockSend, mockLoadProfiles } = vi.hoisted(() => ({
+const { handlers, mockSend, mockLoadProfiles, store } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  mockLoadProfiles: vi.fn(async () => {})
+  mockLoadProfiles: vi.fn(async () => {}),
+  /** What the mocked store answers; set before `open()` (it is not reactive). */
+  store: {
+    profiles: [] as Array<Record<string, unknown>>,
+    createProfile: vi.fn(),
+    updateProfile: vi.fn(),
+    deleteProfile: vi.fn()
+  }
 }));
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -27,12 +34,16 @@ vi.mock('$lib/stores/messages', () => ({
 }));
 vi.mock('$lib/stores/session.svelte', () => ({
   sessionStore: {
-    profiles: [],
-    profilesByKind: {},
+    get profiles() { return store.profiles; },
+    get profilesByKind() {
+      const byKind: Record<string, unknown[]> = {};
+      for (const p of store.profiles) (byKind[p.transportKind as string] ??= []).push(p);
+      return byKind;
+    },
     loadProfiles: (...a: unknown[]) => mockLoadProfiles(...(a as [])),
-    createProfile: vi.fn(),
-    updateProfile: vi.fn(),
-    deleteProfile: vi.fn(),
+    createProfile: (...a: unknown[]) => store.createProfile(...a),
+    updateProfile: (...a: unknown[]) => store.updateProfile(...a),
+    deleteProfile: (...a: unknown[]) => store.deleteProfile(...a),
     detectWslDistros: vi.fn(async () => []),
     detectDockerContainers: vi.fn(async () => [])
   }
@@ -77,6 +88,10 @@ afterEach(() => {
   handlers.clear();
   mockSend.mockClear();
   mockLoadProfiles.mockClear();
+  store.profiles = [];
+  store.createProfile.mockReset();
+  store.updateProfile.mockReset();
+  store.deleteProfile.mockReset();
   vi.useRealTimers();
 });
 
@@ -130,5 +145,186 @@ describe('ConnectionEditor SSH import', () => {
     importButton().click();
     await settle();
     expect(host!.querySelector('.import-error')).toBeNull();
+  });
+});
+
+function button(label: RegExp): HTMLButtonElement | undefined {
+  return [...host!.querySelectorAll('button')].find((b) => label.test(b.textContent ?? '')) as
+    HTMLButtonElement | undefined;
+}
+
+function input(id: string): HTMLInputElement {
+  return host!.querySelector(`#${id}`) as HTMLInputElement;
+}
+
+async function type(id: string, value: string) {
+  const el = input(id);
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
+
+async function fillNewSshProfile() {
+  button(/\+ Add/)!.click();
+  await settle();
+  await type('ce-name', 'Build box');
+  await type('ce-hostname', 'build.example.test');
+}
+
+function result(): HTMLElement | null {
+  return host!.querySelector('.test-result:not(.import-error)');
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+describe('ConnectionEditor save', () => {
+  it('a refused save keeps every field as typed, still dirty, with the reason in the form', async () => {
+    store.createProfile.mockResolvedValue({
+      ok: false,
+      error: { code: 'backend', message: 'The request failed on the backend (SqliteException). See the diagnostic log for details.' }
+    });
+    await open();
+    await fillNewSshProfile();
+
+    button(/^Save$/)!.click();
+    await settle();
+
+    expect(result()?.getAttribute('role')).toBe('alert');
+    expect(result()?.textContent).toContain('Not saved:');
+    expect(result()?.textContent).toContain('SqliteException');
+    expect(result()?.textContent).not.toContain('Saved');
+    expect(input('ce-name').value).toBe('Build box');
+    expect(input('ce-hostname').value).toBe('build.example.test');
+    // Still dirty: Cancel can discard the edits and Save can try again.
+    expect(button(/^Cancel$/)!.disabled).toBe(false);
+    expect(button(/^Save$/)!.disabled).toBe(false);
+  });
+
+  it('shows "Saving..." until the backend answers, and "Saved" only once it confirms', async () => {
+    const reply = deferred<unknown>();
+    store.createProfile.mockReturnValue(reply.promise);
+    await open();
+    await fillNewSshProfile();
+
+    button(/^Save$/)!.click();
+    await settle();
+    expect(button(/Saving/)?.disabled).toBe(true);
+    expect(result()).toBeNull();
+
+    const created = { id: 'p-new', name: 'Build box', transportKind: 'ssh', hostname: 'build.example.test', sortOrder: 0 };
+    store.profiles = [created];
+    reply.resolve({ ok: true, value: created });
+    await settle();
+
+    expect(result()?.textContent).toContain('Saved');
+    expect(store.createProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Build box', hostname: 'build.example.test', transportKind: 'ssh' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    // Never sends the import-only provenance field.
+    expect(store.createProfile.mock.calls[0][0]).not.toHaveProperty('sshConfigHost');
+
+    // The created profile is now the one being edited: the next save updates it.
+    store.updateProfile.mockResolvedValue({ ok: true, value: { ...created, name: 'Renamed' } });
+    await type('ce-name', 'Renamed');
+    button(/^Save$/)!.click();
+    await settle();
+    expect(store.updateProfile).toHaveBeenCalledWith('p-new', expect.objectContaining({ name: 'Renamed' }), expect.anything());
+    expect(store.createProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing the editor under a pending save shows nothing and abandons it', async () => {
+    let signal: AbortSignal | undefined;
+    store.createProfile.mockImplementation((_p: unknown, opts: { signal: AbortSignal }) => {
+      signal = opts.signal;
+      return new Promise(() => {});
+    });
+    await open();
+    await fillNewSshProfile();
+    button(/^Save$/)!.click();
+    await settle();
+
+    unmount(mounted!);
+    mounted = null;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('requires a hostname, the same rule the backend applies — an alias goes in that field', async () => {
+    await open();
+    button(/\+ Add/)!.click();
+    await settle();
+    await type('ce-name', 'Alias only');
+
+    button(/^Save$/)!.click();
+    await settle();
+    expect(result()?.textContent).toContain('Hostname is required');
+    expect(store.createProfile).not.toHaveBeenCalled();
+    // There is no editable SSH Config Host field to fill instead.
+    expect(input('ce-sshhost')).toBeNull();
+  });
+});
+
+describe('ConnectionEditor checks', () => {
+  it('names the field check for what it is, and never claims a connection worked', async () => {
+    await open();
+    await fillNewSshProfile();
+    expect(button(/^Test$/)).toBeUndefined();
+
+    button(/Check fields/)!.click();
+    await settle();
+    expect(result()?.textContent).toContain('not tested');
+    expect(result()?.textContent).not.toContain('Configuration valid');
+  });
+
+  it('does not offer Docker for a new profile', async () => {
+    await open();
+    button(/\+ Add/)!.click();
+    await settle();
+    const options = [...host!.querySelectorAll<HTMLOptionElement>('#ce-kind option')].map((o) => o.value);
+    expect(options).toEqual(['ssh', 'wsl']);
+  });
+
+  it('an existing Docker profile says why it cannot connect', async () => {
+    store.profiles = [{ id: 'p-d', name: 'box', transportKind: 'docker', container: 'box', sortOrder: 0 }];
+    await open();
+    expect(host!.querySelector('.docker-notice')?.textContent).toContain('cannot be opened yet');
+    const kind = host!.querySelector<HTMLOptionElement>('#ce-kind option[value="docker"]');
+    expect(kind?.disabled).toBe(true);
+  });
+});
+
+describe('ConnectionEditor imported profiles', () => {
+  it('shows an imported profile read-only, with where to change it, and offers no Save or Delete', async () => {
+    store.profiles = [{
+      id: 'p-imp', name: 'box', transportKind: 'ssh', hostname: '10.20.30.40', sshConfigHost: 'box', sortOrder: 0
+    }];
+    await open();
+
+    expect(host!.querySelector('.imported-notice')?.textContent).toContain('~/.ssh/config');
+    expect(input('ce-sshhost').value).toBe('box');
+    expect(input('ce-sshhost').readOnly).toBe(true);
+    expect((host!.querySelector('fieldset.form-grid') as HTMLFieldSetElement).disabled).toBe(true);
+    expect(button(/^Save$/)).toBeUndefined();
+    expect(button(/Delete/)).toBeUndefined();
+  });
+});
+
+describe('ConnectionEditor delete', () => {
+  it('a refused delete keeps the profile selected and says why', async () => {
+    store.profiles = [{ id: 'p-1', name: 'Build box', transportKind: 'ssh', hostname: 'build', sortOrder: 0 }];
+    store.deleteProfile.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'profile:delete: no reply' } });
+    await open();
+
+    button(/Delete/)!.click();
+    await settle();
+    button(/Confirm Delete/)!.click();
+    await settle();
+
+    expect(store.deleteProfile).toHaveBeenCalledWith('p-1', expect.anything());
+    expect(result()?.textContent).toContain('Not deleted:');
+    expect(input('ce-name').value).toBe('Build box');
   });
 });

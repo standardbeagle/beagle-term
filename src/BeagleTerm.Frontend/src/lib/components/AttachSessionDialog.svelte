@@ -125,10 +125,17 @@
    */
   let attaching = $state<RemoteSession | null>(null);
   let attachError = $state<string | null>(null);
+  /**
+   * The live client that holds the session this attach was refused for (`held-elsewhere`). The
+   * shell is alive in another window: the dialog says so and offers to take it over, naming that
+   * holder — the daemon refuses an unnamed takeover, so a stale offer cannot displace a holder that
+   * has changed since.
+   */
+  let attachHolder = $state<string | null>(null);
   let attachFailedFor: RemoteSession | null = null;
   let attachAbort: AbortController | null = null;
 
-  async function selectSession(session: RemoteSession) {
+  async function selectSession(session: RemoteSession, takeover?: string) {
     const connectionKey = selectedConnectionKey;
     if (!connectionKey || attaching) return;
     const desktopId = desktopStore.activeDesktopId;
@@ -136,6 +143,7 @@
 
     attaching = session;
     attachError = null;
+    attachHolder = null;
     attachFailedFor = null;
     attachAbort?.abort();
     const abort = (attachAbort = new AbortController());
@@ -146,7 +154,8 @@
       connectionKey,
       sessionId: session.sessionId,
       desktopId,
-      sessionType: session.type
+      sessionType: session.type,
+      ...(takeover ? { takeover } : {})
     }, {
       resultTypes: ['session:created', 'pty:created'],
       errorTypes: ['connection:attach:error'],
@@ -157,15 +166,36 @@
     attachAbort = null;
 
     if (outcome.ok) {
+      // A PowerShell session becomes a tab HERE, in the window that asked. The reply is a
+      // broadcast every window receives; adopting it from the bus opened the tab in all of them.
+      const created = outcome.value as { type?: string } & Parameters<typeof desktopStore.adoptAttachedSession>[0];
+      if (created?.type === 'ps') {
+        // Null: the reply could not name the session to reconnect to (no key, no connected
+        // manager for the host). Opening a tab anyway would connect a fresh shell under the
+        // attached one's name — say so instead.
+        if (desktopStore.adoptAttachedSession(created) === null) {
+          attaching = null;
+          attachFailedFor = session;
+          attachError = 'The host did not identify the session to attach.';
+          flushSync();
+          return;
+        }
+      }
+      // A PTY's reply (`pty:created`) likewise: adopted here, never from the bus.
+      else desktopStore.adoptAttachedPty(outcome.value as Parameters<typeof desktopStore.adoptAttachedPty>[0]);
       attaching = null;
       onClose();
       return;
     }
     attaching = null;
     attachFailedFor = session;
+    const refusal = outcome.error.payload as { code?: string; holderClientId?: string } | undefined;
+    attachHolder = refusal?.code === 'held-elsewhere' && refusal.holderClientId ? refusal.holderClientId : null;
     attachError = outcome.error.code === 'timeout'
       ? 'The host did not answer the attach.'
-      : outcome.error.message;
+      : attachHolder
+        ? 'Another window is using this session.'
+        : outcome.error.message;
     flushSync();
   }
 
@@ -174,12 +204,19 @@
     attachAbort = null;
     attaching = null;
     attachError = null;
+    attachHolder = null;
     attachFailedFor = null;
   }
 
   function retryAttach() {
     const session = attachFailedFor;
     if (session) void selectSession(session);
+  }
+
+  function takeOverAttach() {
+    const session = attachFailedFor;
+    const holder = attachHolder;
+    if (session && holder) void selectSession(session, holder);
   }
 
   function formatTime(iso?: string): string {
@@ -282,6 +319,9 @@
         <div class="error-state" role="alert" data-testid="attach-error">
           <span class="error-icon">!</span>
           <span>{attachError}</span>
+          {#if attachHolder}
+            <button type="button" class="back-btn" data-testid="attach-takeover" onclick={takeOverAttach}>Take over</button>
+          {/if}
           <button type="button" class="back-btn" data-testid="attach-retry" onclick={retryAttach}>Retry</button>
         </div>
       {/if}

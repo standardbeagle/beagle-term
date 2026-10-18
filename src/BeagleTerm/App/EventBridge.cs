@@ -61,7 +61,7 @@ internal sealed class EventBridge : IDisposable
         WireConnectionEvents();
         WireJobManagerEvents();
         WireNotificationEvents();
-        WireLayoutEvents();
+        // No layout wiring: the `desktop:layout` broadcast had no consumer (see LayoutService).
 
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_complete");
     }
@@ -225,6 +225,20 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:inputRequest: {ex.Message}"); }
         };
         _tracker.Track(() => cs.UserInputRequested += onInputReq, () => cs.UserInputRequested -= onInputReq);
+
+        Action<string, BeagleTerm.Acp.AgentPermissionPrompt> onPermissionReq = (sessionId, prompt) =>
+        {
+            try { _sender.Send("copilot:permissionRequest", BeagleTerm.Acp.AgentPermissionPrompts.ToPayload(sessionId, prompt)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionRequest: {ex.Message}"); }
+        };
+        _tracker.Track(() => cs.PermissionRequested += onPermissionReq, () => cs.PermissionRequested -= onPermissionReq);
+
+        Action<string, string, string> onPermissionResolved = (sessionId, requestId, decision) =>
+        {
+            try { _sender.Send("copilot:permissionResolved", new { sessionId, requestId, decision }); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionResolved: {ex.Message}"); }
+        };
+        _tracker.Track(() => cs.PermissionResolved += onPermissionResolved, () => cs.PermissionResolved -= onPermissionResolved);
     }
 
     private void WireBackgroundManagerEvents()
@@ -301,6 +315,30 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.ConnectionStateChanged += onState,
                 () => manager.ConnectionStateChanged -= onState);
+
+            // A connection that kept an older session server (nobody approved replacing it). The
+            // tab shows it until the key's next state change, with a "replace now" that sends
+            // connection:replaceServer — see RemoteConnectionBase.ConfirmDeploymentAsync.
+            EventHandler<OlderServerAttachedEventArgs> onOlder = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:olderServerAttached", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        localVersion = e.Notice.LocalVersion,
+                        remoteVersion = e.Notice.RemoteVersion,
+                        reason = e.Notice.Answer == ServerReplacementAnswer.Unanswered ? "unanswered" : "declined",
+                    });
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Log($"Failed to send connection:olderServerAttached for {e.ConnectionKey}: {ex.Message}");
+                }
+            };
+            _tracker.Track(
+                () => manager.OlderServerAttached += onOlder,
+                () => manager.OlderServerAttached -= onOlder);
         }
     }
 
@@ -404,18 +442,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
         };
         _tracker.Track(() => jobManager.JobOutputAvailable += onOutput, () => jobManager.JobOutputAvailable -= onOutput);
-    }
-
-    private void WireLayoutEvents()
-    {
-        var layout = _services.LayoutService;
-
-        EventHandler<BeagleTerm.Layout.LayoutSnapshot> onLayout = (_, snapshot) =>
-        {
-            try { _sender.Send("desktop:layout", LayoutWire.ToLayoutPayload(snapshot)); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send desktop:layout: {ex.Message}"); }
-        };
-        _tracker.Track(() => layout.LayoutChanged += onLayout, () => layout.LayoutChanged -= onLayout);
     }
 
     private void WireNotificationEvents()

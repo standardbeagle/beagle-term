@@ -1,15 +1,24 @@
 using Xunit;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Tests.PowerShell;
 
 namespace BeagleTerm.Tests;
 
+/// <summary>
+/// Shares one host across the class (<see cref="SharedPowerShellHostFixture"/>).
+/// Every test on <c>_host</c> reads only what its own commands just set (<c>$__LastResult</c> and
+/// <c>$__LastObjects</c> are replaced by every command) or nothing at all. Kept on their own host:
+/// the two cancellation tests (a stopped pipeline is the thing under test, and one that did not
+/// stop would take every later test with it) and the two <c>$__History</c> tests (history
+/// accumulates across commands, and they assert its exact length).
+/// </summary>
 [Collection("PsRunspaceSerial")]
-public class PowerShellHostTests : IDisposable
+public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
 {
-    private readonly PowerShellHost _host = new("TestSession");
+    private readonly PowerShellHost _host;
 
-    public void Dispose() => _host.Dispose();
+    public PowerShellHostTests(SharedPowerShellHostFixture fixture) => _host = fixture.Host;
 
     [Fact]
     public async Task ExecuteAsync_SimpleCommand_ReturnsOutput()
@@ -72,7 +81,7 @@ public class PowerShellHostTests : IDisposable
     public async Task ExecuteAsync_CanBeCancelled()
     {
         // This test needs its own host since cancellation may leave it in a bad state
-        using var host = new PowerShellHost("CancelTest");
+        using var host = new PowerShellHost("CancelTest", noPsBashProfile: true);
         var outputs = new List<OutputBlock>();
         var objects = new List<ObjectData>();
         var errors = new List<string>();
@@ -90,6 +99,35 @@ public class PowerShellHostTests : IDisposable
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => task);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CancelledWhileRunning_StopsThePipelinePromptly()
+    {
+        using var host = new PowerShellHost("CancelPromptTest", noPsBashProfile: true);
+        using var cts = new CancellationTokenSource();
+        var outputs = new List<string>();
+
+        var task = host.ExecuteAsync(
+            "1..1000 | ForEach-Object { Write-Output $_; Start-Sleep -Milliseconds 20 }",
+            o => { lock (outputs) outputs.Add(o.Content); }, _ => { }, _ => { }, cts.Token);
+
+        // Cancel only once the pipeline is demonstrably running.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (outputs) if (outputs.Count > 0) break;
+            await Task.Delay(10);
+        }
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(15)));
+
+        // The runspace is usable again: the cancelled pipeline really stopped.
+        var after = new List<string>();
+        await host.ExecuteAsync("Write-Output 'after'", o => after.Add(o.Content), _ => { }, _ => { })
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Contains("after", after);
     }
 
     [Fact]
@@ -155,14 +193,16 @@ public class PowerShellHostTests : IDisposable
     [Fact]
     public async Task ExecuteAsync_History_KeepsRecentSmallResults()
     {
+        // Its own host: $__History accumulates across commands and this asserts its exact length.
+        using var host = new PowerShellHost("HistoryCountTest", noPsBashProfile: true);
         for (int i = 0; i < 12; i++)
         {
-            await _host.ExecuteAsync(
+            await host.ExecuteAsync(
                 $"1..{i + 1} | ForEach-Object {{ [pscustomobject]@{{ n = $_ }} }}",
                 _ => { }, _ => { }, _ => { });
         }
 
-        var history = _host.GetVariable("__History") as ObjectData[][];
+        var history = host.GetVariable("__History") as ObjectData[][];
         Assert.NotNull(history);
         Assert.Equal(10, history.Length);
     }
@@ -170,14 +210,16 @@ public class PowerShellHostTests : IDisposable
     [Fact]
     public async Task ExecuteAsync_History_IsByteBounded()
     {
+        // Its own host: $__History accumulates across commands and this asserts its length.
+        using var host = new PowerShellHost("HistoryBytesTest", noPsBashProfile: true);
         for (int i = 0; i < 3; i++)
         {
-            await _host.ExecuteAsync(
+            await host.ExecuteAsync(
                 "1..1000 | ForEach-Object { [pscustomobject]@{ payload = ('x' * 2000); n = $_ } }",
                 _ => { }, _ => { }, _ => { });
         }
 
-        var history = _host.GetVariable("__History") as ObjectData[][];
+        var history = host.GetVariable("__History") as ObjectData[][];
         Assert.NotNull(history);
         Assert.True(history.Length < 3,
             $"history retained {history.Length} large entries; expected byte-bounded eviction");
@@ -233,6 +275,59 @@ public class PowerShellHostTests : IDisposable
         var result = _host.GetVariable("__NonExistent_Variable_12345");
 
         Assert.Null(result);
+    }
+}
+
+/// <summary>
+/// The <see cref="PowerShellHost"/> tests whose claim IS a latency bound, and so assert an
+/// elapsed-time upper bound (test-hygiene R3): they run in the serial TimingSensitive collection,
+/// while the rest of the runspace tests share PsRunspaceSerial with the parallel phase.
+/// </summary>
+[Collection("TimingSensitive")]
+public class PowerShellHostLatencyTests : IDisposable
+{
+    private readonly PowerShellHost _host = new("LatencyTests", noPsBashProfile: true);
+
+    public void Dispose() => _host.Dispose();
+
+    /// <summary>
+    /// Completion of a pipeline is observed when it happens, not on the next poll. The engine
+    /// used to check <c>IsCompleted</c> every 50 ms (a ~62 ms tick on Windows), so even
+    /// <c>$null</c> took at least one tick — added to every command and to the start of every
+    /// command queued behind it. The MINIMUM over several runs is the mechanism's floor, and is
+    /// robust to a loaded box: only one run of twenty has to be unhindered. (TimingSensitive:
+    /// it is an elapsed-time upper bound, test-hygiene R3.)
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_TrivialCommand_IsNotHeldForAPollingTick()
+    {
+        // Warm the runspace: the first pipelines pay JIT and type-table costs.
+        for (var i = 0; i < 3; i++)
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+
+        var fastest = TimeSpan.MaxValue;
+        for (var i = 0; i < 20; i++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+            if (sw.Elapsed < fastest) fastest = sw.Elapsed;
+        }
+
+        Assert.True(fastest < TimeSpan.FromMilliseconds(40),
+            $"the fastest of 20 trivial commands took {fastest.TotalMilliseconds:F1} ms; " +
+            "completion is being polled rather than awaited");
+    }
+
+    [Fact]
+    public void GetCompletions_TrailingPipe_ReturnsInstantCompletions()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = _host.GetCompletions("ls | ", 5);
+        sw.Stop();
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
     }
 }
 
@@ -327,12 +422,34 @@ public class SessionTests
 /// sourcing — for every individual test. The completion tests only query the runspace and never
 /// mutate it, so one host per class is behaviourally identical and dramatically cheaper.
 /// Each class implementing <c>IClassFixture&lt;CompletionHostFixture&gt;</c> gets its own instance.
+///
+/// <para>
+/// Command discovery is warmed before any test asks for a completion. A command-name completion
+/// (<c>Get-Proc</c>) on a cold runspace analyses every module on the path, and under a loaded gate
+/// that overran the engine's 2s <c>TabExpansion2</c> budget — the completion came back null and
+/// <c>GetCompletions_GetProc_ReturnsCommandCompletions</c> failed (18 times in the record) for a
+/// reason that is about the box, not about what completion returns. These tests assert content;
+/// the cold-start latency is a product question, not theirs.
+/// </para>
+/// <para>
+/// The developer's <c>~/.psbashrc</c> is not sourced (<c>noPsBashProfile</c>): a function or alias
+/// it defines is a completion candidate, so it made these results depend on whose machine ran them.
+/// </para>
 /// </summary>
-public sealed class CompletionHostFixture : IDisposable
+public sealed class CompletionHostFixture : IAsyncLifetime
 {
-    public PowerShellHost Host { get; } = new("TestCompletions");
+    public PowerShellHost Host { get; } = new("TestCompletions", noPsBashProfile: true);
 
-    public void Dispose() => Host.Dispose();
+    public Task InitializeAsync() => Host.ExecuteAsync(
+            "Get-Command -Name Get-Proc* -ErrorAction SilentlyContinue | Out-Null",
+            _ => { }, _ => { }, _ => { })
+        .WaitAsync(TimeSpan.FromSeconds(60));
+
+    public Task DisposeAsync()
+    {
+        Host.Dispose();
+        return Task.CompletedTask;
+    }
 }
 
 [Collection("PsRunspaceSerial")]
@@ -350,6 +467,27 @@ public class CompletionTests : IClassFixture<CompletionHostFixture>
         Assert.NotNull(result);
         Assert.NotEmpty(result.Completions);
         Assert.Contains(result.Completions, c => c.ResultType == "parameterName");
+    }
+
+    [Fact]
+    public async Task GetCompletions_CompleterThatWritesAnError_StillReturnsItsMatches()
+    {
+        // A completer's non-terminating error sets HadErrors on the TabExpansion2 pipeline while
+        // the completion beside it is complete. The engine used to drop the whole native answer
+        // on HadErrors, so Tab offered nothing (or only a history item) for such a command.
+        await _host.ExecuteAsync(
+                "function Invoke-ErrCompleterProbe { param([string]$Target) }; " +
+                "Register-ArgumentCompleter -CommandName Invoke-ErrCompleterProbe -ParameterName Target " +
+                "-ScriptBlock { Write-Error 'completer noise'; 'alpha-probe','beta-probe' }",
+                _ => { }, _ => { }, _ => { })
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        const string input = "Invoke-ErrCompleterProbe -Target ";
+        var result = _host.GetCompletions(input, input.Length);
+
+        Assert.NotNull(result);
+        Assert.Contains(result.Completions, c => c.CompletionText == "alpha-probe");
+        Assert.Contains(result.Completions, c => c.CompletionText == "beta-probe");
     }
 
     [Fact]
@@ -470,18 +608,6 @@ public class PipePositionCompletionTests : IClassFixture<CompletionHostFixture>
     private readonly PowerShellHost _host;
 
     public PipePositionCompletionTests(CompletionHostFixture fixture) => _host = fixture.Host;
-
-    [Fact]
-    public void GetCompletions_TrailingPipe_ReturnsInstantCompletions()
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = _host.GetCompletions("ls | ", 5);
-        sw.Stop();
-
-        Assert.NotNull(result);
-        Assert.NotEmpty(result.Completions);
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
-    }
 
     [Fact]
     public void GetCompletions_TrailingPipe_IncludesCommonCommands()

@@ -387,6 +387,23 @@ public class AcpChannelTests
         Assert.Contains("no longer waiting", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The in-process fallback's close ignored whether anything was closed, so closing a session
+    /// it never held answered success — and the chat forgot its record. Closing one whose agent
+    /// already exited is still a success: there is nothing left to end.
+    /// </summary>
+    [Fact]
+    public async Task LocalAcpChannel_ClosingASessionItNeverHeld_Fails_ButAnExitedOneCloses()
+    {
+        await using var service = new AcpService();
+        using var channel = new LocalAcpChannel(service);
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => channel.CloseSessionAsync("never-existed"));
+
+        Raise(service, "SessionExited", "gone-1");
+        await channel.CloseSessionAsync("gone-1");
+    }
+
     [Fact]
     public async Task LocalAcpChannel_StopsForwardingAfterDispose()
     {

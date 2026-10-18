@@ -215,15 +215,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var channel = ResolveChannel(sessionManagerId);
         if (channel is not null || string.IsNullOrEmpty(sessionManagerId)) return channel;
 
-        var deadline = DateTime.UtcNow + ContextWait;
-        while (DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50);
-            if (_disposed == 1) return null;
-            channel = ResolveChannel(sessionManagerId);
-            if (channel is not null) return channel;
-        }
-        return null;
+        if (await _contextManager.WaitForContextAsync(sessionManagerId, ContextWait) is null) return null;
+        if (_disposed == 1) return null;
+        return ResolveChannel(sessionManagerId);
     }
 
     /// <summary>
@@ -347,6 +341,17 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // proof of a restart.
             if (listing.DaemonInstanceId is { } daemonInstanceId)
                 fields["daemonInstanceId"] = daemonInstanceId;
+
+            // Restore's records, each with the reconcile rule's verdict (SessionReconciler.ForRecords):
+            // the frontend no longer decides what a missing chat means.
+            if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+            {
+                var listed = listing.Sessions
+                    .GroupBy(x => x.SessionId, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => new ListedState(!g.First().Exited, null), StringComparer.Ordinal);
+                fields["verdicts"] = SessionReconciler.ToWire(
+                    SessionReconciler.ForRecords(records, listed, listing.DaemonInstanceId));
+            }
 
             ids.MergeInto(fields);
             _sender.Send("acp:sessions", fields);

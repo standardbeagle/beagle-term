@@ -81,7 +81,7 @@ describe('closing a desktop detaches it', () => {
     expect(detached[0]).toMatchObject({ id: 'd-two', name: 'Two' });
 
     // Detach, not shutdown: nothing was told to stop.
-    expect(sent('desktop:close')).toEqual([{ id: 'd-two' }]);
+    expect(sent('desktop:close')).toEqual([expect.objectContaining({ id: 'd-two' })]);
     expect(sent('desktop:shutdown')).toHaveLength(0);
     expect(sent('sm:disconnect')).toHaveLength(0);
     expect(sent('closeSession')).toHaveLength(0);

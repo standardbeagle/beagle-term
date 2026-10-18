@@ -251,6 +251,86 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Null(history[3].ExecutionId);
     }
 
+    /// <summary>
+    /// Two appends racing: the one numbered first must be persisted first.
+    ///
+    /// <para>
+    /// <c>Append</c> took its seq under the timeline lock, serialized OUTSIDE it, and re-took the
+    /// lock to enqueue — so an appender whose payload was slow to serialize (a large object) was
+    /// overtaken by the next one, and the file held N+1 before N. Seed re-sequences in file order,
+    /// so a daemon restart made the swap permanent.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task Console_ConcurrentAppends_ArePersistedInSeqOrder()
+    {
+        var console = new ConsoleProcess("sm-order");
+        await console.BindPersistenceAsync(_store, "order", Header("d-1"));
+
+        var slow = new SlowToSerialize();
+        var first = Task.Run(() => console.AppendObject(slow, "x1"));
+        Assert.True(slow.Entered.Wait(TimeSpan.FromSeconds(5)), "the slow payload never began serializing");
+
+        console.AppendOutput("overtaker", "x1"); // lands while the first is mid-serialize
+        slow.Release.Set();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        await _store.FlushAsync();
+
+        var loaded = await _store.LoadAsync("console", "order");
+        var seqs = loaded!.Lines
+            .Select(l => JsonDocument.Parse(l).RootElement.GetProperty("seq").GetInt64())
+            .ToList();
+        Assert.Equal(2, seqs.Count);
+        Assert.Equal(seqs.OrderBy(s => s), seqs);
+        // And the in-memory timeline agrees with the file.
+        Assert.Equal(seqs, console.GetHistory().Select(h => h.Seq));
+    }
+
+    /// <summary>A file a previous build wrote out of order is recovered in seq order.</summary>
+    [Fact]
+    public async Task Console_TranscriptWrittenOutOfSeqOrder_IsRecoveredInSeqOrder()
+    {
+        static string Line(long seq, string kind, object data) => JsonSerializer.Serialize(new
+        {
+            id = "e" + seq, seq, timestamp = DateTime.UtcNow, kind, data, executionId = "x1"
+        });
+        _store.Reset("console", "swapped", Header("d-old"),
+        [
+            Line(1, "command", "Get-Date"),
+            Line(3, "complete", 0), // landed ahead of the output it follows
+            Line(2, "output", "Mon"),
+        ]);
+        await _store.FlushAsync();
+
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(_store, "swapped", Header("d-2"));
+
+        Assert.Equal(
+            new[] { HistoryEntryKind.Command, HistoryEntryKind.Output, HistoryEntryKind.Complete, HistoryEntryKind.System },
+            second.GetHistory().Select(h => h.Kind));
+    }
+
+    /// <summary>Blocks the first time its property is read — i.e. mid-serialization.</summary>
+    private sealed class SlowToSerialize
+    {
+        [System.Text.Json.Serialization.JsonIgnore] public ManualResetEventSlim Entered { get; } = new();
+        [System.Text.Json.Serialization.JsonIgnore] public ManualResetEventSlim Release { get; } = new();
+        private int _reads;
+
+        public string Value
+        {
+            get
+            {
+                if (Interlocked.Increment(ref _reads) == 1)
+                {
+                    Entered.Set();
+                    Release.Wait(TimeSpan.FromSeconds(10));
+                }
+                return "slow";
+            }
+        }
+    }
+
     [Fact]
     public async Task Console_RecoveredData_SurvivesAsJson()
     {
@@ -516,12 +596,13 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     public async Task Journal_AgentSessionId_SurvivesIntoTheRecoveredEntry()
     {
         // The agent's own id arrives only after the agent has answered session/new, so it is
-        // amended into the header rather than written at Register. A recovered entry offers it
-        // back, which is what lets a restart ask the agent to session/load the conversation.
+        // written when the create commits rather than when it is reserved. A recovered entry
+        // offers it back, which is what lets a restart ask the agent to session/load the
+        // conversation.
         var before = new AgentSessionJournal("acp", _store);
-        before.Register("s1", "client-a", "opencode", "/w");
-        before.RecordAndResolveOwner("s1", "line-1");
-        before.SetAgentSessionId("s1", "agent-abc");
+        var entry = before.ReserveCreate("s1", "client-a", "opencode", "/w", out _)!;
+        before.RecordAndResolveOwner("s1", "line-1"); // said during the handshake
+        before.CommitCreate(entry, "agent-abc");
         before.RecordAndResolveOwner("s1", "line-2");
         await _store.FlushAsync();
 
@@ -532,6 +613,155 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal("agent-abc", s.AgentSessionId);
         // Amending the header kept the lines on both sides of it.
         Assert.Equal(2, s.BufferedNotifications);
+    }
+
+    /// <summary>
+    /// Startup recovery is bounded, and a read that outlasts the bound returns what it had. The
+    /// ids it had not read yet were then answered on attach as "not found on this session server"
+    /// with the typed SessionGone — the one proof the frontend acts on by forgetting the chat's
+    /// desktop record for good. Until recovery completes, an unknown id is unverified, not gone;
+    /// and an attach that needs one particular transcript reads that one.
+    /// </summary>
+    [Fact]
+    public async Task Journal_ATimedOutRecovery_IsNotProofOfGone_AndAnAttachReadsTheTranscriptItNeeds()
+    {
+        var root = Path.Combine(_root, "slow-recovery");
+        await using (var writer = new TranscriptStore(root))
+        {
+            foreach (var id in new[] { "a", "b" })
+            {
+                writer.Begin("acp", id, new TranscriptHeader { Command = "agent", DaemonInstanceId = "previous" });
+                writer.Append("acp", id, $"{{\"method\":\"acp.delta\",\"params\":{{\"sessionId\":\"{id}\",\"content\":\"said-{id}\"}}}}");
+            }
+            await writer.FlushAsync();
+        }
+
+        using var release = new ManualResetEventSlim();
+        var armed = false;
+        await using var store = new TranscriptStore(root, openRead: path =>
+        {
+            // Every read blocks until released, so the bounded recovery read finds nothing in
+            // time — deterministically, however loaded the machine is.
+            if (Volatile.Read(ref armed)) release.Wait(TimeSpan.FromSeconds(10));
+            return File.OpenRead(path);
+        });
+        await store.FlushAsync(); // the writer is running, so the read below is not done inline
+        Volatile.Write(ref armed, true);
+        var journal = new AgentSessionJournal("acp", store);
+        const string unread = "b";
+        try
+        {
+            Assert.Equal(0, journal.RecoverFromStore(TimeSpan.FromMilliseconds(100)));
+            Assert.False(journal.RecoveryComplete);
+            Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode(unread));
+            Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode("never-existed"));
+            Assert.Contains("still reading", journal.DescribeMissing(unread), StringComparison.Ordinal);
+        }
+        finally { release.Set(); }
+
+        // The attach of the unread chat reads its transcript rather than answering "gone".
+        var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>();
+        var surface = new AgentSurface("acp", journal, clients);
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        clients[client.Id] = client;
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol
+            .SerializeRequest(1, "acp.attach", new { sessionId = unread, correlationId = "c" }))!;
+        await surface.AttachAsync(client, request, unread,
+            response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
+        Assert.Contains(lines, l => l.Contains($"said-{unread}", StringComparison.Ordinal));
+
+        // Once the read completes, an id it never found is proof again.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!journal.RecoveryComplete)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "recovery never completed");
+            await Task.Delay(20);
+        }
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("never-existed"));
+        Assert.Equal(2, journal.Count);
+    }
+
+    /// <summary>
+    /// The late recovery can land between an attach's first claim (a miss) and its own read of
+    /// the one transcript. That read then finds the entry already present and reports "nothing
+    /// new", and the attach used to answer from its stale miss — refusing a recovered chat as
+    /// "the acp agent ... exited; start a new one". Seen under a loaded gate; forced here by
+    /// holding the startup read until the attach's own read is queued behind it, and holding
+    /// that read until the late recovery has added the entry.
+    /// </summary>
+    [Fact]
+    public async Task Journal_ALateRecoveryLandingDuringAnAttachsOwnRead_StillAttaches()
+    {
+        var root = Path.Combine(_root, "late-recovery-race");
+        await using (var writer = new TranscriptStore(root))
+        {
+            foreach (var id in new[] { "a", "b" })
+            {
+                writer.Begin("acp", id, new TranscriptHeader { Command = "agent", DaemonInstanceId = "previous" });
+                writer.Append("acp", id, $"{{\"method\":\"acp.delta\",\"params\":{{\"sessionId\":\"{id}\",\"content\":\"said-{id}\"}}}}");
+            }
+            await writer.FlushAsync();
+        }
+
+        using var releaseStartupRead = new ManualResetEventSlim();
+        AgentSessionJournal? journalRef = null;
+        var armed = false;
+        var reads = 0;
+        await using var store = new TranscriptStore(root, openRead: path =>
+        {
+            if (Volatile.Read(ref armed))
+            {
+                if (Interlocked.Increment(ref reads) <= 2)
+                {
+                    // The startup read of "a" and "b": held until the attach is under way.
+                    releaseStartupRead.Wait(TimeSpan.FromSeconds(10));
+                }
+                else
+                {
+                    // The attach's own read of "b": held until the late recovery has added it.
+                    var until = DateTime.UtcNow.AddSeconds(10);
+                    while (Volatile.Read(ref journalRef)!.Count < 2 && DateTime.UtcNow < until)
+                        Thread.Sleep(5);
+                }
+            }
+            return File.OpenRead(path);
+        });
+        await store.FlushAsync();
+        Volatile.Write(ref armed, true);
+        var journal = new AgentSessionJournal("acp", store);
+        Volatile.Write(ref journalRef, journal);
+        try
+        {
+            Assert.Equal(0, journal.RecoverFromStore(TimeSpan.FromMilliseconds(100)));
+            Assert.False(journal.RecoveryComplete);
+
+            var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>();
+            var surface = new AgentSurface("acp", journal, clients);
+            var output = new MemoryStream();
+            await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+                new StreamWriter(output, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+            clients[client.Id] = client;
+            var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol
+                .SerializeRequest(1, "acp.attach", new { sessionId = "b", correlationId = "c" }))!;
+            var attach = surface.AttachAsync(client, request, "b",
+                response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None);
+
+            // The first claim misses at once and the attach's read queues behind the held startup
+            // read. Releasing it now lets the late recovery add "b" while that read is held.
+            await Task.Delay(300);
+            releaseStartupRead.Set();
+            await attach.WaitAsync(TimeSpan.FromSeconds(15));
+
+            var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
+            Assert.Contains(lines, l => l.Contains("said-b", StringComparison.Ordinal));
+        }
+        finally { releaseStartupRead.Set(); }
     }
 
     [Fact]

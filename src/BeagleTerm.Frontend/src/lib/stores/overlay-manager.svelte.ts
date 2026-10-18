@@ -13,7 +13,10 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
+import { sendLayoutCommand } from './layout-commands';
 import type { AiChatSession } from './ai-chat.svelte';
+import { isAbsoluteHostPath } from '$lib/utils/host-path';
+import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
 
 /**
  * Drafts above this size are not persisted — the layout database is for bindings, not bulk
@@ -45,8 +48,8 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, initialPromptSent: false,
-  scrollTop: 0, totalCost: 0,
+  isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  providerState: null, scrollTop: 0, totalCost: 0,
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,
@@ -83,7 +86,10 @@ export interface OverlayManager {
   closeViewer(overlay: DesktopOverlayState): void;
 
   /** Open the file editor for a file path; a restored draft becomes the unsaved buffer. */
-  openEditor(overlay: DesktopOverlayState, filePath: string, opts?: { draft?: string; ownerProcessId?: string | null }): void;
+  openEditor(
+    overlay: DesktopOverlayState, filePath: string,
+    opts?: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity }
+  ): void;
 
   /** Open a viewer for a file path. */
   openViewer(overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null }): void;
@@ -107,6 +113,12 @@ export interface OverlayManager {
 
   /** Handle editor buffer changes. */
   updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void;
+
+  /**
+   * Pin (or re-pin, after a save or save-as) the file the editor is bound to, and persist it with
+   * the attachment so a reload saves to the same absolute path against the same baseline.
+   */
+  updateEditorIdentity(overlay: DesktopOverlayState, identity: EditorFileIdentity): void;
 }
 
 /**
@@ -250,7 +262,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function recordOverlay(
     desktopId: string, kind: 'editor' | 'viewer', path: string, draft?: string
   ): void {
-    send('desktop:recordAttachment', {
+    // An editor's pinned identity rides with the draft: the draft is only meaningful against the
+    // file (absolute path, host) and the version it was based on, and a reload that knew the
+    // text but not the file is exactly how a relative path came to be saved somewhere else.
+    const identity = kind === 'editor' ? identityPayload(overlayStates.get(desktopId)?.editorIdentity) : {};
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: `${kind}:${desktopId}`,
       kind,
@@ -260,8 +276,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         : overlayStates.get(desktopId)?.viewerOwnerProcessId ?? null,
       sourceKind: null,
       sourceUri: null,
-      payload: draft !== undefined ? { path, draft } : { path }
+      payload: draft !== undefined ? { path, ...identity, draft } : { path, ...identity }
     });
+  }
+
+  /**
+   * The host a desktop process's paths belong to. The same path string on another host is a
+   * different file, so neither a buffer nor a pinned identity may travel between hosts.
+   */
+  function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
+    if (pid == null) return null;
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    const proc = desktop?.processes.find((p) => p.id === pid);
+    const src = proc?.source;
+    if (src?.kind) return src.kind === 'local' ? 'local' : `${src.kind}:${src.uri ?? ''}`;
+    // A process with no recorded source (tests, legacy rows) is named by its session.
+    return proc?.sessionManagerId ?? null;
   }
 
   function forgetOverlay(desktopId: string, kind: 'editor' | 'viewer'): void {
@@ -296,7 +326,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
         if (restore.kind === 'editor') {
-          openEditor(overlay, restore.path, { draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null });
+          openEditor(overlay, restore.path, {
+            draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null, identity: restore.identity
+          });
         } else {
           openViewer(overlay, restore.path, { ownerProcessId: restore.ownerProcessId ?? null });
         }
@@ -380,6 +412,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.editorOwnerProcessId = null;
     overlay.editorContent = null;
     overlay.editorDirty = false;
+    overlay.editorIdentity = null;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'editor');
     tick().then(() => overlay.terminalRef?.focusInput());
@@ -402,7 +435,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * `file:edit` message that no handler has ever registered, so the action silently did nothing.
    */
   function openEditor(
-    overlay: DesktopOverlayState, filePath: string, opts: { draft?: string; ownerProcessId?: string | null } = {}
+    overlay: DesktopOverlayState, filePath: string,
+    opts: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity } = {}
   ): void {
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
@@ -413,21 +447,32 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // rebinds the owner and keeps the dirty edits — resetting them silently discarded the
     // user's work. The same path string on a DIFFERENT host is a different file, and the
     // buffer does not travel there.
-    const hostKeyFor = (pid: string | null): string | null => {
-      if (pid == null) return null;
-      const proc = desktop?.processes.find((p) => p.id === pid);
-      const src = proc?.source;
-      if (src?.kind) return src.kind === 'local' ? 'local' : `${src.kind}:${src.uri ?? ''}`;
-      // A process with no recorded source (tests, legacy rows) is named by its session.
-      return proc?.sessionManagerId ?? null;
-    };
+    const host = hostKeyFor(desktopId, ownerProcessId);
     if (overlay.editingFilePath !== filePath
-        || hostKeyFor(overlay.editorOwnerProcessId) !== hostKeyFor(ownerProcessId)) {
+        || hostKeyFor(desktopId, overlay.editorOwnerProcessId) !== host) {
       overlay.editorContent = null;
       overlay.editorDirty = false;
+      overlay.editorIdentity = null;
+    } else if (!overlay.editorDirty && overlay.editorIdentity && opts.identity === undefined
+        && !isAbsoluteHostPath(filePath)) {
+      // The same RELATIVE path again, nothing unsaved: the user is naming a file from wherever
+      // the session is now, so resolve it afresh rather than keep showing what the path meant
+      // when it was first opened. A dirty buffer keeps its pin — its edits belong to the file
+      // they were made against, never to whatever the path names after a `cd`.
+      overlay.editorContent = null;
+      overlay.editorIdentity = null;
+      overlay.editorGeneration += 1;
     }
     overlay.editorOwnerProcessId = ownerProcessId;
     overlay.editingFilePath = filePath;
+    if (opts.identity !== undefined) {
+      // A restored pin is only good on the host it was made on. One recorded for another host
+      // is dropped, which leaves any draft unverified: the editor then asks before saving.
+      const recorded = opts.identity.hostKey ?? null;
+      overlay.editorIdentity = recorded && host && recorded !== host
+        ? null
+        : { ...opts.identity, hostKey: recorded ?? host };
+    }
     // A restored draft becomes the buffer, not the file: FileEditor prefers savedContent when
     // savedDirty, so the user's unsaved edits reappear exactly where the reload cut them off.
     if (opts.draft !== undefined) {
@@ -543,6 +588,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }, DRAFT_PERSIST_DEBOUNCE_MS));
   }
 
+  function updateEditorIdentity(overlay: DesktopOverlayState, identity: EditorFileIdentity): void {
+    const desktopId = desktopIdFor(overlay);
+    overlay.editorIdentity = {
+      ...identity,
+      hostKey: identity.hostKey ?? hostKeyFor(desktopId, overlay.editorOwnerProcessId)
+    };
+    const path = overlay.editingFilePath;
+    if (!desktopId || !path) return;
+    // Re-record now, not on the next debounce: a baseline that moved (a save) or a path that
+    // moved (save as) must be what a reload in the next second finds.
+    const draft = overlay.editorDirty && overlay.editorContent !== null
+      && overlay.editorContent.length <= MAX_PERSISTED_DRAFT_CHARS
+      ? overlay.editorContent : undefined;
+    recordOverlay(desktopId, 'editor', path, draft);
+  }
+
   const manager: OverlayManager = {
     getOrCreateOverlay,
     get activeOverlay() { return _activeOverlay; },
@@ -556,7 +617,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     openDatabase,
     closeDatabase,
     releaseIframe,
-    updateEditorBuffer
+    updateEditorBuffer,
+    updateEditorIdentity
   };
 
   setContext(OVERLAY_MANAGER_KEY, manager);

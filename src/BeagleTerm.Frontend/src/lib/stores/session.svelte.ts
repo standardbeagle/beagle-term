@@ -2,7 +2,7 @@ import { on } from '$lib/stores/messages';
 import { tryRequest, RpcError } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
-import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import type {
   ConnectionProfile,
   ConnectionHistoryEntry,
@@ -25,9 +25,36 @@ import type {
  */
 const PROFILE_ERROR = ['profile:error'] as const;
 
-/** Fire-and-forget call sites stay fire-and-forget; the failure surfaces here instead of nowhere. */
+/** Background reads (list, history, detection) log; a user's own act returns its outcome. */
 function reportFailure(what: string, error: RpcError): void {
   console.error(`[profiles] ${what} failed (${error.code}): ${error.message}`);
+}
+
+/**
+ * What a user-initiated profile operation came to. Save, delete and connect used to resolve
+ * `void` whatever happened, so the editor showed "Saved" and cleared its dirty fields for a
+ * request the backend had refused — the user's edits were discarded and the error went to the
+ * console. Callers branch on this instead; `error.code === 'aborted'` is the caller's own cancel
+ * (the form closed) and is not news to anyone.
+ */
+export type ProfileOpOutcome<T = void> = { ok: true; value: T } | { ok: false; error: RpcError };
+
+export interface ProfileOpOptions {
+  /** The caller's lifetime: an editor that closes abandons its pending save. */
+  signal?: AbortSignal;
+}
+
+/** Why a connect failed, in the words a toast can carry. */
+function connectFailureMessage(name: string | undefined, error: RpcError): string {
+  const label = name ? `'${name}'` : 'The saved connection';
+  switch (error.code) {
+    case 'timeout':
+      return `${label} did not answer in time. Try again from the connection picker.`;
+    case 'disconnected':
+      return `${label} could not be opened: the app lost its backend connection. Try again once it reconnects.`;
+    default:
+      return error.message;
+  }
 }
 
 function createSessionStore() {
@@ -50,9 +77,8 @@ function createSessionStore() {
       errorTypes: PROFILE_ERROR
     });
     if (!outcome.ok) return reportFailure('profile:list', outcome.error);
-    flushSync(() => {
-      profiles = outcome.value.profiles;
-    });
+    profiles = outcome.value.profiles;
+    flushSync();
   }
 
   /**
@@ -60,20 +86,31 @@ function createSessionStore() {
    * `profile:created` subscription below — one writer, so an awaited create and a create made
    * elsewhere both land exactly once.
    */
-  async function createProfile(profile: Partial<ConnectionProfile>): Promise<void> {
-    const outcome = await tryRequest('profile:create', { profile }, {
+  async function createProfile(
+    profile: Partial<ConnectionProfile>,
+    opts: ProfileOpOptions = {}
+  ): Promise<ProfileOpOutcome<ConnectionProfile>> {
+    const outcome = await tryRequest<ProfileCreatedPayload>('profile:create', { profile }, {
       resultTypes: ['profile:created'],
-      errorTypes: PROFILE_ERROR
+      errorTypes: PROFILE_ERROR,
+      signal: opts.signal
     });
-    if (!outcome.ok) reportFailure('profile:create', outcome.error);
+    if (!outcome.ok) return outcome;
+    return { ok: true, value: outcome.value.profile };
   }
 
-  async function updateProfile(id: string, profile: Partial<ConnectionProfile>): Promise<void> {
-    const outcome = await tryRequest('profile:update', { id, profile }, {
+  async function updateProfile(
+    id: string,
+    profile: Partial<ConnectionProfile>,
+    opts: ProfileOpOptions = {}
+  ): Promise<ProfileOpOutcome<ConnectionProfile>> {
+    const outcome = await tryRequest<ProfileUpdatedPayload>('profile:update', { id, profile }, {
       resultTypes: ['profile:updated'],
-      errorTypes: PROFILE_ERROR
+      errorTypes: PROFILE_ERROR,
+      signal: opts.signal
     });
-    if (!outcome.ok) reportFailure('profile:update', outcome.error);
+    if (!outcome.ok) return outcome;
+    return { ok: true, value: outcome.value.profile };
   }
 
   /**
@@ -82,22 +119,23 @@ function createSessionStore() {
    * failure resurrected a profile the user had deleted, and a delete that failed after the window
    * closed left the UI claiming success.
    */
-  async function deleteProfile(id: string): Promise<void> {
+  async function deleteProfile(id: string, opts: ProfileOpOptions = {}): Promise<ProfileOpOutcome> {
     const previous = profiles;
-    flushSync(() => {
-      profiles = profiles.filter((p) => p.id !== id);
-    });
+    profiles = profiles.filter((p) => p.id !== id);
+    flushSync();
 
     const outcome = await tryRequest('profile:delete', { id }, {
       resultTypes: ['profile:deleted'],
-      errorTypes: PROFILE_ERROR
+      errorTypes: PROFILE_ERROR,
+      signal: opts.signal
     });
-    if (outcome.ok) return;
+    if (outcome.ok) return { ok: true, value: undefined };
 
-    reportFailure('profile:delete', outcome.error);
-    flushSync(() => {
-      profiles = previous;
-    });
+    // Rolled back even on the caller's own abort: the request may or may not have landed, and
+    // if it did the `profile:deleted` broadcast removes the profile again.
+    profiles = previous;
+    flushSync();
+    return outcome;
   }
 
   async function importSshConfig(): Promise<void> {
@@ -106,9 +144,8 @@ function createSessionStore() {
       errorTypes: PROFILE_ERROR
     });
     if (!outcome.ok) return reportFailure('profile:import-ssh', outcome.error);
-    flushSync(() => {
-      profiles = outcome.value.profiles;
-    });
+    profiles = outcome.value.profiles;
+    flushSync();
   }
 
   /**
@@ -144,13 +181,23 @@ function createSessionStore() {
    * subscription below rather than here: a connect can also be initiated from elsewhere (the
    * control socket, a restored desktop) and must take the same path.
    */
-  async function connectProfile(id: string, desktopId?: string): Promise<void> {
+  async function connectProfile(id: string, desktopId?: string): Promise<ProfileOpOutcome> {
     const targetDesktopId = desktopId ?? desktopStore.activeDesktopId;
     const outcome = await tryRequest('profile:connect', { id, desktopId: targetDesktopId }, {
       resultTypes: ['profile:connecting'],
       errorTypes: PROFILE_ERROR
     });
-    if (!outcome.ok) reportFailure('profile:connect', outcome.error);
+    if (outcome.ok) return { ok: true, value: undefined };
+
+    // Refused before any tab existed — a profile deleted elsewhere, a store that cannot be
+    // read — so there is no tab to carry a retry marker. The toast does not fade (Decide), and
+    // says where to try again. A connect the backend accepted and the transport then refused
+    // (an unreachable host, a container profile) lands on its tab instead, with a Retry
+    // (createAndConnectProcess below).
+    const name = profiles.find((p) => p.id === id)?.name;
+    notificationStore.showToast('Connection failed', connectFailureMessage(name, outcome.error), 'error',
+      { demand: 'Decide', groupKey: 'connection:failed' });
+    return outcome;
   }
 
   async function loadRecentConnections(limit?: number): Promise<void> {
@@ -160,25 +207,22 @@ function createSessionStore() {
       { resultTypes: ['history:recent:result'], errorTypes: PROFILE_ERROR }
     );
     if (!outcome.ok) return reportFailure('history:recent', outcome.error);
-    flushSync(() => {
-      recentConnections = outcome.value.entries;
-    });
+    recentConnections = outcome.value.entries;
+    flushSync();
   }
 
   async function clearHistory(): Promise<void> {
     const previous = recentConnections;
-    flushSync(() => {
-      recentConnections = [];
-    });
+    recentConnections = [];
+    flushSync();
     const outcome = await tryRequest('history:clear', {}, {
       resultTypes: ['history:cleared'],
       errorTypes: PROFILE_ERROR
     });
     if (outcome.ok) return;
     reportFailure('history:clear', outcome.error);
-    flushSync(() => {
-      recentConnections = previous;
-    });
+    recentConnections = previous;
+    flushSync();
   }
 
   function initialize(): void {
@@ -188,27 +232,24 @@ function createSessionStore() {
     // actor — this window own request, the control socket, another view — lands exactly once.
     unsubscribes.push(
       on<ProfileCreatedPayload>('profile:created', (payload) => {
-        flushSync(() => {
-          profiles = profiles.some((p) => p.id === payload.profile.id)
-            ? profiles
-            : [...profiles, payload.profile];
-        });
+        profiles = profiles.some((p) => p.id === payload.profile.id)
+          ? profiles
+          : [...profiles, payload.profile];
+        flushSync();
       })
     );
 
     unsubscribes.push(
       on<ProfileUpdatedPayload>('profile:updated', (payload) => {
-        flushSync(() => {
-          profiles = profiles.map((p) => (p.id === payload.profile.id ? payload.profile : p));
-        });
+        profiles = profiles.map((p) => (p.id === payload.profile.id ? payload.profile : p));
+        flushSync();
       })
     );
 
     unsubscribes.push(
       on<ProfileDeletedPayload>('profile:deleted', (payload) => {
-        flushSync(() => {
-          profiles = profiles.filter((p) => p.id !== payload.id);
-        });
+        profiles = profiles.filter((p) => p.id !== payload.id);
+        flushSync();
       })
     );
 
@@ -217,23 +258,20 @@ function createSessionStore() {
         const targetDesktopId = payload.desktopId ?? desktopStore.activeDesktopId;
         if (!targetDesktopId) return;
 
-        // The path the connection picker takes, and the one that produced the reported bug:
-        // connecting a saved profile with no session key joined whatever runspace already
-        // existed on that host, so a second tab on the same distro shared the first's cwd.
-        // The process id is minted here so it can be both the session key and the process's
-        // own id — the tab owns its runspace and reattaches to it after a reload.
-        const profilePid = crypto.randomUUID();
-        sessionManagerStore
-          .createSessionManager(payload.transportKind, payload.host, undefined, profilePid)
-          .then((result) => {
-            desktopStore.createPowerShellProcess(targetDesktopId, result.sessionManagerId, profilePid);
-          })
-          .catch((error: unknown) => {
-            console.error(
-              `[profiles] session for '${payload.name}' could not be created:`,
-              error instanceof Error ? error.message : error
-            );
-          });
+        // The tab is the same thing /ssh and /wsl open: a "Connecting..." stub whose process id
+        // is its own session key (a second tab on one host gets its own runspace, and a reload
+        // reattaches to it). What makes it a PROFILE tab is the id it carries: the connect is
+        // served from the profile — its auth method, identity files and alias — not from
+        // `host`, which is only a summary. The id is recorded on the process, so a restore and
+        // a Retry connect through the profile too. A connect that fails keeps the tab with the
+        // reason and a Retry; it used to log to the console and leave an empty desktop.
+        desktopStore.createAndConnectProcess(
+          targetDesktopId,
+          payload.transportKind,
+          payload.host,
+          payload.name,
+          { profileId: payload.profileId }
+        );
       })
     );
 

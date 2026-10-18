@@ -58,12 +58,25 @@ internal sealed class FileMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionId);
-            var (content, isNew, error) = await context.ReadFileAsync(path, await ResolveCwdAsync(context, path));
+            var read = await context.Files.ReadFileAsync(path, await ResolveCwdAsync(context, path));
 
-            if (error != null)
-                Reply("file:read:result", ids, new() { ["error"] = error });
+            if (read.Error != null)
+                Reply("file:read:result", ids, new() { ["error"] = read.Error });
             else
-                Reply("file:read:result", ids, new() { ["content"] = content, ["isNew"] = isNew });
+                Reply("file:read:result", ids, new()
+                {
+                    ["content"] = read.Content,
+                    ["isNew"] = read.IsNew,
+                    // The file's identity on the session's host. The editor pins it and addresses
+                    // every later read and save by it, so a relative path is resolved exactly once.
+                    ["resolvedPath"] = read.ResolvedPath,
+                    ["version"] = read.Version,
+                    ["textEncoding"] = read.TextEncoding,
+                    ["newline"] = read.Newline,
+                    ["mixedNewlines"] = read.MixedNewlines,
+                    ["editable"] = read.Editable,
+                    ["unsupportedReason"] = read.UnsupportedReason,
+                });
         }
         catch (Exception ex)
         {
@@ -80,17 +93,38 @@ internal sealed class FileMessageHandler : IMessageHandler
         // `requestId` alone, as "" when absent — an empty id that matches any other empty id.
         var ids = RequestIds.From(payload);
         var sessionId = ids.RoutingSessionId;
+        var request = new FileEditWriteRequest(content)
+        {
+            ExpectedVersion = OptionalString(payload, "expectedVersion"),
+            TextEncoding = OptionalString(payload, "textEncoding"),
+            Newline = OptionalString(payload, "newline"),
+        };
 
         try
         {
             var context = _contextResolver(sessionId);
-            var (success, resolvedPath, error) =
-                await context.WriteFileAsync(path, await ResolveCwdAsync(context, path), content);
+            var write = await context.Files.WriteFileAsync(path, await ResolveCwdAsync(context, path), request);
 
-            if (error != null)
-                Reply("file:write:result", ids, new() { ["error"] = error });
+            if (write.Conflict is { } conflict)
+                // Not an error and not a success: nothing was written and the draft is intact. It
+                // carries no `success` field, so the frontend's RPC layer hands it to the editor as
+                // a result to branch on rather than as a generic failure string.
+                Reply("file:write:result", ids, new()
+                {
+                    ["conflict"] = new Dictionary<string, object?>
+                    {
+                        ["reason"] = conflict.Reason,
+                        ["currentVersion"] = conflict.CurrentVersion,
+                    },
+                    ["path"] = write.Path,
+                });
+            else if (write.Error != null)
+                Reply("file:write:result", ids, new() { ["error"] = write.Error });
             else
-                Reply("file:write:result", ids, new() { ["success"] = success, ["path"] = resolvedPath });
+                Reply("file:write:result", ids, new()
+                {
+                    ["success"] = write.Success, ["path"] = write.Path, ["version"] = write.Version,
+                });
         }
         catch (Exception ex)
         {
@@ -101,6 +135,10 @@ internal sealed class FileMessageHandler : IMessageHandler
 
     private void Reply(string type, RequestIds ids, Dictionary<string, object?> fields)
         => _sender.ReplyAs(type, ids, fields);
+
+    private static string? OptionalString(JsonElement payload, string name)
+        => payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            && !string.IsNullOrEmpty(el.GetString()) ? el.GetString() : null;
 
     /// <summary>
     /// Working directory a RELATIVE path should resolve against, asked of the session itself.

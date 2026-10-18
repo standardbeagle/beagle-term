@@ -498,36 +498,14 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         _output.WriteLine("Post-recovery command executed successfully.");
     }
 
-    /// <summary>
-    /// Verifies that when ConnectAsync encounters a dead bridge on retry too
-    /// (ForceStartDaemonSshAsync also fails), the error propagates clearly
-    /// to the caller with the connection state set to Disconnected.
-    /// This uses the beagle-test-ssh-noserver container which has no workspace
-    /// server binary — any attempt to start the daemon will fail.
-    /// </summary>
-    [SkippableFact]
-    public async Task WorkspaceConnection_PersistentFailure_PropagatesClearError()
-    {
-        // Use the noserver container — it has SSH but no workspace-server binary
-        var noServerConfig = TransportConfig.Parse("workspace://beagle-test-ssh-noserver")
-            as WorkspaceTransportConfig;
-        Skip.If(noServerConfig is null, "beagle-test-ssh-noserver not configured");
-
-        using var connection = new WorkspaceConnection(noServerConfig!);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-
-        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
-        {
-            await connection.ConnectAsync(cts.Token);
-        });
-
-        _output.WriteLine($"Expected failure: {ex.GetType().Name}: {ex.Message}");
-        Assert.Equal(WorkspaceConnectionState.Disconnected, connection.State);
-
-        // The error message should be informative, not a generic timeout
-        Assert.False(string.IsNullOrEmpty(ex.Message),
-            "Error message should not be empty on persistent failure");
-    }
+    // WorkspaceConnection_PersistentFailure_PropagatesClearError lived here. It claimed to cover a
+    // dead bridge whose retry (ForceStartDaemonSshAsync) also fails, but it connected to the
+    // no-server fixture, which never got as far as a bridge: it failed in the bootstrap while the
+    // container had no server, and SUCCEEDED once any E2E run had deployed one. What it actually
+    // asserted — a failed connect is Disconnected with a non-empty error — is covered, against a
+    // host put into a known state, by SessionServerStartupFailureTests (missing binary, and a
+    // daemon that cannot start). The bridge:restart sequence itself is pinned by
+    // WorkspaceConnection_Source_HasBridgeRetryPattern below.
 
     // ── Source-level guards ────────────────────────────────────────────────────
     //
@@ -545,8 +523,10 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
     {
         var source = ReadSourceFileOrSkip("WorkspaceConnection.cs");
 
-        Assert.True(source.Contains("SshSettingsBuilder.Build"),
-            "Must use SshSettingsBuilder.Build for keepalive configuration.");
+        // The client is built in ONE place (SshSettingsBuilder.CreateClientAsync, which applies
+        // SshSettingsBuilder.Build's keepalive configuration); a hand-built client would skip it.
+        Assert.True(source.Contains("SshSettingsBuilder.CreateClientAsync"),
+            "Must build the SSH client through SshSettingsBuilder.CreateClientAsync for keepalive configuration.");
 
         Assert.True(source.Contains("SshProcessLineReader"),
             "Must use SshProcessLineReader for reading SSH stdout. " +

@@ -24,7 +24,9 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
-  import { serverReplacePromptStore, type ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
+  import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
+  import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
+  import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -47,14 +49,13 @@
   import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
   import { fileTreeStore } from '$lib/stores/filetree.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { on, send } from '$lib/stores/messages';
+  import { on } from '$lib/stores/messages';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
   import type {
     JobDiscoveredPayload,
     JobListPayload,
-    PtyBackgroundedPayload,
-    IframeRequestPayload
+    PtyBackgroundedPayload
   } from '$lib/types';
 
   // --- Sidebar & panel toggles ---
@@ -129,8 +130,6 @@
   let showConnectionPopup = $state(false);
   let showSettings = $state(false);
 
-  // --- Credential prompt (SSH password, key passphrase) ---
-  let authPrompt = $state<{ requestId: string; prompt: string } | null>(null);
   let showAttachSessionDialog = $state(false);
 
   // --- Terminal ref for focus management ---
@@ -502,62 +501,15 @@
         if (!showSidebar) showSidebar = true;
         flushSync();
       }),
-      on<IframeRequestPayload>('pty:iframe:request', (payload) => {
-        for (const desktop of desktopStore.desktops) {
-          const proc = desktop.processes.find(p => p.sessionId === payload.sessionId && p.type === 'pty');
-          if (proc) {
-            const overlay = overlayManager.overlayStates.get(desktop.id);
-            if (overlay) { overlay.iframeState = payload; flushSync(); return; }
-          }
-        }
-        const overlay = overlayManager.activeOverlay;
-        if (overlay) { overlay.iframeState = payload; flushSync(); }
-      }),
-      on<IframeRequestPayload>('pty:iframe:release', (payload) => {
-        for (const [, overlay] of overlayManager.overlayStates) {
-          if (overlay.iframeState?.sessionId === payload.sessionId) {
-            overlay.iframeState = null;
-            flushSync();
-            return;
-          }
-        }
-      }),
-      on<{ requestId: string; prompt: string }>('auth:required', (payload) => {
-        flushSync(() => {
-          authPrompt = { requestId: payload.requestId, prompt: payload.prompt };
-        });
-      }),
-      // A remote daemon on a different build is currently serving; replacing it ends its
-      // sessions, so the user decides. Unanswered is a refusal on the backend after 60s.
-      on<Partial<ServerReplacePrompt>>('auth:confirm-required', (payload) => {
-        flushSync(() => {
-          serverReplacePromptStore.request(payload);
-        });
-      }),
-      // The backend gave up on that question and dropped its requestId. Take the dialog down:
-      // left up, its buttons answer into a request nobody is listening for, so the click is a
-      // silent no-op while the user believes they approved the replacement.
-      on<{ requestId?: string; connectionKey?: string }>('auth:confirm-expired', (payload) => {
-        flushSync(() => {
-          serverReplacePromptStore.expire(payload);
-        });
-        // A dialog that just vanishes is indistinguishable from one the user answered, so say
-        // what happened and how to get the question back.
-        const notice = serverReplacePromptStore.expiredNotice;
-        if (notice) {
-          notificationStore.showToast('Session server left running', notice, 'warning', {
-            demand: 'Outcome',
-            groupKey: 'server-replace-expired'
-          });
-          serverReplacePromptStore.clearExpiredNotice();
-        }
-      })
+      // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
+      ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
+      // Credential and replace-the-server questions (auth-prompts.svelte.ts).
+      ...authPromptStore.subscribe()
     ];
 
-    send('listJobs', {});
-    // A credential or replace-the-server question asked of the previous page is still open on
-    // the backend, and this page has no dialog for it until the backend asks again.
-    send('auth:resync', {});
+    // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
+    // reach the handler above.
+    authPromptStore.resync();
 
     return () => {
       window.removeEventListener('keydown', globalKeyDown, { capture: true });
@@ -818,18 +770,12 @@
       onClose={() => { showDesktopOverview = false; }}
     />
   {/if}
-  {#if authPrompt}
+  {#if authPromptStore.credential}
     <AuthDialog
-      prompt={authPrompt.prompt}
-      requestId={authPrompt.requestId}
-      onSubmit={(rid, credential) => {
-        send('auth:response', { requestId: rid, credential });
-        authPrompt = null;
-      }}
-      onCancel={(rid) => {
-        send('auth:cancel', { requestId: rid });
-        authPrompt = null;
-      }}
+      prompt={authPromptStore.credential.prompt}
+      requestId={authPromptStore.credential.requestId}
+      onSubmit={(rid, credential) => authPromptStore.respond(rid, credential)}
+      onCancel={(rid) => authPromptStore.cancel(rid)}
     />
   {/if}
   {#if serverReplacePromptStore.current}

@@ -82,3 +82,7 @@ artifacts/
 !.worktrack/templates.json
 # Binds this repo to its worktrack workspace; `worktrack-mcp tui` refuses to guess one.
 !.worktrack/mcp.json
+
+# pnpm owns these directories; an npm lockfile beside pnpm-lock.yaml only drifts.
+src/BeagleTerm.Frontend/package-lock.json
+tests/playwright/package-lock.json

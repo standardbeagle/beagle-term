@@ -39,6 +39,40 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
 
     public bool IsSettled => Volatile.Read(ref _settled) == 1;
 
-    /// <summary>Claims the one terminal report. False: someone already made it.</summary>
-    public bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
+    // Orders every report about this execution against its settlement. A check of IsSettled
+    // followed by an append is two steps: the cancel watchdog could settle (Error + Complete)
+    // between them, and the output callback then appended its Output AFTER the Complete — in the
+    // transcript and on the wire. Reports and the settlement both run under this lock instead.
+    private readonly object _reportLock = new();
+
+    /// <summary>
+    /// Runs <paramref name="report"/> (a transcript append and its notification) unless the
+    /// execution has been settled, atomically with respect to <see cref="TrySettle"/>: no report
+    /// can land after the settlement's. Keep <paramref name="report"/> short and synchronous —
+    /// start a send, never await one. False: settled, nothing ran.
+    /// </summary>
+    public bool TryReport(Action report)
+    {
+        lock (_reportLock)
+        {
+            if (IsSettled) return false;
+            report();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Claims the one terminal report and makes it (<paramref name="report"/>) under the same lock
+    /// <see cref="TryReport"/> takes, so it is the last thing reported about this execution.
+    /// False: someone already made it, and <paramref name="report"/> did not run.
+    /// </summary>
+    public bool TrySettle(Action report)
+    {
+        lock (_reportLock)
+        {
+            if (Interlocked.Exchange(ref _settled, 1) != 0) return false;
+            report();
+            return true;
+        }
+    }
 }

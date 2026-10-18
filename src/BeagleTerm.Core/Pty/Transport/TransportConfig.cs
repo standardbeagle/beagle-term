@@ -55,8 +55,15 @@ public abstract record TransportConfig
     /// <summary>The host as a person names it: a hostname, a distro, a container.</summary>
     public abstract string HostLabel { get; }
 
-    private protected static string SshStyleUri(string scheme, string? username, string hostname, int port)
-        => $"{scheme}://{(username is not null ? $"{username}@" : "")}{hostname}:{port}";
+    /// <summary>
+    /// <c>scheme://[user@]host[:port]</c>. The port is left out when nothing named it, so the URI
+    /// parses back to a config that still leaves it to <c>~/.ssh/config</c> — one that pinned the
+    /// placeholder 22 would turn a restore or a re-adopt into a connect to :22. An IPv6 literal is
+    /// bracketed, or the URI would not parse back at all.
+    /// </summary>
+    private protected static string SshStyleUri(string scheme, string? username, string hostname, int? port)
+        => $"{scheme}://{(username is not null ? $"{username}@" : "")}" +
+           $"{(hostname.Contains(':') ? $"[{hostname}]" : hostname)}{(port is { } p ? $":{p}" : "")}";
 
     /// <summary>
     /// Parse a host URI string into the appropriate TransportConfig.
@@ -92,6 +99,7 @@ public abstract record TransportConfig
             {
                 Hostname = hostname,
                 Port = port ?? 22,
+                PortIsDefaulted = port is null,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -105,6 +113,7 @@ public abstract record TransportConfig
             {
                 Hostname = hostname,
                 Port = port ?? 22,
+                PortIsDefaulted = port is null,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -143,6 +152,7 @@ public abstract record TransportConfig
             {
                 Hostname = hostname,
                 Port = port ?? 22,
+                PortIsDefaulted = port is null,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -201,6 +211,7 @@ public abstract record TransportConfig
         {
             Hostname = hostname,
             Port = port,
+            PortIsDefaulted = resolved.Port is null,
             Username = resolved.User,
             IdentityFiles = resolved.IdentityFiles
         };
@@ -210,6 +221,13 @@ public abstract record TransportConfig
     /// Enriches an SSH or Workspace config with SSH config values.
     /// URI-explicit values win; SSH config fills gaps. Only an UNSPECIFIED port
     /// (null) can be overridden; an explicit :22 is the user's choice and wins.
+    ///
+    /// <para>
+    /// <see cref="SshConfigReader"/> reads the <c>Host</c> blocks of one file — no <c>Include</c>,
+    /// no <c>Match</c> — so a port it does not find is not proof the config has none. Such a port
+    /// stays <see cref="WorkspaceTransportConfig.PortIsDefaulted"/>, and the connect leaves it to
+    /// the SSH client's own reading of the whole config instead of pinning 22.
+    /// </para>
     /// </summary>
     private static TransportConfig ApplySshConfig(TransportConfig config, string hostname,
         int? parsedPort, string? sshConfigPath)
@@ -226,13 +244,20 @@ public abstract record TransportConfig
             {
                 Hostname = resolved.HostName ?? ssh.Hostname,
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ssh.Port,
+                PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ssh.Username ?? resolved.User,
                 IdentityFiles = ssh.IdentityFiles ?? resolved.IdentityFiles
             },
             WorkspaceTransportConfig ws => ws with
             {
                 Hostname = resolved.HostName ?? ws.Hostname,
+                // The name the user gave, kept beside the address it resolved to: the connect
+                // evaluates `Match originalhost` against it, as `ssh <alias>` does.
+                HostAlias = resolved.HostName is { } hn
+                    && !string.Equals(hn, ws.Hostname, StringComparison.OrdinalIgnoreCase)
+                    ? ws.Hostname : ws.HostAlias,
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
+                PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ws.Username ?? resolved.User,
                 IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles
             },
@@ -310,13 +335,16 @@ public abstract record TransportConfig
 public sealed record SshTransportConfig : TransportConfig
 {
     public required string Hostname { get; init; }
+    /// <summary>See <see cref="WorkspaceTransportConfig.Port"/>.</summary>
     public int Port { get; init; } = 22;
+    /// <summary>See <see cref="WorkspaceTransportConfig.PortIsDefaulted"/>.</summary>
+    public bool PortIsDefaulted { get; init; }
     public string? Username { get; init; }
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
 
     public override string Kind => "ssh";
-    public override string? Uri => SshStyleUri("ssh", Username, Hostname, Port);
+    public override string? Uri => SshStyleUri("ssh", Username, Hostname, PortIsDefaulted ? null : Port);
     public override string HostLabel => Hostname;
 }
 
@@ -324,19 +352,64 @@ public sealed record SshTransportConfig : TransportConfig
 public sealed record WorkspaceTransportConfig : TransportConfig
 {
     public required string Hostname { get; init; }
+
+    /// <summary>
+    /// The port as identity knows it: the URI's when it named one, else the alias's <c>Host</c>
+    /// block's <c>Port</c> as <see cref="TransportConfig.Parse(string?)"/> reads it, else 22 — and
+    /// in that last case <see cref="PortIsDefaulted"/> says the 22 is a placeholder.
+    /// </summary>
     public int Port { get; init; } = 22;
+
+    /// <summary>
+    /// True when nothing named <see cref="Port"/> — not the URI, not the <c>Host</c> block the
+    /// parse read — so its 22 is a placeholder. The connect then gives the SSH client no port
+    /// (<c>SshDestinationBuilder</c>) and the client takes one from its own reading of
+    /// <c>~/.ssh/config</c> (<c>Match</c>, <c>Include</c>), else 22: OpenSSH's order. False — the
+    /// default, so a config built by hand connects where it says — pins <see cref="Port"/>, as
+    /// <c>ssh -p</c> does.
+    /// </summary>
+    public bool PortIsDefaulted { get; init; }
+
     public string? Username { get; init; }
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
     public string? ServerVersion { get; init; }
 
+    /// <summary>
+    /// The <c>~/.ssh/config</c> alias this destination was named by, when it was named by one
+    /// whose <c>HostName</c> resolved it to <see cref="Hostname"/> — an imported profile's
+    /// <c>SshConfigHost</c>, or the alias a <c>workspace://box</c> URI parsed through. Null when
+    /// the host was given directly.
+    ///
+    /// <para>
+    /// It is provenance, not identity: <see cref="ConnectionKey"/> and <see cref="Uri"/> stay on
+    /// the resolved host, and the destination the SSH client is handed stays
+    /// <see cref="Hostname"/> (see <c>SshDestinationBuilder</c> for why the alias is never given to
+    /// the client). What it is for is the config evaluation OpenSSH would run against the alias:
+    /// <c>Match originalhost box</c> and <c>%h</c> in a <c>Match exec</c> name the alias, and
+    /// evaluating them against the resolved address silently took a different route than
+    /// <c>ssh box</c> does.
+    /// </para>
+    /// </summary>
+    public string? HostAlias { get; init; }
+
     public override string Kind => "workspace";
     /// <summary>
     /// Always carries the port and a user: two configs for one host that differ only in whether
     /// the user was spelled out must share a connection, not open two.
+    ///
+    /// <para>
+    /// The port is <see cref="Port"/> — the parse-time reading — even when it is a placeholder.
+    /// It has to be: the key is what a second connect is matched against and what state is
+    /// reported under, before any connect has resolved anything. Every producer takes it from the
+    /// same parse (a URI; a profile through the same record; the frontend from the key the backend
+    /// sends), so it stays one key per named destination. Where the port lives somewhere the parse
+    /// does not read (an <c>Include</c>d file, a <c>Match</c> block) the key says :22 while the
+    /// connect goes to the config's port: a stable label on a correct connection, not a second host.
+    /// </para>
     /// </summary>
     public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{Hostname}:{Port}";
-    public override string? Uri => SshStyleUri("workspace", Username, Hostname, Port);
+    public override string? Uri => SshStyleUri("workspace", Username, Hostname, PortIsDefaulted ? null : Port);
     public override string HostLabel => Hostname;
 }
 

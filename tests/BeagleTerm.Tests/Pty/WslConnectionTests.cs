@@ -459,6 +459,72 @@ public class WslSocketPollingTests
         Assert.Contains(" --daemon", script);
         Assert.DoesNotContain("pgrep", script);
     }
+
+    // --- the start's report, which a WSL start now trusts instead of polling behind it ----------
+
+    [Theory]
+    [InlineData("RUNNING", true)]
+    [InlineData("RUNNING\n", true)]
+    [InlineData("RUNNING\r\n", true)]
+    [InlineData("banner\nRUNNING\n", true)]
+    // Anything less than an unambiguous report is "not proven", and the poll runs as before.
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("FAILED: ", false)]
+    [InlineData("FAILED: Unhandled exception", false)]
+    [InlineData("FAILED: line one\nRUNNING", false)] // a log head that happens to end in the marker
+    [InlineData("NOT RUNNING", false)]
+    [InlineData("RUNNING\nsomething after", false)]
+    public void DaemonStartReportedRunning_TrustsOnlyAnUnambiguousReport(string? output, bool expected)
+        => Assert.Equal(expected, RemoteConnectionBase.DaemonStartReportedRunning(output));
+
+    [Fact]
+    public void DaemonStart_PollsFastForTheFirstSecond_WithinTheSameBudget()
+    {
+        using var _ = RemoteHostLayout.UseForTest(null);
+        var script = RemoteConnectionBase.DaemonStartScript("~/.beagle-term/workspace-server", "workspace-server", 30);
+
+        // Twenty 50ms ticks, ending early on the socket, then the 250ms loop from its fifth tick:
+        // the first second is the four ticks it replaces, so 30s is still 120 ticks in all.
+        var fast = script.IndexOf("_f=0; while [ $_f -lt 20 ] && [ ! -S \"$SOCK\" ]; do sleep 0.05;", StringComparison.Ordinal);
+        var slow = script.IndexOf("_i=4; _ng=0; while [ $_i -lt 120 ]", StringComparison.Ordinal);
+        Assert.True(fast > 0 && slow > fast, script);
+        // The launch comes before both waits.
+        Assert.True(script.IndexOf("--daemon </dev/null", StringComparison.Ordinal) < fast, script);
+    }
+
+    [Fact]
+    public void WslStart_ReadsTheStartReport_AndKeepsThePollAsTheFallback()
+    {
+        // Both starts (the bootstrap's and the force-restart) hand the script's output to the
+        // reader; the poll is still reached when the report does not say RUNNING.
+        var source = File.ReadAllText(FindSource("WslConnection.cs"));
+        Assert.Equal(2, CountOf(source, "await AwaitSocketAfterStartAsync(report,"));
+        Assert.Contains("if (DaemonStartReportedRunning(report))", source);
+        Assert.Contains("await PollForSocketAsync(ct, userCt);", source);
+    }
+
+    [Fact]
+    public void WslBootstrap_ProbesOnce_OnTheColdBootBudget()
+    {
+        // The warm-up call ran `dotnet --version` and the probe ran it again: one wsl.exe call and
+        // one dotnet start too many on every connect. The probe IS the first call now.
+        var source = File.ReadAllText(FindSource("WslConnection.cs"));
+        Assert.Contains("await ProbeWslAsync(ct, ColdBootTimeoutMs, \"start\")", source);
+        Assert.DoesNotContain("dotnet --version >/dev/null 2>&1; true", source);
+    }
+
+    private static int CountOf(string text, string needle) => text.Split(needle).Length - 1;
+
+    private static string FindSource(string fileName)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "BeagleTerm", "Pty", "Transport", fileName);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException(fileName);
+    }
 }
 
 public class SessionBridgeEventArgsTests

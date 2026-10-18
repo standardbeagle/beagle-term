@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.IO.Pipes;
-using System.Reflection;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
@@ -59,8 +58,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     }
 
     private ConcurrentDictionary<string, SessionManagerInstance> Managers =>
-        (ConcurrentDictionary<string, SessionManagerInstance>)typeof(BeagleTerm.SessionServer.SessionServer)
-            .GetField("_sessionManagers", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_server)!;
+        _server.ManagerRegistryForTest.Managers;
 
     private async Task<(string Id, SessionManagerInstance Sm)> ConnectAsync(string sessionKey)
     {
@@ -249,7 +247,10 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
 
         Assert.Equal("b10tool:tool-env", await EvalAsync(sm, "(b10tool | Out-String).Trim()"));
         Assert.DoesNotContain(_dir, Environment.GetEnvironmentVariable("PATH") ?? "");
-        Assert.Equal(tool, sm.ResolveSpawnCommand("b10tool"), ignoreCase: OperatingSystem.IsWindows());
+        // And the spawn sites (process.spawn, session.create) find it the same way: their child
+        // environment carries the session's PATH, which SpawnCommandResolver searches first.
+        var childEnv = PtyEnvironment.Build(80, 24, sm.SnapshotEnvironmentOverlay());
+        Assert.Equal(tool, SpawnCommandResolver.Resolve("b10tool", childEnv), ignoreCase: OperatingSystem.IsWindows());
     }
 
     [Fact]

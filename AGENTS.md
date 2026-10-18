@@ -12,7 +12,7 @@ accumulating — the cause of the recurring MSB3021/MSB3027 build-lock failures 
 port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 
 ```bash
-tman gate                  # THE per-change gate: ~45s, ~2056 tests
+tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
@@ -35,6 +35,9 @@ tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwri
 #   start the backend with BEAGLE_E2E_FAIL_RESTORE=3 (fails the first 3 desktop:restore
 #   requests, then recovers), then BEAGLE_E2E_FAIL_RESTORE=3 tman e2e1 ... -g "failed desktop:restore"
 
+tman affected                                  # the edit-run loop: unit tests that mention what changed
+                                               # (uncommitted, else last commit; -Since <ref>, -List, or files)
+tman timings                                   # where test time went: slowest groups/tests/specs of the last runs
 tman testf "FullyQualifiedName~FileTree"       # focused unit filter (no --)
 tman unlock                                    # free Debug DLL locks
 tman stop-daemon                               # stop the persistent local SessionServer
@@ -88,11 +91,16 @@ was reaped mid-batch and the rest of the run skipped on `ERR_CONNECTION_REFUSED`
 
 `scripts/run-e2e.ps1` now does four things about that. It **preflights every batch**: free
 memory above a floor (`BEAGLE_E2E_MIN_FREE_GB`, 5 — it waits up to `BEAGLE_E2E_MEM_WAIT_MIN`,
-then stops and names the largest processes), frontend up (started under its tman name if not),
-backend restarted and healthy. It sets the fixtures up **once**, before batch 1, and a setup
+then stops and names the largest processes), frontend up and current (started under its tman
+name if down, restarted if it started before the newest file under `src/` — a long-lived Vite
+serves a spec's `import('/src/lib/stores/…')` a different module instance than the page's after
+a store edit, which failed the same two specs on every run; another checkout's server on :5273
+stops the run instead), backend restarted and healthy. Targeted runs (`e2e1`) get the same
+frontend check. It sets the fixtures up **once**, before batch 1, and a setup
 failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
 under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
-every failing batch) and appends failed tests to `test-results/e2e/failures.jsonl`, so
+every failing batch, and its page snapshots in `batch-<n>-artifacts/` — the next playwright
+process empties its own output dir) and appends failed tests to `test-results/e2e/failures.jsonl`, so
 `tman e2e status` can say what a killed run did and `tman e2e resume` can carry it on. And it
 separates **stopped** from **failed**: exit 2 means the infrastructure ended the run and no
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
@@ -101,17 +109,18 @@ is not its launcher's — from an agent, use that rather than a backgrounded she
 `BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
 
 **A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
-(`~/.beagle-term.deploy.lock`, `RemoteConnectionBase.AcquireDeployLockScript`) is released by the
+(`~/.beagle-term[-<instance>].deploy.lock` — per instance, so E2E's is `~/.beagle-term-e2e.deploy.lock`;
+`RemoteConnectionBase.AcquireDeployLockScript`) is released by the
 deployer's own `finally`, and a kill runs none; it then ages out after `DeployLockStaleSeconds`
 (300). Until it does, a connect to that host fails with *"Another deploy is in progress ... no
 session server is running yet"* — or, when a daemon is up, attaches WITHOUT the deploy it needed,
 which is how `sc-deployment`'s "version file is written" read `stale-hash` for a reason that had
 nothing to do with deployment. The runner produced this itself: fixture setup restarts the SSH
 containers under the previous backend, whose reconnect loop starts a deploy, and the batch restart
-ends that backend seconds later. `run-e2e.ps1` therefore clears the lock on the hosts it owns (the
-fixture containers and the dedicated distro, never a default one) after every backend restart.
-Diagnose with `ls -la --time-style=+%s ~/.beagle-term.deploy.lock` on the host: a lock older than
-the backend that is running is an orphan.
+ends that backend seconds later. `run-e2e.ps1` therefore clears the e2e instance's lock on the hosts
+it owns (the fixture containers and the dedicated distro, never a default one) after every backend
+restart. Diagnose with `ls -la --time-style=+%s ~/.beagle-term-e2e.deploy.lock` on the host: a lock
+older than the backend that is running is an orphan.
 
 **The deploy lock answers to an owner** (`DeployLockOwner`, `RemoteConnectionBase.TakeDeployLockAsync`
 — one skeleton for both transports, which each had their own copy). The lock's `owner` file holds
@@ -161,7 +170,9 @@ matched the wrapper shell whose command line contained it, killed the shell, and
 never ran — the daemon survived, no redeploy happened, and the "version file is written" tests
 read MISSING for a reason that had nothing to do with deployment. Use the bracket form
 (`'[S]essionServer.dll --daemon'`), which the literal `[S]` in the shell's cmdline does not match;
-`WslConnection` already does this for the same reason. The version marker is the LAST thing the
+`WslConnection` does this for the same reason, and scopes it to ONE instance by matching the
+install directory (`'[.]beagle-term-dev/workspace-server --daemon'`, `RemoteHostLayout.KillOrphanDaemonsScript`)
+— a bare `[w]orkspace-server` pattern stopped every instance's daemon on the host. The version marker is the LAST thing the
 deploy chain writes and a connect can be answered from the shared session manager's reconnect
 while the deploy still runs beside it, so those tests poll for the marker rather than read it once.
 
@@ -242,27 +253,69 @@ declined, and attached to the stale daemon — the tests were green against last
 The switch is the documented headless auto-approve; never set it for a real user. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
 resolves — `playwright.config.ts` injects those vars only for the backend *it* starts (CI
 webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the run its own
-**instance** (`BEAGLETERM_INSTANCE=e2e`), which is both its own socket namespace and its own
-database. By default the dev backend, an **installed app**, and any other checkout share one
-discovery file — and therefore one daemon — and one `sessions.db`. Symptom when they collide: a
-different E2E test fails on each run, because the tests are sometimes driving a daemon spawned by
-the installed Release build instead of the dev tree.
+**instance** (`BEAGLETERM_INSTANCE=e2e`), which is its own socket namespace, its own database, its
+own debug-log directory and, on every WSL/SSH host, its own `~/.beagle-term-e2e`. The dev backend
+is its own instance too (`dev`, defaulted by `start-backend.ps1`/`.sh`); only the **installed app**
+(and anything started with `BEAGLETERM_INSTANCE=default`) is `default`. Symptom when two copies
+share an instance: a different E2E test fails on each run, because the tests are sometimes driving
+a daemon spawned by another build instead of the tree under test.
 
-**Instance isolation is both halves or neither.** `BeagleTermPaths` scopes the database AND the
-socket namespace off one instance name, because isolating either alone leaves a hole: separate
-databases but a shared daemon means one instance can still reach the other's PTY sessions through
-ids it happened to learn; a separate socket but a shared database means two daemons writing the
-same desktop rows. Default (`default`) keeps the historical paths so an upgrade orphans nobody;
-naming an instance moves it to `~/.config/beagleterm/instances/<name>/` and suffixes the socket
-directory. Names are normalised before they become a path component — they also land in a Unix
-socket path, and `sun_path` is a hard 108 bytes that fails `bind()` rather than truncating.
+**Instance isolation is both halves or neither — locally AND on every remote host.**
+`BeagleTermPaths` scopes the database AND the socket namespace off one instance name, because
+isolating either alone leaves a hole: separate databases but a shared daemon means one instance can
+still reach the other's PTY sessions through ids it happened to learn; a separate socket but a
+shared database means two daemons writing the same desktop rows. Default (`default`) keeps the
+historical paths so an upgrade orphans nobody; naming an instance moves it to
+`~/.config/beagleterm/instances/<name>/` and suffixes the socket directory. Names are normalised
+before they become a path component — they also land in a Unix socket path, and `sun_path` is a
+hard 108 bytes that fails `bind()` rather than truncating.
+
+Remote daemons follow the GUI's instance (`RemoteHostLayout`, the one owner of the remote layout).
+They used to be "always the default instance", so the installed app and every dev build deployed
+into one `~/.beagle-term`, bound one socket and took one deploy lock — each found the other's
+daemon on a different build and asked to replace it, and an unanswered question left one running
+on the other's server. Now the default instance keeps exactly the historical remote paths
+(`~/.beagle-term`, `$XDG_RUNTIME_DIR/beagle-term` else `/tmp/beagle-term-<user>`,
+`~/.beagle-term.deploy.lock`, `~/.beagle-term/server.log`), and a named one gets `~/.beagle-term-<name>`
+(payload, version markers, and the daemon's `server.log`), a `-<name>` socket directory (pid file, key), `~/.beagle-term-<name>.deploy.lock`, and a
+daemon + `--attach` relay launched with `env BEAGLETERM_INSTANCE=<name>` so the daemon scopes its
+socket, data and transcripts the same way. Every host script is built from it — never spell
+`.beagle-term` in a script again. The socket prologue mirrors `SocketPathBuilder`'s `sun_path`
+fallbacks with the digests computed GUI-side. `RemoteHostLayoutWslTests` runs the generated
+scripts in WSL against a temp `$HOME`. The daemon's log is the one path the DAEMON computes for
+itself (`ServerLog`), so the directory rule lives in `BeagleTermPaths.ServerDirNameFor` and
+`RemoteHostLayout` publishes it (`ServerLogPath`): a named instance's log used to be
+`~/.beagle-term/server-<name>.log`, inside the default instance's directory, which a default WSL
+redeploy replaced whole. Both transports' redeploys now clear the install directory but keep its
+`*.log` files.
+
+The first `dev` start copies the default `sessions.db` (and WAL) into `instances/dev` once — a copy,
+never a move. Debug logs follow the instance too: `%APPDATA%\BeagleTerm` for `default`,
+`%APPDATA%\BeagleTerm\instances\<name>` otherwise (`DiagnosticLog.DirectoryFor`).
 
 **Tests must never construct `SessionStore()` or `ServiceContainer(sm)` without a store.** The
 parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessions.db` and runs
 migrations against it. `ServiceContainerTests` and `EventBridgeDisposeTests` did exactly that, so
 every `tman gate` silently migrated the live database. It hid for seven migrations because none of
 them removed anything; the eighth rebuilt a table and the installed build could no longer read it.
-Use `TempStore.Create()`.
+Use `TempStore.Create()`. The store opens with `synchronous = NORMAL` (WAL): FULL fsynced every
+commit, which was 7.7 ms of each history insert in the app and most of the time of every
+store-backed test. Under WAL, NORMAL cannot corrupt the database; what it gives up is the last
+commit or two across an OS crash or power loss, never across an app crash.
+
+**Where the gate's time went, and the patterns that took it back.** `pwsh scripts/test-timings.ps1`
+prints the test phase, the **serial tail** (time after the last moment two tests overlapped — the
+`DisableParallelization` collections, which xUnit runs alone after everything else) and the
+classes in it. Things that cost seconds per test and their fixes, in tests that must keep proving
+the same thing: a connect to a CLOSED loopback port costs ~2s on Windows (a refused SYN is
+retried) — use `Helpers/RejectingLoopbackPort`, which accepts and resets; a production budget on
+a give-up path (`ContextWait`, `VerifyTimeoutOverrideMs`, `SessionStore.OverrideBusyTimeoutForTests`)
+— shorten it in the test, keep the production value pinned elsewhere; a deadline or heartbeat
+test — `FakeTimeProvider`; a loop's backoff — `RemoteConnectionManagerBase.BackoffTime` with
+`Helpers/CompressedTimeProvider`. Membership in a `DisableParallelization` collection is the
+expensive part of a slow test: put only what needs to run alone there (`PsRunspaceSerial` is a
+plain collection, serial with itself only; the latency-bound runspace tests live in
+`TimingSensitive`).
 
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
@@ -387,6 +440,14 @@ needed them, and each set of copies had drifted:
 - *A profile's URI* — `TransportConfigProfileFactory.FromProfile(profile).Uri`. A hand-written
   second mapping spelled a user-less SSH profile `workspace://@host:22`, an empty user that
   nothing downstream filled in.
+- *The port an SSH connect uses* — `SshDestinationBuilder` (connect, raw PTY, doctor). A port the
+  URI or the alias's `Host` block named is pinned; one nothing named (`PortIsDefaulted`) is left
+  out of the destination so Tmds.Ssh takes it from its own reading of `~/.ssh/config` (`Match`,
+  `Include`), else 22 — OpenSSH's order. The destination always carried the parse-time port, so a
+  Port the one-file parse cannot see was overridden by 22. `ConnectionKey` still carries the
+  parse-time port (it is needed before any connect); the host stays the resolved HostName, because
+  handing Tmds.Ssh the alias makes it parse the alias's block and it throws on `HostKeyAlias`,
+  `ForwardAgent` and other directives it does not implement.
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
@@ -453,8 +514,12 @@ missing from the live list means one of two opposite things: it exited while the
 (forget it, or dead tiles accumulate), or the daemon that owned it is gone (keep it, and say so).
 `SessionServer.InstanceId` — a fresh GUID per daemon process, returned by `health` and `sm.connect`
 — is what separates them; it is stamped onto each `desktop_attachments` row as
-`daemon_instance_id`. Unknown on either side means "cannot prove a restart", which keeps the old
-forget-on-missing behaviour for pre-migration rows rather than resurrecting stale tiles.
+`daemon_instance_id`. Unknown on either side proves neither: the verdict is `unverified`, and the
+record is kept and reported (an `unverified` interruption, whose Dismiss is what retires it).
+The rule has ONE owner, `SessionReconciler.ForRecords` in the GUI backend: restore sends the
+records it is verifying with its list request (`verify`) and switches on the typed verdict each
+reply carries (`verdicts`; `restore-verdict.ts`). The frontend used to keep its own copy
+(`daemonRestartedSince`), which resolved "unknown" the opposite way — it forgot the record.
 
 Before this, restore resolved every casualty by DELETING the linkage row, so each daemon restart
 silently erased the desktop's contents and they eroded to nothing — the observable symptom being
@@ -556,6 +621,17 @@ the two call sites that legitimately keep their own pending bookkeeping (the fil
 by path so it can cancel a collapsed directory's listing; PTY creation binds a stream, not a reply).
 Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
 every id the request carried. See `.claude/rules/correlation-ids`.
+
+**An abort travels all three hops.** Aborting a sent `rpc.ts` request also sends
+`rpc:cancel {correlationId}`; the GUI dispatcher cancels that message's ambient
+`GuiRequestCancellation.Token`; a handler that passes it to the bridge makes `SessionBridge` send
+`$/cancelRequest {id}`; and the daemon (`ClientRequestCancellations`) cancels the handler token of a
+request whose method `DispatchOrdering.IsCancellable` lists — skipped if still queued (the chain's
+order is kept), stopped if running. Only `sm:completions` opts in today: a superseded completion
+used to run `TabExpansion2` to the end on the session's runspace and chain, and the command typed
+next waited for it (2.1s → 0.09s measured). Never list a mutating method — a cancel can land
+anywhere in its handler. A handler token can now be a single request's, which is why
+`ServerClient` applies the caller's token to the write-lock wait and never to the write itself.
 
 **A command's output can arrive before the frame that says which pane it belongs to.** `sm:exec`
 is answered over two paths nothing orders: the daemon's reply, which the backend awaits and then
@@ -728,6 +804,18 @@ concurrently costs ~4.8s and captures almost none of the benefit. Cold `sm.conne
 `PowerShellHost.StageLogger` prints the per-stage breakdown to the daemon log — use it rather than
 guessing, since an in-test measurement of the same code reports a fraction of the real cost.
 
+The prewarm then warms completion (`PowerShellHost.WarmCompletions`, outside the gate, Lowest
+priority): the first command-name Tab in a process analyses every module on the path and overran
+the engine's 2s budget (3.4s, no native completions); after it a session's first `Get-Proc` is
+~65-125ms. Never "fix" that by raising `CompletionTimeoutMs` — it bounds how long Tab holds the
+runspace ahead of the next command. Every connect after the first adopts a **spare host**
+(`SpareHostPool`, one at most, real daemon only): built after a connect got its host and only
+when no other connect is getting one (a restore burst builds exactly as before), handed out only
+to an identical `SpareHostSpec` (PATH env + `defaultPsBashRc`) and an unchanged `~/.psbashrc`
+fingerprint, otherwise discarded. A connect that finds it still building waits for it rather than
+building fresh — it holds the gate, so a fresh build would wait for it anyway. Measured second
+`sm.connect`: 1.0-1.7s → 4-9ms (`SpareHostProbe`). `BEAGLE_SPARE_HOST=off` switches it off.
+
 **The runspace runs one pipeline, and every read is a pipeline.** Completions, `Get-ChildItem` for
 the file tree, `Env:`, `Set-Location`, the `Get-Command` behind PTY routing — each is a pipeline
 on the session's one runspace, and only `ExecuteAsync` took the exec gate. The dispatcher's
@@ -859,7 +947,23 @@ connection singletons need a serial collection or a bound — gated, with a shri
   process's std handles**, so the original ones are saved and restored — without that, a
   supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
   If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
-- Frontend bundle >500KB Vite warning is pre-existing.
+- Frontend bundle >500KB Vite warning is pre-existing, from two chunks: `main` (~1.0 MB — app
+  code plus xterm, kept eager because PTY blocks restore at startup) and the lazy `FileEditor`
+  chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
+  `import()` only (`lazy-components.ts`, `markdown-renderer.svelte.ts`); main was 2.3 MB when
+  they were static. `startup-bundle.test.ts` fails on a static import that would pull one back.
+- **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
+  for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
+  `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
+  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
+- **A replace-the-server question nobody answered is not a decline.** `IServerReplacementConfirmer.AskReplaceAsync`
+  says who decided (`Approved` / `Declined` / `Unanswered`); a connection that kept an older daemon
+  records `OlderServer`, its manager raises `OlderServerAttached` after `Connected`
+  (`connection:olderServerAttached`), and the tab shows "Replace now" (`connection:replaceServer` →
+  `ReplaceOlderServer`, a replacement connect with the version question approved for that one
+  connect). The log says "Nobody answered…" for a timeout and "declined by user" only for a click.
 - **No unit test may import `@xterm/xterm`.** It was true of exactly one test
   (`pty-setup.test.ts`, for a pure geometry function), and that one file deadlocked
   `tman vitest` — two workers at zero CPU, no output, killed at the 10m cap — while passing
@@ -867,6 +971,15 @@ connection singletons need a serial collection or a bound — gated, with a shri
   The math now lives in `pty-shrink.ts` with `pty-setup.ts` re-exporting it; collect for that
   file went 8.97s → 0.32s and the suite 10m+ → 45s. If a pure helper needs testing, split it
   out rather than importing the module that drags in the terminal.
+- **Vitest runs on `vmThreads`, four workers** (`vite.config.ts`): a VM context per file keeps
+  store singletons per-file (`isolate: false` breaks ~20 files) while reusing the worker and its
+  environment, ~26s → ~17s. It peaks near 2GB instead of 1.1GB; that is the trade. The reused
+  worker also means **a timer a file leaves pending fires during the NEXT file**: a `request()`
+  deadline from a file whose `messages` mock lacked `discardQueued` threw seven unhandled errors
+  attributed to `file-editor.test.ts`, every test green and the run exit 1. Read "This error
+  originated in X" as "X was running", not "X is at fault"; a `messages` mock must carry every
+  export `rpc.ts` calls (`send`, `on`, `onConnectionChange`, `discardQueued`) if the code under
+  test can reach `rpc.ts`.
 
 <!-- agnt:begin (managed by `agnt run` — do not edit inside this block) -->
 agnt MCP server = browser superpowers for AI coding agents. Tools below live on the `agnt` MCP server. Call as MCP tools directly. NOT shell. NOT `agnt <tool>` CLI.

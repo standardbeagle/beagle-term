@@ -113,6 +113,70 @@ public class CopilotServiceIntegrationTests
         Assert.Empty(client.LastSession.SentPrompts);
     }
 
+    /// <summary>
+    /// B01: the in-GUI fallback approved every tool call unseen. It now asks, as the daemon does,
+    /// and the SDK gets the user's answer to that request id.
+    /// </summary>
+    [Theory]
+    [InlineData(BeagleTerm.Acp.AgentPermissionDecision.Approve, "approved")]
+    [InlineData(BeagleTerm.Acp.AgentPermissionDecision.Deny, "denied-interactively-by-user")]
+    [InlineData(BeagleTerm.Acp.AgentPermissionDecision.Cancel, "denied-interactively-by-user")]
+    public async Task PermissionRequest_IsAsked_AndAnsweredByTheUsersDecision(
+        BeagleTerm.Acp.AgentPermissionDecision decision, string expected)
+    {
+        var (service, client) = NewService();
+        await using var _ = service;
+
+        var asked = new List<(string Session, BeagleTerm.Acp.AgentPermissionPrompt Prompt)>();
+        var resolved = new List<string>();
+        service.PermissionRequested += (s, p) => asked.Add((s, p));
+        service.PermissionResolved += (_, _, d) => resolved.Add(d);
+
+        var sessionId = await service.CreateSessionAsync();
+        var pending = client.LastSession!.RaisePermissionRequest("shell", "fullCommandText", "git push --force");
+
+        var (askedSession, prompt) = Assert.Single(asked);
+        Assert.Equal(sessionId, askedSession);
+        Assert.Equal("git push --force", prompt.Detail);
+        Assert.False(pending.IsCompleted, "the fallback decided a tool call without asking");
+
+        Assert.False(service.RespondPermission(sessionId, "perm-unknown", decision));
+        Assert.True(service.RespondPermission(sessionId, prompt.RequestId, decision));
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(expected, result.Kind.Value);
+        Assert.Equal(BeagleTerm.Acp.AgentPermissionPrompts.WireName(decision), Assert.Single(resolved));
+        Assert.False(service.RespondPermission(sessionId, prompt.RequestId, decision), "answered twice");
+    }
+
+    [Fact]
+    public async Task ClosingTheSession_RefusesTheToolItWasWaitingToRun()
+    {
+        var (service, client) = NewService();
+        await using var _ = service;
+
+        var sessionId = await service.CreateSessionAsync();
+        var pending = client.LastSession!.RaisePermissionRequest("write", "fileName", "/etc/hosts");
+        await service.CloseSessionAsync(sessionId);
+
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("denied-no-approval-rule-and-could-not-request-from-user", result.Kind.Value);
+    }
+
+    [Fact]
+    public async Task OnlyAnExplicitApproveAll_SkipsTheQuestion()
+    {
+        var (service, client) = NewService();
+        await using var _ = service;
+        var asked = 0;
+        service.PermissionRequested += (_, _) => asked++;
+
+        await service.CreateSessionAsync(permissionMode: BeagleTerm.Acp.AgentPermissionMode.ApproveAll);
+        var result = await client.LastSession!.RaisePermissionRequest("shell").WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("approved", result.Kind.Value);
+        Assert.Equal(0, asked);
+    }
+
     [Fact]
     public async Task Error_FiresErrorOccurred()
     {
@@ -125,7 +189,11 @@ public class CopilotServiceIntegrationTests
         await service.CreateSessionAsync();
         client.LastSession!.EmitError("boom");
 
-        Assert.Contains("boom", errors);
+        // Fired — with allowlisted text, not the SDK's own (security rule 3: it names whatever
+        // the SDK failed on). The original goes to the diagnostic log.
+        var error = Assert.Single(errors);
+        Assert.DoesNotContain("boom", error);
+        Assert.Equal(BeagleTerm.Acp.AcpService.PublicFailureText(new InvalidOperationException("boom")), error);
     }
 
     [Fact]

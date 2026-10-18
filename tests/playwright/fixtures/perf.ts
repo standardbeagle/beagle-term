@@ -182,6 +182,28 @@ export async function measureEcho(
   );
   await target.first().click();
 
+  // Wait for the shell to finish starting: its output stops changing. Keystrokes typed while
+  // pwsh is still loading PSReadLine are buffered and echoed together at the prompt, so the
+  // first samples measured shell startup (221ms, 1122ms) rather than typing — and only 11 of
+  // 20 keystrokes produced a sample at all. bash starts in milliseconds, which hid it on
+  // WSL/SSH. Quiet alone is not enough — pwsh prints its banner and then loads the profile in
+  // silence — so the text must also end at a prompt. Bounded: a shell that never settles is
+  // measured as it is.
+  const text = () => target.first().innerText().catch(() => "");
+  let last = await text();
+  let stableSince = Date.now();
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+    await page.waitForTimeout(100);
+    const now = await text();
+    if (now !== last) {
+      last = now;
+      stableSince = Date.now();
+    } else if (/[>$#%]\s*$/.test(now.trimEnd()) && Date.now() - stableSince >= 500) {
+      break;
+    }
+  }
+  const startedAt = await page.evaluate(() => performance.now());
+
   for (let i = 0; i < keystrokes; i++) {
     // Printable characters only — control keys may not echo at all, which would leave
     // the echo tracker holding a pending timestamp and skew the next sample high.
@@ -191,12 +213,12 @@ export async function measureEcho(
   // Let the final echo land before reading the ring.
   await page.waitForTimeout(300);
 
-  return page.evaluate(() => {
+  return page.evaluate((since) => {
     const p = (window as any).__beaglePerf;
-    return ((p?.events?.("fe.pty.echo", 500) ?? []) as { durationMs: number }[]).map(
-      (e) => e.durationMs
-    );
-  });
+    return ((p?.events?.("fe.pty.echo", 500) ?? []) as { durationMs: number; atMs: number }[])
+      .filter((e) => e.atMs >= since)
+      .map((e) => e.durationMs);
+  }, startedAt);
 }
 
 /** Reads recorded submit→first-output latencies for the rich command path. */

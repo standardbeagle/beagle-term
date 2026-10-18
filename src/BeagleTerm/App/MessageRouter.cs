@@ -173,11 +173,12 @@ public sealed class MessageRouter : IDisposable
             _workspaceHandler = new WorkspaceMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 transportResolver,
-                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent),
+                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent,
+                _sessionTransportRegistry),
 
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
-            // restarted backend, marks daemon-lost local processes exited so stale PTY input
-            // isn't sent to IDs the new backend never heard of.
+            // restarted backend, ends the processes the daemon proves exited and reports the ones
+            // a daemon restart took as an interruption (SessionReconciler).
             new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
 
             new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),
@@ -204,7 +205,7 @@ public sealed class MessageRouter : IDisposable
 
             new BackgroundExecutionHandler(
                 _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
-                _sessionManager, _dispatcher.JsonOptions, _backgroundedExecutions),
+                _dispatcher.JsonOptions, _backgroundedExecutions),
 
             new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -236,18 +237,20 @@ public sealed class MessageRouter : IDisposable
         foreach (var handler in domainHandlers)
             handler?.Register(_dispatcher.RegisterHandler);
 
-        _dispatcher.SetFallbackHandler((type, payload) =>
+        _dispatcher.SetFallbackHandler(async (type, payload) =>
         {
             if (type.StartsWith("plugin:", StringComparison.Ordinal))
             {
+                // Off the read thread: a plugin message builds the default PowerShell session on
+                // first use and then runs pipelines on its runspace — the createSession trap.
+                await HandlerYield.OffReadThread();
                 _pluginsHandler.HandlePluginMessage(type, payload);
-                return Task.CompletedTask;
+                return;
             }
             // One behaviour for an unknown type, owned by the dispatcher (code + ids). This used
             // to compose a code-less error of its own, which is what the frontend actually saw
             // while the dispatcher's structured branch was dead in production.
             _dispatcher.ReplyUnknownType(type, payload);
-            return Task.CompletedTask;
         });
     }
 

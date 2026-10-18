@@ -14,27 +14,53 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class ServerLogTests
 {
+    private static readonly string Home = Path.Combine(Path.GetTempPath(), "beagle-home");
+
     [Fact]
-    public void TheDefaultInstanceKeepsTheHistoricalFileName()
+    public void TheDefaultInstanceKeepsTheHistoricalPath()
     {
-        Assert.Equal("server.log", ServerLog.FileNameFor(null));
-        Assert.Equal("server.log", ServerLog.FileNameFor(""));
-        Assert.Equal("server.log", ServerLog.FileNameFor(BeagleTermPaths.DefaultInstance));
+        var historical = Path.Combine(Home, ".beagle-term", "server.log");
+        Assert.Equal(historical, ServerLog.ResolveLogPath(null, null, Home));
+        Assert.Equal(historical, ServerLog.ResolveLogPath(null, "", Home));
+        Assert.Equal(historical, ServerLog.ResolveLogPath(null, BeagleTermPaths.DefaultInstance, Home));
+    }
+
+    /// <summary>
+    /// A named instance logs inside its OWN server directory. It used to write
+    /// <c>~/.beagle-term/server-&lt;name&gt;.log</c> — inside the default instance's directory, which a
+    /// default-instance WSL redeploy replaces whole, taking the named instance's log with it.
+    /// </summary>
+    [Fact]
+    public void ANamedInstanceLogsInItsOwnServerDirectory_NotTheDefaultInstances()
+    {
+        var e2e = ServerLog.ResolveLogPath(null, "e2e", Home);
+
+        Assert.Equal(Path.Combine(Home, ".beagle-term-e2e", "server.log"), e2e);
+        Assert.NotEqual(Path.Combine(Home, ".beagle-term"), Path.GetDirectoryName(e2e));
+        Assert.NotEqual(e2e, ServerLog.ResolveLogPath(null, "work", Home));
     }
 
     [Fact]
-    public void ANamedInstanceGetsItsOwnFile()
+    public void TheDaemonsDirectoryIsTheOneTheHostLayoutDeploysInto()
     {
-        Assert.Equal("server-e2e.log", ServerLog.FileNameFor("e2e"));
-        Assert.NotEqual(ServerLog.FileNameFor("e2e"), ServerLog.FileNameFor("work"));
+        // The daemon computes its own path; host scripts get theirs from RemoteHostLayout. Both
+        // come from BeagleTermPaths.ServerDirNameFor, so they name the same file.
+        foreach (var instance in new[] { "default", "e2e", "dev" })
+        {
+            var layout = BeagleTerm.Pty.Transport.RemoteHostLayout.For(instance);
+            Assert.Equal(
+                Path.Combine(Home, layout.ServerDirName, "server.log"),
+                ServerLog.ResolveLogPath(null, instance, Home));
+            Assert.Equal($"$HOME/{layout.ServerDirName}/server.log", layout.ServerLogPath);
+        }
     }
 
     [Fact]
-    public void TheInstanceNameIsNormalisedBeforeItBecomesAFileName()
+    public void TheInstanceNameIsNormalisedBeforeItBecomesAPath()
     {
         // The same normalisation BeagleTermPaths applies to the data directory and socket, so
         // a caller-supplied name cannot pick a path.
-        Assert.Equal("server-a-b.log", ServerLog.FileNameFor("../A/B"));
+        Assert.Equal(Path.Combine(Home, ".beagle-term-a-b", "server.log"), ServerLog.ResolveLogPath(null, "../A/B", Home));
     }
 
     [Fact]
@@ -86,7 +112,7 @@ public class ServerLogTests
             Path.Combine(home, ".beagle-term", "server.log"),
             ServerLog.ResolveLogPath(null, null, home));
         Assert.Equal(
-            Path.Combine(home, ".beagle-term", "server-e2e.log"),
+            Path.Combine(home, ".beagle-term-e2e", "server.log"),
             ServerLog.ResolveLogPath("  ", "e2e", home));
 
         var overridePath = Path.Combine(Path.GetTempPath(), "elsewhere", "daemon.log");

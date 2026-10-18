@@ -4,26 +4,46 @@ using Xunit;
 
 namespace BeagleTerm.Tests.PowerShell;
 
-public class SessionContextManagerTests : IDisposable
+/// <summary>
+/// One in-process <see cref="SessionManager"/> for the class, holding at most one session, built on
+/// first use. Three tests need a session the in-process manager KNOWS (their claim is that knowing
+/// it is not the same as the context manager being able to route it), and a <see cref="Session"/>
+/// is a whole PowerShell host. They each built their own; none of them changes it, and every test
+/// still gets a fresh <see cref="SessionContextManager"/>, which is where all registration lives.
+/// </summary>
+public sealed class InProcessSessionFixture : IDisposable
 {
+    private readonly Lazy<Session> _session;
+
+    public SessionManager SessionManager { get; } = new();
+
+    public InProcessSessionFixture() => _session = new(() => SessionManager.CreateSession("in-process"));
+
+    /// <summary>A session the in-process <see cref="SessionManager"/> holds. Built on first use.</summary>
+    public Session Session => _session.Value;
+
+    public void Dispose() => SessionManager.Dispose();
+}
+
+public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>, IDisposable
+{
+    private readonly InProcessSessionFixture _inProcess;
     private readonly SessionManager _sessionManager;
     private readonly FakeBridgeManager _workspaceBridgeManager;
     private readonly FakeBridgeManager _wslBridgeManager;
     private readonly SessionContextManager _manager;
 
-    public SessionContextManagerTests()
+    public SessionContextManagerTests(InProcessSessionFixture inProcess)
     {
-        _sessionManager = new SessionManager();
+        _inProcess = inProcess;
+        _sessionManager = inProcess.SessionManager;
         _workspaceBridgeManager = new FakeBridgeManager();
         _wslBridgeManager = new FakeBridgeManager();
         _manager = new SessionContextManager(_sessionManager, _workspaceBridgeManager, _wslBridgeManager);
     }
 
-    public void Dispose()
-    {
-        _manager.Dispose();
-        _sessionManager.Dispose();
-    }
+    // The SessionManager is the fixture's and outlives this test.
+    public void Dispose() => _manager.Dispose();
 
     // --- Constructor validation ---
 
@@ -146,7 +166,7 @@ public class SessionContextManagerTests : IDisposable
     [Fact]
     public void IsRegistered_ReturnsFalseForUnregisteredLocalSession()
     {
-        var session = _sessionManager.CreateSession("local-test");
+        var session = _inProcess.Session;
         Assert.False(_manager.IsRegistered(session.Id));
     }
 
@@ -179,7 +199,7 @@ public class SessionContextManagerTests : IDisposable
     [Fact]
     public void GetContext_ThrowsForUnregisteredSession()
     {
-        var session = _sessionManager.CreateSession("my-local");
+        var session = _inProcess.Session;
 
         Assert.Throws<InvalidOperationException>(() => _manager.GetContext(session.Id));
     }
@@ -194,7 +214,7 @@ public class SessionContextManagerTests : IDisposable
     public void GetContext_RemoteTakesPriorityOverLocal()
     {
         // Create a local session, then register same ID as remote
-        var session = _sessionManager.CreateSession("dual");
+        var session = _inProcess.Session;
         var config = new WslTransportConfig { Distro = "Ubuntu" };
         _manager.RegisterBridgeSession(session.Id, config);
 

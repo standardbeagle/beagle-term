@@ -36,6 +36,12 @@ export interface SessionManagerModel {
    * that owned it is gone" — the two look identical from a list of live sessions.
    */
   daemonInstanceId?: string;
+  /**
+   * The saved connection profile this manager was connected through, when it was. A process
+   * created on the manager records it (`DesktopProcess.connectionProfileId`) so a restore
+   * connects through the same profile, not through a reparse of its URI.
+   */
+  profileId?: string;
 }
 
 export interface ProcessModel {

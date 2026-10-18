@@ -1,0 +1,235 @@
+/**
+ * A process's session open is THIS window's request. Two windows on one instance render the same
+ * layout, so they share process ids — and the open's answers are broadcasts. Matching them on the
+ * process id alone let one window adopt another's session and `closeSession` its own.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const handlers = new Map<string, Set<(payload: unknown) => void>>();
+const mockSend = vi.fn();
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  discardQueued: vi.fn(),
+  onConnectionChange: vi.fn(() => () => {}),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+const mockGetSessionManager = vi.fn();
+const mockSessionManagers = new Map<string, unknown>();
+const mockCreateSessionManager = vi.fn();
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    get sessionManagers() { return mockSessionManagers; },
+    connectingMessageFor: () => null,
+    getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    reconnect: vi.fn(),
+    disconnect: vi.fn()
+  }
+}));
+
+import { desktopStore } from './desktop.svelte';
+import { interruptions } from './interruptions.svelte';
+import { restoreStatus } from './restore-status.svelte';
+import { notificationStore } from './notifications.svelte';
+
+function emit(type: string, payload: unknown) {
+  for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+}
+
+function sent(type: string): Record<string, unknown>[] {
+  return mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+}
+
+const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+function proc(id: string) {
+  return desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === id);
+}
+
+describe('opening a process session is this window\'s request', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockImplementation((id: string) =>
+      id === 'sm-wsl' ? { id, connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' }
+      : id === 'sm-local' ? { id, connectionKind: 'local', connectionUri: null } : undefined);
+    mockSessionManagers.clear();
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockImplementation(() => Promise.resolve({ sessionManagerId: 'sm-x' }));
+    notificationStore.dismissAll();
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', { desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }] });
+  });
+
+  it('sends createSession correlated, and binds the reply that answers it', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-local', 'p1');
+    const [request] = sent('createSession');
+    expect(request).toMatchObject({ processId: 'p1', sessionManagerId: 'sm-local' });
+    expect(typeof request.correlationId).toBe('string');
+
+    emit('session:created', { correlationId: request.correlationId, sessionId: 'sess-1', processId: 'p1' });
+    await flush();
+    expect(proc('p1')!.sessionId).toBe('sess-1');
+  });
+
+  it('ignores another window\'s session:created for the same process id', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-local', 'p1');
+    const [mine] = sent('createSession');
+    emit('session:created', { correlationId: mine.correlationId, sessionId: 'sess-mine', processId: 'p1' });
+    await flush();
+    mockSend.mockClear();
+
+    // The second window restored the same layout and opened its own session for p1.
+    emit('session:created', { correlationId: 'other-window', sessionId: 'sess-theirs', processId: 'p1' });
+    await flush();
+
+    expect(proc('p1')!.sessionId).toBe('sess-mine');
+    expect(sent('closeSession')).toEqual([]);
+  });
+
+  it('ignores another window\'s workspace:error for the same process id', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl', 'p1');
+    expect(sent('workspace:openTab')).toHaveLength(1);
+
+    emit('workspace:error', { correlationId: 'other-window', host: 'wsl://Ubuntu', processId: 'p1', error: 'boom' });
+    await flush();
+
+    expect(proc('p1')).toBeDefined();
+    expect(proc('p1')!.connectionStatus).toBeUndefined();
+    expect(restoreStatus.connectFailure('p1')).toBeUndefined();
+  });
+
+  it('applies its own workspace:error', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl', 'p1');
+    const [request] = sent('workspace:openTab');
+    emit('workspace:error', { correlationId: request.correlationId, host: 'wsl://Ubuntu', processId: 'p1', error: 'refused' });
+    await flush();
+
+    // A fresh stub this page created: removed, and the toast says why.
+    expect(proc('p1')).toBeUndefined();
+    expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Workspace connection failed']);
+  });
+
+  it('ignores another window\'s session:error', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-local', 'p1');
+    emit('session:error', { correlationId: 'other-window', processId: 'p1', error: 'boom' });
+    await flush();
+    expect(proc('p1')).toBeDefined();
+  });
+
+});
+
+/**
+ * Attaching a discovered PowerShell session must adopt THAT session manager. The daemon indexes
+ * managers by session key, so the identity a connect presents decides which runspace it gets:
+ * the adopted tab used to connect under its own new process id, and the daemon built a fresh
+ * runspace — a usable prompt without the variables the user attached for.
+ *
+ * The connect is mocked with the daemon's key contract: the original key reaches the original
+ * manager, any other key builds a new one.
+ */
+describe('attaching a discovered PowerShell session', () => {
+  const ORIGINAL_KEY = 'original-process-key';
+  const ORIGINAL_MANAGER = 'original-existing-runspace';
+
+  const attachReply = {
+    correlationId: 'attach-req', sessionId: ORIGINAL_MANAGER, sessionManagerId: ORIGINAL_MANAGER,
+    sessionKey: ORIGINAL_KEY, name: 'WS: Ubuntu', host: 'Ubuntu', desktopId: 'd1', type: 'ps'
+  };
+
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    const wsl = { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', connectionKey: 'Ubuntu' };
+    mockSessionManagers.clear();
+    // The page's existing connection to the host, which the attach dialog listed sessions on.
+    mockSessionManagers.set('sm-wsl', wsl);
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-wsl' ? wsl : undefined));
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockImplementation(
+      (_kind: unknown, _uri: unknown, _cwd: unknown, key: unknown) =>
+        Promise.resolve({ sessionManagerId: key === ORIGINAL_KEY ? ORIGINAL_MANAGER : `fresh-runspace-for-${key}` }));
+    notificationStore.dismissAll();
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', { desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }] });
+  });
+
+  it('an attach reply on the bus opens no tab; only the window that asked adopts it', async () => {
+    emit('session:created', attachReply);
+    await flush();
+    expect(desktopStore.desktops[0].processes).toHaveLength(0);
+  });
+
+  it('connects under the adopted manager\'s key and binds the original manager, not a fresh one', async () => {
+    const processId = desktopStore.adoptAttachedSession(attachReply)!;
+    expect(processId).toBeTruthy();
+    // The new tab is its own process; its identity on the daemon is the adopted session's key.
+    expect(processId).not.toBe(ORIGINAL_KEY);
+
+    // Let the asynchronous rebind settle: the connect, then the session open.
+    await flush();
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, ORIGINAL_KEY);
+    expect(proc(processId)!.sessionManagerId).toBe(ORIGINAL_MANAGER);
+
+    const [open] = sent('workspace:openTab');
+    expect(open).toMatchObject({ host: 'wsl://Ubuntu', processId, sessionManagerId: ORIGINAL_MANAGER });
+    emit('session:created', { correlationId: open.correlationId, sessionId: ORIGINAL_MANAGER, processId, host: 'wsl://Ubuntu' });
+    await flush();
+    expect(proc(processId)!.sessionId).toBe(ORIGINAL_MANAGER);
+    // The adopted session's transcript is what the tab shows.
+    expect(sent('getHistory')).toContainEqual(expect.objectContaining({ sessionId: ORIGINAL_MANAGER }));
+  });
+
+  it('persists the key, so a reload reconnects to the same manager', async () => {
+    const processId = desktopStore.adoptAttachedSession(attachReply)!;
+    await flush();
+    const [added] = sent('desktop:addProcess');
+    expect(added).toMatchObject({ desktopId: 'd1', process: { id: processId, type: 'powershell', sessionKey: ORIGINAL_KEY } });
+
+    // The reload: the layout comes back with that row, and the restore connects it.
+    handlers.clear();
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{ ...(added.process as Record<string, unknown>), isForeground: true }]
+      }]
+    });
+    await flush();
+
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, ORIGINAL_KEY);
+    expect(mockCreateSessionManager).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, processId);
+    expect(proc(processId)!.sessionManagerId).toBe(ORIGINAL_MANAGER);
+    expect(proc(processId)!.sessionKey).toBe(ORIGINAL_KEY);
+  });
+
+  it('opens no tab for a reply that does not name the session\'s key', async () => {
+    const { sessionKey: _omitted, ...keyless } = attachReply;
+    expect(desktopStore.adoptAttachedSession(keyless)).toBeNull();
+    await flush();
+    expect(desktopStore.desktops[0].processes).toHaveLength(0);
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+  });
+});

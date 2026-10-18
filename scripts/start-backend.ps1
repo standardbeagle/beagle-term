@@ -4,6 +4,10 @@
 param(
     [int]$Port = 5280,
     [switch]$NoWatch,
+    # Start the build already on disk: no restore, no build, no watch. For a restart whose
+    # sources cannot have changed — run-e2e.ps1 between batches, where a restore plus a watch
+    # build was 25-46s of every restart. Without a build on disk it fails rather than builds.
+    [switch]$NoBuild,
     # Point the app at tests/playwright/.ssh-test-state so the `beagle-test-ssh*`
     # host aliases resolve to the Docker fixtures. Required for SSH E2E against a
     # hand-started backend: playwright.config.ts only injects these for the backend
@@ -73,6 +77,44 @@ if ($IsolatedRuntime) {
     Write-Host "Replace stale remote session servers without asking (headless)" -ForegroundColor Gray
 }
 
+# The DEV backend is its own instance unless told otherwise. It used to run as `default`, the
+# same as the installed app (%USERPROFILE%\.local\opt\beagle-term): one discovery file, so one
+# local daemon serving both; one sessions.db; one %APPDATA%\BeagleTerm log directory; and on every
+# WSL/SSH host one ~/.beagle-term, one socket and one deploy lock — so each build found the
+# other's daemon running a different build and asked to replace it. As `dev` it has its own of
+# every one of those (BeagleTermPaths, RemoteHostLayout, DiagnosticLog). An explicit value wins:
+# -IsolatedRuntime above sets `e2e`, and BEAGLETERM_INSTANCE=default deliberately shares the
+# installed app's daemon and desktops again.
+if (-not $env:BEAGLETERM_INSTANCE) {
+    $env:BEAGLETERM_INSTANCE = 'dev'
+    Write-Host "Instance: dev (own daemon, database, logs; ~/.beagle-term-dev on remote hosts). Set BEAGLETERM_INSTANCE=default to share the installed app's." -ForegroundColor Gray
+}
+
+# One-time migration of the developer's desktops and profiles into the dev instance: the first
+# time the `dev` instance starts with no database of its own, it gets a COPY of the default
+# instance's (never a move — the installed app keeps its own, untouched). Sessions recorded in the
+# copy belonged to the default instance's daemon, which this instance never talks to, so restore
+# reports them as interrupted rather than reattaching them; profiles, layout and history carry over.
+# The paths mirror BeagleTermPaths.DataDirectoryFor; the WAL is copied with the database so
+# changes not yet checkpointed come along.
+if ($env:BEAGLETERM_INSTANCE -eq 'dev') {
+    $configRoot = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.config\beagleterm'
+    $sourceDb = Join-Path $configRoot 'sessions.db'
+    $targetDir = Join-Path $configRoot 'instances\dev'
+    $targetDb = Join-Path $targetDir 'sessions.db'
+    if (-not (Test-Path -LiteralPath $targetDb) -and (Test-Path -LiteralPath $sourceDb)) {
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        Copy-Item -LiteralPath $sourceDb -Destination $targetDb
+        if (Test-Path -LiteralPath "$sourceDb-wal") {
+            Copy-Item -LiteralPath "$sourceDb-wal" -Destination "$targetDb-wal"
+        }
+        Write-Host "One-time migration: copied the default instance's database into the dev instance" -ForegroundColor Yellow
+        Write-Host "  from $sourceDb" -ForegroundColor Yellow
+        Write-Host "  to   $targetDb" -ForegroundColor Yellow
+        Write-Host "  (the original is untouched; delete the copy to take a fresh one next start)" -ForegroundColor Yellow
+    }
+}
+
 if ($ClaudeMock) {
     $mock = Join-Path $PSScriptRoot '..\tests\playwright\fixtures\mock-claude.js'
     $mock = [IO.Path]::GetFullPath($mock)
@@ -109,6 +151,12 @@ if ($AcpMock) {
     }
     $env:BEAGLE_ACP_COMMAND = "node $acpMockPath"
     Write-Host "ACP mock: $env:BEAGLE_ACP_COMMAND" -ForegroundColor Gray
+}
+
+if ($NoBuild) {
+    Write-Host "Starting the existing build on port $Port (no restore, no build)..." -ForegroundColor Cyan
+    dotnet run --project src/BeagleTerm/BeagleTerm.csproj --no-build --no-restore -- --dev-server --port $Port
+    exit $LASTEXITCODE
 }
 
 Write-Host "Restoring packages..." -ForegroundColor Gray

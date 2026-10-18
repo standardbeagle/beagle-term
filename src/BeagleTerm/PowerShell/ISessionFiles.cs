@@ -1,0 +1,61 @@
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// A session's files, on whatever host the session lives on. Reached through
+/// <see cref="ISessionContext.Files"/> — a sub-context, not a set of passthroughs on the session
+/// itself. <see cref="BridgeSessionContext"/> used to forward each of these by hand to
+/// <c>BridgeFileContext</c>, which is how it grew past a thousand lines while doing none of it.
+/// </summary>
+public interface ISessionFiles
+{
+    /// <summary>
+    /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage).
+    /// </summary>
+    Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+        string path, CancellationToken ct = default);
+
+    /// <summary>
+    /// Read a text file's content, truncating at maxSize bytes if needed.
+    /// Returns (content, truncated, totalSizeInBytes, errorMessage).
+    /// </summary>
+    Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+        string path, long maxSize, CancellationToken ct = default);
+
+    /// <summary>
+    /// Read a file for editing. A missing file reads as empty with <c>IsNew</c>. The cwd resolves a
+    /// relative path; the reply's <see cref="FileEditRead.ResolvedPath"/> is the absolute path it
+    /// resolved to on the session's host, which an editor pins and saves to from then on — never
+    /// the relative path again, which a later cwd would point somewhere else (B03). It also carries
+    /// the baseline <see cref="FileEditRead.Version"/> a save must name, and the text encoding and
+    /// newline convention a save writes back in (B09).
+    /// </summary>
+    Task<FileEditRead> ReadFileAsync(
+        string path, string? cwd, CancellationToken ct = default);
+
+    /// <summary>
+    /// Write a file for editing. Creates parent directories as needed. With an expected version
+    /// the host replaces the file only if it is still that version; otherwise the result carries a
+    /// typed <see cref="FileEditWrite.Conflict"/> rather than an error (B04).
+    /// </summary>
+    Task<FileEditWrite> WriteFileAsync(
+        string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default);
+
+    Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+        string path, CancellationToken ct = default);
+
+    Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+        string path, string? cwd, byte[] content, CancellationToken ct = default);
+}
+
+/// <summary>A session's environment variables (see <see cref="ISessionContext.EnvironmentVariables"/>).</summary>
+public interface ISessionEnvironmentVariables
+{
+    /// <summary>Get all environment variables from the session.</summary>
+    Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default);
+
+    /// <summary>Set an environment variable in the session.</summary>
+    Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default);
+
+    /// <summary>Delete an environment variable from the session.</summary>
+    Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default);
+}

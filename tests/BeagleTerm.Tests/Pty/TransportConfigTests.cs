@@ -516,6 +516,93 @@ public class TransportConfigTests
         finally { File.Delete(cfg); }
     }
 
+    // ---- Who decides the port: the URI, then ~/.ssh/config, then 22 ----
+
+    [Theory]
+    // Named by the URI: pinned, whatever the config says (ssh -p).
+    [InlineData("workspace://me@box:4444", "Host box\n  HostName 10.0.0.5\n  Port 2222\n", 4444, false, "me@10.0.0.5:4444")]
+    [InlineData("workspace://me@box:22", "Host box\n  HostName 10.0.0.5\n  Port 2222\n", 22, false, "me@10.0.0.5:22")]
+    // Named by the alias's Host block: pinned to it, as before.
+    [InlineData("workspace://me@box", "Host box\n  HostName 10.0.0.5\n  Port 2222\n", 2222, false, "me@10.0.0.5:2222")]
+    // Named nowhere the parse reads — a Match block, an Include — so 22 is only a placeholder and
+    // the connect must leave the port to the SSH client's own reading of the config.
+    [InlineData("workspace://me@box", "Host box\n  HostName 10.0.0.5\nMatch host 10.0.0.5\n  Port 2200\n", 22, true, "me@10.0.0.5")]
+    [InlineData("workspace://me@box", "Include conf.d/*\n", 22, true, "me@box")]
+    [InlineData("workspace://me@box", "", 22, true, "me@box")]
+    public void Parse_ThePortIsPinnedOnlyWhenSomethingNamedIt(
+        string uri, string sshConfig, int port, bool defaulted, string destination)
+    {
+        var cfg = WriteSshConfig(sshConfig);
+        try
+        {
+            var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(uri, cfg));
+
+            Assert.Equal(port, config.Port);
+            Assert.Equal(defaulted, config.PortIsDefaulted);
+            Assert.Equal(destination, SshDestinationBuilder.Build(config));
+            // Identity always carries a port (the parse-time one), so one named destination is
+            // one connection key whether or not the connect leaves the port to the config.
+            Assert.EndsWith($":{port}", config.ConnectionKey);
+        }
+        finally { File.Delete(cfg); }
+    }
+
+    [Fact]
+    public void Uri_OfAPlaceholderPort_LeavesItOut_SoParsingItBackStillLeavesItToTheConfig()
+    {
+        var cfg = WriteSshConfig("Include conf.d/*\n");
+        try
+        {
+            var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://me@box", cfg));
+            Assert.Equal("workspace://me@box", config.Uri);
+
+            var reparsed = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(config.Uri!, cfg));
+            Assert.Equal(config, reparsed);
+        }
+        finally { File.Delete(cfg); }
+    }
+
+    [Fact]
+    public void BareAlias_WithNoPortInItsHostBlock_LeavesThePortToTheConfig()
+    {
+        var cfg = WriteSshConfig("Host box\n  HostName 10.0.0.5\n");
+        try
+        {
+            var config = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("box", cfg));
+            Assert.True(config.PortIsDefaulted);
+            Assert.Equal($"{Environment.UserName}@10.0.0.5", SshDestinationBuilder.Build(config));
+        }
+        finally { File.Delete(cfg); }
+    }
+
+    [Fact]
+    public void Destination_BracketsAnIPv6Literal_SoAnOmittedPortIsNotReadFromTheAddress()
+    {
+        Assert.Equal("me@[::1]", SshDestinationBuilder.Build(
+            new WorkspaceTransportConfig { Hostname = "::1", Username = "me", PortIsDefaulted = true }));
+        Assert.Equal("me@[::1]:8022", SshDestinationBuilder.Build(
+            new WorkspaceTransportConfig { Hostname = "::1", Username = "me", Port = 8022 }));
+    }
+
+    [Fact]
+    public void HandBuiltConfig_PinsItsPort()
+        => Assert.Equal("me@box:22", SshDestinationBuilder.Build(
+            new WorkspaceTransportConfig { Hostname = "box", Username = "me" }));
+
+    [Theory]
+    // Imported from ~/.ssh/config with no Port found: the same placeholder Parse makes.
+    [InlineData("box", 22, true)]
+    [InlineData("box", 2222, false)]
+    // Made by hand: the user's port, pinned even when it is 22.
+    [InlineData(null, 22, false)]
+    public void FromProfile_TreatsAnImportedPlaceholderPortAsParseDoes(string? sshConfigHost, int port, bool defaulted)
+    {
+        var profile = MakeProfile("ssh") with { SshConfigHost = sshConfigHost, Port = port };
+        var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfigProfileFactory.FromProfile(profile));
+        Assert.Equal(defaulted, config.PortIsDefaulted);
+        Assert.Equal(defaulted ? "workspace://user@example.com" : $"workspace://user@example.com:{port}", config.Uri);
+    }
+
     private static ConnectionProfile MakeProfile(string transportKind)
     {
         var now = DateTime.UtcNow;

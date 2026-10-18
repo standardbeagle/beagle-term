@@ -19,7 +19,7 @@ public sealed class DesktopLifecycleTests : IDisposable
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-life-{Guid.NewGuid():N}.db");
     private readonly SessionStore _store;
 
-    public DesktopLifecycleTests() => _store = new SessionStore(_dbPath);
+    public DesktopLifecycleTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
 
     public void Dispose()
     {

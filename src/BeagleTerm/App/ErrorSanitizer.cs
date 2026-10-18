@@ -55,6 +55,9 @@ internal static class ErrorSanitizer
         // "No session is connected" / "Unknown session" / "Session bridge not available" — fixed
         // strings thrown only by SessionManagerBridgeResolver.
         typeof(BeagleTerm.App.Handlers.SessionRuntimeUnavailableException),
+        // Two fixed sentences chosen by the constructor: an imported profile cannot be edited or
+        // deleted here, and where to make the change instead.
+        typeof(BeagleTerm.Store.ReadOnlyProfileException),
     };
 
     /// <summary>

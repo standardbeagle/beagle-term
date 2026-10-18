@@ -68,10 +68,11 @@ internal sealed class PluginsHandler : IMessageHandler
             return;
         }
 
-        // Plugin variable injection and event firing require direct runspace access
-        // (SetVariable injects .NET objects, event firing references those variables).
-        // This stays on the local Session companion until SetVariable/GetVariable are
-        // added to ISessionContext. The context manager is available for future migration.
+        // Plugin variable injection and event firing need direct runspace access: SetVariable
+        // injects a live .NET object (PluginMessageSender, which calls back into this process's
+        // MessageSender), and that cannot cross the bridge. So plugins keep ONE GUI-side runspace
+        // of their own — the SessionManager's default session, built on the first plugin message
+        // and never before. It is the only PowerShell host the GUI builds; tabs no longer get one.
         var session = _sessionManager.GetOrCreateDefaultSession();
         EnsurePluginFunctionsInjected(session);
 

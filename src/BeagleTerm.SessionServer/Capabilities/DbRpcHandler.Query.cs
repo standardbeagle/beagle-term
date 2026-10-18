@@ -23,7 +23,8 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// </remarks>
 internal sealed partial class DbRpcHandler
 {
-    private const int QueryTimeoutSeconds = 2;
+    /// <summary>The production deadline for one query or schema read.</summary>
+    internal static readonly TimeSpan DefaultQueryTimeout = TimeSpan.FromSeconds(2);
 
     private async Task Query(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -70,12 +71,12 @@ internal sealed partial class DbRpcHandler
     /// unbounded recursive CTE, a cross join of the schema) mid-step; it surfaces as
     /// SQLITE_INTERRUPT. Every failure maps to one allowlisted message — never an exception's text.
     /// </summary>
-    private static (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
+    private (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
         CancellationToken cancellationToken, Func<CancellationToken, T> work, string timedOut, string rejected)
         where T : class
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        timeout.CancelAfter(_queryTimeout);
         using var interrupt = timeout.Token.Register(static state =>
         {
             if (state is SqliteConnection c && c.Handle is { } handle)
@@ -450,9 +451,12 @@ internal sealed partial class DbRpcHandler
     {
         private static readonly int RowEnvelopeBytes = JsonRpcProtocol.SerializedUtf8Length(new DbRow([]));
         private long _used = Encoding.UTF8.GetByteCount(JsonRpcProtocol.SerializeResponse(requestId, emptyResult)) + 1;
+        // Every cell is measured; serializing each into its own byte[] just to read .Length
+        // serialized the whole reply a second time and allocated it again cell by cell.
+        private readonly JsonRpcProtocol.Utf8LengthMeter _meter = new();
 
         /// <summary>Adds one top-level list item (a column, a table) and its comma, if it fits.</summary>
-        public bool TryAddItem<T>(T item) => TryReserve(JsonRpcProtocol.SerializedUtf8Length(item) + 1);
+        public bool TryAddItem<T>(T item) => TryReserve(_meter.Measure(item) + 1);
 
         public Row BeginRow() => new(this);
 
@@ -472,7 +476,7 @@ internal sealed partial class DbRpcHandler
 
             public bool TryAddCell(DbScalar cell)
             {
-                _bytes += JsonRpcProtocol.SerializedUtf8Length(cell) + (_cells++ > 0 ? 1 : 0);
+                _bytes += budget._meter.Measure(cell) + (_cells++ > 0 ? 1 : 0);
                 return budget._used + _bytes <= DbContractLimits.MaxResultBytes;
             }
 

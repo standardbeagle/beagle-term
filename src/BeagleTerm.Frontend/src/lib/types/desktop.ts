@@ -38,7 +38,11 @@ export interface DesktopProcess {
   daemonProcessId?: string;
   /** The daemon instance that owned `daemonProcessId` when it was recorded (restart vs exit). */
   daemonInstanceId?: string;
-  /** The session-manager key the PTY was spawned under; absent means the process id. */
+  /**
+   * The session-manager key this process connects under; absent means the process id. A PTY tile
+   * records the key it was spawned under; a PowerShell tab that attached an existing session
+   * records the key the daemon published that session under, so it reconnects to the same shell.
+   */
   sessionKey?: string;
   /**
    * Desktop-level PTY only: the argv `command` was started with. Persisted as a list (never a
