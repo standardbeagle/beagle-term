@@ -60,6 +60,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         _clients = clients;
 
         Register("sm.connect", HandleSmConnect);
+        Register("sm.attach", HandleSmAttach);
         Register("sm.reconcile", HandleSmReconcile);
         Register("sm.exec", (c, r, ct) => HandleSmExec(c, r, ct, routePty: false));
         Register(ExecRoutedMethod, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
@@ -670,13 +671,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
             // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
             // to run commands on (its holder id travels in the error data, for an informed
-            // `force`). A DETACHED manager has no holder, and neither has one whose holder has
-            // stopped reading but whose disconnect cleanup has not marked it detached yet
-            // (ServerClient.IsLiveHolder).
-            var holder = sm.DisconnectedAt is null
-                && (_clients is null || ServerClient.IsLiveHolderId(_clients, sm.ClientId))
-                ? sm.ClientId : null;
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, holder, ct))
+            // `force`).
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
                 return false;
 
             var previous = sm.ClientId;
@@ -693,6 +689,115 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     SessionManagerInstance.StoppingMessage, ct);
             return false;
         }
+    }
+
+    /// <summary>
+    /// The client that holds <paramref name="sm"/> and is still there to hold it, or null. A
+    /// DETACHED manager has no holder, and neither has one whose holder has stopped reading but
+    /// whose disconnect cleanup has not marked it detached yet (ServerClient.IsLiveHolder).
+    /// </summary>
+    private string? LiveHolderOf(SessionManagerInstance sm)
+        => sm.DisconnectedAt is null
+            && (_clients is null || ServerClient.IsLiveHolderId(_clients, sm.ClientId))
+            ? sm.ClientId : null;
+
+    /// <summary>Fixed public text: a manager <c>sm.attach</c> cannot hand on under a stable key.</summary>
+    internal const string NotAttachableMessage =
+        "This session was not opened under a stable key, so it cannot be attached from another window";
+
+    /// <summary>
+    /// <c>sm.attach {sessionManagerId, force?}</c> — adopt an EXISTING manager, named by its id, as
+    /// the attach dialog's "resume this shell" does.
+    ///
+    /// <para>
+    /// The dialog used to verify the id with a <c>ps.execute</c> and then open a tab whose connect
+    /// was keyed by the new tab's own process id. <c>sm.connect</c> indexes by key, so that connect
+    /// built a FRESH runspace: the user picked a shell for its variables, functions and cwd and got
+    /// a new one, under a tab named after the old. Here the manager itself is handed over, and the
+    /// reply says the key it is published under (<c>sessionKey</c>) — its canonical identity. The
+    /// adopting tab connects and reconnects under that key, so the next <c>sm.connect</c>, and every
+    /// one after a reload, reattaches this same manager instead of building another.
+    /// </para>
+    /// <para>
+    /// The holder is honoured as <c>sm.exec</c>'s takeover honours it: a manager another live
+    /// client holds is refused with that client's id in the data (the GUI reads it as
+    /// <c>held-elsewhere</c>), and only a caller that names that holder in <c>force</c> takes it.
+    /// A detached manager belongs to whoever reclaims it. Under the manager's key lock, so the
+    /// sweep, a stop or a connect for the key cannot interleave with the judgement and hand-over.
+    /// </para>
+    /// <para>
+    /// A manager published under no client key (a client's default, or a keyless URI slot) is
+    /// refused rather than adopted: there is no key a reload could present to reach it again, and
+    /// an attach that works until the next reload is the defect this method exists to remove.
+    /// </para>
+    /// </summary>
+    private async Task HandleSmAttach(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+
+        var id = request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(id))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionManagerId' parameter", ct);
+            return;
+        }
+
+        Task NotFound() => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+            "Session manager not found",
+            new { sessionManagerId = id, daemonInstanceId = SessionServer.InstanceId }, ct);
+
+        if (!_registry.TryGet(id, out var sm))
+        {
+            await NotFound();
+            return;
+        }
+
+        using var keyLock = await _registry.EnterKeyLockAsync(SessionManagerRegistry.LockKeyOf(sm), ct);
+        // Removed (or replaced under the id) while this waited for the lock.
+        if (!_registry.TryGet(id, out var current) || !ReferenceEquals(current, sm))
+        {
+            await NotFound();
+            return;
+        }
+
+        if (SessionManagerRegistry.SessionKeyOf(sm.IndexKey) is not { } sessionKey
+            || !_registry.IsIndexedAs(sm.IndexKey!, sm.Id))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                NotAttachableMessage, new { sessionManagerId = id }, ct);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
+            return;
+
+        var previous = sm.ClientId;
+        try
+        {
+            HandOver(client, sm);
+        }
+        catch (InvalidOperationException)
+        {
+            // Reattach refuses a stopping manager.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                SessionManagerInstance.StoppingMessage, ct);
+            return;
+        }
+        ServerLog.Log($"sm.attach: client {Short(client.Id)} adopted session manager {Short(sm.Id)} " +
+            $"from {Short(previous)}");
+
+        var envInfo = sm.GetEnvironmentInfo();
+        await client.WriteResponseAsync(request.Id, new
+        {
+            sessionManagerId = sm.Id,
+            sessionKey,
+            cwd = sm.Cwd,
+            env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
+            shell = envInfo.PsVersion,
+            reattached = true,
+            daemonInstanceId = SessionServer.InstanceId
+        }, ct);
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

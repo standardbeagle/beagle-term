@@ -61,8 +61,22 @@ internal sealed class SessionManagerRegistry
     /// </summary>
     public static string IndexKeyFor(string? sessionKey, string? connectionUri)
         => !string.IsNullOrEmpty(sessionKey)
-            ? "key:" + sessionKey
+            ? SessionKeyPrefix + sessionKey
             : "uri:" + (string.IsNullOrEmpty(connectionUri) ? LocalConnectionUri : connectionUri);
+
+    private const string SessionKeyPrefix = "key:";
+
+    /// <summary>
+    /// The client-supplied session key an index key was built from (<see cref="IndexKeyFor"/>'s
+    /// inverse), or null for a URI-keyed slot or no key at all. It is what a client presents to
+    /// <c>sm.connect</c> to reach the same manager again — the identity <c>sm.attach</c> hands an
+    /// adopting window so its reload comes back to the shell it adopted.
+    /// </summary>
+    public static string? SessionKeyOf(string? indexKey)
+        => indexKey is not null && indexKey.StartsWith(SessionKeyPrefix, StringComparison.Ordinal)
+            && indexKey.Length > SessionKeyPrefix.Length
+            ? indexKey[SessionKeyPrefix.Length..]
+            : null;
 
     /// <summary>
     /// The key a manager's lock is taken under: its reattach key, so a connect, a stop and the
