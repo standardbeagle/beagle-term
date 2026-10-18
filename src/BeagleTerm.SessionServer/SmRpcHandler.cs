@@ -22,6 +22,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // connectionUri) so a client cannot pass sessionKey="ssh://host" and collide with a
     // URI-keyed slot. The prefix is applied at EVERY read/write of this dictionary.
     private readonly ConcurrentDictionary<string, string> _reattachIndex;
+    internal const string SessionKeyPrefix = "key:";
     // Every accepted execution (queued or running) — see SmExecutionRecord.
     private readonly ConcurrentDictionary<string, SmExecutionRecord> _runningExecutions = new();
     // The command queue is the manager's own (SessionManagerInstance.ExecQueue): bounded and FIFO,
@@ -49,6 +50,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
+
+    /// <summary>
+    /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
+    /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
+    /// </summary>
+    internal DetachedShellRetention ShellRetention { get; } = DetachedShellRetention.FromEnvironment();
 
     public SmRpcHandler(
         ConcurrentDictionary<string, SessionManagerInstance> sessionManagers,
@@ -124,7 +131,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // Namespace the key by kind so a client-supplied sessionKey can never collide with a
         // connectionUri slot (e.g. sessionKey="ssh://host" hijacking a URI-keyed session).
         var indexKey = !string.IsNullOrEmpty(sessionKey)
-            ? "key:" + sessionKey
+            ? SessionKeyPrefix + sessionKey
             : "uri:" + connectionUri;
 
         // Serialise check-build-publish per index key. The lookup and the
@@ -277,6 +284,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         sm.IndexKey = indexKey;
+        // A sessionKey is a desktop pane's persisted process id: this runspace is a user's shell.
+        sm.UserOwned = indexKey.StartsWith(SessionKeyPrefix, StringComparison.Ordinal);
 
         // The timeline is keyed on the INDEX key, which is what a reconnecting GUI presents, so
         // a session rebuilt after a daemon restart is seeded from the one the old daemon kept.
@@ -316,6 +325,21 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         _reattachIndex[indexKey] = sessionId;
         _connectKeyByManager[sessionId] = indexKey;
 
+        // A shell the retention limit disposed while nobody was attached: say so, on the wire and
+        // on the timeline, rather than present this fresh runspace as the one the user left.
+        var expired = ShellRetention.TakeExpired(indexKey);
+        if (expired is not null)
+        {
+            sm.Console.AppendSystem(new
+            {
+                @event = "shell-expired",
+                reason = "the detached shell was closed by the retention limit; variables, functions, environment and directory were lost",
+                detachedAt = expired.DetachedAt,
+                expiredAt = expired.ExpiredAt,
+                retentionHours = expired.Limit.TotalHours,
+            });
+        }
+
         var clientSessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
         lock (clientSessions) { clientSessions.Add(sessionId); }
         ReleaseIfClientIsGone(client, sm);
@@ -330,6 +354,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             warning,
             reattached = false,
             recoveredHistory = sm.Console.Recovery is not null,
+            shellExpired = expired is null ? null : new
+            {
+                detachedAt = expired.DetachedAt,
+                expiredAt = expired.ExpiredAt,
+                retentionHours = expired.Limit.TotalHours,
+            },
             daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
     }
@@ -1206,8 +1236,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        var indexKey = key is not null ? "key:" + key
+        var indexKey = key is not null ? SessionKeyPrefix + key
             : _sessionManagers.TryGetValue(id!, out var named) ? named.IndexKey : null;
+        // The user shut this shell down: a loss recorded for it is no longer news to anyone.
+        if (indexKey is not null) ShellRetention.Forget(indexKey);
         // Share the connect lock across clients: a stop cannot miss a manager still being built
         // under the same persisted key. An explicit missing id does not need a key lock.
         // Connect publishes its gate before its manager. No gate means no connect has begun at

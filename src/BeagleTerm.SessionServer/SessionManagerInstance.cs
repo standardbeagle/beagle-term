@@ -124,6 +124,14 @@ internal sealed class SessionManagerInstance : IDisposable
     public string? IndexKey { get; set; }
 
     /// <summary>
+    /// Whether this manager is a user's shell — connected with a <c>sessionKey</c>, which the GUI
+    /// sets to the persisted id of the desktop pane it belongs to. Such a manager is kept while
+    /// detached until it is explicitly shut down (see <see cref="DetachedShellRetention"/>); a
+    /// keyless one is swept once it has been detached and idle for the abandonment TTL.
+    /// </summary>
+    public bool UserOwned { get; set; }
+
+    /// <summary>
     /// Where this manager's pipes processes persist their protocol stream, when the daemon has a
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>

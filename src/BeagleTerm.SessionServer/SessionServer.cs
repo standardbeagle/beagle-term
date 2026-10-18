@@ -48,7 +48,8 @@ public sealed class SessionServer : IAsyncDisposable
     public static readonly string InstanceId = Guid.NewGuid().ToString("N");
 
     // Detached (reattachable) session managers are kept alive across client disconnect for
-    // the tmux contract; this sweep disposes ones never reattached so runspaces don't leak.
+    // the tmux contract; this sweep disposes KEYLESS ones never reattached so runspaces don't
+    // leak. A user's shell (sessionKey) is not on this clock — see DetachedShellRetention.
     private static readonly TimeSpan AbandonedSessionTtl = TimeSpan.FromMinutes(10);
 
     // Exited PTY processes are retained this long so a GUI that was disconnected when the process
@@ -338,14 +339,32 @@ public sealed class SessionServer : IAsyncDisposable
     /// is the judge; such a manager is reconsidered on every sweep and reaped once its last
     /// process has exited and its runspace is idle.
     /// </para>
+    ///
+    /// <para>
+    /// Nor is a user's shell (<see cref="SessionManagerInstance.UserOwned"/>, connected with a
+    /// <c>sessionKey</c>), idle or not: its runspace state is the work. It is disposed only by an
+    /// explicit shutdown, or by an explicitly configured <see cref="DetachedShellRetention"/>
+    /// limit, whose loss is reported to the next connect under its key. The TTL here is for
+    /// keyless managers, which no pane will ever come back for by name.
+    /// </para>
     /// </summary>
     internal void SweepAbandonedSessionManagers()
     {
-        var cutoff = DateTime.UtcNow - AbandonedSessionTtl;
+        var now = DateTime.UtcNow;
+        var cutoff = now - AbandonedSessionTtl;
+        var retention = _smHandler.ShellRetention;
         foreach (var (id, sm) in _sessionManagers)
         {
             if (sm.DisconnectedAt is not { } at || at >= cutoff)
                 continue; // Reattach clears KeptAbandonedLoggedAt itself
+
+            // A user's shell (a desktop pane's runspace) is kept until it is shut down: its
+            // variables, functions, environment and directory are state nothing can rebuild.
+            // Only an explicitly configured retention limit ends one, and that loss is recorded
+            // for the next connect under its key — see DetachedShellRetention.
+            var expiring = sm.UserOwned && retention.HasExpired(at, now);
+            if (sm.UserOwned && !expiring)
+                continue;
 
             if (sm.HasLiveWork)
             {
@@ -371,6 +390,8 @@ public sealed class SessionServer : IAsyncDisposable
             {
                 if (sm.DisconnectedAt is not { } stillAt || stillAt >= cutoff || sm.HasLiveWork)
                     return;
+                if (sm.UserOwned && !retention.HasExpired(stillAt, now))
+                    return;
                 // By value: only the manager that was judged, never a replacement under its id.
                 if (!_sessionManagers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(id, sm)))
                     return;
@@ -385,7 +406,11 @@ public sealed class SessionServer : IAsyncDisposable
                 // cwd/env/history and spawn a third runspace. Mirrors the close path in
                 // SmRpcHandler (T-…:567).
                 if (sm.IndexKey is { } reattachKey)
+                {
                     _reattachIndex.TryRemove(new KeyValuePair<string, string>(reattachKey, id));
+                    // Recorded under the gate, so the connect waiting behind it reports the loss.
+                    if (sm.UserOwned) retention.RecordExpired(reattachKey, stillAt, now);
+                }
                 try { sm.Dispose(); } catch { /* best effort */ }
                 reaped = true;
             });
@@ -396,7 +421,10 @@ public sealed class SessionServer : IAsyncDisposable
             // used to drop; a sweep left it behind for the daemon's lifetime. After the gate is
             // released: forgetting retires that gate, which needs it free.
             RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
-            ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
+            ServerLog.Log(expiring
+                ? $"Expired detached user shell {id} (detached > {retention.Limit?.TotalHours:F1}h, " +
+                  $"{DetachedShellRetention.EnvVar}); its next connect is told the shell state was lost"
+                : $"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
         }
     }
 
