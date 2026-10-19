@@ -35,7 +35,10 @@ _DOTNET=$(command -v dotnet 2>/dev/null \
   || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 \
   || true)
 [ -n "$_DOTNET" ] && echo "DOTNET_PATH=$_DOTNET" || echo "DOTNET_PATH=MISSING"
-echo "DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)"
+# Installed Microsoft.NETCore.App 10.x runtimes, comma-joined (not the SDK version: a newer
+# SDK says nothing about whether a 10 runtime is installed)
+_DNRT=$([ -n "$_DOTNET" ] && "$_DOTNET" --list-runtimes 2>/dev/null | grep '^Microsoft[.]NETCore[.]App 10[.]' | awk '{print $2}' | paste -sd, -)
+echo "DOTNET_VERSION=${_DNRT:-MISSING}"
 
 echo "HOME=$HOME"
 

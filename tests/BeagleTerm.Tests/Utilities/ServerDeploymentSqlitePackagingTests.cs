@@ -27,7 +27,7 @@ public sealed class ServerDeploymentSqlitePackagingTests
     [Theory]
     [InlineData("10.0.0", true)]
     [InlineData("10.0.100+build.7", true)]
-    [InlineData("11.4.2", true)]
+    [InlineData("11.4.2", false)]
     [InlineData("9.0.9", false)]
     [InlineData("MISSING", false)]
     [InlineData("", false)]

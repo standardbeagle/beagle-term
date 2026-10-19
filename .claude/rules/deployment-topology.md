@@ -24,10 +24,10 @@ FD 路為框架依賴建置（`BeagleTerm.SessionServer.dll`）。SC 路為自�
 
 ```bash
 command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1
-dotnet --version
+dotnet --list-runtimes | grep '^Microsoft[.]NETCore[.]App 10[.]'   # DOTNET_VERSION = those versions comma-joined, else MISSING
 ```
 
-`ServerDeployment.IsDotNetCompatible(versionOutput)` 判之。主大版 >= 10 則返真。否則返偽。版本字串「MISSING」或空白亦返偽。
+`ServerDeployment.IsDotNetCompatible(versionOutput)` 判之。輸入乃已裝 Microsoft.NETCore.App 10.x 執行期之列（非 SDK 版：新 SDK 未必附 10 執行期）。有主大版恰為 10 者則返真；11 以上、10.0.0 預覽版皆返偽。版本字串「MISSING」或空白亦返偽。
 
 真則取 FD 目錄（`FindEmbeddedServerDir(rid, frameworkDependent: true)`）。假則取 SC 目錄（`FindEmbeddedServerDir(rid)`）。不得望遠端常備 dotnet。探針為證。
 

@@ -57,16 +57,28 @@ public static class ServerDeployment
     }
 
     /// <summary>
-    /// Returns true if the dotnet version string indicates a runtime compatible with
-    /// the session server (major version >= 10).
-    /// Accepts "10.0.0", "10.0.100+build", etc. Returns false for "MISSING" or unparseable output.
+    /// Returns true if the probed .NET runtime list can run the framework-dependent session server.
+    /// The server targets net10.0 and the default roll-forward policy stays within major 10, so
+    /// only a 10.x runtime qualifies: 11.x does NOT (an SDK or runtime of a later major is a
+    /// different framework, not a newer compatible one). Input is the probe's comma-separated
+    /// runtime list (see <c>RemoteConnectionBase.RemoteDotnetProbeScript</c>); a single version
+    /// ("10.0.100+build") is a list of one. A prerelease of 10.0.0 sorts BEFORE the 10.0.0 the
+    /// runtimeconfig requests and does not satisfy it. "MISSING" or unparseable output is false.
     /// </summary>
     public static bool IsDotNetCompatible(string versionOutput)
     {
-        if (string.IsNullOrWhiteSpace(versionOutput) || versionOutput.Trim() == "MISSING")
-            return false;
-        var clean = versionOutput.Trim().Split(['+', '-', ' '])[0];
-        return Version.TryParse(clean, out var v) && v.Major >= 10;
+        if (string.IsNullOrWhiteSpace(versionOutput)) return false;
+        foreach (var candidate in versionOutput.Split(','))
+        {
+            var text = candidate.Trim();
+            if (text.Length == 0 || text == "MISSING") continue;
+            var isPrerelease = text.Contains('-', StringComparison.Ordinal);
+            var clean = text.Split(['+', '-', ' '])[0];
+            if (!Version.TryParse(clean, out var v) || v.Major != 10) continue;
+            if (isPrerelease && v.Minor == 0 && Math.Max(v.Build, 0) == 0) continue;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>

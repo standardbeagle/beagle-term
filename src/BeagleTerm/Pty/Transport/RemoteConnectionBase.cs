@@ -908,11 +908,20 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// silently takes the self-contained payload. The WSL probe was a bare <c>dotnet --version</c>
     /// for exactly that outcome while the SSH probe carried the fallback, and the doctor carried
     /// a third spelling, so it could judge the FD marker on a host the connect treats as SC.
+    /// <para>
+    /// <c>DOTNET_VERSION</c> is the installed <c>Microsoft.NETCore.App</c> 10.x RUNTIMES, comma
+    /// separated (<c>MISSING</c> when there is none), never <c>dotnet --version</c>. That prints the
+    /// SDK, and an SDK is not the runtime the FD payload asks for: the daemon targets net10.0 and
+    /// default roll-forward stays inside major 10, so a host whose only dotnet is 11.x reported
+    /// "compatible" and then could not start the daemon. It also ignores a <c>global.json</c> in
+    /// the probe's working directory, which makes <c>--version</c> fail outright.
+    /// </para>
     /// </summary>
     internal const string RemoteDotnetProbeScript =
         "_DOTNET=$(command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 || true); " +
         "[ -n \"$_DOTNET\" ] && echo \"DOTNET_PATH=$_DOTNET\" || echo \"DOTNET_PATH=MISSING\"; " +
-        "echo \"DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)\"; ";
+        "_DNRT=$([ -n \"$_DOTNET\" ] && \"$_DOTNET\" --list-runtimes 2>/dev/null | grep '^Microsoft[.]NETCore[.]App 10[.]' | awk '{print $2}' | paste -sd, -); " +
+        "echo \"DOTNET_VERSION=${_DNRT:-MISSING}\"; ";
 
     /// <summary>
     /// Stops the daemon named by the pid file and removes its endpoint files, so the start that

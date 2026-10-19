@@ -473,9 +473,10 @@ public class IsDotNetCompatibleTests
     [InlineData("10.0.100", true)]
     [InlineData("10.0.100-preview.3", true)]
     [InlineData("10.0.100+abcdef", true)]
-    [InlineData("11.0.0", true)]
-    [InlineData("12.0.0", true)]
     [InlineData("10.0.100-preview.3+build123", true)]
+    // The probe reports installed 10.x runtimes, comma separated.
+    [InlineData("10.0.2,10.0.5", true)]
+    [InlineData("10.0.0-preview.7,10.0.2", true)]
     public void IsDotNetCompatible_CompatibleVersions_ReturnsTrue(string version, bool expected)
     {
         Assert.Equal(expected, ServerDeployment.IsDotNetCompatible(version));
@@ -490,6 +491,13 @@ public class IsDotNetCompatibleTests
     [InlineData("", false)]
     [InlineData("  ", false)]
     [InlineData("notaversion", false)]
+    // A later major is a different framework: net10.0 does not roll forward into it.
+    [InlineData("11.0.0", false)]
+    [InlineData("12.0.0", false)]
+    [InlineData("11.0.100,12.0.0", false)]
+    // A prerelease of 10.0.0 sorts below the 10.0.0 the runtimeconfig requests.
+    [InlineData("10.0.0-preview.7", false)]
+    [InlineData("10.0.0-rc.2.25502.107", false)]
     public void IsDotNetCompatible_IncompatibleOrMissing_ReturnsFalse(string version, bool expected)
     {
         Assert.Equal(expected, ServerDeployment.IsDotNetCompatible(version));
@@ -529,7 +537,7 @@ public class BootstrapVersionDecisionTests
     [Theory]
     [InlineData("10.0.100", true)]
     [InlineData("10.0.0", true)]
-    [InlineData("11.0.0", true)]
+    [InlineData("10.0.5,10.0.2", true)]
     [InlineData("10.0.100-preview.3+build", true)]
     public void CompatibleDotNet_PrefersFrameworkDependent(string dotnetVersion, bool expectedFd)
     {

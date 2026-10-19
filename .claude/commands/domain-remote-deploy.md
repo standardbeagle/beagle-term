@@ -27,7 +27,7 @@ Two build variants per platform:
 - **Self-contained** (`linux-x64/`): Bundles .NET runtime, works anywhere, larger
 - **Framework-dependent** (`linux-x64-fd/`): Smaller, requires .NET 10+ on remote
 
-Selection: if `dotnet --version` >= 10 AND FD binaries exist, use FD. Otherwise self-contained.
+Selection: if `dotnet --list-runtimes` shows a `Microsoft.NETCore.App 10.x` runtime (the SDK version proves nothing) AND FD binaries exist, use FD. Otherwise self-contained.
 
 ## Remote Paths
 
@@ -62,7 +62,7 @@ Selection: if `dotnet --version` >= 10 AND FD binaries exist, use FD. Otherwise 
 
 Single shell call that outputs key=value pairs:
 ```bash
-echo "DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo MISSING)"
+echo "DOTNET_VERSION=<10.x runtimes from dotnet --list-runtimes, comma-joined, else MISSING>"
 echo "ARCH=$(uname -m)"  # SSH only
 echo "SHELL=$SHELL"       # WSL only
 echo "VERSION_SC=$(cat ~/.beagle-term/.version 2>/dev/null || echo MISSING)"
