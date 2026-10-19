@@ -167,6 +167,24 @@ public sealed class SessionEnvironment
         return result;
     }
 
+    /// <summary>
+    /// A new environment that starts as a copy of this one's effective state and is independent
+    /// from then on: a background job takes one at launch, so it sees what its pane saw when it was
+    /// started, and its own writes (<c>$env:X = …</c> inside the job) never reach the pane, another
+    /// session or the daemon. Only the overlay is copied; the process environment stays the shared
+    /// base, exactly as for the session itself.
+    /// </summary>
+    public SessionEnvironment Fork()
+    {
+        var fork = new SessionEnvironment(NativeLauncherPath);
+        lock (_lock)
+        {
+            foreach (var (name, value) in _overlay)
+                fork._overlay[name] = value;
+        }
+        return fork;
+    }
+
     /// <summary>This session's changes over the process environment (null = removed).</summary>
     public Dictionary<string, string?> SnapshotOverlay()
     {

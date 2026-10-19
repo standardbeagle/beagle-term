@@ -216,8 +216,9 @@ internal sealed class SessionManagerInstance : IDisposable
         }
         else
         {
-            _jobManager = new BeagleJobManager(() => Cwd);
+            // The env first: the job manager forks it for every job it starts.
             _env = NewSessionEnvironment();
+            _jobManager = new BeagleJobManager(() => Cwd, _env);
             try
             {
                 // Serialized against the daemon's background prewarm: see PowerShellWarmup.

@@ -81,9 +81,16 @@ public sealed class BeagleJob : IDisposable
     /// <param name="onOutputAvailable">
     /// Called after output arrives, coalesced over <see cref="OutputSignalCoalesce"/>.
     /// </param>
+    /// <param name="environment">
+    /// This job's own environment (a <see cref="SessionEnvironment.Fork"/> of its owner's), or null
+    /// for a job that shares the process environment. With one, the job's Env: drive and its native
+    /// commands read and write it instead of the process: without that the job ran with none of its
+    /// pane's variables, and its writes landed in the environment every session in the daemon shares.
+    /// </param>
     public BeagleJob(
         int id, string name, string command, string? workingDirectory,
-        Action<BeagleJob>? onStateChanged = null, Action<BeagleJob>? onOutputAvailable = null)
+        Action<BeagleJob>? onStateChanged = null, Action<BeagleJob>? onOutputAvailable = null,
+        SessionEnvironment? environment = null)
     {
         Id = id;
         Name = name;
@@ -92,8 +99,32 @@ public sealed class BeagleJob : IDisposable
         _onOutputAvailable = onOutputAvailable;
 
         var iss = InitialSessionState.CreateDefault();
+        if (environment is not null)
+        {
+            iss.Providers.Remove(SessionEnvironmentProvider.ProviderName, null);
+            iss.Providers.Add(new SessionStateProviderEntry(
+                SessionEnvironmentProvider.ProviderName, typeof(SessionEnvironmentProvider), null));
+        }
         _runspace = RunspaceFactory.CreateRunspace(iss);
         _runspace.Open();
+
+        if (environment is not null)
+        {
+            try
+            {
+                SessionEnvironmentProvider.Bind(
+                    _runspace.SessionStateProxy.Provider.GetOne(SessionEnvironmentProvider.ProviderName),
+                    environment);
+                SessionEnvironmentCommandBinder.Install(_runspace, environment);
+            }
+            catch
+            {
+                // An unbound job would write the shared process environment: refuse to start it.
+                try { _runspace.Close(); } catch { /* best effort */ }
+                _runspace.Dispose();
+                throw;
+            }
+        }
 
         // Set working directory if provided
         if (!string.IsNullOrEmpty(workingDirectory))
@@ -428,10 +459,18 @@ public sealed class BeagleJobManager : IDisposable
     /// <see cref="BeagleJob"/>). There is one manager per session manager plus one per spare host,
     /// so this used to be a 1s polling loop per manager for the life of the daemon, jobs or not.
     /// </summary>
-    public BeagleJobManager(Func<string>? getWorkingDirectory = null)
+    /// <param name="ownerEnvironment">
+    /// The environment of the session whose jobs these are. Each job starts from a copy of it taken
+    /// at launch (<see cref="SessionEnvironment.Fork"/>), so it inherits the pane's variables and
+    /// cannot leak its own writes. Null when the owner has none and shares the process environment.
+    /// </param>
+    public BeagleJobManager(Func<string>? getWorkingDirectory = null, SessionEnvironment? ownerEnvironment = null)
     {
         _getWorkingDirectory = getWorkingDirectory;
+        _ownerEnvironment = ownerEnvironment;
     }
+
+    private readonly SessionEnvironment? _ownerEnvironment;
 
     private void OnJobStateChanged(BeagleJob job)
     {
@@ -460,7 +499,8 @@ public sealed class BeagleJobManager : IDisposable
         var jobName = name ?? $"Job{id}";
         var workingDir = _getWorkingDirectory?.Invoke();
 
-        var job = new BeagleJob(id, jobName, scriptBlock, workingDir, OnJobStateChanged, OnJobOutputAvailable);
+        var job = new BeagleJob(id, jobName, scriptBlock, workingDir, OnJobStateChanged, OnJobOutputAvailable,
+            _ownerEnvironment?.Fork());
         _jobs[id] = job;
 
         JobCreated?.Invoke(job);

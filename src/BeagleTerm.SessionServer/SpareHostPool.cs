@@ -112,8 +112,8 @@ internal sealed class SpareHost : IDisposable
     {
         var sessionId = Guid.NewGuid().ToString("N");
         var workingDirectory = new WorkingDirectorySource();
-        var jobs = new BeagleJobManager(workingDirectory.Read);
         var environment = SessionManagerInstance.NewSessionEnvironment();
+        var jobs = new BeagleJobManager(workingDirectory.Read, environment);
         try
         {
             var host = PowerShellWarmup.Serialize("spare", () =>
