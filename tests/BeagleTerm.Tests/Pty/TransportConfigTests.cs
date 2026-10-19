@@ -600,7 +600,8 @@ public class TransportConfigTests
         var profile = MakeProfile("ssh") with { SshConfigHost = sshConfigHost, Port = port };
         var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfigProfileFactory.FromProfile(profile));
         Assert.Equal(defaulted, config.PortIsDefaulted);
-        Assert.Equal(defaulted ? "workspace://user@example.com" : $"workspace://user@example.com:{port}", config.Uri);
+        var host = sshConfigHost ?? "example.com";
+        Assert.Equal(defaulted ? $"workspace://user@{host}" : $"workspace://user@{host}:{port}", config.Uri);
     }
 
     private static ConnectionProfile MakeProfile(string transportKind)

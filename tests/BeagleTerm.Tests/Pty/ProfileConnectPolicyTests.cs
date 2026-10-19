@@ -134,9 +134,9 @@ public sealed class ProfileConnectPolicyTests : IDisposable
         // The destination is the resolved address (Tmds.Ssh throws on directives an alias block
         // may carry), the identity is the address, and the alias rides beside them.
         Assert.Equal("deploy@10.20.30.40", SshDestinationBuilder.Build(config));
-        Assert.Equal("deploy@10.20.30.40:22", config.ConnectionKey);
+        Assert.Equal("deploy@box:22", config.ConnectionKey);
         Assert.Equal("box", config.HostAlias);
-        Assert.DoesNotContain("box", config.Uri);
+        Assert.Equal("workspace://deploy@box", config.Uri); // a reparse resolves the alias again, keeping its route
     }
 
     [Fact]

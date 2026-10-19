@@ -15,6 +15,7 @@ public sealed record SshHostConfig
     public string? User { get; init; }
     public int? Port { get; init; }
     public IReadOnlyList<string>? IdentityFiles { get; init; }
+    public string? ProxyJump { get; init; }
 }
 
 /// <summary>
@@ -259,7 +260,8 @@ public abstract record TransportConfig
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
                 PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ws.Username ?? resolved.User,
-                IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles
+                IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles,
+                ProxyJump = ws.ProxyJump ?? resolved.ProxyJump
             },
             _ => config
         };
@@ -408,8 +410,15 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// connect goes to the config's port: a stable label on a correct connection, not a second host.
     /// </para>
     /// </summary>
-    public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{Hostname}:{Port}";
-    public override string? Uri => SshStyleUri("workspace", Username, Hostname, PortIsDefaulted ? null : Port);
+    public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{HostAlias ?? Hostname}:{Port}";
+    public override string? Uri => SshStyleUri("workspace", Username, HostAlias ?? Hostname, PortIsDefaulted ? null : Port);
+
+    /// <summary>
+    /// The alias's <c>ProxyJump</c>, as its <c>Host</c> block names it. The connect is handed the
+    /// resolved <see cref="Hostname"/>, so the alias's own block never applies to it and the jump
+    /// would be skipped; it is carried here and given to the client explicitly.
+    /// </summary>
+    public string? ProxyJump { get; init; }
     public override string HostLabel => Hostname;
 }
 
@@ -551,6 +560,7 @@ internal static class SshConfigReader
         string? user = null;
         int? port = null;
         List<string>? identityFiles = null;
+        string? proxyJump = null;
         bool anyMatch = false;
 
         foreach (var block in blocks)
@@ -570,6 +580,9 @@ internal static class SshConfigReader
                 && int.TryParse(portStr, out var p))
                 port = p;
 
+            if (proxyJump is null && block.TryGetFirst("ProxyJump", out var pj))
+                proxyJump = pj;
+
             if (block.TryGetAll("IdentityFile", out var files))
             {
                 identityFiles ??= [];
@@ -586,7 +599,8 @@ internal static class SshConfigReader
             HostName = hostName,
             User = user,
             Port = port,
-            IdentityFiles = identityFiles?.Count > 0 ? identityFiles : null
+            IdentityFiles = identityFiles?.Count > 0 ? identityFiles : null,
+            ProxyJump = proxyJump
         };
     }
 

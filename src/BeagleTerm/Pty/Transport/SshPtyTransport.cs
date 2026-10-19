@@ -477,7 +477,8 @@ internal static class SshSettingsBuilder
         // `Match originalhost` and `%h` against the host as given, before HostName applies.
         return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
             new SshConfigPreprocessor.MatchContext(config.HostAlias ?? config.Hostname, config.Username, config.Port, Environment.UserName,
-                DecideOriginalHost: config.HostAlias is not null));
+                DecideOriginalHost: config.HostAlias is not null),
+            config.ProxyJump);
     }
 
     /// <summary>
@@ -543,6 +544,11 @@ internal static class SshSettingsBuilder
         CredentialPrompter? prompter,
         CancellationToken ct = default)
     {
+        // Explicit settings read no config, so they cannot route through a jump host: take the
+        // config path, whose prompter also serves a key's passphrase.
+        if (!string.IsNullOrWhiteSpace(config.ProxyJump))
+            return Task.FromResult<SshClientSettings?>(null);
+
         var display = config.Username != null
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
@@ -628,7 +634,8 @@ internal static class SshSettingsBuilder
         IReadOnlyList<string>? identityFiles,
         CredentialPrompter? prompter,
         string display,
-        SshConfigPreprocessor.MatchContext matchContext)
+        SshConfigPreprocessor.MatchContext matchContext,
+        string? proxyJump = null)
     {
         var settings = new SshConfigSettings
         {
@@ -643,6 +650,12 @@ internal static class SshSettingsBuilder
         ApplyConfigFiles(settings, matchContext);
 
         ApplyOptions(settings, authMethod, identityFiles);
+
+        // The client is handed the alias's resolved HostName, so the alias's own Host block (and
+        // the ProxyJump in it) never applies; without this the target is contacted directly,
+        // bypassing the bastion the config requires.
+        if (ResolveProxyJump(proxyJump) is { } jump)
+            settings.Options![SshConfigOption.ProxyJump] = jump;
 
         // Wire the prompter as both SSH password prompt and key passphrase source.
         // SshConfigSettings.PasswordPrompt is called by Tmds.Ssh for:
@@ -665,6 +678,44 @@ internal static class SshSettingsBuilder
         }
 
         return settings;
+    }
+
+    /// <summary>
+    /// Expands each hop of a <c>ProxyJump</c> list (<c>[user@]host[:port]</c>, where host may be an
+    /// alias) to a literal <c>user@hostname:port</c>. Tmds.Ssh takes the option value as a literal
+    /// destination and does not look an alias up, so <c>ProxyJump bastion</c> failed with "no such
+    /// host". Null for no jump (<c>none</c> or empty).
+    /// </summary>
+    internal static string? ResolveProxyJump(string? spec, string? configPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(spec) || spec.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        configPath ??= ConfigFilePaths().FirstOrDefault(File.Exists);
+        var hops = new List<string>();
+        foreach (var raw in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var hop = raw;
+            string? user = null;
+            var at = hop.LastIndexOf('@');
+            if (at >= 0) { user = hop[..at]; hop = hop[(at + 1)..]; }
+
+            int? port = null;
+            var colon = hop.LastIndexOf(':');
+            if (colon >= 0 && !hop.Contains('[') && hop.IndexOf(':') == colon
+                && int.TryParse(hop[(colon + 1)..], out var p))
+            {
+                port = p;
+                hop = hop[..colon];
+            }
+
+            var resolved = configPath is null ? null : SshConfigReader.Resolve(hop, configPath);
+            var host = resolved?.HostName ?? hop;
+            user ??= resolved?.User;
+            port ??= resolved?.Port;
+            hops.Add($"{(user is null ? "" : user + "@")}{host}{(port is { } q ? ":" + q : "")}");
+        }
+        return hops.Count == 0 ? null : string.Join(',', hops);
     }
 
     private static void ApplyOptions(SshConfigSettings settings, SshAuthMethod authMethod,

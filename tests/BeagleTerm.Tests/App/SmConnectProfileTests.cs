@@ -97,7 +97,7 @@ public sealed class SmConnectProfileTests : IDisposable
         var reply = Single("sm:connected");
         Assert.Equal("c1", reply.GetProperty("correlationId").GetString());
         Assert.Equal("p-key", reply.GetProperty("profileId").GetString());
-        Assert.Equal("deploy@10.20.30.40:22", reply.GetProperty("connectionKey").GetString());
+        Assert.Equal("deploy@box:22", reply.GetProperty("connectionKey").GetString());
     }
 
     [Fact]
