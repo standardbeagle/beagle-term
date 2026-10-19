@@ -14,7 +14,10 @@
 
 param(
     [string]$Source,
-    [switch]$NoShortcut
+    [switch]$NoShortcut,
+    # Skip scripts/verify-package.ps1 on the staged copy. For installer tests that use stand-in
+    # packages; a real install should always verify.
+    [switch]$SkipVerify
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,6 +65,55 @@ if ($gui) {
     Write-Error "BeagleTerm is running from $appDir (PID $($gui.ProcessId -join ', ')). Close it and re-run."
 }
 
+# The install is TRANSACTIONAL: the new package is copied in full to a sibling staging
+# directory and checked BEFORE anything that is running or installed is touched, then swapped in
+# by rename with the previous version kept until the swap lands. Clearing the install first and
+# copying second meant a copy that failed halfway (a locked source file, a full disk) left the
+# user with no working app at all.
+$stageDir = "$appDir.new"
+$oldDir   = "$appDir.old"
+
+function Remove-Quietly([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# An earlier run killed between its two renames leaves no install and a complete .old: put it back
+# before doing anything else, or this run would treat the machine as a first install.
+if (-not (Test-Path -LiteralPath $appDir) -and (Test-Path -LiteralPath $oldDir)) {
+    Write-Host "Restoring the previous install left by an interrupted upgrade" -ForegroundColor Yellow
+    [System.IO.Directory]::Move($oldDir, $appDir)
+}
+
+Write-Host "Staging $Source -> $stageDir" -ForegroundColor Cyan
+Remove-Quietly $stageDir
+try {
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+    Copy-Item -Path (Join-Path $Source '*') -Destination $stageDir -Recurse -Force
+    Get-ChildItem -Path $stageDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    # A copy that returned without throwing is not proof it is complete: compare every source file
+    # (pdbs excepted - stripped above) to what landed.
+    $srcRoot = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\')
+    foreach ($f in Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force | Where-Object { $_.Extension -ne '.pdb' }) {
+        $rel = $f.FullName.Substring($srcRoot.Length).TrimStart('\')
+        $copied = Join-Path $stageDir $rel
+        if (-not (Test-Path -LiteralPath $copied) -or (Get-Item -LiteralPath $copied).Length -ne $f.Length) {
+            throw "staged copy is incomplete: $rel"
+        }
+    }
+
+    if (-not $SkipVerify) {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $stageDir -SkipSmoke
+        if ($LASTEXITCODE -ne 0) { throw "the staged package failed verification (verify-package.ps1 exit $LASTEXITCODE)" }
+    }
+}
+catch {
+    Remove-Quietly $stageDir
+    Write-Error "Install aborted before touching the current version: $($_.Exception.Message)"
+}
+
 foreach ($d in $procs) {
     Write-Host "Stopping local session server (pid $($d.ProcessId)) — it holds the install directory" -ForegroundColor Gray
     # Graceful first: --stop-local now asks the daemon to shut itself down over its own socket
@@ -81,14 +133,31 @@ foreach ($d in $procs) {
 if ($procs) { Start-Sleep -Seconds 2 }
 
 Write-Host "Installing to $appDir" -ForegroundColor Cyan
-# Clear the CONTENTS, never the directory itself. Removing the directory deleted every file and
-# then failed on the directory when something still held a handle to it (a just-stopped daemon's
-# working directory lingers for a moment) - leaving the install empty and the script stopped
-# before the copy. A held directory handle does not stop its contents being replaced.
-New-Item -ItemType Directory -Force -Path $appDir | Out-Null
-Get-ChildItem -LiteralPath $appDir -Force | Remove-Item -Recurse -Force
-Copy-Item -Path (Join-Path $Source '*') -Destination $appDir -Recurse -Force
-Get-ChildItem -Path $appDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+# Activate by rename. The old directory can be refused while something still holds a handle
+# inside it (a just-stopped daemon lingers briefly): retry a few times, then give up with the
+# current version intact. Nothing has been deleted at this point, so failure here costs nothing.
+Remove-Quietly $oldDir
+$retired = -not (Test-Path -LiteralPath $appDir)
+for ($attempt = 1; -not $retired -and $attempt -le 5; $attempt++) {
+    try { [System.IO.Directory]::Move($appDir, $oldDir); $retired = $true }
+    catch { Start-Sleep -Seconds 2 }
+}
+if (-not $retired) {
+    Remove-Quietly $stageDir
+    Write-Error "Could not replace ${appDir}: something still holds it open. The current version is untouched and still works. Close anything running from it (or run 'tman stop-daemon') and re-run."
+}
+try {
+    [System.IO.Directory]::Move($stageDir, $appDir)
+}
+catch {
+    $activateError = $_.Exception.Message
+    # Put the working version back before reporting; the staged copy stays for inspection.
+    if (Test-Path -LiteralPath $oldDir) { [System.IO.Directory]::Move($oldDir, $appDir) }
+    Write-Error "Activation failed ($activateError). Rolled back to the previous version."
+}
+# The swap landed; the previous version has served its purpose. Failing to delete it is harmless
+# (the next run clears it), so it is not an error.
+Remove-Quietly $oldDir
 
 # Launcher on PATH
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
