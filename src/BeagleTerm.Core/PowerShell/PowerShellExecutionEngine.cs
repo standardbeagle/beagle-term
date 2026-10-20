@@ -238,19 +238,27 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
     public string GetCurrentDirectory() => _cachedCwd;
 
-    public void SetCurrentDirectory(string path)
+    /// <summary>
+    /// Changes the runspace's directory. Returns null on success, else why it did not move.
+    /// <c>-LiteralPath</c>: <c>-Path</c> reads <c>[project]</c> as a wildcard set and silently
+    /// fails to enter a directory that exists.
+    /// </summary>
+    public string? SetCurrentDirectory(string path)
     {
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
-            ps.AddCommand("Set-Location").AddParameter("Path", path);
+            ps.AddCommand("Set-Location").AddParameter("LiteralPath", path);
             ps.Invoke();
-            if (!ps.HadErrors)
-                _cachedCwd = path;
+            if (ps.HadErrors)
+                return ps.Streams.Error.FirstOrDefault()?.Exception?.Message ?? "the directory could not be entered";
+            RefreshCachedCwd();
+            return null;
         }
-        catch
+        catch (Exception ex)
         {
+            return ex.Message;
         }
     }
 

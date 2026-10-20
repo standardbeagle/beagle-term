@@ -331,10 +331,11 @@ public sealed class PowerShellHost : IDisposable
     /// when the remote host's directory may have drifted (e.g., after a PTY session).
     /// Must only be called when no pipeline is running.
     /// </summary>
-    public void SetCurrentDirectory(string path)
+    /// <returns>Null when the directory was entered, else the reason it was not.</returns>
+    public string? SetCurrentDirectory(string path)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _executionEngine.SetCurrentDirectory(path);
+        return _executionEngine.SetCurrentDirectory(path);
     }
 
     /// <summary>

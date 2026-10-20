@@ -157,10 +157,24 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // manager the old client's late cleanup still tries to detach or dispose. The id check in
         // CleanupClient makes that harmless; removing it here stops the stale sets accumulating.
         var previousOwner = sm.ClientId;
+        var wasLiveForeign = LiveHolderOf(sm) is { } holder
+            && !string.Equals(holder, client.Id, StringComparison.Ordinal);
         sm.Reattach(client.Id);
         sm.BindNotificationClient(client);
         if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal))
             _registry.RemoveFromClient(previousOwner, sm.Id);
+
+        // A holder that was live and just lost the shell is told, or it sees only silence and
+        // reads that as a stalled shell (the same notice a PTY takeover sends).
+        if (wasLiveForeign && _clients is not null && _clients.TryGetValue(previousOwner, out var displaced))
+        {
+            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("sm.displaced", new
+            {
+                sessionManagerId = sm.Id,
+                reason = "takeover",
+                byClientId = client.Id
+            }), CancellationToken.None);
+        }
 
         _registry.AddToClient(client.Id, sm.Id);
         ReleaseIfClientIsGone(client, sm);
@@ -183,6 +197,14 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     "Session manager is stopping; retry shutdown", cancellationToken);
                 return;
             }
+            // Reconnecting is recovery by the SAME client (a page reload rides the GUI backend's
+            // one bridge client) or reclaiming a detached shell. A different client that is
+            // still live and holding it must be named in `force`, exactly as sm.attach demands:
+            // otherwise a restore or rebind in one window reclaims a shell another window
+            // deliberately adopted, and two windows' reconnect loops trade it back and forth.
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(existing), cancellationToken))
+                return;
+
             // Hand the manager over from whoever held it.
             HandOver(client, existing);
 
@@ -280,7 +302,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 try
                 {
-                    sm.SyncCwdFromClient(requestedCwd);
+                    var failure = sm.SyncCwdFromClient(requestedCwd);
+                    if (failure != null)
+                        warning = $"Requested directory '{requestedCwd}' could not be entered ({failure}); using '{sm.Cwd}'";
                 }
                 catch (Exception ex)
                 {

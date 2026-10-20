@@ -46,6 +46,9 @@ internal static class ErrorSanitizer
         // Transports raise this only when they have mapped a bootstrap failure to a
         // ConnectionFailureReason and written a user-facing message for it.
         typeof(ConnectionFailedException),
+        // "A connection to <host> is already open using <policy>; ..." — host label and policy
+        // names only, composed by the connection manager.
+        typeof(ConnectionPolicyConflictException),
         // Composed for the user by the ACP layer on either side of the bridge: the agent's own
         // authentication instructions, the command the user typed and could not be found, a
         // turn already in progress. See the type's remarks for what its message may contain.

@@ -337,6 +337,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 return ex.Message;
             case RunspaceBusyException:
                 return RunspaceBusyException.UserMessage;
+            case CwdSyncException:
+                return ex.Message;
             case InvalidOperationException when ex.Message == SessionManagerInstance.StoppingMessage:
                 return SessionManagerInstance.StoppingMessage;
             case InvalidOperationException when ex.Message == SessionManagerInstance.RunspaceAbandonedMessage:

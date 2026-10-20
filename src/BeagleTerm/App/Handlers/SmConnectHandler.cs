@@ -197,6 +197,12 @@ internal sealed class SmConnectHandler : IMessageHandler
         // Per-desktop local isolation: a unique sessionKey makes the server create
         // a fresh runspace instead of reattaching to the shared local://localhost one.
         if (sessionKey is not null) rpcParams["sessionKey"] = sessionKey;
+        // Only a STRING naming the holder to displace (as connection:attach forwards it): the
+        // daemon refuses a reconnect onto a shell another live client holds unless it is named.
+        if (payload.TryGetProperty("takeover", out var takeoverEl)
+            && takeoverEl.ValueKind == JsonValueKind.String
+            && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
+            rpcParams["force"] = takeoverHolder;
 
         // Push the configured default .psbashrc content so a session opened on a machine that
         // has no ~/.psbashrc of its own still gets the user's default. Resolved here on the GUI
@@ -236,6 +242,15 @@ internal sealed class SmConnectHandler : IMessageHandler
 
         if (response.IsError)
         {
+            // A live holder is "held elsewhere": the shell is alive in another window, and the
+            // refusal carries the holder so a deliberate takeover can name it.
+            if (BridgeRefusals.HolderClientId(response.Error) is { } holder)
+            {
+                scope.WithErrorContext("code", BridgeRefusals.HeldElsewhereCode)
+                    .WithErrorContext("holderClientId", holder)
+                    .Error(response.Error?.Message ?? "sm.connect refused");
+                return;
+            }
             scope.Error(response.Error?.Message ?? "sm.connect failed");
             return;
         }

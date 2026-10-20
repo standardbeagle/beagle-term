@@ -163,6 +163,53 @@ public sealed class SmAttachTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Connect_ByADifferentLiveClient_IsRefusedLikeAttach_AndMovesNothing()
+    {
+        var original = NewWindow();
+        var other = NewWindow();
+        var id = await ConnectAsync(original, "connect-held-elsewhere");
+
+        var refused = await Call(other, "sm.connect", new { connectionKind = "local", sessionKey = "connect-held-elsewhere" });
+
+        var error = refused.GetProperty("error");
+        Assert.Equal(OwnershipGuard.RefusedMessage, error.GetProperty("message").GetString());
+        Assert.Equal(Holder(original), error.GetProperty("data").GetProperty("holderClientId").GetString());
+        Assert.True(_managers[id].IsOwnedBy(Holder(original)));
+    }
+
+    [Fact]
+    public async Task Connect_ByTheHolderItself_StillReachesTheSameManager()
+    {
+        var original = NewWindow();
+        var id = await ConnectAsync(original, "connect-same-client");
+
+        var again = ResultOf(await Call(original, "sm.connect", new { connectionKind = "local", sessionKey = "connect-same-client" }));
+
+        Assert.Equal(id, again.GetProperty("sessionManagerId").GetString());
+        Assert.True(again.GetProperty("reattached").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Connect_NamingTheHolder_TakesOver_AndADetachedShellIsReclaimedWithoutForce()
+    {
+        var original = NewWindow();
+        var taker = NewWindow();
+        var id = await ConnectAsync(original, "connect-takeover");
+
+        var taken = ResultOf(await Call(taker, "sm.connect",
+            new { connectionKind = "local", sessionKey = "connect-takeover", force = Holder(original) }));
+        Assert.Equal(id, taken.GetProperty("sessionManagerId").GetString());
+        Assert.True(_managers[id].IsOwnedBy(Holder(taker)));
+
+        var latecomer = NewWindow();
+        Assert.True(_managers[id].MarkDisconnectedIf(Holder(taker)));
+        var reclaimed = ResultOf(await Call(latecomer, "sm.connect",
+            new { connectionKind = "local", sessionKey = "connect-takeover" }));
+        Assert.Equal(id, reclaimed.GetProperty("sessionManagerId").GetString());
+        Assert.True(_managers[id].IsOwnedBy(Holder(latecomer)));
+    }
+
+    [Fact]
     public async Task Attach_UnknownId_IsNotFound()
     {
         var adopter = NewWindow();

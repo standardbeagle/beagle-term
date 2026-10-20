@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte';
 import { request, tryRequest, RpcError } from '$lib/stores/rpc';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -187,6 +188,12 @@ function createSessionManagerStore() {
         next.set(payload.sessionManagerId, model);
         managers = next;
       });
+
+      // The shell is up, but not where the caller asked: say so rather than let the next relative
+      // path land somewhere unexpected. Callers get the text too, for their own placement.
+      if (payload.warning) {
+        notificationStore.showToast('Working directory not restored', payload.warning, 'warning');
+      }
 
       return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
     } catch (error) {

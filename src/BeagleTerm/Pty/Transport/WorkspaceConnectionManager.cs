@@ -606,6 +606,38 @@ public sealed class WorkspaceConnectionManager
     protected override WorkspaceTransportConfig GetConfig(WorkspaceConnection connection)
         => connection.Config;
 
+    /// <summary>
+    /// A request that names a policy (key file, password-only) is served only by a connection made
+    /// under that policy. A request that names none — the default agent with no identity files, as
+    /// a bare URI parses — states no preference and joins whatever is open. The key-file/password
+    /// pair from the same user and host used to share one connection, the second silently running
+    /// on the first's credentials.
+    /// </summary>
+    protected override string? FindReuseConflict(WorkspaceTransportConfig live, WorkspaceTransportConfig requested)
+        => AuthPolicyConflict(live, requested);
+
+    internal static string? AuthPolicyConflict(WorkspaceTransportConfig live, WorkspaceTransportConfig requested)
+    {
+        if (requested.AuthMethod == SshAuthMethod.Agent && requested.IdentityFiles is not { Count: > 0 })
+            return null;
+
+        static HashSet<string> Files(WorkspaceTransportConfig c)
+            => new(c.IdentityFiles ?? [], StringComparer.OrdinalIgnoreCase);
+
+        if (requested.AuthMethod == live.AuthMethod && Files(requested).SetEquals(Files(live)))
+            return null;
+
+        static string Describe(WorkspaceTransportConfig c) => c.AuthMethod switch
+        {
+            SshAuthMethod.KeyFile => "a key file",
+            SshAuthMethod.Password => "password authentication",
+            _ => "the SSH agent",
+        };
+
+        return $"A connection to {requested.HostLabel} is already open using {Describe(live)}; " +
+               $"disconnect it before connecting with {Describe(requested)}.";
+    }
+
     // --- Base hooks: initial bootstrap extras -------------------------------
 
     /// <summary>

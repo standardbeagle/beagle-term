@@ -114,23 +114,28 @@ catch {
     Write-Error "Install aborted before touching the current version: $($_.Exception.Message)"
 }
 
-foreach ($d in $procs) {
-    Write-Host "Stopping local session server (pid $($d.ProcessId)) — it holds the install directory" -ForegroundColor Gray
-    # Graceful first: --stop-local now asks the daemon to shut itself down over its own socket
+if ($procs) {
+    $pidList = @($procs | ForEach-Object { $_.ProcessId })
+    Write-Host "Stopping $($pidList.Count) process(es) running from $appDir (pid $($pidList -join ', ')). Work running in their sessions ends; saved layouts and transcripts are kept." -ForegroundColor Yellow
+    # Graceful first: --stop-local asks each daemon to shut itself down over its own socket
     # (server.shutdown), so it saves state and tells any attached GUI before going. Fall back to
-    # a kill if it does not go. --all-instances because an install replaces the binary these
-    # daemons are RUNNING, whichever instance namespace each of them lives in; a scoped stop would
-    # leave the others holding the install directory and the copy below would fail.
+    # a kill if it does not go. --all-instances is needed only to LOOK in every namespace (a daemon
+    # of this install may live in any instance's); --only-pids is what bounds the stop to the
+    # processes found above, so a dev/E2E/other-root daemon with live work is never touched.
     $dll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
     if (Test-Path $dll) {
-        & dotnet $dll --stop-local --all-instances 2>&1 | Out-Null
+        & dotnet $dll --stop-local --all-instances --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
     }
     Start-Sleep -Seconds 2
-    if (Get-Process -Id $d.ProcessId -ErrorAction SilentlyContinue) {
-        Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+    foreach ($d in $procs) {
+        # Identity is re-checked before the kill: the pid may have been reused in the meantime.
+        $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($d.ProcessId)" -ErrorAction SilentlyContinue
+        if ($live -and $live.CreationDate -eq $d.CreationDate -and (& $inAppDir $live)) {
+            Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+        }
     }
+    Start-Sleep -Seconds 2
 }
-if ($procs) { Start-Sleep -Seconds 2 }
 
 Write-Host "Installing to $appDir" -ForegroundColor Cyan
 # Activate by rename. The old directory can be refused while something still holds a handle

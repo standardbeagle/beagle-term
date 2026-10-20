@@ -393,8 +393,11 @@ internal sealed class SessionManagerInstance : IDisposable
             if (IsStopping) throw new InvalidOperationException(StoppingMessage);
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {
-                _host.SetCurrentDirectory(syncCwd);
+                // A command that is about to write relative paths must not run somewhere the
+                // client did not mean: refuse it, loudly, instead of running in the old directory.
+                var failure = _host.SetCurrentDirectory(syncCwd);
                 RefreshCwd();
+                if (failure != null) throw new CwdSyncException(syncCwd, failure);
             }
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
@@ -423,18 +426,18 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>
     /// Sync CWD from client when it may have drifted (e.g., after a PTY session).
-    /// Only applies if the path is valid.
+    /// Returns null when the session is in <paramref name="path"/> afterwards, else why it is not.
     /// </summary>
-    public void SyncCwdFromClient(string path)
+    public string? SyncCwdFromClient(string path)
     {
         if (string.IsNullOrEmpty(path) || path == Cwd)
-            return;
+            return null;
 
-        WithRunspace(() =>
+        return WithRunspace(() =>
         {
-            _host.SetCurrentDirectory(path);
+            var failure = _host.SetCurrentDirectory(path);
             RefreshCwd();
-            return true;
+            return failure;
         }, ReadWait);
     }
 
@@ -1850,6 +1853,16 @@ internal sealed class RunspaceBusyException : InvalidOperationException
 {
     public const string UserMessage = "The session is busy running a command; try again when it finishes";
     public RunspaceBusyException() : base(UserMessage) { }
+}
+
+/// <summary>
+/// The directory a command was to run in could not be entered, so the command was NOT run. The
+/// message is safe to show a client: it names the path that client sent and PowerShell's reason.
+/// </summary>
+internal sealed class CwdSyncException : InvalidOperationException
+{
+    public CwdSyncException(string path, string reason)
+        : base($"Could not change to directory '{path}': {reason}. The command was not run.") { }
 }
 
 /// <summary>

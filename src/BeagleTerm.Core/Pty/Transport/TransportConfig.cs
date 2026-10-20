@@ -489,9 +489,100 @@ internal static class SshConfigReader
         if (!File.Exists(configPath))
             return null;
 
-        var lines = File.ReadAllLines(configPath);
+        var lines = ExpandIncludes(File.ReadAllLines(configPath),
+            Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", 0);
         var blocks = ParseBlocks(lines);
         return ApplyMatchingBlocks(alias, blocks);
+    }
+
+    private const int MaxIncludeDepth = 16;
+
+    /// <summary>
+    /// Replaces each <c>Include</c> line with the lines of the files it names, in place. OpenSSH
+    /// includes textually: an included file's directives apply under whatever <c>Host</c> block
+    /// the <c>Include</c> sits in, until the file starts a block of its own. Without this a
+    /// <c>ProxyJump</c> (or HostName, User, Port) supplied through an Include is invisible here, and
+    /// the connect, handed the resolved address, goes straight to the target instead of through
+    /// its bastion. Relative paths are taken from the config's directory (<c>~/.ssh</c> for the
+    /// user config), as OpenSSH does; a wildcard in the file name expands in lexical order. A
+    /// missing file or glob is skipped, as OpenSSH skips it.
+    /// </summary>
+    internal static IEnumerable<string> ExpandIncludes(IEnumerable<string> lines, string baseDir, int depth)
+    {
+        foreach (var raw in lines)
+        {
+            var trimmed = raw.Trim();
+            var (key, value) = trimmed.Length == 0 || trimmed[0] == '#' ? (null, "") : ParseDirective(trimmed);
+            if (key is null || !key.Equals("Include", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return raw;
+                continue;
+            }
+
+            if (depth >= MaxIncludeDepth)
+                continue;
+
+            foreach (var spec in SplitIncludeArgs(value))
+            {
+                foreach (var file in ResolveIncludeFiles(spec, baseDir))
+                {
+                    string[] included;
+                    try { included = File.ReadAllLines(file); }
+                    catch (IOException) { continue; }
+                    catch (UnauthorizedAccessException) { continue; }
+
+                    foreach (var line in ExpandIncludes(included, baseDir, depth + 1))
+                        yield return line;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whitespace-separated Include arguments, each optionally double-quoted.</summary>
+    private static IEnumerable<string> SplitIncludeArgs(string value)
+    {
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+        foreach (var c in value)
+        {
+            if (c == '"') { inQuotes = !inQuotes; continue; }
+            if (!inQuotes && (c == ' ' || c == '\t'))
+            {
+                if (current.Length > 0) { yield return current.ToString(); current.Clear(); }
+                continue;
+            }
+            current.Append(c);
+        }
+        if (current.Length > 0) yield return current.ToString();
+    }
+
+    private static IEnumerable<string> ResolveIncludeFiles(string spec, string baseDir)
+    {
+        var path = ExpandTilde(spec);
+        if (!Path.IsPathRooted(path))
+            path = Path.Combine(baseDir, path);
+
+        var dir = Path.GetDirectoryName(path);
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name))
+            yield break;
+
+        if (name.IndexOfAny(['*', '?']) < 0)
+        {
+            if (File.Exists(path)) yield return path;
+            yield break;
+        }
+
+        if (!Directory.Exists(dir))
+            yield break;
+
+        string[] matches;
+        try { matches = Directory.GetFiles(dir, name); }
+        catch (IOException) { yield break; }
+        catch (UnauthorizedAccessException) { yield break; }
+
+        Array.Sort(matches, StringComparer.Ordinal);
+        foreach (var m in matches) yield return m;
     }
 
     /// <summary>

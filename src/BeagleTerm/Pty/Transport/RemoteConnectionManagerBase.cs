@@ -17,6 +17,16 @@ public sealed class ReconnectAbandonedException : OperationCanceledException
 }
 
 /// <summary>
+/// A request for a destination that already has a live connection, asking for an authentication
+/// policy that connection was not made under. The message is composed by the manager from policy
+/// names and the host label only, so it is safe to show.
+/// </summary>
+public sealed class ConnectionPolicyConflictException : Exception
+{
+    public ConnectionPolicyConflictException(string message) : base(message) { }
+}
+
+/// <summary>
 /// Shared connection-manager skeleton for the remote transports
 /// (<see cref="WorkspaceConnectionManager"/> over SSH, <see cref="WslConnectionManager"/> over
 /// wsl.exe). Sibling of <see cref="RemoteConnectionBase"/>, which does the same job one layer
@@ -651,6 +661,21 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     protected bool IsUsable(TConn connection) => IsConnected(connection) && !connection.IsBridgeClosed;
 
     /// <summary>
+    /// Why the live connection must NOT silently serve <paramref name="requested"/>, or null when
+    /// it may. Connections are shared per destination, so a second request for the same
+    /// destination used to get the first one's authenticated connection whatever policy it asked
+    /// for: a password-only profile ran on a key-file connection. A transport whose configs carry
+    /// a policy says when two differ; the default (no policy to differ on) reuses.
+    /// </summary>
+    protected virtual string? FindReuseConflict(TConfig live, TConfig requested) => null;
+
+    private void ThrowIfReuseConflicts(TConn existing, TConfig requested)
+    {
+        if (FindReuseConflict(GetConfig(existing), requested) is { } conflict)
+            throw new ConnectionPolicyConflictException(conflict);
+    }
+
+    /// <summary>
     /// Gets or creates the connection for <paramref name="config"/>. Connections are shared per
     /// key. Thread-safe: the slow path serializes on the per-key connect lock and re-checks.
     /// </summary>
@@ -663,7 +688,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         // Fast path: already connected.
         if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
+        {
+            ThrowIfReuseConflicts(existing, config);
             return existing;
+        }
 
         // Slow path: need to connect (one at a time per key). Registered BEFORE the wait for the
         // lock, so CancelConnect reaches this connect while it is still queued behind another.
@@ -691,7 +719,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             TConn? existing;
             // Double-check after acquiring the lock.
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
+            {
+                ThrowIfReuseConflicts(existing, config);
                 return existing;
+            }
 
             // Everything below is slow: disposing a stale connection joins its read loops (seconds),
             // then the bootstrap starts processes. A free lock is taken synchronously, so without

@@ -98,8 +98,16 @@ internal static class SessionEnvironmentCommandBinder
 
         invoke.PostCommandLookupAction = (sender, e) =>
         {
-            if (e.Command is ApplicationInfo application && Rebind(environment, e, application) is { } rebound)
-                e.Command = rebound;
+            if (e.Command is ApplicationInfo application)
+            {
+                // PowerShell resolved the name against the DAEMON's PATH. When the pane's own PATH
+                // does not hold it, that is not a different executable to rebind to: the command
+                // does not exist in this pane, and it must fail lookup like any missing command.
+                if (AbsentFromSessionPath(environment, e))
+                    e.Command = null;
+                else if (Rebind(environment, e, application) is { } rebound)
+                    e.Command = rebound;
+            }
             previousPost?.Invoke(sender, e);
         };
 
@@ -120,6 +128,19 @@ internal static class SessionEnvironmentCommandBinder
         if (!environment.OverridesSearchPath) return null;
         if (environment.ResolveExecutable(e.CommandName) is not { } path) return null;
         return BindTarget(environment, e, path) ?? NewApplication(e, Path.GetFileName(path), path);
+    }
+
+    /// <summary>
+    /// True for a bare command name (no directory part — those mean exactly what they say) that
+    /// the pane's overridden search path cannot find. A ticket path is the binder's own output.
+    /// </summary>
+    private static bool AbsentFromSessionPath(SessionEnvironment environment, CommandLookupEventArgs e)
+    {
+        var name = e.CommandName;
+        if (!environment.OverridesSearchPath || IsDisabled) return false;
+        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(['/', '\\']) >= 0 || Path.IsPathRooted(name))
+            return false;
+        return environment.ResolveExecutable(name) is null;
     }
 
     private static CommandInfo? Rebind(SessionEnvironment environment, CommandLookupEventArgs e, ApplicationInfo application)

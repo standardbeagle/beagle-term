@@ -105,6 +105,7 @@ static int RunHelp()
     Console.Error.WriteLine("  --stop-local [--all-instances]  Stop the persistent local daemon (tmux kill-server)");
     Console.Error.WriteLine("                        Graceful (server.shutdown) first, kill only if it does not go.");
     Console.Error.WriteLine("                        --all-instances: also stop daemons in OTHER instances' namespaces");
+    Console.Error.WriteLine("                        --only-pids 1,2: stop only daemons recorded with these pids");
     Console.Error.WriteLine("  --attach              Connect to running daemon (bridge stdin/stdout)");
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
@@ -373,11 +374,26 @@ static int RunStopLocal(string[] args)
     // of having done so. So it is a flag, and the daemons that were stopped are named on stdout.
     var allInstances = Array.IndexOf(args, "--all-instances") >= 0;
 
+    // --only-pids 12,34 narrows the stop to daemons with those recorded pids (the installer's
+    // verified set); a malformed list stops nothing rather than widening to everything.
+    HashSet<int>? onlyPids = null;
+    var onlyIndex = Array.IndexOf(args, "--only-pids");
+    if (onlyIndex >= 0)
+    {
+        onlyPids = [];
+        if (onlyIndex + 1 < args.Length)
+            foreach (var part in args[onlyIndex + 1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(part, out var pid)) { onlyPids.Clear(); break; }
+                onlyPids.Add(pid);
+            }
+    }
+
     // Anything the stop declines to do (a pid that turned out to belong to some other process by
     // the time the kill would have run) is said on stderr rather than swallowed — otherwise the
     // absence of a "stopped" line reads as "there was nothing there".
     var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll(
-        allInstances, reason: "--stop-local", log: Console.Error.WriteLine);
+        allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids);
 
     if (stopped.Count == 0)
     {

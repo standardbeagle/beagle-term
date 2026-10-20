@@ -197,13 +197,21 @@ public static class LocalServerDiscovery
     /// directories may genuinely belong to other people.
     /// </para>
     /// </remarks>
+    /// <param name="onlyPids">
+    /// When set, only daemons whose recorded pid is in the set are stopped; every other live daemon
+    /// is left alone. An installer replacing ONE binary root passes the pids it found running from
+    /// that root, so it can look in every namespace (a daemon of that root may live in any) without
+    /// stopping an unrelated instance's daemon running other binaries.
+    /// </param>
     public static IReadOnlyList<Stopped> StopAll(bool allInstances = false,
-        string reason = "stop requested", Action<string>? log = null)
+        string reason = "stop requested", Action<string>? log = null, IReadOnlySet<int>? onlyPids = null)
     {
         var stopped = new List<Stopped>();
 
         foreach (var (ns, endpoint, infoPath) in FindAll(allInstances))
         {
+            if (onlyPids is not null && !onlyPids.Contains(endpoint.Pid)) continue;
+
             var (didStop, graceful) = Stop(endpoint, reason, log);
             if (!didStop) continue;
 

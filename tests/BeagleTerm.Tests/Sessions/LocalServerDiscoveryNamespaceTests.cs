@@ -338,6 +338,32 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     }
 
     /// <summary>
+    /// An installer replacing one binary root stops only the daemons it found running from that
+    /// root. A daemon in the same namespace that is not in the set (another root's) must survive.
+    /// </summary>
+    [Fact]
+    public void StopAll_WithOnlyPids_LeavesEveryOtherDaemonAlone()
+    {
+        var uid = UniqueUid();
+        Environment.SetEnvironmentVariable("UID", uid);
+
+        using var bystander = StartLongLivedProcess();
+        try
+        {
+            WriteEntry(uid, bystander.Id, LocalServerDiscovery.ProcessStartTicks(bystander.Id));
+
+            var stopped = LocalServerDiscovery.StopAll(onlyPids: new HashSet<int> { int.MaxValue });
+
+            Assert.Empty(stopped);
+            Assert.False(bystander.HasExited, "a daemon outside the verified set must survive");
+        }
+        finally
+        {
+            try { if (!bystander.HasExited) bystander.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    /// <summary>
     /// A daemon that does not answer <c>server.shutdown</c> is killed, and the result says so.
     /// Reporting every stop as clean would hide the one case where it matters: a killed daemon's
     /// state is whatever its last save left.
