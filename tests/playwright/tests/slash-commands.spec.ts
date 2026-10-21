@@ -1,3 +1,11 @@
+/**
+ * Slash commands: /edit, /claude, /x, Ctrl+L, /help.
+ *
+ * Dense by design: one reset and one session per test, many scenarios inside it. A check that
+ * does not gate the next step is `expect.soft`, so one run reports every broken scenario rather
+ * than stopping at the first; a wait the next step depends on (an overlay opening, a save landing
+ * before Close) stays a hard `expect`.
+ */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
@@ -20,210 +28,108 @@ import {
   cmContent,
 } from '../fixtures';
 
-// All top-level describes run serially; each manages its own context/page.
-test.describe.configure({ mode: 'serial' });
+// Not serial: each test resets its own state, and a serial file skips everything after the first
+// failure, which hides the breakages soft assertions exist to report together.
+
+const SOFT = { timeout: 10_000 };
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
+// ── /edit ───────────────────────────────────────────────────────────────────
+
+async function openInEditor(page: Page, file: string) {
+  await textarea(page).fill(`/edit ${file}`);
+  await textarea(page).press('Enter');
+  await expect(fileEditor(page), `/edit ${file} did not open the editor`).toBeVisible({ timeout: 10_000 });
+}
+
+/** Replace the buffer and wait until the save has LANDED (Save is also disabled while saving). */
+async function typeAndSave(page: Page, text: string, how: 'button' | 'ctrl-s') {
+  await cmContent(page).click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type(text);
+  await expect.soft(editorSaveBtn(page), `Save enabled after typing (${how})`).toBeEnabled({ timeout: 2_000 });
+  if (how === 'button') await editorSaveBtn(page).click();
+  else await page.keyboard.press('Control+S');
+  // Close sees unsaved changes until the write reply arrives, and then asks to confirm (a dialog
+  // Playwright dismisses), so these two are gates.
+  await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5_000 });
+  await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
+}
+
+async function closeEditor(page: Page) {
+  await editorCloseBtn(page).click();
+  await expect(fileEditor(page), 'editor closed').not.toBeVisible({ timeout: 10_000 });
+}
+
 test.describe('/edit command', () => {
-  test('opens file editor overlay with file path', async ({ localPage: page }) => {
-    await runCommand(page, 'New-Item -Path "test-edit-file.txt" -ItemType File -Value "Hello World"');
+  test('opens a file with header, content and line numbers; a new path opens empty; close returns to the shell', async ({ localPage: page }) => {
+    await runCommand(page, 'Set-Content -Path "te-view.txt" -Value "Hello World`nLine2`nLine3"');
 
-    await textarea(page).fill('/edit test-edit-file.txt');
-    await textarea(page).press('Enter');
+    await openInEditor(page, 'te-view.txt');
+    await expect.soft(editorHeader(page), 'header visible').toBeVisible(SOFT);
+    await expect.soft(editorHeader(page), 'header names the file').toContainText('te-view.txt', SOFT);
+    await expect.soft(cmEditor(page), 'CodeMirror mounted').toBeVisible(SOFT);
+    await expect.soft(cmContent(page), 'file content shown').toContainText('Hello World', SOFT);
+    await expect.soft(cmContent(page), 'last line shown').toContainText('Line3', SOFT);
+    await expect.soft(page.locator('.cm-gutters'), 'line-number gutter').toBeVisible(SOFT);
 
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(editorHeader(page)).toBeVisible();
-    await expect(editorHeader(page)).toContainText('test-edit-file.txt');
+    await closeEditor(page);
+    await expect.soft(textarea(page), 'shell input back').toBeVisible(SOFT);
+    await expect.soft(textarea(page), 'shell input enabled').toBeEnabled(SOFT);
+
+    // A path that does not exist opens the editor for creating it. A retrying assertion, not a
+    // snapshot: CodeMirror initializes after the file:read reply.
+    await openInEditor(page, 'te-brand-new.txt');
+    await expect.soft(editorHeader(page), 'new file header').toContainText('te-brand-new.txt', SOFT);
+    await expect
+      .soft(cmEditor(page).or(page.locator('.editor-error')).first(), 'new file: editor or error shown')
+      .toBeVisible(SOFT);
+    await closeEditor(page);
   });
 
-  test('editor shows file content', async ({ localPage: page }) => {
-    const testContent = 'Test file content for E2E testing';
-    await runCommand(page, `Set-Content -Path "test-content.txt" -Value "${testContent}"`);
+  test('save by button and by Ctrl+S persist across a reopen and reach the disk', async ({ localPage: page }) => {
+    await runCommand(page, 'Set-Content -Path "te-save.txt" -Value "Initial"');
 
-    await textarea(page).fill('/edit test-content.txt');
-    await textarea(page).press('Enter');
+    await openInEditor(page, 'te-save.txt');
+    await expect.soft(cmContent(page), 'initial content').toContainText('Initial', { timeout: 15_000 });
 
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await typeAndSave(page, 'Round 1 content', 'button');
+    await closeEditor(page);
 
-    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
-    await expect(cmContent(page)).toContainText(testContent, { timeout: 10_000 });
-  });
+    await openInEditor(page, 'te-save.txt');
+    await expect.soft(cmContent(page), 'round 1 survived a reopen').toContainText('Round 1 content', { timeout: 15_000 });
 
-  test('close editor returns to terminal', async ({ localPage: page }) => {
-    await runCommand(page, 'New-Item -Path "test-close.txt" -ItemType File');
+    await typeAndSave(page, 'Round 2 content', 'ctrl-s');
+    await closeEditor(page);
 
-    await textarea(page).fill('/edit test-close.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-
-    await editorCloseBtn(page).click();
-
-    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
-    await expect(textarea(page)).toBeVisible();
-    await expect(textarea(page)).toBeEnabled();
-  });
-
-  test('editor save functionality works', async ({ localPage: page }) => {
-    await runCommand(page, 'New-Item -Path "test-save.txt" -ItemType File -Value "Original"');
-
-    await textarea(page).fill('/edit test-save.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-
-    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
-
-    await cmContent(page).click();
-    await page.keyboard.press('Control+A');
-    await page.keyboard.type('Modified content');
-
-    await expect(editorSaveBtn(page)).toBeEnabled({ timeout: 2000 });
-    await editorSaveBtn(page).click();
-    // Wait for save to fully complete: the modified indicator (●) disappears
-    // when hasChanges becomes false after the write response arrives.
-    await expect(page.locator('.modified-indicator')).toBeHidden({ timeout: 10_000 });
-
-    await editorCloseBtn(page).click();
-    await expect(fileEditor(page)).not.toBeVisible({ timeout: 10_000 });
-
-    await textarea(page).fill('Get-Content test-save.txt');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-    await expect(executionOutput(page).last()).toContainText('Modified content');
-  });
-
-  test('Ctrl+S saves file without clicking button', async ({ localPage: page }) => {
-    await runCommand(page, 'Set-Content -Path "test-ctrlsave.txt" -Value "Before Ctrl+S"');
-
-    await textarea(page).fill('/edit test-ctrlsave.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
-
-    await cmContent(page).click();
-    await page.keyboard.press('Control+A');
-    await page.keyboard.type('After Ctrl+S');
-
-    // Save via keyboard shortcut
-    await page.keyboard.press('Control+S');
-    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
-    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
-    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
-    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
-
-    await editorCloseBtn(page).click();
-    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
-
-    await textarea(page).fill('Get-Content test-ctrlsave.txt');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-    await expect(executionOutput(page).last()).toContainText('After Ctrl+S');
-  });
-
-  test('edit-save-reopen cycle preserves content', async ({ localPage: page }) => {
-    // Create file, edit in editor, save, close, reopen — verify content persists
-    await runCommand(page, 'Set-Content -Path "test-cycle.txt" -Value "Initial"');
-
-    // First edit cycle — use absolute path to avoid cwd mismatch
-    const cwdResult = await page.evaluate(async () => {
-      const el = document.querySelector('.cwd-display');
-      return el?.textContent?.trim() ?? '';
-    });
-
-    await textarea(page).fill('/edit test-cycle.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(cmEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(cmContent(page)).toContainText('Initial', { timeout: 15_000 });
-
-    await cmContent(page).click();
-    await page.keyboard.press('Control+A');
-    await page.keyboard.type('Round 1 content');
-    await editorSaveBtn(page).click();
-    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
-    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
-    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
-    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
-    await editorCloseBtn(page).click();
-    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
-
-    // Reopen — should show saved content from round 1
-    await textarea(page).fill('/edit test-cycle.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
-    await expect(cmContent(page)).toContainText('Round 1 content', { timeout: 10_000 });
-
-    // Second edit cycle
-    await cmContent(page).click();
-    await page.keyboard.press('Control+A');
-    await page.keyboard.type('Round 2 content');
-    await editorSaveBtn(page).click();
-    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
-    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
-    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
-    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
-    await editorCloseBtn(page).click();
-    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
-
-    // Verify on disk
-    await textarea(page).fill('Get-Content test-cycle.txt');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-    await expect(executionOutput(page).last()).toContainText('Round 2 content');
-  });
-
-  test('editor shows line numbers', async ({ localPage: page }) => {
-    // Create a multi-line file and verify line numbers render
-    await runCommand(page, 'Set-Content -Path "test-lines.txt" -Value "Line1`nLine2`nLine3"');
-
-    await textarea(page).fill('/edit test-lines.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
-
-    // CodeMirror renders line numbers in .cm-gutters
-    await expect(page.locator('.cm-gutters')).toBeVisible({ timeout: 5000 });
-  });
-
-  test('new file opens editor with empty content', async ({ localPage: page }) => {
-    // /edit on a non-existent file should open editor (for creating new files)
-    await textarea(page).fill('/edit test-brand-new-file.txt');
-    await textarea(page).press('Enter');
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-    await expect(editorHeader(page)).toContainText('test-brand-new-file.txt');
-
-    // Editor should be ready (either empty or show an error for non-existent). A retrying
-    // assertion, not an instant snapshot: CodeMirror initializes after the file:read reply,
-    // and reading the two flags in the same tick the overlay appeared raced that reply.
-    await expect(cmEditor(page).or(page.locator('.editor-error')).first())
-      .toBeVisible({ timeout: 10_000 });
+    await runCommand(page, 'Get-Content te-save.txt');
+    await expect.soft(executionOutput(page).last(), 'round 2 is on disk').toContainText('Round 2 content', SOFT);
   });
 
   test.afterEach(async ({ localPage: page }) => {
-    // Close editor if still open
     const closeBtn = editorCloseBtn(page);
     if (await closeBtn.isVisible().catch(() => false)) {
       await closeBtn.click();
       await expect(fileEditor(page)).not.toBeVisible({ timeout: 5_000 });
     }
-    // Clean up test files
     await textarea(page).fill(
-      'Remove-Item -Force test-edit-file.txt,test-content.txt,test-close.txt,test-save.txt,' +
-      'test-ctrlsave.txt,test-cycle.txt,test-lines.txt,test-brand-new-file.txt -ErrorAction SilentlyContinue'
+      'Remove-Item -Force te-view.txt,te-save.txt,te-brand-new.txt -ErrorAction SilentlyContinue'
     );
     await textarea(page).press('Enter');
-    await page.waitForTimeout(500);
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
   });
 });
 
+// ── /claude ─────────────────────────────────────────────────────────────────
+
 test.describe('/claude command', () => {
   // Gate on the mock being absent — a real environment fact, checked once, before any
-  // interaction. Do NOT convert a failed assertion into a skip: the previous version of
-  // this helper did, which made a Claude panel stuck forever on "Starting..." report as a
-  // passing run. Skips answer "was the fixture here?", never "did it work?".
+  // interaction. Do NOT convert a failed assertion into a skip: a Claude panel stuck forever on
+  // "Starting..." once reported as a passing run that way. Skips answer "was the fixture here?",
+  // never "did it work?".
   const claudeMockConfigured = !!process.env.BEAGLE_CLAUDE_PATH;
 
   test.beforeEach(() => {
@@ -250,73 +156,6 @@ test.describe('/claude command', () => {
     ).toBeEnabled({ timeout: 10_000 });
   }
 
-  test('opens Claude chat panel', async ({ localPage: page }) => {
-    await openClaude(page);
-    await expect(chatHeader(page)).toBeVisible();
-    await expect(chatHeader(page)).toContainText('Claude');
-  });
-
-  test('chat interaction works', async ({ localPage: page }) => {
-    await openClaude(page, '/claude Say hello');
-    await expect(chatMessages(page)).toBeVisible({ timeout: 20_000 });
-
-    const chatTextarea = page.locator('.input-area textarea');
-    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
-    await chatTextarea.fill('What is 2+2?');
-    await chatTextarea.press('Enter');
-
-    await expect(chatMessages(page)).toContainText(/[1-4]/, { timeout: 30_000 });
-  });
-
-  test('multi-turn conversation preserves context', async ({ localPage: page }) => {
-    await openClaude(page, '/claude');
-
-    const chatTextarea = page.locator('.input-area textarea');
-    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
-
-    // First message
-    await chatTextarea.fill('Remember the word "pineapple"');
-    await chatTextarea.press('Enter');
-    // Wait for response
-    await expect(chatMessages(page)).toContainText(/pineapple|remember|ok|got it/i, { timeout: 30_000 });
-
-    // Second message referencing the first
-    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
-    await chatTextarea.fill('What word did I just say?');
-    await chatTextarea.press('Enter');
-
-    // Should recall pineapple (or echo it back from mock)
-    const messages = chatMessages(page);
-    await expect(messages).toContainText(/pineapple|Echo/i, { timeout: 30_000 });
-  });
-
-  test('close and reopen Claude preserves header', async ({ localPage: page }) => {
-    await openClaude(page);
-    await expect(chatHeader(page)).toContainText('Claude');
-
-    // Close
-    await chatCloseBtn(page).click();
-    await expect(claudeChat(page)).not.toBeVisible({ timeout: 5000 });
-    await expect(textarea(page)).toBeVisible();
-    await expect(textarea(page)).toBeEnabled();
-
-    // Reopen
-    await openClaude(page);
-    await expect(chatHeader(page)).toContainText('Claude');
-  });
-
-  test('close Claude panel returns to terminal', async ({ localPage: page }) => {
-    await openClaude(page);
-    await chatCloseBtn(page).click();
-    await expect(claudeChat(page)).not.toBeVisible({ timeout: 5000 });
-    await expect(textarea(page)).toBeVisible();
-    await expect(textarea(page)).toBeEnabled();
-  });
-
-  // The host control protocol (`--permission-prompt-tool stdio`). The mock speaks the shapes the
-  // real CLI does: `/permission` and `/ask` BLOCK the turn on this chat's answer, `/hang` starts a
-  // turn only an interrupt can end. Before, the chat parsed shapes no CLI emits and never told the
-  // CLI it would answer, so the real one denied every prompt itself and Stop had nothing to send.
   async function say(p: Page, text: string) {
     const input = p.locator('.input-area textarea');
     await expect(input).toBeEnabled({ timeout: 10_000 });
@@ -324,73 +163,88 @@ test.describe('/claude command', () => {
     await input.press('Enter');
   }
 
-  test('a permission prompt reaches the user and Approve lets the tool run', async ({ localPage: page }) => {
+  test('chat: opens, answers, keeps context across turns, closes and reopens', async ({ localPage: page }) => {
+    await openClaude(page, '/claude Say hello');
+    await expect.soft(chatHeader(page), 'header visible').toBeVisible(SOFT);
+    await expect.soft(chatHeader(page), 'header names Claude').toContainText('Claude', SOFT);
+    await expect.soft(chatMessages(page), 'messages pane').toBeVisible({ timeout: 20_000 });
+
+    await say(page, 'What is 2+2?');
+    await expect.soft(chatMessages(page), 'answers a question').toContainText(/[1-4]/, { timeout: 30_000 });
+
+    // Context across turns.
+    await say(page, 'Remember the word "pineapple"');
+    await expect.soft(chatMessages(page), 'acknowledges').toContainText(/pineapple|remember|ok|got it/i, { timeout: 30_000 });
+    await say(page, 'What word did I just say?');
+    await expect.soft(chatMessages(page), 'recalls the word').toContainText(/pineapple|Echo/i, { timeout: 30_000 });
+
+    // Close returns to the terminal; reopening gives a working panel again.
+    await chatCloseBtn(page).click();
+    await expect.soft(claudeChat(page), 'panel closed').not.toBeVisible({ timeout: 5_000 });
+    await expect.soft(textarea(page), 'shell input visible').toBeVisible(SOFT);
+    await expect.soft(textarea(page), 'shell input enabled').toBeEnabled(SOFT);
+
     await openClaude(page);
-    await say(page, '/permission');
-
-    const dialog = page.getByRole('dialog', { name: 'Permission request' });
-    await expect(dialog, 'the CLI\'s permission prompt never reached the chat').toBeVisible({ timeout: 15_000 });
-    await expect(dialog).toContainText('Write');
-    await dialog.getByRole('button', { name: 'Approve' }).click();
-
-    await expect(dialog).toHaveCount(0);
-    await expect(chatMessages(page), 'the answer never reached the CLI').toContainText('PERMISSION: allow', { timeout: 15_000 });
+    await expect.soft(chatHeader(page), 'reopened header').toContainText('Claude', SOFT);
   });
 
-  test('Deny is delivered to the CLI as a denial', async ({ localPage: page }) => {
+  // The host control protocol (`--permission-prompt-tool stdio`). The mock speaks the shapes the
+  // real CLI does: `/permission` and `/ask` BLOCK the turn on this chat's answer, `/hang` starts a
+  // turn only an interrupt can end. Before, the chat parsed shapes no CLI emits and never told the
+  // CLI it would answer, so the real one denied every prompt itself and Stop had nothing to send.
+  test('host control: Approve, Deny, a question, and Stop each reach the CLI', async ({ localPage: page }) => {
     await openClaude(page);
-    await say(page, '/permission');
-    const dialog = page.getByRole('dialog', { name: 'Permission request' });
-    await expect(dialog).toBeVisible({ timeout: 15_000 });
-    await dialog.getByRole('button', { name: 'Deny' }).click();
-    await expect(chatMessages(page)).toContainText('PERMISSION: deny', { timeout: 15_000 });
-  });
 
-  test('a question reaches the user and the answer reaches the CLI', async ({ localPage: page }) => {
-    await openClaude(page);
+    const permission = page.getByRole('dialog', { name: 'Permission request' });
+
+    await say(page, '/permission');
+    await expect(permission, "the CLI's permission prompt never reached the chat").toBeVisible({ timeout: 15_000 });
+    await expect.soft(permission, 'prompt names the tool').toContainText('Write');
+    await permission.getByRole('button', { name: 'Approve' }).click();
+    await expect.soft(permission, 'dialog closed after Approve').toHaveCount(0, SOFT);
+    await expect.soft(chatMessages(page), 'Approve reached the CLI').toContainText('PERMISSION: allow', { timeout: 15_000 });
+
+    await say(page, '/permission');
+    await expect(permission).toBeVisible({ timeout: 15_000 });
+    await permission.getByRole('button', { name: 'Deny' }).click();
+    await expect.soft(chatMessages(page), 'Deny reached the CLI').toContainText('PERMISSION: deny', { timeout: 15_000 });
+
+    const question = page.getByRole('dialog', { name: 'Claude is asking a question' });
     await say(page, '/ask');
+    await expect(question, "the CLI's question never reached the chat").toBeVisible({ timeout: 15_000 });
+    await expect.soft(question, 'question text').toContainText('Which color?');
+    await question.getByPlaceholder('Type your response...').fill('blue');
+    await question.getByPlaceholder('Type your response...').press('Enter');
+    await expect.soft(chatMessages(page), 'answer reached the CLI').toContainText('ANSWER: blue', { timeout: 15_000 });
 
-    const dialog = page.getByRole('dialog', { name: 'Claude is asking a question' });
-    await expect(dialog, 'the CLI\'s question never reached the chat').toBeVisible({ timeout: 15_000 });
-    await expect(dialog).toContainText('Which color?');
-    await dialog.getByPlaceholder('Type your response...').fill('blue');
-    await dialog.getByPlaceholder('Type your response...').press('Enter');
-
-    await expect(chatMessages(page)).toContainText('ANSWER: blue', { timeout: 15_000 });
-  });
-
-  test('Stop interrupts a turn the CLI would never end, and the chat takes the next prompt', async ({ localPage: page }) => {
-    await openClaude(page);
-    await say(page, '/hang');
-
+    // Stop interrupts a turn the CLI would never end, and the chat takes the next prompt.
     const stop = claudeChat(page).getByTestId('chat-stop');
+    await say(page, '/hang');
     await expect(stop, 'the turn never showed as running').toBeVisible({ timeout: 15_000 });
     await stop.click();
-
     // Confirmed by the CLI (its result), well inside the stop deadline — not settled locally.
-    await expect(stop, 'Stop did not end the turn').toHaveCount(0, { timeout: 10_000 });
-    await expect(chatMessages(page)).not.toContainText('did not confirm');
-
+    await expect.soft(stop, 'Stop ended the turn').toHaveCount(0, { timeout: 10_000 });
+    await expect.soft(chatMessages(page), 'stop was confirmed, not timed out').not.toContainText('did not confirm');
     await say(page, 'after-stop');
-    await expect(chatMessages(page), 'the CLI did not take a prompt after the interrupt')
-      .toContainText('Echo: after-stop', { timeout: 15_000 });
+    await expect.soft(chatMessages(page), 'prompt after an interrupt is taken').toContainText('Echo: after-stop', { timeout: 15_000 });
   });
 });
 
+// ── /x PTY ──────────────────────────────────────────────────────────────────
+
 test.describe('/x PTY from local session', () => {
-  // These used to assert a `.pty-layer` fullscreen overlay — a selector that has been dead
-  // since "Move PTY execution inline and simplify overlay system" (45f8c25, 2026-03). Serial
-  // mode meant earlier failures usually halted the file before reaching them, so the rot went
-  // unnoticed: the same faked-green shape as the old `.claude-chat` selector. A PTY now starts
-  // INLINE, in an execution block, by design (.claude/rules/uniform-pty-behavior.md).
-  test('/x pwsh opens an inline PTY and exit returns to the shell', async ({ localPage: page }) => {
+  // A PTY starts INLINE, in an execution block, by design (.claude/rules/uniform-pty-behavior.md);
+  // the old `.pty-layer` overlay assertions were dead selectors that serial mode never reached.
+  test('/x pwsh opens inline, exit returns to the shell, and earlier output is kept', async ({ localPage: page }) => {
+    await runCommand(page, 'Write-Output "before-pty-session"');
+    await expect.soft(page.locator('.output-block').first(), 'output before the PTY').toContainText('before-pty-session', SOFT);
+
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
-
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
-    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect.soft(ptyHeader(page), 'PTY header').toBeVisible({ timeout: 20_000 });
     // Inline, not modal: the command input stays present alongside the terminal.
-    await expect(textarea(page)).toBeVisible();
+    await expect.soft(textarea(page), 'input present beside the terminal').toBeVisible(SOFT);
 
     // Wait for the shell prompt before typing (ConPTY can be slow to accept input).
     await focusXterm(page);
@@ -399,87 +253,36 @@ test.describe('/x PTY from local session', () => {
     await page.keyboard.press('Enter');
 
     // The exited terminal stays in the transcript (shrunk), and the shell input is usable.
-    await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
-  });
-
-  test('PTY preserves shell history after exit', async ({ localPage: page }) => {
-    // Run a command first, then PTY, then verify history is still visible
-    await textarea(page).fill('Write-Output "before-pty-session"');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-    await expect(page.locator('.output-block').first()).toContainText('before-pty-session');
-
-    await textarea(page).fill('/x pwsh');
-    await textarea(page).press('Enter');
-    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
-
-    await focusXterm(page);
-    await page.waitForTimeout(500);
-    await page.keyboard.type('exit');
-    await page.keyboard.press('Enter');
-
-    await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
-
-    // Previous output should still be visible
-    await expect(page.locator('.output-block').first()).toContainText('before-pty-session');
+    await expect.soft(textarea(page), 'input enabled after exit').toBeEnabled({ timeout: 30_000 });
+    await expect.soft(textarea(page), 'shell idle after exit').toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
+    await expect.soft(page.locator('.output-block').first(), 'history kept after the PTY').toContainText('before-pty-session', SOFT);
   });
 });
 
-test.describe('/clear command (Ctrl+L)', () => {
-  test('Ctrl+L clears terminal output', async ({ localPage: page }) => {
-    await textarea(page).fill('Write-Host "Test output 1"');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+// ── Ctrl+L, /help, /edit errors ─────────────────────────────────────────────
 
-    await textarea(page).fill('Write-Host "Test output 2"');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+test('Ctrl+L clears output, /help lists commands, and /edit with no path says how to use it', async ({ localPage: page }) => {
+  await runCommand(page, 'Write-Host "Test output 1"');
+  await runCommand(page, 'Write-Host "Test output 2"');
+  await expect.soft(executionOutput(page), 'two outputs before clearing').toHaveCount(2);
 
-    await expect(executionOutput(page)).toHaveCount(2);
-
-    await page.evaluate(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true })
-      );
-    });
-
-    await expect(page.locator('.execution-block')).toHaveCount(0, { timeout: 5_000 });
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));
   });
-});
+  await expect.soft(page.locator('.execution-block'), 'Ctrl+L cleared every block').toHaveCount(0, { timeout: 5_000 });
 
-test.describe('/help command', () => {
-  test('/help shows command list', async ({ localPage: page }) => {
-    await textarea(page).fill('/help');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+  await runCommand(page, '/help');
+  await expect.soft(executionOutput(page).first(), '/help prints the command list').toBeVisible({ timeout: 5_000 });
 
-    await expect(executionOutput(page).first()).toBeVisible({ timeout: 5000 });
+  // The usage notice is a browser dialog. Its text is captured and asserted below: an assertion
+  // INSIDE the handler throws where nothing can fail the test.
+  let dialogMessage: string | undefined;
+  page.once('dialog', async (dialog) => {
+    dialogMessage = dialog.message();
+    await dialog.accept();
   });
-});
-
-test.describe('slash command error handling', () => {
-  test('/edit without file path shows usage', async ({ localPage: page }) => {
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('Usage: /edit');
-      await dialog.accept();
-    });
-
-    await textarea(page).fill('/edit');
-    await textarea(page).press('Enter');
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-  });
-
-  test('/edit with non-existent file shows error', async ({ localPage: page }) => {
-    await textarea(page).fill('/edit non-existent-file-xyz-123.txt');
-    await textarea(page).press('Enter');
-
-    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
-
-    const errorElement = page.locator('.editor-error');
-    const isErrorVisible = await errorElement.isVisible().catch(() => false);
-
-    await expect(fileEditor(page)).toBeVisible();
-  });
+  await textarea(page).fill('/edit');
+  await textarea(page).press('Enter');
+  await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+  expect.soft(dialogMessage, '/edit with no path explains usage').toContain('Usage: /edit');
 });

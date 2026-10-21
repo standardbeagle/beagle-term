@@ -252,7 +252,9 @@ internal sealed class ConnectionHandler : IMessageHandler
         {
             if (!manager.CanReportConnectedBridge)
                 return (await manager.GetOrCreateBridgeAsync(config), config);
-            return manager.TryGetConnectedBridge(config) is { } live ? (live, config) : null;
+            if (manager.TryGetConnectedBridge(config) is { } live) return (live, config);
+            // Not found under the registered config's own key: fall through to the lookup by the
+            // key the caller named, which is where an alias-keyed connection is held.
         }
 
         // A host this page holds no session manager on (an SSH tab opened through
