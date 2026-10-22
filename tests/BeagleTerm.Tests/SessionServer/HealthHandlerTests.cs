@@ -69,6 +69,20 @@ public class HealthHandlerTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Recovery depends on transcript persistence, which drops writes under pressure. Health
+    /// must report whether persistence is on and how many writes were lost.
+    /// </summary>
+    [Fact]
+    public async Task Health_Response_ReportsPersistence()
+    {
+        var response = await SendRequestAsync("health");
+
+        var persistence = response.GetProperty("result").GetProperty("persistence");
+        Assert.Equal(JsonValueKind.True, persistence.GetProperty("enabled").ValueKind);
+        Assert.Equal(0, persistence.GetProperty("droppedWrites").GetInt64());
+    }
+
+    /// <summary>
     /// The health response must include the "status" field so that callers can
     /// distinguish between "ok" (ready) and "degraded" (alive but not serving).
     /// </summary>

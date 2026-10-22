@@ -1271,18 +1271,27 @@ public sealed class SessionServer : IAsyncDisposable
         var sessionManagers = _sessionManagers.Count;
         var detachedSessionManagers = _sessionManagers.Values.Count(sm => sm.DisconnectedAt is not null);
 
+        // Recovery after a restart depends on the transcript store. Its writes are best effort
+        // (a full queue drops them), so a daemon that is "ok" can still be losing history; the
+        // count makes that readable instead of discovered after the restart that needed it.
+        var persistence = new
+        {
+            enabled = _transcripts is not null,
+            droppedWrites = _transcripts?.DroppedWrites ?? 0L
+        };
+
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers },
+                    sessionManagers, detachedSessionManagers, persistence },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers },
+                    sessionManagers, detachedSessionManagers, persistence },
                 cancellationToken);
         }
     }
