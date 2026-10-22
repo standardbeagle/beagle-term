@@ -183,7 +183,7 @@ public sealed class SessionServer : IAsyncDisposable
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
-        _operationHandler = new OperationRpcHandler(_operations, _processHandler);
+        _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -242,7 +242,7 @@ public sealed class SessionServer : IAsyncDisposable
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
-        _operationHandler = new OperationRpcHandler(_operations, _processHandler);
+        _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -1038,6 +1038,7 @@ public sealed class SessionServer : IAsyncDisposable
         // later process.exited is not addressed to a dead connection, and deliberately leaves
         // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
+        RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
         // client, and while it is, the state says Running — which process.attach cannot come

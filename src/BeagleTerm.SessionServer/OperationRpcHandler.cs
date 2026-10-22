@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 
@@ -20,13 +21,24 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
     internal static readonly TimeSpan MaxWait = TimeSpan.FromHours(1);
     private static readonly TimeSpan CancelSettle = TimeSpan.FromSeconds(3);
 
+    private const string AllOperations = "*";
+    // Bound on one client's subscriptions: each is a dictionary entry that outlives the call.
+    internal const int MaxSubscriptionsPerClient = 256;
+
     private readonly OperationStore _store;
     private readonly ProcessRpcHandler _processes;
+    private readonly ConcurrentDictionary<string, ServerClient> _clients;
+    // clientId -> operation ids it asked to hear about ("*" = every operation).
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _subscriptions = new();
 
-    public OperationRpcHandler(OperationStore store, ProcessRpcHandler processes)
+    public OperationRpcHandler(OperationStore store, ProcessRpcHandler processes,
+        ConcurrentDictionary<string, ServerClient> clients)
     {
         _store = store;
         _processes = processes;
+        _clients = clients;
+        _store.Finished = PushFinished;
+        Register("operation.subscribe", HandleSubscribe);
         Register("operation.get", HandleGet);
         Register("operation.list", HandleList);
         Register("operation.wait", HandleWait);
@@ -99,6 +111,68 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         await _store.WaitAsync(op, timeout, ct);
         await client.WriteResponseAsync(request.Id, Project(op), ct);
     }
+
+    /// <summary>
+    /// Any authenticated client, not only a process's owner, can ask to be told when an operation
+    /// ends: <c>operation.finished</c> carries the same projection as <c>operation.get</c>. Omit
+    /// <c>operationId</c> to hear about every operation. An already-finished operation is answered
+    /// in the reply (and not pushed again), so subscribe-then-get has no gap to fall into.
+    /// </summary>
+    private async Task HandleSubscribe(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var id = request.GetStringParam("operationId");
+        var key = string.IsNullOrEmpty(id) ? AllOperations : id;
+
+        OperationStore.Operation? op = null;
+        if (key != AllOperations)
+        {
+            op = _store.Get(key);
+            if (op is null)
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        $"Operation '{key}' not found", new { operationId = key, reason = "not-found" }, ct);
+                return;
+            }
+        }
+
+        var mine = _subscriptions.GetOrAdd(client.Id, _ => new ConcurrentDictionary<string, byte>());
+        if (mine.Count >= MaxSubscriptionsPerClient && !mine.ContainsKey(key))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Too many operation subscriptions", new { reason = "limit" }, ct);
+            return;
+        }
+
+        // A finished operation is never pushed, so there is nothing to register for it.
+        if (op is null || !op.IsDone) mine[key] = 0;
+
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new
+            {
+                subscribed = op is null || !op.IsDone,
+                operation = op is null ? null : Project(op),
+            }, ct);
+    }
+
+    private void PushFinished(OperationStore.Operation op)
+    {
+        string? notification = null;
+        foreach (var (clientId, wanted) in _subscriptions)
+        {
+            if (!wanted.ContainsKey(AllOperations) && !wanted.ContainsKey(op.Id)) continue;
+            // A one-shot subscription ends with the operation.
+            wanted.TryRemove(op.Id, out _);
+            if (!_clients.TryGetValue(clientId, out var client)) continue;
+
+            notification ??= JsonRpcProtocol.SerializeNotification("operation.finished", Project(op));
+            _ = client.WriteLineAsync(notification, CancellationToken.None);
+        }
+    }
+
+    /// <summary>A disconnecting client's subscriptions end with it; the operations themselves do not.</summary>
+    public void CleanupClient(string clientId) => _subscriptions.TryRemove(clientId, out _);
 
     private async Task HandleCancel(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

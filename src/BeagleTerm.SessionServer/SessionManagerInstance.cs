@@ -878,7 +878,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
         CancellationToken cancellationToken = default,
-        bool usePty = true)
+        bool usePty = true,
+        string? cwdOverride = null)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -891,7 +892,9 @@ internal sealed class SessionManagerInstance : IDisposable
                     throw new InvalidOperationException(StoppingMessage);
             }
             await RetryOrphanCleanupAsync();
-            var cwd = Cwd;
+            // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
+            // the caller; this is a location, not a containment boundary, like every file.* path.
+            var cwd = cwdOverride ?? Cwd;
             var env = BuildProcessEnvironment(cols, rows);
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH

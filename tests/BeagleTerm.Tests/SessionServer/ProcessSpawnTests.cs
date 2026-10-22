@@ -149,6 +149,49 @@ public class ProcessSpawnTests : IAsyncLifetime
         Assert.Equal(smId, smIdEl.GetString());
     }
 
+    [Theory]
+    [InlineData("relative/dir")]
+    [InlineData("/definitely/not/a/real/dir-6f1c")]
+    [InlineData("C:\\definitely\\not\\real-6f1c")]
+    public async Task ProcessSpawn_WithABadCwd_IsRefused_BeforeAnythingStarts(string cwd)
+    {
+        var smId = await CreateSessionManagerAsync();
+
+        var response = await _bridge.SendRequestAsync("process.spawn",
+            new { sessionManagerId = smId, command = "bash", cols = 80, rows = 24, cwd });
+
+        Assert.True(response.IsError);
+        Assert.Contains("cwd", response.Error!.Message);
+    }
+
+    [SkippableFact]
+    public async Task ProcessSpawn_WithACwd_StartsThere_AndTheOperationRecordsIt()
+    {
+        SkipIfNoUnixShell();
+        var smId = await CreateSessionManagerAsync();
+        var dir = Directory.CreateTempSubdirectory("spawn-cwd-").FullName;
+        try
+        {
+            var spawned = await _bridge.SendRequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "-c", "pwd" }, cols = 80, rows = 24, cwd = dir
+            });
+            Assert.False(spawned.IsError, spawned.Error?.Message);
+            var processId = spawned.Result!.Value.GetProperty("processId").GetString();
+
+            var waited = await _bridge.SendRequestAsync("operation.wait",
+                new { operationId = "op-" + processId, timeoutMs = 20_000 });
+
+            var result = waited.Result!.Value;
+            Assert.True(result.GetProperty("done").GetBoolean());
+            Assert.Contains(Path.GetFileName(dir), result.GetProperty("tail").GetString());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [SkippableFact]
     public async Task ProcessSpawn_InheritsCwd()
     {

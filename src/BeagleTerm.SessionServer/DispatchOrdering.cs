@@ -211,7 +211,7 @@ internal static class DispatchOrdering
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
         // these may sit on a manager or process chain: that would block sm.exec / process.input for as
         // long as a client chose to wait.
-        Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel");
+        Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

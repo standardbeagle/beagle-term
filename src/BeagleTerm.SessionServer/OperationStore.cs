@@ -61,6 +61,13 @@ internal sealed class OperationStore
     private readonly Lock _gate = new();
     private readonly TimeProvider _time;
 
+    /// <summary>
+    /// Called once per operation, when it first becomes done. Set by whoever pushes the news to
+    /// clients; the store itself knows nothing of connections. A plain callback rather than an event:
+    /// there is exactly one listener and it lives as long as the store.
+    /// </summary>
+    public Action<Operation>? Finished { get; set; }
+
     public OperationStore(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>Operation id for a process: stable, derivable from the process id, never reused.</summary>
@@ -107,6 +114,8 @@ internal sealed class OperationStore
         }
 
         op.Done.TrySetResult();
+        try { Finished?.Invoke(op); }
+        catch (Exception ex) { ServerLog.Log($"operation finished callback failed: {ex.GetType().Name}"); }
     }
 
     /// <summary>Marks that a cancel was asked for, so the eventual exit is reported as a cancel.</summary>

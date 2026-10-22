@@ -133,10 +133,25 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             : true;
         var command = ResolveSpawnCommand(request.GetStringParam("command"), usePty);
 
+        // Optional working directory, so an operation can start somewhere other than where the session
+        // happens to be. Absent keeps the session's cwd (every existing caller).
+        string? cwd = null;
+        if (request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
+        {
+            if (!Path.IsPathRooted(requestedCwd) || !Directory.Exists(requestedCwd))
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        "cwd must be an existing absolute directory", new { reason = "bad-cwd" }, cancellationToken);
+                return;
+            }
+            cwd = requestedCwd;
+        }
+
         try
         {
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
-                OnProcessExited, cancellationToken, usePty);
+                OnProcessExited, cancellationToken, usePty, cwd);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
