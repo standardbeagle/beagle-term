@@ -1,0 +1,135 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// operation.* — ask how a started operation ended, wait for it, or cancel it, by id and from any
+/// authenticated client. Nothing here depends on a selected pane or on being the process's owner.
+///
+/// <para>
+/// <c>operation.wait</c> is a subscription with a timeout. It owns no stream, so it carries no
+/// ordering key: held on a manager or process chain it would block the GUI's own <c>sm.exec</c>
+/// or the process's input for as long as the wait lasts. The daemon's request heartbeat already
+/// keeps a long wait alive on the wire.
+/// </para>
+/// </summary>
+internal sealed class OperationRpcHandler : RpcHandlerBase
+{
+    internal static readonly TimeSpan DefaultWait = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan MaxWait = TimeSpan.FromHours(1);
+    private static readonly TimeSpan CancelSettle = TimeSpan.FromSeconds(3);
+
+    private readonly OperationStore _store;
+    private readonly ProcessRpcHandler _processes;
+
+    public OperationRpcHandler(OperationStore store, ProcessRpcHandler processes)
+    {
+        _store = store;
+        _processes = processes;
+        Register("operation.get", HandleGet);
+        Register("operation.list", HandleList);
+        Register("operation.wait", HandleWait);
+        Register("operation.cancel", HandleCancel);
+    }
+
+    private static object Project(OperationStore.Operation op) => new
+    {
+        operationId = op.Id,
+        kind = op.Kind,
+        processId = op.ResourceId,
+        sessionManagerId = op.SessionManagerId,
+        command = op.Command,
+        state = op.State,
+        done = op.IsDone,
+        exitCode = op.ExitCode,
+        startedAt = op.StartedAt,
+        finishedAt = op.FinishedAt,
+        tail = op.Tail,
+    };
+
+    private async Task<OperationStore.Operation?> ResolveAsync(ServerClient client, JsonRpcRequest request,
+        CancellationToken ct)
+    {
+        var id = request.GetStringParam("operationId");
+        if (string.IsNullOrEmpty(id))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'operationId' parameter", ct);
+            return null;
+        }
+
+        var op = _store.Get(id);
+        if (op is null && !request.IsNotification)
+        {
+            // Distinguishable from "still running": the record is gone (reaped, or the daemon restarted
+            // and took the process with it). A client reconciling an unknown outcome needs that split.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"Operation '{id}' not found", new { operationId = id, reason = "not-found" }, ct);
+        }
+        return op;
+    }
+
+    private async Task HandleGet(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ResolveAsync(client, request, ct) is not { } op || request.IsNotification) return;
+        await client.WriteResponseAsync(request.Id, Project(op), ct);
+    }
+
+    private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var runningOnly = request.GetParam("runningOnly") is { ValueKind: JsonValueKind.True };
+        await client.WriteResponseAsync(request.Id, new
+        {
+            operations = _store.List(runningOnly).Select(Project).ToArray(),
+            daemonInstanceId = SessionServer.InstanceId,
+        }, ct);
+    }
+
+    private async Task HandleWait(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ResolveAsync(client, request, ct) is not { } op || request.IsNotification) return;
+
+        var timeout = GetIntParam(request, "timeoutMs") is int ms and >= 0
+            ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxWait.TotalMilliseconds))
+            : DefaultWait;
+
+        await _store.WaitAsync(op, timeout, ct);
+        await client.WriteResponseAsync(request.Id, Project(op), ct);
+    }
+
+    private async Task HandleCancel(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ResolveAsync(client, request, ct) is not { } op) return;
+
+        // Cancelling something already over is not an error: the caller wanted it stopped, and it is.
+        if (op.IsDone)
+        {
+            if (!request.IsNotification) await client.WriteResponseAsync(request.Id, Project(op), ct);
+            return;
+        }
+
+        if (!_processes.TryGetLiveProcess(op.ResourceId, out var managed))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"Operation '{op.Id}' is no longer running", new { operationId = op.Id, reason = "not-running" }, ct);
+            return;
+        }
+
+        // Same rule as process.kill: a process another client is attached to is not this caller's to
+        // end without naming that holder. A CLI must not stop a shell a GUI is typing into by accident.
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct)) return;
+
+        _store.RequestCancel(op.Id);
+        await managed.TerminateAsync();
+        // The exit is reported by the read loop, a moment after the process dies. Give it that moment so
+        // the reply says "cancelled" rather than "running"; a slow reporter just returns the live state.
+        await _store.WaitAsync(op, CancelSettle, ct);
+
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, Project(op), ct);
+    }
+}

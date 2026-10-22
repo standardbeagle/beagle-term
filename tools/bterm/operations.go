@@ -1,0 +1,162 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Exit statuses for `bterm op wait`/`cancel`, chosen so a script can branch on them without parsing JSON.
+const (
+	exitTimedOut  = 124 // still running when --timeout passed (the same code timeout(1) uses)
+	exitCancelled = 130 // ended because it was cancelled
+	exitNotFound  = 125 // the daemon has no such operation: reaped, or the daemon restarted
+)
+
+type operation struct {
+	OperationID string  `json:"operationId"`
+	State       string  `json:"state"`
+	Done        bool    `json:"done"`
+	ExitCode    *int    `json:"exitCode"`
+	Tail        *string `json:"tail"`
+}
+
+// cmdOp implements `bterm op list|get|wait|cancel`. These talk to the session-server daemon, not the
+// GUI, so they work with the window closed and for work another client started.
+func cmdOp(args []string) {
+	if len(args) == 0 {
+		fatal("op requires a subcommand\nUsage: bterm op list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
+	}
+	sub, rest := args[0], args[1:]
+	remaining, pretty, _ := parseFlagsAndArgs(rest)
+	timeoutSec, force, remaining := takeOpFlags(remaining)
+
+	client, err := ConnectDaemon()
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer client.Close()
+
+	switch sub {
+	case "list":
+		result, err := client.Call("operation.list", map[string]any{"runningOnly": hasFlag(rest, "--running")})
+		if err != nil {
+			fatal(err.Error())
+		}
+		outputJSON(json.RawMessage(result), pretty)
+
+	case "get", "wait", "cancel":
+		if len(remaining) == 0 {
+			fatal(fmt.Sprintf("op %s requires an operation id", sub))
+		}
+		params := map[string]any{"operationId": remaining[0]}
+		method := "operation." + sub
+		if sub == "wait" && timeoutSec >= 0 {
+			params["timeoutMs"] = int(timeoutSec * 1000)
+		}
+		if sub == "cancel" && force != "" {
+			params["force"] = force
+		}
+
+		result, err := client.Call(method, params)
+		if err != nil {
+			var rpcErr *RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
+				fmt.Fprintf(os.Stderr, "bterm: %s\n", rpcErr.Message)
+				os.Exit(exitNotFound)
+			}
+			if holder := holderOf(err); holder != "" {
+				// The daemon refuses to let one client stop work another is attached to, unless the
+				// caller names that holder. Say who it is so the override is a decision, not a guess.
+				fmt.Fprintf(os.Stderr, "bterm: %v\nbterm: held by client %s; to stop it anyway: bterm op %s %s --force %s\n",
+					err, holder, sub, remaining[0], holder)
+				os.Exit(1)
+			}
+			fatal(err.Error())
+		}
+		outputJSON(json.RawMessage(result), pretty)
+		os.Exit(opExitStatus(sub, result))
+
+	default:
+		fatal(fmt.Sprintf("unknown op subcommand %q", sub))
+	}
+}
+
+// opExitStatus maps an operation's state to a process exit status. `get` and `cancel` report success
+// when the call worked; only `wait` mirrors the outcome, since waiting is how a script gates on it.
+func opExitStatus(sub string, result json.RawMessage) int {
+	if sub != "wait" {
+		return 0
+	}
+	var op operation
+	if err := json.Unmarshal(result, &op); err != nil {
+		return 1
+	}
+	switch {
+	case !op.Done:
+		return exitTimedOut
+	case op.State == "cancelled":
+		return exitCancelled
+	case op.ExitCode == nil:
+		return 1
+	case *op.ExitCode >= 0 && *op.ExitCode <= 255:
+		return *op.ExitCode
+	default:
+		return 1
+	}
+}
+
+// takeOpFlags pulls --timeout <seconds> and --force <clientId> out of args. timeoutSec is -1 when absent.
+func takeOpFlags(args []string) (timeoutSec float64, force string, remaining []string) {
+	timeoutSec = -1
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--timeout" && i+1 < len(args):
+			i++
+			if v, err := strconv.ParseFloat(args[i], 64); err == nil && v >= 0 {
+				timeoutSec = v
+			} else {
+				fatal(fmt.Sprintf("invalid --timeout %q", args[i]))
+			}
+		case strings.HasPrefix(args[i], "--timeout="):
+			v, err := strconv.ParseFloat(strings.TrimPrefix(args[i], "--timeout="), 64)
+			if err != nil || v < 0 {
+				fatal(fmt.Sprintf("invalid %s", args[i]))
+			}
+			timeoutSec = v
+		case args[i] == "--force" && i+1 < len(args):
+			i++
+			force = args[i]
+		case args[i] == "--running":
+			// handled by the caller via hasFlag
+		default:
+			remaining = append(remaining, args[i])
+		}
+	}
+	return
+}
+
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// holderOf returns data.holderClientId from a refusal, or "".
+func holderOf(err error) string {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return ""
+	}
+	var d struct {
+		HolderClientID string `json:"holderClientId"`
+	}
+	_ = json.Unmarshal(rpcErr.Data, &d)
+	return d.HolderClientID
+}

@@ -28,6 +28,13 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     private readonly ConcurrentDictionary<string, ManagedProcess> _processIndex = new();
 
+    /// <summary>
+    /// A process that is still alive, for operation.cancel. Alive is "not Exited", not "Running": a
+    /// backgrounded or detached process is alive and is exactly what a headless client wants to stop.
+    /// </summary>
+    internal bool TryGetLiveProcess(string processId, out ManagedProcess managed) =>
+        _processIndex.TryGetValue(processId, out managed!) && managed.Model.State != ProcessModelState.Exited;
+
     /// <summary>Test seam: index a process without spawning one.</summary>
     internal void SeedProcessForTest(ManagedProcess process) => _processIndex[process.Model.Id] = process;
 
@@ -39,14 +46,19 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     // Where a pipes process's stream outlives the daemon; null when persistence is off.
     private readonly TranscriptStore? _transcripts;
 
+    // How each spawned process ended, readable by id from any client. Null in tests that do not care.
+    private readonly OperationStore? _operations;
+
     public ProcessRpcHandler(
         ConcurrentDictionary<string, SessionManagerInstance> sessionManagers,
         ConcurrentDictionary<string, ServerClient> clients,
-        TranscriptStore? transcripts = null)
+        TranscriptStore? transcripts = null,
+        OperationStore? operations = null)
     {
         _sessionManagers = sessionManagers;
         _clients = clients;
         _transcripts = transcripts;
+        _operations = operations;
         Register("process.transcript", HandleProcessTranscript);
 
         Register("process.run", HandleProcessRun);
@@ -122,6 +134,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
+            _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId}");
 
@@ -706,6 +719,19 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     private void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
+
+        // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
+        // and once it is unresolvable there is nothing left to read it from. A pipes process has no
+        // screen, so its tail is null (its stream is the transcript, served by process.transcript).
+        if (_operations is not null)
+        {
+            string? tail = null;
+            if (_processIndex.TryGetValue(processId, out var exiting))
+            {
+                tail = exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars);
+            }
+            _operations.Complete(processId, exitCode, tail);
+        }
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         _processIndex.TryRemove(processId, out _);

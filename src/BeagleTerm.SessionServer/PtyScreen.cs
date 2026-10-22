@@ -97,6 +97,40 @@ internal sealed class PtyScreen
     }
 
     /// <summary>
+    /// The last <paramref name="maxLines"/> non-blank lines of the buffer as plain text, newest last,
+    /// cut to <paramref name="maxChars"/> from the end. Null when it cannot be produced.
+    /// </summary>
+    /// <remarks>
+    /// What a finished operation leaves behind for someone who was not watching: not the bytes that
+    /// went past (the ring answers that, badly) but what the terminal showed at the end. Scrollback
+    /// is included so output that scrolled off the visible rows is still reachable.
+    /// </remarks>
+    public string? TryTailText(int maxLines, int maxChars)
+    {
+        try
+        {
+            var buffer = _terminal.Buffer;
+            var lines = new List<string>(Math.Min(maxLines, buffer.Length));
+            for (var i = buffer.Length - 1; i >= 0 && lines.Count < maxLines; i--)
+            {
+                var text = buffer.GetLine(i)?.TranslateToString(trimRight: true) ?? string.Empty;
+                // Blank rows below the cursor are the empty remainder of the screen, not output.
+                if (lines.Count == 0 && text.Length == 0) continue;
+                lines.Add(text);
+            }
+
+            lines.Reverse();
+            var joined = string.Join('\n', lines);
+            return joined.Length <= maxChars ? joined : joined[^maxChars..];
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen tail failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The current screen as a base64 payload of replayable escape sequences, or null when it
     /// cannot be produced.
     /// </summary>

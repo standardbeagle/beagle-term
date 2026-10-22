@@ -64,33 +64,64 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		return nil, fmt.Errorf("flush: %w", err)
 	}
 
-	// Read response line
-	line, err := c.reader.ReadBytes('\n')
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-
-	var resp struct {
-		ID     any              `json:"id"`
-		Result json.RawMessage  `json:"result"`
-		Error  *json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(line, &resp); err != nil {
-		return nil, fmt.Errorf("unmarshal response: %w", err)
-	}
-
-	if resp.Error != nil {
-		var rpcErr struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
+	// Read until the response to THIS request. The daemon heartbeats "$/progress" notifications for
+	// every in-flight request (that is what keeps a long operation.wait alive), and server-pushed
+	// notifications can arrive between a request and its answer; neither carries our id.
+	for {
+		line, err := c.reader.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("read response: %w", err)
 		}
-		if err := json.Unmarshal(*resp.Error, &rpcErr); err == nil {
-			return nil, fmt.Errorf("rpc error %d: %s", rpcErr.Code, rpcErr.Message)
-		}
-		return nil, fmt.Errorf("rpc error: %s", string(*resp.Error))
-	}
 
-	return resp.Result, nil
+		var resp struct {
+			ID     any              `json:"id"`
+			Method string           `json:"method"`
+			Result json.RawMessage  `json:"result"`
+			Error  *json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(line, &resp); err != nil {
+			return nil, fmt.Errorf("unmarshal response: %w", err)
+		}
+		if resp.Method != "" || resp.ID == nil {
+			continue
+		}
+		if got, ok := resp.ID.(float64); !ok || int64(got) != id {
+			continue
+		}
+
+		if resp.Error != nil {
+			var rpcErr struct {
+				Code    int             `json:"code"`
+				Message string          `json:"message"`
+				Data    json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(*resp.Error, &rpcErr); err == nil {
+				return nil, &RPCError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}
+			}
+			return nil, fmt.Errorf("rpc error: %s", string(*resp.Error))
+		}
+
+		return resp.Result, nil
+	}
+}
+
+// RPCError is a JSON-RPC error reply. Data carries the daemon's machine-readable detail, e.g.
+// {"reason":"not-found"}, so a caller can tell "no such operation" from "not finished".
+type RPCError struct {
+	Code    int
+	Message string
+	Data    json.RawMessage
+}
+
+func (e *RPCError) Error() string { return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message) }
+
+// Reason returns data.reason, or "" when the error carries none.
+func (e *RPCError) Reason() string {
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(e.Data, &d)
+	return d.Reason
 }
 
 // Authenticate sends the auth request with the given key.

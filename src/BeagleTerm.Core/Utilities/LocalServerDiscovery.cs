@@ -80,7 +80,7 @@ public static class LocalServerDiscovery
         // Write atomically via temp + rename so a concurrent reader (a second GUI probing for a
         // live daemon) never observes a half-written entry (e.g. a socket path with no PID line).
         var tmp = $"{path}.{pid}.tmp";
-        File.WriteAllText(tmp, body);
+        OwnerOnlyFile.WriteAllText(tmp, body);
         try
         {
             File.Move(tmp, path, overwrite: true);

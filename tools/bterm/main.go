@@ -35,6 +35,8 @@ func main() {
 		cmdSend(args)
 	case "wait":
 		cmdWait(args)
+	case "op":
+		cmdOp(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -57,6 +59,11 @@ Usage:
   bterm widget <id>             Get widget data by ID
   bterm send <type> <json>      Send an arbitrary message
   bterm wait <id>               Wait for execution to complete
+  bterm op list [--running]     List operations the session server knows (works with the GUI closed)
+  bterm op get <id>             Read one operation: state, exit code, output tail
+  bterm op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
+                                (124 still running, 125 unknown, 130 cancelled)
+  bterm op cancel <id> [--force <clientId>]   Stop it; naming the holder to override one
   bterm version                 Print version
   bterm help                    Show this help
 
@@ -67,6 +74,9 @@ Flags:
 Environment:
   BEAGLE_CONTROL_SOCKET  Unix socket path (auto-discovered)
   BEAGLE_CONTROL_KEY     Authentication key (auto-discovered)
+  BEAGLE_DAEMON_SOCKET   Session-server socket for "bterm op" (auto-discovered)
+  BEAGLE_DAEMON_KEY      Its key, when the daemon wants one
+  BEAGLETERM_INSTANCE    Which instance's daemon to find (default: the installed app's)
 `, version)
 }
 

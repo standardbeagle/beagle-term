@@ -83,7 +83,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _processHandler, _operationHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo,
         ];
@@ -110,6 +110,8 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly CopilotRpcHandler _copilotHandler;
     private readonly AcpRpcHandler _acpHandler;
     private readonly ProcessRpcHandler _processHandler;
+    private readonly OperationStore _operations = new();
+    private readonly OperationRpcHandler _operationHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -180,7 +182,8 @@ public sealed class SessionServer : IAsyncDisposable
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
-        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
+        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        _operationHandler = new OperationRpcHandler(_operations, _processHandler);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -238,7 +241,8 @@ public sealed class SessionServer : IAsyncDisposable
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
-        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
+        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        _operationHandler = new OperationRpcHandler(_operations, _processHandler);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -447,6 +451,8 @@ public sealed class SessionServer : IAsyncDisposable
     internal void SweepExitedProcesses()
     {
         var cutoff = DateTime.UtcNow - ExitedProcessTtl;
+        // Same window as the process itself: a client returning inside it learns the outcome either way.
+        _operations.Reap(cutoff);
         foreach (var (id, sm) in _sessionManagers)
         {
             int reaped;
@@ -1213,6 +1219,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("process."):
                     await _processHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("operation."):
+                    await _operationHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("ai."):
                     await _aiHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
@@ -1427,22 +1436,12 @@ public sealed class SessionServer : IAsyncDisposable
 
     private void WritePidFile()
     {
-        File.WriteAllText(_pidPath, Environment.ProcessId.ToString());
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(_pidPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        BeagleTerm.Utilities.OwnerOnlyFile.WriteAllText(_pidPath, Environment.ProcessId.ToString());
     }
 
     private void WriteAuthKeyFile()
     {
-        File.WriteAllText(_authKeyPath, AuthKey);
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(_authKeyPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        BeagleTerm.Utilities.OwnerOnlyFile.WriteAllText(_authKeyPath, AuthKey);
     }
 
     public async ValueTask DisposeAsync()

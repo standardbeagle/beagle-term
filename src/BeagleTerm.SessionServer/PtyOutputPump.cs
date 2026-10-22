@@ -294,6 +294,16 @@ internal sealed class PtyOutputPump
         return data;
     }
 
+    /// <summary>
+    /// The end of what the screen shows as plain text, or null for a pipe (which has no screen) or
+    /// when it cannot be produced. Takes the lock the feed holds, so it never sees a half-applied chunk.
+    /// </summary>
+    public string? TryScreenTail(int maxLines, int maxChars)
+    {
+        if (!_hasScreen) return null;
+        lock (_lock) return _screen.TryTailText(maxLines, maxChars);
+    }
+
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
     public void ResizeScreen(int cols, int rows)
     {

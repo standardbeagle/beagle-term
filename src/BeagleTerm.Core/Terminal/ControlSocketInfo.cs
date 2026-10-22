@@ -44,13 +44,7 @@ public static class ControlSocketInfo
         };
 
         var json = JsonSerializer.Serialize(info, ControlInfoJsonContext.Default.ControlInfo);
-        File.WriteAllText(infoPath, json);
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(infoPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        BeagleTerm.Utilities.OwnerOnlyFile.WriteAllText(infoPath, json);
     }
 
     /// <summary>
