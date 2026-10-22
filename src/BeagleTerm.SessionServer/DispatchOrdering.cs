@@ -214,6 +214,10 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity");
+        // Workspace slice (WorkspaceRpcHandler). Reads own no stream; writes to one workspace are one chain.
+        Add(Unordered, "workspace.hostId", "workspace.list", "workspace.slice.get", "workspace.slice.list");
+        Add((r, _) => "workspace:" + (r.GetStringParam("workspaceId") ?? "<none>"),
+            "workspace.slice.put", "workspace.slice.delete");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

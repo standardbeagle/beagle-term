@@ -84,7 +84,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _processHandler, _operationHandler, _workspaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo,
         ];
@@ -113,6 +113,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
     private readonly OperationRpcHandler _operationHandler;
+    private readonly WorkspaceRpcHandler _workspaceHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -185,6 +186,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
+        _workspaceHandler = new WorkspaceRpcHandler(new WorkspaceSliceStore(Path.Combine(BeagleTermPaths.DataDirectory, "workspaces")));
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -244,6 +246,9 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
+        // A test daemon keeps its slice in its private temp root, removed on dispose; production's is the instance data directory.
+        _workspaceHandler = new WorkspaceRpcHandler(new WorkspaceSliceStore(Path.Combine(
+            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "workspaces")));
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -1222,6 +1227,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("process."):
                     await _processHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("workspace."):
+                    await _workspaceHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);
