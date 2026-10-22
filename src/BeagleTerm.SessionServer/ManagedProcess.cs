@@ -481,7 +481,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
         {
             for (int i = 0; i < 50 && PendingExitCode is null; i++)
+            {
+                // The connection starts watching its child in its own constructor, so a command that
+                // exits at once raises ProcessExited BEFORE this class subscribes and the event is
+                // gone for good. The connection still holds the real code (set before the exit is
+                // signalled): take it from there instead of waiting out the loop for an event that
+                // is not coming and then inventing exit code 0 — which made `sh -c 'exit 4'` report
+                // success about one run in six. Only consulted once the output has ended, when the
+                // process really is gone.
+                if (_connection.WaitForExit(0))
+                {
+                    lock (_exitLock) _pendingExitCode ??= _connection.ExitCode;
+                    break;
+                }
                 await Task.Delay(100);
+            }
         }
 
         // Synthesize exit if ProcessExited never fired. Use ??= under the lock so a real
@@ -492,7 +506,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             {
                 if (_connection.WaitForExit(0))
                 {
-                    lock (_exitLock) _pendingExitCode ??= 0;
+                    // The connection's own code, not a made-up 0: it knows how the child ended.
+                    lock (_exitLock) _pendingExitCode ??= _connection.ExitCode;
                     ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
                     Model.ExitCode = PendingExitCode ?? 0;
                 }
