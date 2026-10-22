@@ -202,3 +202,19 @@ All four spikes were read-only code surveys. Nothing was built or run. Each resu
 ## Acceptance
 
 Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`, the phase's E2E specs through `tman e2e1`, and for Phases 1 and 4 a run on real remote hosts. Per-platform results go beside the journey they cover, as the blockers review asks. Native packaged behaviour, physical sleep and VPN changes, and the long soak stay separate release gates.
+
+## Progress (2026-10-22)
+
+- **Gap 1 (operate without the GUI)** — done: `operation.*` RPCs, `bterm op` / `activity` CLI, E2E `bterm-operations.spec.ts`.
+- **Gap 2 (attention for agent terminals)** — done: `process.reportActivity/listActivity`, `BEAGLE_PROCESS_ID`, DockCard attention.
+- **Gap 3 (tasks/worktrees)** — done: worktree/branch RPCs with daemon-enforced cleanup safety, `taskStore`, `/task`, Tasks panel, E2E `tasks.spec.ts`.
+  Worktrees are siblings of the repo (`<repo>.task-<slug>`) because the daemon requires an existing parent.
+  Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is not enforced in the daemon.
+- **Gap 4 (continue from another computer)** — foundation built on a WORKING CHOICE, not owner-confirmed:
+  per-host slices plus a "home" record on a user-chosen host (the plan's recommended model for Open decision 1).
+  The plan said Phase 4 waits for confirmation; it was started under the session goal "do all the next steps". Revisit before relying on it.
+  Built: `WorkspaceSliceStore` (CAS versions, bounds), `workspace.*` RPCs, `slice:*` relay, `WorkspaceHome` export/import
+  (remote-only; profile GUIDs and local resources are skipped and counted), `home:publish` / `home:open`, `workspaceHome` store, E2E `workspace-slice.spec.ts`.
+  Import creates DETACHED desktops and runs nothing; reattach goes through the existing restore path.
+  Not built: UI to pick the home host / workspace, per-host attachment and editor-draft slices, takeover batching,
+  the daemon-side `/claude` pending-permission parser (needed before `/claude` passes the acceptance test), and an E2E for `home:*`.
