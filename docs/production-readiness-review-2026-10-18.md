@@ -4,6 +4,8 @@ Date: 2026-10-18
 Source revision: `21ca8d4`  
 Scope: production blockers, the existing 66 session stories, and complete user journeys for a terminal with persistent local and remote work.
 
+> **Status, 2026-10-22: historical.** The fixes for B01–B10 are in HEAD. The release assessment below describes revision `21ca8d4`, not the current one. For current status, see the [2026-10-19 review](production-blockers-2026-10-19.md). The installation-guide finding is also resolved: the guide now describes only what exists.
+
 **Release assessment: do not sign off for general production use yet.** This review identifies eight P1 blockers and two P2 defects. The project has substantial working behavior and test coverage, but several current paths violate the two promises users most need to trust: work remains where they left it, and actions affect the host and files they intended. Copilot also approves tool permissions without a user decision.
 
 The companion [production user journeys](plans/2026-10-18-production-user-journeys.md) extends the existing story set with installation, authorization, handoff, recovery, file safety, operations, and exit criteria. A coverage anchor means a test or implementation exists; it does not mean the entire journey is accepted.

@@ -3,6 +3,8 @@
 Date: 2026-10-18  
 Source revision: `c0a2a9979f670ade99f225d4117882e30321f0b6`
 
+> **Status, 2026-10-22: historical.** R1–R4 were fixed in commits after this review (`c316438`, `ad85302` and neighbours), and R5 is fixed: `ServerDeployment.IsDotNetCompatible` now takes the runtime list and requires major version 10 exactly. The residual SSH issue (an `Include`d ProxyJump) was N02 in the [2026-10-19 review](production-blockers-2026-10-19.md), which also carries the current status. The product gaps below remain open.
+
 **Hold general production release of the affected remote, background-job, and upgrade paths.** Four defects remain reproducible after the earlier production fixes: distinct SSH destinations can share a connection, an alias can lose its jump host, background jobs bypass session environment isolation, and a failed Windows upgrade destroys the previous installation. A fifth deployment defect is established by source and the .NET runtime selection rules.
 
 The strongest competitive opportunity is a persistent workspace that combines remote processes, structured output, agents, files, and services. Achieving it requires whole-workspace recovery from another computer. Process persistence already has substantial implementation and coverage; workspace portability remains incomplete.

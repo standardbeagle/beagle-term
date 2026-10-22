@@ -6,104 +6,103 @@ sidebar_position: 1
 
 # Installation
 
+BeagleTerm is built from source. There are no MSI, DMG or AppImage packages. The only supported
+installer is the Windows script described below.
+
+## Supported platforms
+
+| Role | Supported | Notes |
+| --- | --- | --- |
+| Desktop app (client) | Windows 11 x64 | Installed with `tman install-win`. |
+| Desktop app (client) | macOS, Linux | Run from source only. No installer or acceptance testing. |
+| Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
+
 ## Prerequisites
 
-- **.NET 10 SDK** (for building from source)
-- **Node.js** 18+ (for frontend)
-- **PowerShell** 7+ (required for full functionality)
+To build:
 
-## Platform-Specific Requirements
+- **.NET 10 SDK**
+- **Node.js** and **pnpm** (the frontend uses `pnpm-lock.yaml`)
+- **PowerShell** 7+
+- `tman`, the task runner every build, test and install command goes through (configured in `.tman.kdl`)
 
-### Windows
-- PowerShell 7 or later
-- Visual Studio Build Tools (for native modules)
+To run the installed Windows app:
 
-### macOS
-- Xcode Command Line Tools
-- Homebrew (recommended)
+- The **.NET 10 runtime**. The app is published framework-dependent.
+- **WebView2 runtime** (included with Windows 11)
 
-### Linux
+A remote host needs no .NET installation. If it has a .NET 10.x runtime, BeagleTerm deploys the smaller framework-dependent payload. Otherwise it deploys a self-contained one. Only the runtime counts: a newer SDK or a .NET 11 runtime does not qualify.
+
+### Linux (building from source)
+
 - libgtk-3-dev
 - libwebkit2gtk-4.0-dev
 
-## Install from Source
+### macOS (building from source)
+
+- Xcode Command Line Tools
+
+## Install from source
 
 ```bash
-# Clone the repository
 git clone https://github.com/standardbeagle/beagle-term.git
 cd beagle-term
 
-# Install frontend dependencies (pnpm; the build also does this, frozen to the lockfile)
+# Frontend dependencies, frozen to the lockfile
 pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
-# Build and run in development mode
+# Run the desktop app in development
 dotnet run --project src/BeagleTerm
 ```
 
-## Install Pre-built Release
-
-Download the latest release from the [GitHub Releases](https://github.com/standardbeagle/beagle-term/releases) page.
-
-### Windows (MSI)
-```powershell
-# Download and run the MSI installer
-```
-
-### macOS (DMG)
-```bash
-# Mount DMG and drag to Applications
-```
-
-### Linux (AppImage)
-```bash
-chmod +x BeagleTerm-x86_64.AppImage
-./BeagleTerm-x86_64.AppImage
-```
-
-## Verify Installation
-
-Run the verification command:
+## Install on Windows
 
 ```powershell
-beagle-term --version
+tman publish-win     # builds publish/win-x64: cleans the output, embeds the session servers, verifies
+tman install-win     # installs to %USERPROFILE%\.local\opt\beagle-term and adds a Start Menu shortcut
 ```
 
-Expected output:
-```
-BeagleTerm v1.0.0
-Build: abc1234
-.NET Version: 10.0.x
-```
+`install-win` stages and verifies the new version before it replaces the old one, and keeps the
+old one if the replacement fails. If a BeagleTerm session server is running from the installation
+being replaced, the installer stops it and says so. Work running in that daemon's sessions ends;
+saved layouts and transcripts are kept. Servers running from other directories, such as a dev
+build, are left alone.
 
-## Development Setup
+To audit a published package without installing it, run `tman verify-package`.
 
-### Development Mode
+## Verify the installation
+
+The app has no `--version` flag. To check an install, launch BeagleTerm from the Start Menu and
+open a local PowerShell session. To check a package directory, run `tman verify-package`.
+
+## Development setup
+
+Start the backend and frontend as named dev servers:
 
 ```bash
-# Run the backend with the Vite dev server for hot reload
-dotnet run --project src/BeagleTerm -- --dev
+tman run --name backend  --replace --alias backend    # http://localhost:5280
+tman run --name frontend --replace --alias frontend   # http://127.0.0.1:5273
 ```
 
-This starts both the .NET backend and Svelte frontend with live reload.
-
-### Running Tests
+### Running tests
 
 ```bash
-# Backend tests
-dotnet test tests/BeagleTerm.Tests
-
-# Frontend tests
-npm test
+tman gate      # per-change gate: backend unit tests, ~2 minutes
+tman vitest    # frontend unit tests
+tman check     # svelte-check
+tman e2e       # full browser E2E suite (needs the dev servers and Docker fixtures)
 ```
 
-For reproducible backend restores, packages come only from NuGet.org and the
-checked-in lock files are authoritative. Run `dotnet restore --locked-mode`.
+Run tests through `tman`, not raw `dotnet test`. It clears orphaned processes that hold build
+output. See `AGENTS.md` for the full command list.
 
-If a running application has locked the normal `bin` or `obj` output, provide an
-absolute, disposable directory outside the checkout. `IsolatedBuildRoot` only
-isolates build intermediates and outputs; it intentionally continues to use the
-normal NuGet package cache. Relative paths and paths that resolve to the checkout
-or one of its descendants are rejected on every platform.
+For reproducible backend restores, packages come only from NuGet.org and the checked-in lock
+files are authoritative. Run `dotnet restore --locked-mode`.
+
+If a running application has locked the normal `bin` or `obj` output, provide an absolute,
+disposable directory outside the checkout. `IsolatedBuildRoot` only isolates build intermediates
+and outputs; it continues to use the normal NuGet package cache. Relative paths and paths that
+resolve to the checkout or one of its descendants are rejected on every platform.
 
 ```powershell
 $isolationRoot = Join-Path ([System.IO.Path]::GetTempPath()) "beagle-term-build"
@@ -112,11 +111,11 @@ dotnet test tests/BeagleTerm.Tests -p:IsolatedBuildRoot=$isolationRoot --no-rest
 Remove-Item -Recurse -LiteralPath $isolationRoot
 ```
 
-The lock files cover the default restore. Publishing for a runtime identifier
-may introduce RID-specific dependencies; validate and commit any intentional
-lock-file update before using `--locked-mode` for that RID.
+The lock files cover the default restore. Publishing for a runtime identifier may introduce
+RID-specific dependencies; validate and commit any intentional lock-file update before using
+`--locked-mode` for that RID.
 
-## Next Steps
+## Next steps
 
 - [Configuration](/getting-started/configuration): Configure BeagleTerm
 - [Quick Start](/getting-started/quick-start): Learn the basics

@@ -3,6 +3,23 @@
 Date: 2026-10-19  
 Source revision: `cc8867ff5fc6db266fc968e8d1df9bd78ddfd75d`
 
+> **Status, 2026-10-22 (HEAD after `93944a0`): N01–N06 are fixed** in `7e835cd`.
+> `tman gate` passes (4,283 passed, 0 failed, 44 skipped). The defect descriptions below describe the audited revision, not the current one.
+>
+> | ID | Resolution |
+> | --- | --- |
+> | N01 | `SetCurrentDirectory` uses `-LiteralPath` and returns the failure; `ExecuteAsync` refuses the command with `CwdSyncException`; `sm.connect` returns a warning |
+> | N02 | `SshConfigReader` follows `Include`, so an included `ProxyJump` applies |
+> | N03 | `sm.connect` applies the `sm.attach` ownership guard; the displaced holder receives `sm.displaced` |
+> | N04 | The installer passes `--only-pids` and re-checks process identity before killing |
+> | N05 | `FindReuseConflict` raises `ConnectionPolicyConflictException` instead of reusing a connection made under another authentication policy |
+> | N06 | A bare native command absent from the pane's PATH fails lookup |
+>
+> Transcript persistence is now visible: the daemon `health` reply carries `persistence { enabled, droppedWrites }`.
+> `docs/getting-started/installation.md` no longer advertises MSI/DMG/AppImage or `--version`, and states the supported platforms.
+>
+> **Still open (acceptance, not code):** a full E2E pass at HEAD; the bastion, two-client and two-install-root scenarios in each finding's "Required outcome"; a clean-machine install; physical sleep/VPN transitions; a working-week soak; and the product gaps in the second half of this document (second-computer workspace recovery, ordinary agent-terminal attention, headless control, task-isolated worktrees).
+
 **Hold general production release of the affected execution, SSH, handoff, and Windows update paths.** This review identifies four P1 defects and two P2 defects in the current source. Five were reproduced with production classes in disposable diagnostic probes; the installer finding is established by tracing its shutdown command through daemon discovery. No real installation, user SSH configuration, or working daemon was changed to reproduce a finding.
 
 The larger competitive blocker is workspace authority. BeagleTerm persists substantial remote work, but the complete workspace still depends on the originating computer. A product promising that users can leave work running and return from another computer needs server-owned workspace discovery, reliable ownership transfer, and attention across ordinary agent terminals.
