@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// <summary>Executes the complete Git capability surface on the session host.</summary>
 internal sealed class GitRpcHandler : CapabilityHandler
 {
-    private sealed class GitRequestValidationException : ArgumentException
+    internal sealed class GitRequestValidationException : ArgumentException
     {
         internal GitRequestValidationException(string message) : base(message) { }
         internal GitRequestValidationException(string message, Exception inner) : base(message, inner) { }
@@ -28,6 +28,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         RespectRequiredConstructorParameters = true
     };
     private readonly GitService _git;
+    private readonly GitWorktreeOps _worktrees;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -56,6 +57,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         Func<string, CancellationToken, Task<GitCwdAuthority?>>? authorizeCwd, bool useProductionAuthority)
     {
         _git = git;
+        _worktrees = new GitWorktreeOps(git);
         _writeFile = writeFile;
         _authorizeCwd = useProductionAuthority
             // async, not a direct return: Task<T> is invariant, so Task<GitCwdAuthority> does not
@@ -110,7 +112,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.Rebase, GitCapabilityMethods.RebaseContinue, GitCapabilityMethods.RebaseAbort,
         GitCapabilityMethods.RebaseSkip, GitCapabilityMethods.RebaseEditTodo, GitCapabilityMethods.CherryPick,
         GitCapabilityMethods.CherryPickAbort, GitCapabilityMethods.CherryPickContinue,
-        GitCapabilityMethods.ResolveFile, GitCapabilityMethods.CheckoutConflict
+        GitCapabilityMethods.ResolveFile, GitCapabilityMethods.CheckoutConflict,
+        GitCapabilityMethods.DiffSinceBase, GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
+        GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
+        GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -206,8 +211,32 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.CherryPickContinue => await CwdOutput(parameters, _git.CherryPickContinue, ct),
             var m when m == GitCapabilityMethods.ResolveFile => await ResolveFile(parameters, ct),
             var m when m == GitCapabilityMethods.CheckoutConflict => await CheckoutConflict(parameters, ct),
+            var m when m == GitCapabilityMethods.DiffSinceBase => await DiffSinceBase(parameters, ct),
+            var m when m == GitCapabilityMethods.WorktreeList => await Worktree(() => _worktrees.ListResponseAsync(P<GitCwdRequest>(parameters).Cwd, ct)),
+            var m when m == GitCapabilityMethods.WorktreeStatus => await Worktree(() => { var p = P<GitWorktreePathRequest>(parameters); return _worktrees.StatusAsync(p.Cwd, p.Path, ct); }),
+            var m when m == GitCapabilityMethods.WorktreeAdd => await Worktree(() => { var p = P<GitWorktreeAddRequest>(parameters); return _worktrees.AddAsync(p.Cwd, p.Path, p.Branch, p.Base, ct); }),
+            var m when m == GitCapabilityMethods.WorktreeRemove => await Worktree(() => { var p = P<GitWorktreeRemoveRequest>(parameters); return _worktrees.RemoveAsync(p.Cwd, p.Cwd, p.Path, p.Acknowledge, ct); }),
+            var m when m == GitCapabilityMethods.BranchCreate => await Worktree(() => { var p = P<GitBranchCreateRequest>(parameters); return _worktrees.BranchCreateAsync(p.Cwd, p.Name, p.Base, ct); }),
+            var m when m == GitCapabilityMethods.BranchDelete => await Worktree(() => { var p = P<GitBranchDeleteRequest>(parameters); return _worktrees.BranchDeleteAsync(p.Cwd, p.Name, p.Acknowledge, ct); }),
             _ => throw new GitRequestValidationException($"Unknown Git method: {method}")
         };
+    }
+
+    /// <summary>The worktree operations validate their own input with ArgumentException; surface it as a bad request.</summary>
+    private static async Task<object?> Worktree(Func<Task<object>> run)
+    {
+        try { return await run().ConfigureAwait(false); }
+        catch (ArgumentException ex) when (ex is not GitRequestValidationException)
+        { throw new GitRequestValidationException(ex.Message, ex); }
+    }
+
+    private async Task<object> DiffSinceBase(JsonElement? x, CancellationToken ct)
+    {
+        var p = P<GitDiffSinceBaseRequest>(x);
+        var r = await _git.GetDiffSinceBase(p.Cwd, p.Base, p.Path, ct).ConfigureAwait(false);
+        return r is { } v
+            ? new { mergeBase = v.MergeBase, files = v.Diff.Files, stats = v.Diff.Stats, truncated = v.Diff.Truncated }
+            : new { mergeBase = (string?)null, files = Array.Empty<object>(), stats = (object?)null, truncated = false };
     }
 
     private static void ValidateRequest(string method, JsonElement? parameters)
@@ -227,6 +256,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 or GitCapabilityMethods.RebaseSkip or GitCapabilityMethods.CherryPickAbort
                 or GitCapabilityMethods.CherryPickContinue => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.Diff => P<GitDiffRequest>(parameters),
+            var m when m == GitCapabilityMethods.DiffSinceBase => P<GitDiffSinceBaseRequest>(parameters),
+            var m when m == GitCapabilityMethods.WorktreeList => P<GitCwdRequest>(parameters),
+            var m when m is GitCapabilityMethods.WorktreeStatus => P<GitWorktreePathRequest>(parameters),
+            var m when m == GitCapabilityMethods.WorktreeAdd => P<GitWorktreeAddRequest>(parameters),
+            var m when m == GitCapabilityMethods.WorktreeRemove => P<GitWorktreeRemoveRequest>(parameters),
+            var m when m == GitCapabilityMethods.BranchCreate => P<GitBranchCreateRequest>(parameters),
+            var m when m == GitCapabilityMethods.BranchDelete => P<GitBranchDeleteRequest>(parameters),
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
@@ -553,6 +589,12 @@ internal sealed class GitRpcHandler : CapabilityHandler
                         throw new GitRequestValidationException("'entries.subject' must be a single line");
                 }
                 break;
+            case GitWorktreePathRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); break;
+            case GitWorktreeAddRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); Required(p.Branch, "branch"); break;
+            case GitWorktreeRemoveRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); break;
+            case GitDiffSinceBaseRequest p: Required(p.Cwd, "cwd"); Revision(p.Base, "base"); break;
+            case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
+            case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
     }
@@ -583,7 +625,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         if (!IsValidBranchName(value!))
             throw new GitRequestValidationException($"'{name}' is not a valid branch name");
     }
-    private static bool IsValidBranchName(string value)
+    internal static bool IsValidBranchName(string value)
     {
         // git check-ref-format --branch: reject refspec syntax and the characters a ref name cannot hold.
         if (value.Length == 0 || value[0] == '+') return false;

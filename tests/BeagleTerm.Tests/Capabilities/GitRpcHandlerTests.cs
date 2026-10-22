@@ -15,8 +15,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public void RegistersTheCompleteLegacyGitMessageSurface()
     {
-        // 45 migrated legacy operations plus the capability's version probe.
-        Assert.Equal(46, GitRpcHandler.AllMethods.Count);
+        // 45 migrated legacy operations, the version probe, and the 7 worktree/branch methods.
+        Assert.Equal(53, GitRpcHandler.AllMethods.Count);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
         Assert.Contains(GitCapabilityMethods.RebaseEditTodo, GitRpcHandler.AllMethods);

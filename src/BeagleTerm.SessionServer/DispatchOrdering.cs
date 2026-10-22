@@ -259,11 +259,12 @@ internal static class DispatchOrdering
             G.Merge, G.MergeAbort, G.MergeContinue,
             G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
-            G.ResolveFile, G.CheckoutConflict);
+            G.ResolveFile, G.CheckoutConflict,
+            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
-            G.ConflictFile);
+            G.ConflictFile, G.DiffSinceBase, G.WorktreeList, G.WorktreeStatus);
 
         // Stateless capability reads.
         Add(Unordered,

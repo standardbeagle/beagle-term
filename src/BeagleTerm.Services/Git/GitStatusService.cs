@@ -221,6 +221,25 @@ public sealed partial class GitStatusService : GitServiceBase
     }
 
     /// <summary>
+    /// What a branch has changed since it left <paramref name="baseRef"/>: the working tree against the
+    /// merge-base, so committed and uncommitted work both show. Null when the two share no history.
+    /// </summary>
+    public async Task<(string MergeBase, GitDiffResult Diff)?> GetDiffSinceBase(
+        string dir, string baseRef, string? path = null, CancellationToken ct = default)
+    {
+        RequireNonOption(baseRef, nameof(baseRef));
+        var mb = await RunGitAsync(["merge-base", baseRef, "HEAD"], dir, ct).ConfigureAwait(false);
+        var sha = mb.Stdout.Trim();
+        if (mb.ExitCode != 0 || sha.Length == 0) return null;
+
+        var args = new List<string> { "diff", sha, "--" };
+        if (!string.IsNullOrEmpty(path)) args.Add(path);
+        var result = await RunGitAsync(args, dir, ct).ConfigureAwait(false);
+        if (result.ExitCode != 0) return null;
+        return (sha, ParseDiffOutput(result.Stdout, result.StdoutTruncated));
+    }
+
+    /// <summary>
     /// Returns a diff between two refs.
     /// </summary>
     public async Task<GitDiffResult> GetDiffBetween(

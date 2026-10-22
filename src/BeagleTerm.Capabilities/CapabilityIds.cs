@@ -87,4 +87,11 @@ public static class GitCapabilityMethods
     public const string CherryPickContinue = "git.cherryPick.continue";
     public const string ResolveFile = "git.resolveFile";
     public const string CheckoutConflict = "git.checkoutConflict";
+    public const string DiffSinceBase = "git.diffSinceBase";
+    public const string WorktreeList = "git.worktree.list";
+    public const string WorktreeStatus = "git.worktree.status";
+    public const string WorktreeAdd = "git.worktree.add";
+    public const string WorktreeRemove = "git.worktree.remove";
+    public const string BranchCreate = "git.branch.create";
+    public const string BranchDelete = "git.branch.delete";
 }

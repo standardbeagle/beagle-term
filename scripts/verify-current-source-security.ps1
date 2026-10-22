@@ -10,6 +10,7 @@ $solution = Join-Path $repoRoot 'BeagleTerm.sln'
 $testProject = Join-Path $repoRoot 'tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj'
 $testFilter = @(
     'FullyQualifiedName~GitRpcHandlerTests'
+    'FullyQualifiedName~GitWorktreeRpcTests'
     'FullyQualifiedName~GitProxyTests'
     'FullyQualifiedName~GitServiceTests'
     'FullyQualifiedName~ProcessRunnerSecurityTests'

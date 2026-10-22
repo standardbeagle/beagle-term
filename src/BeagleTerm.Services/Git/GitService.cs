@@ -76,6 +76,9 @@ public sealed class GitService
     public Task<GitDiffResult> GetDiff(string dir, bool staged = false, string? path = null, CancellationToken ct = default)
         => Status.GetDiff(dir, staged, path, ct);
 
+    public Task<(string MergeBase, GitDiffResult Diff)?> GetDiffSinceBase(string dir, string baseRef, string? path = null, CancellationToken ct = default)
+        => Status.GetDiffSinceBase(dir, baseRef, path, ct);
+
     public Task<GitDiffResult> GetDiffBetween(string dir, string from, string to, CancellationToken ct = default)
         => Status.GetDiffBetween(dir, from, to, ct);
 

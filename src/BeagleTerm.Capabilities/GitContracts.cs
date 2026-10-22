@@ -20,6 +20,18 @@ public sealed record GitBisectStartRequest(string Cwd, string Bad, string Good) 
 public sealed record GitPushRequest(string Cwd, string? Remote = null, string? Branch = null, bool SetUpstream = false) : GitCwdRequest(Cwd);
 public sealed record GitPullRequest(string Cwd, string? Remote = null, string? Branch = null, bool Rebase = false) : GitCwdRequest(Cwd);
 public sealed record GitFetchRequest(string Cwd, string? Remote = null, bool Prune = false) : GitCwdRequest(Cwd);
+public sealed record GitDiffSinceBaseRequest(string Cwd, string Base, string? Path = null) : GitCwdRequest(Cwd);
+/// <summary>Add a worktree at an absolute, not-yet-existing <c>Path</c> on a new branch <c>Branch</c> cut from <c>Base</c> (default HEAD).</summary>
+public sealed record GitWorktreeAddRequest(string Cwd, string Path, string Branch, string? Base = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// Remove the worktree at <c>Path</c>. Refused while it holds anything unsaved unless <c>Acknowledge</c>
+/// names exactly the kinds of loss the refusal listed (dirty, untracked, stashed, in-progress, unpushed).
+/// </summary>
+public sealed record GitWorktreeRemoveRequest(string Cwd, string Path, IReadOnlyList<string>? Acknowledge = null) : GitCwdRequest(Cwd);
+public sealed record GitWorktreePathRequest(string Cwd, string Path) : GitCwdRequest(Cwd);
+public sealed record GitBranchCreateRequest(string Cwd, string Name, string? Base = null) : GitCwdRequest(Cwd);
+/// <summary>Delete a branch. Unmerged work needs <c>Acknowledge: ["unmerged"]</c>.</summary>
+public sealed record GitBranchDeleteRequest(string Cwd, string Name, IReadOnlyList<string>? Acknowledge = null) : GitCwdRequest(Cwd);
 public sealed record GitBranchesRequest(string Cwd, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitMergeRequest(string Cwd, string Branch, bool NoFf = false, bool Squash = false) : GitCwdRequest(Cwd);
 public sealed record GitRebaseRequest(string Cwd, string Onto, bool Interactive = false) : GitCwdRequest(Cwd);
