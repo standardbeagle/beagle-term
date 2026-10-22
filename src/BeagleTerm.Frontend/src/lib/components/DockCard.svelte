@@ -14,6 +14,7 @@
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from './StateRing.svelte';
 
   interface Props {
@@ -25,6 +26,9 @@
     /** This process's last execution failed. */
     hasError?: boolean;
     collapsed: boolean;
+    /** The desktop this card's process belongs to, so a prompt can light that desktop's tab. */
+    desktopId?: string;
+    desktopName?: string;
     /** Bring it back into the desktop. */
     onRestore: () => void;
     /** Focus it without undocking. */
@@ -38,6 +42,8 @@
     executing,
     hasError = false,
     collapsed,
+    desktopId,
+    desktopName,
     onRestore,
     onActivate,
     onContextMenu
@@ -80,6 +86,23 @@
             now: Date.now()
           })
   );
+
+  /**
+   * A docked terminal is hidden, so nothing else will tell the user it is waiting: raise it on its
+   * desktop's tab (and the OS, via the attention store's own rules). Keyed by process, so answering
+   * or exiting clears exactly this prompt and no other.
+   */
+  $effect(() => {
+    if (!desktopId || !waitingOnUser) return;
+    const source = `process:${process.id}`;
+    attentionStore.request(
+      desktopId,
+      source,
+      daemonActivity?.evidence ?? `${process.name} is waiting for you`,
+      { desktopName }
+    );
+    return () => attentionStore.clear(desktopId, source);
+  });
 
   const INTERRUPTION_LABEL: Record<string, string> = {
     'daemon-restarted': 'session lost',
