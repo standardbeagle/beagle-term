@@ -105,6 +105,42 @@ public sealed class GitWorktreeRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task ATaskScopedRequest_IsHeldToTheWorktreeTheDaemonBoundToThatTask()
+    {
+        var a = Wt("bound-a"); var b = Wt("bound-b");
+        await Ok(GitCapabilityMethods.WorktreeAdd, new { cwd = _main, path = a, branch = "task/ba", @base = "trunk", taskId = "task-a" });
+        await Ok(GitCapabilityMethods.WorktreeAdd, new { cwd = _main, path = b, branch = "task/bb", @base = "trunk" });
+
+        // Its own worktree: fine.
+        Assert.True((await Ok(GitCapabilityMethods.Status, new { cwd = a, taskId = "task-a" })).ValueKind == JsonValueKind.Object);
+        // The main checkout, another worktree, and a task nobody bound: refused, with a fixed message.
+        foreach (var cwd in new[] { _main, b })
+            Assert.Equal("Request is outside its task's worktree", Error(await Call(GitCapabilityMethods.Status, new { cwd, taskId = "task-a" })));
+        Assert.Equal("Request is outside its task's worktree", Error(await Call(GitCapabilityMethods.Status, new { cwd = a, taskId = "never-bound" })));
+        // Ordinary requests keep the wide authority.
+        Assert.True((await Ok(GitCapabilityMethods.Status, new { cwd = _main })).ValueKind == JsonValueKind.Object);
+
+        // Once the worktree is removed the binding goes with it.
+        await Ok(GitCapabilityMethods.WorktreeRemove, new { cwd = _main, path = a });
+        Assert.Equal("Request is outside its task's worktree", Error(await Call(GitCapabilityMethods.Status, new { cwd = _main, taskId = "task-a" })));
+    }
+
+    [Fact]
+    public void TheRegistry_SurvivesARestart_AndRefusesWhenItsFileIsUnreadable()
+    {
+        var file = Path.Combine(_root, "bindings.json");
+        var first = new TaskWorktreeRegistry(file);
+        Assert.True(first.Bind("t1", "/r/one"));
+        Assert.False(first.Bind("../x", "/r/two"));
+
+        Assert.True(new TaskWorktreeRegistry(file).TryGetRoot("t1", out var root));
+        Assert.Equal("/r/one", root);
+
+        File.WriteAllText(file, "{ not json");
+        Assert.False(new TaskWorktreeRegistry(file).TryGetRoot("t1", out _));
+    }
+
+    [Fact]
     public async Task RemovingADirtyWorktree_IsRefusedWithWhatWouldBeLost_AndNeedsExactAcknowledgement()
     {
         var a = Wt("dirty");

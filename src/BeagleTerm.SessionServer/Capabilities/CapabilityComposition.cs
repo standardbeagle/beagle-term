@@ -34,7 +34,8 @@ internal sealed class CapabilityComposition : IDisposable
     {
         var catalog = new CapabilityCatalog();
         var fileTree = new FileTreeRpcHandler();
-        var git = new GitRpcHandler();
+        var git = new GitRpcHandler(new TaskWorktreeRegistry(
+            Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "task-worktrees.json")));
         var db = new DbRpcHandler();
         var processInfo = new ProcessInfoRpcHandler();
         catalog.Register(fileTree);

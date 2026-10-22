@@ -209,7 +209,7 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
 - **Gap 2 (attention for agent terminals)** — done: `process.reportActivity/listActivity`, `BEAGLE_PROCESS_ID`, DockCard attention.
 - **Gap 3 (tasks/worktrees)** — done: worktree/branch RPCs with daemon-enforced cleanup safety, `taskStore`, `/task`, Tasks panel, E2E `tasks.spec.ts`.
   Worktrees are siblings of the repo (`<repo>.task-<slug>`) because the daemon requires an existing parent.
-  Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is not enforced in the daemon.
+  Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is now enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
 - **Gap 4 (continue from another computer)** — foundation built on a WORKING CHOICE, not owner-confirmed:
   per-host slices plus a "home" record on a user-chosen host (the plan's recommended model for Open decision 1).
   The plan said Phase 4 waits for confirmation; it was started under the session goal "do all the next steps". Revisit before relying on it.

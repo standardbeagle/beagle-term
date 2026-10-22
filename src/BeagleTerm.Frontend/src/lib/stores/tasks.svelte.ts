@@ -169,7 +169,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     const branch = `task/${slug}`;
     const worktreePath = worktreePathFor(target.repoPath, slug);
 
-    const reply = await call(target, 'git:worktree:add', { path: worktreePath, branch, base: baseRef });
+    const reply = await call(target, 'git:worktree:add', { path: worktreePath, branch, base: baseRef, taskId: id });
     if (!reply || reply.success !== true) return null;
 
     const task: Task = $state({
@@ -238,7 +238,9 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     const hit = find(taskId);
     if (!hit) return null;
     return call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:diffSinceBase', {
-      base: hit.task.baseRef
+      base: hit.task.baseRef,
+      // The daemon holds this request to the worktree it bound to the task at creation.
+      taskId: hit.task.id
     });
   }
 

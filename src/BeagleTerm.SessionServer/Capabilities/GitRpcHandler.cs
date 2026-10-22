@@ -29,12 +29,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
     };
     private readonly GitService _git;
     private readonly GitWorktreeOps _worktrees;
+    private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
     public override string CapabilityId => CapabilityIds.Git;
 
     internal GitRpcHandler() : this(new GitService(), WriteContainedFile, null, true) { }
+
+    /// <summary>The daemon's handler: task bindings persist in <paramref name="taskWorktrees"/>. Tests use the parameterless one, which keeps them in memory and never touches the developer's data directory.</summary>
+    internal GitRpcHandler(TaskWorktreeRegistry taskWorktrees) : this(new GitService(), WriteContainedFile, null, true, taskWorktrees) { }
 
     internal GitRpcHandler(GitService git) : this(git, WriteContainedFile, null, false) { }
 
@@ -54,8 +58,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private GitRpcHandler(GitService git,
         Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> writeFile,
-        Func<string, CancellationToken, Task<GitCwdAuthority?>>? authorizeCwd, bool useProductionAuthority)
+        Func<string, CancellationToken, Task<GitCwdAuthority?>>? authorizeCwd, bool useProductionAuthority,
+        TaskWorktreeRegistry? taskWorktrees = null)
     {
+        _taskWorktrees = taskWorktrees ?? new TaskWorktreeRegistry();
         _git = git;
         _worktrees = new GitWorktreeOps(git);
         _writeFile = writeFile;
@@ -162,7 +168,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         }
 
         ValidateRequest(method, parameters);
-        parameters = await AuthorizeParameters(parameters, ct).ConfigureAwait(false);
+        parameters = await AuthorizeParameters(method, parameters, ct).ConfigureAwait(false);
 
         return method switch
         {
@@ -214,13 +220,40 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.DiffSinceBase => await DiffSinceBase(parameters, ct),
             var m when m == GitCapabilityMethods.WorktreeList => await Worktree(() => _worktrees.ListResponseAsync(P<GitCwdRequest>(parameters).Cwd, ct)),
             var m when m == GitCapabilityMethods.WorktreeStatus => await Worktree(() => { var p = P<GitWorktreePathRequest>(parameters); return _worktrees.StatusAsync(p.Cwd, p.Path, ct); }),
-            var m when m == GitCapabilityMethods.WorktreeAdd => await Worktree(() => { var p = P<GitWorktreeAddRequest>(parameters); return _worktrees.AddAsync(p.Cwd, p.Path, p.Branch, p.Base, ct); }),
-            var m when m == GitCapabilityMethods.WorktreeRemove => await Worktree(() => { var p = P<GitWorktreeRemoveRequest>(parameters); return _worktrees.RemoveAsync(p.Cwd, p.Cwd, p.Path, p.Acknowledge, ct); }),
+            var m when m == GitCapabilityMethods.WorktreeAdd => await WorktreeAdd(P<GitWorktreeAddRequest>(parameters), ct),
+            var m when m == GitCapabilityMethods.WorktreeRemove => await WorktreeRemove(P<GitWorktreeRemoveRequest>(parameters), ct),
             var m when m == GitCapabilityMethods.BranchCreate => await Worktree(() => { var p = P<GitBranchCreateRequest>(parameters); return _worktrees.BranchCreateAsync(p.Cwd, p.Name, p.Base, ct); }),
             var m when m == GitCapabilityMethods.BranchDelete => await Worktree(() => { var p = P<GitBranchDeleteRequest>(parameters); return _worktrees.BranchDeleteAsync(p.Cwd, p.Name, p.Acknowledge, ct); }),
             _ => throw new GitRequestValidationException($"Unknown Git method: {method}")
         };
     }
+
+    private async Task<object?> WorktreeAdd(GitWorktreeAddRequest p, CancellationToken ct)
+    {
+        if (p.TaskId is not null && !TaskWorktreeRegistry.IsValidTaskId(p.TaskId))
+            throw new GitRequestValidationException("Invalid taskId");
+        var result = await Worktree(() => _worktrees.AddAsync(p.Cwd, p.Path, p.Branch, p.Base, ct)).ConfigureAwait(false);
+        if (p.TaskId is not null && IsSuccess(result))
+        {
+            // The root as the daemon resolves it (the same authority every later request is checked
+            // against), not the path the caller typed.
+            var authority = await _authorizeCwd(p.Path, ct).ConfigureAwait(false);
+            if (authority is not null && !_taskWorktrees.Bind(p.TaskId, authority.Root))
+                throw new GitRequestValidationException("Too many tasks are bound on this host");
+        }
+        return result;
+    }
+
+    private async Task<object?> WorktreeRemove(GitWorktreeRemoveRequest p, CancellationToken ct)
+    {
+        var result = await Worktree(() => _worktrees.RemoveAsync(p.Cwd, p.Cwd, p.Path, p.Acknowledge, ct)).ConfigureAwait(false);
+        if (IsSuccess(result)) _taskWorktrees.UnbindRoot(p.Path);
+        return result;
+    }
+
+    private static bool IsSuccess(object? result) =>
+        JsonSerializer.SerializeToElement(result, JsonOptions) is { ValueKind: JsonValueKind.Object } e
+        && e.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True;
 
     /// <summary>The worktree operations validate their own input with ArgumentException; surface it as a bad request.</summary>
     private static async Task<object?> Worktree(Func<Task<object>> run)
@@ -299,7 +332,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// existing Git worktree on the session host. Only child host-file operations are confined
     /// to that authority; they must never follow a link/reparse point out of it.
     /// </summary>
-    private async Task<JsonElement?> AuthorizeParameters(JsonElement? parameters, CancellationToken ct)
+    private async Task<JsonElement?> AuthorizeParameters(string method, JsonElement? parameters, CancellationToken ct)
     {
         if (parameters is null) return null;
         var node = JsonNode.Parse(parameters.Value.GetRawText()) as JsonObject;
@@ -312,6 +345,18 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var authority = await _authorizeCwd(cwd, ct).ConfigureAwait(false);
         if (authority is null) return parameters; // Unit-test seam; production never returns null.
         var canonical = authority.Root;
+
+        // A task-scoped request is held to the worktree the daemon bound to that task. Checked on the
+        // resolved root, so a cwd reaching another checkout through a link is refused as well.
+        // worktree.add is the exception: its taskId is the binding being CREATED, not a scope.
+        if (method != GitCapabilityMethods.WorktreeAdd && node!.TryGetPropertyValue("taskId", out var taskNode) && taskNode is not null)
+        {
+            var taskId = taskNode is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+            if (!TaskWorktreeRegistry.IsValidTaskId(taskId)
+                || !_taskWorktrees.TryGetRoot(taskId!, out var bound)
+                || !TaskWorktreeRegistry.SameRoot(bound, canonical))
+                throw new GitRequestValidationException("Request is outside its task's worktree");
+        }
 
         // The cwd is being replaced by the worktree root, so relative path arguments — which
         // the caller wrote against ITS cwd — have to be re-based first or they silently name a

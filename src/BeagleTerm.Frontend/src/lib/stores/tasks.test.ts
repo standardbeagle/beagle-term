@@ -125,7 +125,8 @@ describe('diff', () => {
     await taskStore.diff(t.id);
     const c = calls.find((x) => x.method === 'git:diffSinceBase')!;
     expect((c.target as { repoPath: string }).repoPath).toBe(t.worktreePath);
-    expect(c.params).toEqual({ base: 'main' });
+    expect(c.params).toEqual({ base: 'main', taskId: t.id });
+    expect(calls.find((x) => x.method === 'git:worktree:add')!.params).toMatchObject({ taskId: t.id });
   });
 });
 
