@@ -93,6 +93,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private long _activityForTicks = -1;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
 
+    internal const int MaxReportedEvidenceChars = 200;
+    // Output within this long of a report is the program drawing the very prompt it reported.
+    private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
+    private (string State, string? Evidence, DateTime At)? _reported;
+
+    /// <summary>
+    /// An explicit statement from the program (via its hook) of what it is doing. Wins over the
+    /// screen classifier until the user types, or it prints something after the report.
+    /// </summary>
+    internal void ReportActivity(string state, string? evidence, DateTime now)
+    {
+        lock (_activityLock) _reported = (state, evidence, now);
+    }
+
     /// <summary>When this process last wrote anything, or null if never.</summary>
     internal DateTime? LastOutputAt => _pump.LastOutputAt;
 
@@ -104,9 +118,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow)
     {
         if (Model.State == ProcessModelState.Exited) return null;
+        var last = _pump.LastOutputAt;
+        lock (_activityLock)
+        {
+            if (_reported is { } r)
+            {
+                if (last is { } l && l > r.At + ReportGrace) _reported = null;
+                else return new ActivityClassifier.Verdict(r.State, r.Evidence);
+            }
+        }
+
         if (!_pump.HasScreen) return ActivityClassifier.Verdict.UnknownVerdict;
 
-        var last = _pump.LastOutputAt;
         ActivityClassifier.Verdict match;
         lock (_activityLock)
         {
@@ -208,6 +231,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     public void WriteInput(string base64Data)
     {
+        // The user answered: whatever the program reported it was waiting for is over.
+        lock (_activityLock) _reported = null;
+
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
 

@@ -298,3 +298,15 @@ func TestRelayScriptDefinesNoVariables(t *testing.T) {
 		t.Fatal("relay script must not assign variables")
 	}
 }
+
+func TestFlagValueReadsBothSpellings(t *testing.T) {
+	if got := flagValue([]string{"--state", "needs-input"}, "--state"); got != "needs-input" {
+		t.Fatalf("space form: %q", got)
+	}
+	if got := flagValue([]string{"--evidence=ok? yes"}, "--evidence"); got != "ok? yes" {
+		t.Fatalf("equals form: %q", got)
+	}
+	if got := flagValue([]string{"--state"}, "--state"); got != "" {
+		t.Fatalf("flag with no value must read as absent, got %q", got)
+	}
+}

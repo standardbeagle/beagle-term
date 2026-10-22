@@ -81,6 +81,28 @@ test.describe('bterm op: local daemon', () => {
     expect(JSON.parse(run(['op', 'get', operationId]).out).state).toBe('cancelled');
   });
 
+  test('an agent hook can say the terminal is waiting, and the fleet list shows it until it is over', async () => {
+    const started = run(['op', 'start', '--', 'pwsh', '-NoProfile', '-Command', 'Start-Sleep 120']);
+    expect(started.status, started.err).toBe(0);
+    const { operationId, processId } = JSON.parse(started.out);
+
+    const report = run(['activity', 'report', '--process', processId, '--state', 'needs-input',
+      '--evidence', 'Apply this edit?']);
+    expect(report.status, report.err).toBe(0);
+
+    const waiting = JSON.parse(run(['activity', 'list', '--needs-input']).out).processes as
+      { processId: string; state: string; evidence?: string }[];
+    expect(waiting.find((p) => p.processId === processId)).toMatchObject({
+      state: 'needs-input', evidence: 'Apply this edit?' });
+
+    // A bad state is refused, not stored.
+    expect(run(['activity', 'report', '--process', processId, '--state', 'bogus']).status).not.toBe(0);
+
+    expect(run(['op', 'cancel', operationId]).status).toBe(0);
+    const after = JSON.parse(run(['activity', 'list', '--needs-input']).out).processes as { processId: string }[];
+    expect(after.map((p) => p.processId)).not.toContain(processId);
+  });
+
   test('an operation the daemon never knew is "not found", not a hang or a guess', async () => {
     const r = run(['op', 'wait', 'op-does-not-exist', '--timeout', '5']);
     expect(r.status).toBe(125);

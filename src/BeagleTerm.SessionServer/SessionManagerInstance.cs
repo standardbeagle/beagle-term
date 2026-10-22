@@ -874,6 +874,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// CLI in stream-json mode also refuses to start under one, because a tty stdin is how it
     /// decides nothing is being piped to it.
     /// </param>
+    /// <summary>The environment variable a spawned process finds its own daemon process id in.</summary>
+    internal const string ProcessIdEnvVar = "BEAGLE_PROCESS_ID";
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -895,14 +898,17 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
+            var processId = Guid.NewGuid().ToString("N");
             var env = BuildProcessEnvironment(cols, rows);
+            // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
+            // (bterm activity report). Set after the session's overlay so a user variable cannot shadow it.
+            env[ProcessIdEnvVar] = processId;
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
-            var processId = Guid.NewGuid().ToString("N");
 
             try
             {

@@ -144,4 +144,33 @@ public class ActivityPublisherTests
         pub2.Poll(at2 + TimeSpan.FromSeconds(30)); // unknown program: never needs-input
         Assert.DoesNotContain(Sent(sink2), e => e.GetProperty("params").GetProperty("state").GetString() == "needs-input");
     }
+
+    [Fact]
+    public async Task AnExplicitReport_BeatsTheScreen_UntilTheUserTypes()
+    {
+        // A program the classifier knows nothing about: only its own word can say it is waiting.
+        var (pub, pty, sink, proc, _, _) = Rig("some-agent");
+        pty.Feed("thinking...\r\n");
+        var at = await WaitForOutputAsync(proc);
+
+        proc.ReportActivity("needs-input", "approve the plan?", at + TimeSpan.FromMilliseconds(50));
+        pub.Poll(at + TimeSpan.FromSeconds(1));
+        var told = Assert.Single(await SentEventually(sink, 1));
+        Assert.Equal("approve the plan?", told.GetProperty("params").GetProperty("evidence").GetString());
+
+        proc.WriteInput(Convert.ToBase64String("y\r"u8.ToArray()));
+        Assert.Equal(ActivityClassifier.Unknown, proc.CurrentActivity(at + TimeSpan.FromSeconds(2))!.State);
+    }
+
+    [Fact]
+    public async Task AReport_IsDropped_WhenTheProgramPrintsAgain()
+    {
+        var (_, pty, _, proc, _, _) = Rig("some-agent");
+        pty.Feed("first\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.ReportActivity("needs-input", null, at - TimeSpan.FromSeconds(10));
+
+        // Output arrived well after the report: the program has moved on.
+        Assert.Equal(ActivityClassifier.Unknown, proc.CurrentActivity(at + TimeSpan.FromSeconds(1))!.State);
+    }
 }

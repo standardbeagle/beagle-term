@@ -48,7 +48,7 @@ internal static class ActivityClassifier
     private sealed record Rule(Regex Question, Regex Choice);
 
     private static Regex R(string pattern) =>
-        new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+        new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
 
     private static readonly IReadOnlyDictionary<string, Rule[]> Rules =
         new Dictionary<string, Rule[]>(StringComparer.OrdinalIgnoreCase)
@@ -86,7 +86,7 @@ internal static class ActivityClassifier
         if (trimmed[0] is '"' or '\'' && trimmed.IndexOf(trimmed[0], 1) is var close and > 0)
             first = trimmed[1..close];
         else if (Regex.Match(trimmed, @"^.*?\.(?:exe|cmd|bat|com)(?=\s|$)", RegexOptions.IgnoreCase,
-                     TimeSpan.FromMilliseconds(50)) is { Success: true } ext)
+                     TimeSpan.FromMilliseconds(250)) is { Success: true } ext)
             first = ext.Value; // an unquoted path with spaces ends at its executable extension
         else
             first = trimmed.Split(' ', 2)[0];
@@ -124,7 +124,7 @@ internal static class ActivityClassifier
             }
             catch (RegexMatchTimeoutException)
             {
-                // A pathological screen must cost a bounded 50ms and fall back to "unknown".
+                // A pathological screen must cost a bounded 250ms and fall back to "unknown".
                 return Verdict.UnknownVerdict;
             }
         }

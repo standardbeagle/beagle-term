@@ -92,6 +92,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.foreground", HandleProcessForeground);
         Register("process.detach", HandleProcessDetach);
         Register("process.attach", HandleProcessAttach);
+        Register("process.reportActivity", HandleReportActivity);
+        Register("process.listActivity", HandleListActivity);
     }
 
     private async Task HandleProcessSpawn(ServerClient client, JsonRpcRequest request,
@@ -293,6 +295,79 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         // the client concludes "exited". One field makes the answer atomic.
         await client.WriteResponseAsync(request.Id,
             new { processes, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Every live process on this daemon with its activity, across session managers — the fleet's
+    /// question ("what is waiting on me?") which <c>process.list</c> cannot answer because it is
+    /// per manager. Read-only; <c>needsInput: true</c> narrows it to what is blocked on the user.
+    /// </summary>
+    private async Task HandleListActivity(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var onlyWaiting = request.GetParam("needsInput") is { ValueKind: JsonValueKind.True };
+        var now = DateTime.UtcNow;
+        var rows = new List<object>();
+        foreach (var managed in LiveProcesses())
+        {
+            var verdict = managed.CurrentActivity(now);
+            if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
+            var m = managed.Model;
+            rows.Add(new
+            {
+                processId = m.Id,
+                sessionManagerId = m.SessionManagerId,
+                command = m.Command,
+                name = m.Name,
+                state = verdict?.State ?? ActivityClassifier.Unknown,
+                evidence = verdict?.Evidence,
+                lastOutputAt = managed.LastOutputAt?.ToString("O"),
+            });
+        }
+        await client.WriteResponseAsync(request.Id,
+            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+    }
+
+    /// <summary>
+    /// An agent saying what it is doing, for the cases where screen-reading would be a guess — a hook
+    /// (Claude Code's Notification / Stop) calls this with the id the daemon put in
+    /// <c>BEAGLE_PROCESS_ID</c>. It overrides the classifier until the user types or the program
+    /// produces fresh output. Not owner-checked: it is a label, not control, and the caller is a
+    /// child of the process, not the GUI that holds it.
+    /// </summary>
+    private async Task HandleReportActivity(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var processId = request.GetStringParam("processId");
+        var state = request.GetStringParam("state");
+        string? error = null;
+        if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
+        else if (state is not (ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle))
+            error = "'state' must be needs-input, working or idle";
+
+        if (error is not null)
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, error, cancellationToken);
+            return;
+        }
+
+        if (!_processIndex.TryGetValue(processId!, out var managed) || managed.Model.State == ProcessModelState.Exited)
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
+            return;
+        }
+
+        var evidence = request.GetStringParam("evidence");
+        if (evidence is { Length: > ManagedProcess.MaxReportedEvidenceChars })
+            evidence = evidence[..ManagedProcess.MaxReportedEvidenceChars];
+        managed.ReportActivity(state!, evidence, DateTime.UtcNow);
+
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new { processId, state }, cancellationToken);
     }
 
     private async Task HandleProcessKill(ServerClient client, JsonRpcRequest request,
