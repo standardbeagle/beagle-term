@@ -39,8 +39,8 @@ describe('naming', () => {
     expect(slugify('--upload-pack=x')).toBe('upload-pack-x');
   });
   it('puts the worktree beside the repository on either separator', () => {
-    expect(worktreePathFor('/home/a/api', 's')).toBe('/home/a/api.tasks/s');
-    expect(worktreePathFor('C:\\src\\web', 's')).toBe('C:\\src\\web.tasks\\s');
+    expect(worktreePathFor('/home/a/api', 's')).toBe('/home/a/api.task-s');
+    expect(worktreePathFor('C:\\src\\web', 's')).toBe('C:\\src\\web.task-s');
   });
 });
 

@@ -106,10 +106,10 @@ function splitParent(path: string): { parent: string; sep: string; name: string 
     : { parent: trimmed.slice(0, i) || sep, sep, name: trimmed.slice(i + 1) };
 }
 
-/** Where a task's worktree goes: beside the repository, never inside it. */
+/** Where a task's worktree goes: a sibling of the repository (its parent exists, so the daemon needs no mkdir), never inside it. */
 export function worktreePathFor(repoPath: string, slug: string): string {
   const { parent, sep, name } = splitParent(repoPath);
-  return `${parent}${sep}${name}.tasks${sep}${slug}`;
+  return `${parent}${sep}${name}.task-${slug}`;
 }
 
 function createTaskStore(gitCall: GitCall = defaultGitCall) {
