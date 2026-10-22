@@ -709,6 +709,8 @@
       const r = await workspaceHome.open(sessionManagerId, cmd.workspaceId);
       if (!r.ok) { desktopStore.addSystemError(command, r.error.message, target); return; }
       desktopStore.addDetachedDesktops(r.value.desktops ?? []);
+      // Takeover is per desktop: each reattach verifies its own sessions and reports its own loss.
+      if (cmd.reattach) for (const id of r.value.imported) desktopStore.reattachDesktop(id);
       desktopStore.addSystemInfo(command,
         `Imported ${r.value.imported.length} desktop(s) as detached (${r.value.alreadyPresent.length} already here). They are under Detached; reattach to bring one back.`, target);
     }
