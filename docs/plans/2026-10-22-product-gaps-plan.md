@@ -9,7 +9,7 @@ The survey was read-only and did not read every file it touches. Each phase ther
 
 | Order | Gap | Size | Why here |
 | --- | --- | --- | --- |
-| 1 | Operate work without the GUI | M | Fixes daemon addressing, durable exit state and "wait". Gaps 2 and 4 expose their results through it. |
+| 1 | Operate work without the GUI | L | Fixes daemon addressing, durable exit state and "wait". Gaps 2 and 4 expose their results through it. |
 | 2 | Know which agent terminal needs attention | M | The daemon classifies state. The fleet view and `bterm wait` consume it. |
 | 3 | Parallel agents in one repository | M | Needs only daemon git RPCs plus a task binding. Independent of 1 and 2, but its acceptance test is nicer with `bterm`. |
 | 4 | Continue the workspace from another computer | L | The largest change and the only one with an architectural decision. Do it last, on top of stable host identity and the daemon APIs from 1–3. |
@@ -159,9 +159,42 @@ These are repo rules, not suggestions. A change that breaks one fails CI or rein
 
 ---
 
+## Spike results (2026-10-22)
+
+All four spikes were read-only code surveys. Nothing was built or run. Each result names what it changes in the phase above.
+
+### Phase 1: operate without the GUI
+
+- **`bterm` reaches only the GUI.** Discovery (`tools/bterm/control.go`) reads `BEAGLE_CONTROL_SOCKET`/`BEAGLE_CONTROL_KEY`, else `control.json` under `~/.local/state/beagle-term/`. It never touches the daemon's socket, `.key` or `local-server.info`. `exec.wait` is client-only: the server dispatch has no such case.
+- **Windows key file is unprotected.** `WriteAuthKeyFile` sets mode 0600 only off Windows. `local-server.info` is written with no permission handling on any OS. A *local* daemon writes no key file at all; it relies on an owner-only socket mode, which is also Unix-only. On Windows these live under `%TEMP%\beagle-term-<user>[-instance]\` and inherit its ACL. The GUI's `control.json` has the same gap. **Add to Work item 4:** set an owner-only ACL on all three before `bterm` becomes a second client of the daemon.
+- **Retention is thin.** `process.list` keeps `exitCode`/`exitedAt` for 10 minutes (`ExitedProcessTtl`), with no output tail. `process.attach` refuses an exited process. Only pipes/agent kinds have a persisted transcript. So the operation record in Work item 2 must store its own bounded tail; it cannot lean on the process list.
+- **Exit events are owner-only.** `process.exited` and agent notifications go to the owning client, by design (a broadcast was removed for leaking one GUI's stream). Work item 3 is therefore a *new* subscription mechanism with per-resource authorisation, not a flag on an existing one.
+- **Implication:** Phase 1 is larger than "M" on the daemon side (new store, new fan-out, ACL fix). Keep it first, but size it L.
+
+### Phase 2: attention
+
+- **Emulator hooks exist only in part.** `Terminal.TitleChanged` (OSC 0/2) and OSC 7 are public events. OSC 9, 777 and 133 are not handled, and the parser is private, so they need either a fork patch (which must be ported back per the vendoring README) or a chunk-boundary-safe scanner ahead of `Feed` in `PtyOutputPump.Append`. **Decision:** start with the title and the screen classifier; add OSC 9/777 via the hook RPC path (Work item 3) rather than patching the fork.
+- **Screen text is readable.** `Terminal.Buffer.GetLine(y).TranslateToString(...)` and `IsAlternateBufferActive` are public. `PtyScreen` exposes none of it; add one method under `_lock`.
+- **No last-output timestamp exists.** It is needed in `PtyOutputPump.Append`, the `process.list` projection, and an explicit copy in `SmQueryRelay` (a new field is dropped there otherwise).
+- `EMULATOR-GAPS.md` is not in this repo; it lives in the fork and was not read.
+
+### Phase 3: parallel tasks
+
+- **`process.spawn` takes no cwd** (it uses the session manager's). `session.create` does. Add an optional, validated `cwd` to `process.spawn`, or start task PTYs through `session.create`.
+- **Agent attachments record no cwd or payload**, and restore reattaches by id, not by respawn. The `task` attachment must carry the worktree path itself.
+- **Git:** `git.diff` has no base/ref parameter. `GitService.GetDiffBetween(from, to)` exists but is unused and is not a merge-base diff. `CreateBranch`/`DeleteBranch`/`SwitchBranch` exist as service methods with no RPC. Worktree methods do not exist. `Revision()` validation can be reused.
+
+### Phase 4: second computer
+
+- **The daemon has no layout or desktop RPC.** `TranscriptStore` says so deliberately. The catalog is GUI-only (`sessions.db`, migrations v1-v11).
+- **`TranscriptStore` is the wrong base for slices.** No compare-and-set or version, a 7-day sweep that would delete idle records, and best-effort drops. Use a new small per-host store (SQLite or atomic JSON) with a version column. Correction to the plan: "stored next to `TranscriptStore`" is fine as a directory, not as a mechanism.
+- **No persisted host id.** `SessionServer.InstanceId` is a per-process GUID. A new per-install id is required.
+- **Machine-specific columns:** `connection_profile_id` (per-install GUIDs), `identity_files`, local-path `source_uri`/`cwd`/`command`, and runtime handles (`pid`, `daemon_process_id`, `session_key`, `daemon_instance_id`). Portable: desktop name and order, UI preferences. `layout_json` and `payload_json` contents were not inspected; check them before designing the schema.
+- **Pending permissions:** ACP (`pendingPermissionIds` on `acp.attached`) and Copilot (full prompts on `copilot.attached`) are recoverable from a live daemon, and lost on a daemon restart (recovered entries are read-only). `/claude` has no daemon-side representation: the GUI re-derives it from the replayed ring. The acceptance test's "pending permission" must name which agent it uses, and `/claude` needs a daemon-side parser before it can pass.
+
 ## Open decisions
 
-1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). This needs your call before Phase 4 starts.
+1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). The spikes support the recommendation: the daemon already owns every live resource and has the only authoritative copy of a pending permission, while the GUI database is full of per-install ids that cannot move between machines. **Status: recommended, not confirmed.** Phase 4 does not start until the owner confirms it.
 2. **Which agent CLIs ship with detection (Phase 2).** Proposed first set: `claude`, `codex`, `gemini`. Others report `unknown` until a rule is added.
 3. **Retention window for operation records (Phase 1).** Proposed: reuse the exited-PTY retention.
 4. **Whether `bterm` may take over input from a GUI-held shell (Phase 1).** Proposed: only with the same explicit `force` decision as any other client.
