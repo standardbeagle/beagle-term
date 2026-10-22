@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -200,5 +201,100 @@ func TestHolderOfReadsTheRefusal(t *testing.T) {
 	}
 	if holderOf(errors.New("plain")) != "" {
 		t.Fatal("a non-RPC error has no holder")
+	}
+}
+
+func TestParseStartArgs(t *testing.T) {
+	o, err := parseStartArgs([]string{"--cwd", "/tmp/x", "--wait", "--timeout", "5", "--", "make", "-j4", "--wait"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.cwd != "/tmp/x" || !o.wait || o.timeoutSec != 5 {
+		t.Fatalf("flags: %+v", o)
+	}
+	// Flags after -- belong to the command, even ones that look like ours.
+	if len(o.command) != 3 || o.command[2] != "--wait" {
+		t.Fatalf("command: %v", o.command)
+	}
+	for _, bad := range [][]string{{}, {"--wait"}, {"--"}, {"make"}, {"--timeout", "x", "--", "a"}} {
+		if _, err := parseStartArgs(bad); err == nil {
+			t.Fatalf("expected an error for %v", bad)
+		}
+	}
+}
+
+func TestParseHost(t *testing.T) {
+	cases := []struct {
+		in   string
+		want hostSpec
+	}{
+		{"wsl://", hostSpec{kind: "wsl"}},
+		{"wsl://Ubuntu-24.04", hostSpec{kind: "wsl", distro: "Ubuntu-24.04"}},
+		{"ssh://me@box.example:2222", hostSpec{kind: "ssh", target: "me@box.example", port: "2222"}},
+		{"workspace://box", hostSpec{kind: "ssh", target: "box"}},
+	}
+	for _, c := range cases {
+		got, err := parseHost(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %+v, %v; want %+v", c.in, got, err, c.want)
+		}
+	}
+	// Anything that could be read as an option, or carries shell syntax, never reaches a command line.
+	for _, bad := range []string{"", "box", "ftp://x", "ssh://-oProxyCommand=x", "ssh://a b@host", "ssh://host:22;rm", "wsl://-d", "ssh://u;x@host"} {
+		if _, err := parseHost(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}
+
+func TestRelayCommandPinsTheInstanceAndQuotesTheScript(t *testing.T) {
+	argv := relayCommand(hostSpec{kind: "ssh", target: "me@box", port: "2222"}, "dev")
+	if argv[0] != "ssh" || argv[len(argv)-3] != "--" || argv[len(argv)-2] != "me@box" {
+		t.Fatalf("argv: %v", argv)
+	}
+	remote := argv[len(argv)-1]
+	if !strings.HasPrefix(remote, "sh -lc '") || !strings.Contains(remote, "BEAGLETERM_INSTANCE=dev") ||
+		!strings.Contains(remote, ".beagle-term-dev") {
+		t.Fatalf("remote command: %s", remote)
+	}
+	w := relayCommand(hostSpec{kind: "wsl", distro: "beagle-e2e"}, "default")
+	if w[0] != "wsl.exe" || w[1] != "-d" || w[2] != "beagle-e2e" || !strings.Contains(w[len(w)-1], `$HOME/.beagle-term/workspace-server`) {
+		t.Fatalf("wsl argv: %v", w)
+	}
+}
+
+func TestNormalizeInstanceMatchesTheServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "default", "  ": "default", "Dev": "dev", "my box!": "my-box", "..x..": "x",
+		"a_b.c-d": "a_b.c-d", strings.Repeat("a", 40): strings.Repeat("a", 24), "---": "default",
+	} {
+		if got := normalizeInstance(in); got != want {
+			t.Errorf("normalizeInstance(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestTakeHostFlagLeavesTheStartedCommandAlone(t *testing.T) {
+	host, rest := takeHostFlag([]string{"--host", "wsl://", "--cwd", "/x", "--", "tool", "--host", "other"})
+	if host != "wsl://" {
+		t.Fatalf("host %q", host)
+	}
+	want := []string{"--cwd", "/x", "--", "tool", "--host", "other"}
+	if strings.Join(rest, "|") != strings.Join(want, "|") {
+		t.Fatalf("rest %v", rest)
+	}
+}
+
+func TestRelayScriptHasNoDoubleQuotes(t *testing.T) {
+	// wsl.exe strips them from its command line; a script that needs one silently misbehaves there.
+	if strings.Contains(relayScript("e2e"), `"`) {
+		t.Fatal("relay script must not contain double quotes")
+	}
+}
+
+func TestRelayScriptDefinesNoVariables(t *testing.T) {
+	// wsl.exe's outer shell expands $name before sh runs, so an assignment in the script is lost.
+	if regexp.MustCompile(`\b[a-z_]+=\$`).MatchString(relayScript("e2e")) {
+		t.Fatal("relay script must not assign variables")
 	}
 }

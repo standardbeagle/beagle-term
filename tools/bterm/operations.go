@@ -28,13 +28,18 @@ type operation struct {
 // GUI, so they work with the window closed and for work another client started.
 func cmdOp(args []string) {
 	if len(args) == 0 {
-		fatal("op requires a subcommand\nUsage: bterm op list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
+		fatal("op requires a subcommand\nUsage: bterm op start|list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
 	}
 	sub, rest := args[0], args[1:]
+	host, rest := takeHostFlag(rest)
+	if sub == "start" {
+		cmdOpStart(rest, host)
+		return
+	}
 	remaining, pretty, _ := parseFlagsAndArgs(rest)
 	timeoutSec, force, remaining := takeOpFlags(remaining)
 
-	client, err := ConnectDaemon()
+	client, err := connectForOp(host)
 	if err != nil {
 		fatal(err.Error())
 	}
@@ -159,4 +164,34 @@ func holderOf(err error) string {
 	}
 	_ = json.Unmarshal(rpcErr.Data, &d)
 	return d.HolderClientID
+}
+
+// takeHostFlag removes --host <uri> / --host=<uri> from args. BEAGLE_HOST supplies a default.
+func takeHostFlag(args []string) (host string, rest []string) {
+	host = os.Getenv("BEAGLE_HOST")
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--host" && i+1 < len(args):
+			i++
+			host = args[i]
+		case strings.HasPrefix(args[i], "--host="):
+			host = strings.TrimPrefix(args[i], "--host=")
+		default:
+			rest = append(rest, args[i])
+		}
+		// Everything after -- belongs to a command being started, never to us.
+		if args[i] == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+	}
+	return
+}
+
+// connectForOp opens the local daemon, or a remote host's when --host / BEAGLE_HOST named one.
+func connectForOp(host string) (*Client, error) {
+	if host == "" {
+		return ConnectDaemon()
+	}
+	return ConnectHost(host)
 }

@@ -4,16 +4,19 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"sync/atomic"
 )
 
 // Client is a JSON-RPC 2.0 client over Unix domain socket.
 type Client struct {
-	conn   net.Conn
+	closer io.Closer
 	reader *bufio.Reader
 	writer *bufio.Writer
 	nextID atomic.Int64
+	// hint, when set, supplies context for a read failure (a remote relay's stderr).
+	hint func() string
 }
 
 // Connect establishes a connection to the Unix domain socket.
@@ -23,7 +26,7 @@ func Connect(socketPath string) (*Client, error) {
 		return nil, fmt.Errorf("connect to %s: %w", socketPath, err)
 	}
 	return &Client{
-		conn:   conn,
+		closer: conn,
 		reader: bufio.NewReader(conn),
 		writer: bufio.NewWriter(conn),
 	}, nil
@@ -31,7 +34,7 @@ func Connect(socketPath string) (*Client, error) {
 
 // Close closes the connection.
 func (c *Client) Close() error {
-	return c.conn.Close()
+	return c.closer.Close()
 }
 
 // Call sends a JSON-RPC 2.0 request and waits for the response.
@@ -70,6 +73,11 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	for {
 		line, err := c.reader.ReadBytes('\n')
 		if err != nil {
+			if c.hint != nil {
+				if h := c.hint(); h != "" {
+					return nil, fmt.Errorf("read response: %w (%s)", err, h)
+				}
+			}
 			return nil, fmt.Errorf("read response: %w", err)
 		}
 
@@ -80,7 +88,8 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 			Error  *json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal(line, &resp); err != nil {
-			return nil, fmt.Errorf("unmarshal response: %w", err)
+			// Not JSON: a login banner or MOTD ahead of the relay's first frame. Skip it.
+			continue
 		}
 		if resp.Method != "" || resp.ID == nil {
 			continue

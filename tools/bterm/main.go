@@ -59,6 +59,9 @@ Usage:
   bterm widget <id>             Get widget data by ID
   bterm send <type> <json>      Send an arbitrary message
   bterm wait <id>               Wait for execution to complete
+  bterm op start [--host <uri>] [--cwd <dir>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+                                it keeps running after this process exits ("--wait" mirrors its exit code)
+  (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   bterm op list [--running]     List operations the session server knows (works with the GUI closed)
   bterm op get <id>             Read one operation: state, exit code, output tail
   bterm op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code

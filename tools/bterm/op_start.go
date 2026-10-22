@@ -1,0 +1,131 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// cliSessionKey names the one session manager every `bterm op start` shares. A manager owns a
+// PowerShell runspace, so a fresh key per call would leak one per command; a stable key reconnects
+// to the same one.
+const cliSessionKey = "bterm-cli"
+
+// startOptions is what precedes the `--` in `bterm op start`.
+type startOptions struct {
+	cwd        string
+	wait       bool
+	timeoutSec float64 // -1 when not given
+	command    []string
+}
+
+// parseStartArgs splits `[--cwd D] [--wait] [--timeout S] -- cmd args...`. Everything after the first
+// `--` belongs to the command, so its own flags are never read as ours.
+func parseStartArgs(args []string) (startOptions, error) {
+	opts := startOptions{timeoutSec: -1}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			opts.command = args[i+1:]
+			if len(opts.command) == 0 {
+				return opts, fmt.Errorf("op start: nothing to run after --")
+			}
+			return opts, nil
+		case a == "--wait":
+			opts.wait = true
+		case a == "--cwd" && i+1 < len(args):
+			i++
+			opts.cwd = args[i]
+		case strings.HasPrefix(a, "--cwd="):
+			opts.cwd = strings.TrimPrefix(a, "--cwd=")
+		case a == "--timeout" && i+1 < len(args):
+			i++
+			v, err := strconv.ParseFloat(args[i], 64)
+			if err != nil || v < 0 {
+				return opts, fmt.Errorf("invalid --timeout %q", args[i])
+			}
+			opts.timeoutSec = v
+		default:
+			return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", a)
+		}
+	}
+	return opts, fmt.Errorf("op start: put the command after --, e.g. bterm op start -- make test")
+}
+
+// cmdOpStart starts a command in the daemon and prints its operation. The daemon keeps it running
+// after this process exits, so the work outlives the terminal it was started from.
+func cmdOpStart(args []string, host string) {
+	opts, err := parseStartArgs(args)
+	if err != nil {
+		fatal(err.Error())
+	}
+	pretty := hasFlag(args, "--pretty")
+
+	cwd := opts.cwd
+	if cwd != "" && host == "" {
+		// Resolved here because the daemon requires an absolute path and "here" means the caller's.
+		// A remote --cwd is the host's path and is sent as given.
+		if cwd, err = filepath.Abs(cwd); err != nil {
+			fatal(err.Error())
+		}
+	}
+
+	client, err := connectForOp(host)
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer client.Close()
+
+	conn, err := client.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
+	if err != nil {
+		fatal(err.Error())
+	}
+	var connected struct {
+		SessionManagerID string `json:"sessionManagerId"`
+	}
+	if err := json.Unmarshal(conn, &connected); err != nil || connected.SessionManagerID == "" {
+		fatal("the daemon did not return a session manager")
+	}
+
+	params := map[string]any{
+		"sessionManagerId": connected.SessionManagerID,
+		"command":          opts.command[0],
+		"args":             opts.command[1:],
+		"cols":             120,
+		"rows":             40,
+	}
+	if cwd != "" {
+		params["cwd"] = cwd
+	}
+	spawned, err := client.Call("process.spawn", params)
+	if err != nil {
+		fatal(err.Error())
+	}
+	var sp struct {
+		ProcessID string `json:"processId"`
+	}
+	if err := json.Unmarshal(spawned, &sp); err != nil || sp.ProcessID == "" {
+		fatal("the daemon did not return a process id")
+	}
+	opID := "op-" + sp.ProcessID
+
+	if !opts.wait {
+		outputJSON(json.RawMessage(fmt.Sprintf(`{"operationId":%q,"processId":%q}`, opID, sp.ProcessID)), pretty)
+		return
+	}
+
+	waitParams := map[string]any{"operationId": opID}
+	if opts.timeoutSec >= 0 {
+		waitParams["timeoutMs"] = int(opts.timeoutSec * 1000)
+	}
+	result, err := client.Call("operation.wait", waitParams)
+	if err != nil {
+		fatal(err.Error())
+	}
+	outputJSON(json.RawMessage(result), pretty)
+	os.Exit(opExitStatus("wait", result))
+}

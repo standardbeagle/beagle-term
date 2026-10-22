@@ -53,7 +53,7 @@ func DiscoverDaemon() (DaemonEndpoint, error) {
 
 func daemonRuntimeDir() string {
 	suffix := ""
-	if name := strings.TrimSpace(os.Getenv("BEAGLETERM_INSTANCE")); name != "" && name != "default" {
+	if name := normalizeInstance(os.Getenv("BEAGLETERM_INSTANCE")); name != "default" {
 		suffix = "-" + name
 	}
 

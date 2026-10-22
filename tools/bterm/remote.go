@@ -1,0 +1,196 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// A remote host's session-server daemon is reached the way the GUI reaches it: by running the
+// daemon's own `--attach` relay on the host (over wsl.exe or ssh) and speaking JSON-RPC over its
+// stdin/stdout. The relay authenticates to the daemon with the key file on that host, so nothing
+// here handles a key, and nothing needs deploying beyond what the GUI already put there.
+
+// normalizeInstance mirrors BeagleTermPaths.Normalize: the name becomes a path component and lands in
+// a socket path, so anything outside [a-z0-9._-] is replaced, ends are trimmed and the length capped.
+func normalizeInstance(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "default"
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	cleaned := strings.ToLower(strings.Trim(b.String(), "-."))
+	if cleaned == "" {
+		return "default"
+	}
+	if len(cleaned) > 24 {
+		cleaned = cleaned[:24]
+	}
+	return cleaned
+}
+
+// hostSpec is a parsed --host value.
+type hostSpec struct {
+	kind   string // "wsl" or "ssh"
+	distro string // wsl: empty for the default distro
+	target string // ssh: [user@]host
+	port   string // ssh: empty for the user's ssh config / 22
+}
+
+// safeToken is what a host, user or distro may contain. It is deliberately narrow: these values reach
+// a command line, and one that starts with '-' would be read by ssh or wsl.exe as an option.
+func safeToken(s string) bool {
+	if s == "" || strings.HasPrefix(s, "-") {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-', r == ':', r == '[', r == ']', r == '@', r == '%':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// parseHost accepts wsl://[Distro], ssh://[user@]host[:port] and workspace://... (the app's name
+// for the same SSH target).
+func parseHost(raw string) (hostSpec, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return hostSpec{}, fmt.Errorf("invalid --host %q (use wsl://[Distro] or ssh://[user@]host[:port])", raw)
+	}
+	switch u.Scheme {
+	case "wsl":
+		d := u.Host
+		if d != "" && !safeToken(d) {
+			return hostSpec{}, fmt.Errorf("invalid WSL distro %q", d)
+		}
+		return hostSpec{kind: "wsl", distro: d}, nil
+	case "ssh", "workspace":
+		host := u.Hostname()
+		if !safeToken(host) {
+			return hostSpec{}, fmt.Errorf("invalid host in %q", raw)
+		}
+		target := host
+		if u.User != nil {
+			if user := u.User.Username(); safeToken(user) {
+				target = user + "@" + host
+			} else {
+				return hostSpec{}, fmt.Errorf("invalid user in %q", raw)
+			}
+		}
+		port := u.Port()
+		if port != "" && !safeToken(port) {
+			return hostSpec{}, fmt.Errorf("invalid port in %q", raw)
+		}
+		return hostSpec{kind: "ssh", target: target, port: port}, nil
+	default:
+		return hostSpec{}, fmt.Errorf("unsupported --host scheme %q (use wsl:// or ssh://)", u.Scheme)
+	}
+}
+
+// relayScript is what runs on the host: the instance's own install directory (the layout
+// RemoteHostLayout owns), a self-contained server if one was deployed, else the framework-dependent
+// one under dotnet. The instance is pinned with env so a stray BEAGLETERM_INSTANCE in the host's login
+// profile cannot send the relay to a different daemon.
+func relayScript(instance string) string {
+	dir := ".beagle-term"
+	if instance != "default" {
+		dir += "-" + instance
+	}
+	// Two constraints from wsl.exe, which hands the command to an outer shell before sh sees it: no
+	// double quotes (stripped), and no variables of our own (expanded to empty by that outer shell,
+	// which left a `d=...` assignment useless). $HOME is the same either way, so the path is spelled
+	// out each time. A HOME containing a space would break the unquoted paths; no deployed host has one.
+	home := `$HOME/` + dir
+	return `if [ -x ` + home + `/workspace-server ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` ` + home + `/workspace-server --attach; ` +
+		`elif [ -f ` + home + `/BeagleTerm.SessionServer.dll ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` dotnet ` + home + `/BeagleTerm.SessionServer.dll --attach; ` +
+		`else echo no session server deployed in ` + home + ` - connect once from the app first >&2; exit 3; fi`
+}
+
+// shellQuote single-quotes s for a POSIX shell.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// relayCommand is the local command that opens the relay: [name, args...].
+func relayCommand(h hostSpec, instance string) []string {
+	// `sh -lc`, not the user's login shell: the script is POSIX, and fish/csh would not run it. -l still
+	// sources the profile that puts dotnet on PATH, as the app's own relay does.
+	remote := "sh -lc " + shellQuote(relayScript(instance))
+	switch h.kind {
+	case "wsl":
+		args := []string{"wsl.exe"}
+		if h.distro != "" {
+			args = append(args, "-d", h.distro)
+		}
+		return append(args, "--", "sh", "-lc", relayScript(instance))
+	default:
+		args := []string{"ssh", "-o", "BatchMode=yes"}
+		if h.port != "" {
+			args = append(args, "-p", h.port)
+		}
+		// `--` keeps a hostile-looking target from being read as an option (safeToken already refuses it).
+		return append(args, "--", h.target, remote)
+	}
+}
+
+// ConnectHost opens the relay to a remote daemon and returns a client speaking over it.
+func ConnectHost(raw string) (*Client, error) {
+	h, err := parseHost(raw)
+	if err != nil {
+		return nil, err
+	}
+	argv := relayCommand(h, normalizeInstance(os.Getenv("BEAGLETERM_INSTANCE")))
+
+	cmd := exec.Command(argv[0], argv[1:]...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", argv[0], err)
+	}
+
+	c := &Client{
+		reader: bufio.NewReader(stdout),
+		writer: bufio.NewWriter(stdin),
+		closer: relayCloser{cmd: cmd, stdin: stdin},
+	}
+	c.hint = func() string { return strings.TrimSpace(stderr.String()) }
+	return c, nil
+}
+
+// relayCloser ends the relay: closing stdin lets it exit; the kill is for one that does not.
+type relayCloser struct {
+	cmd   *exec.Cmd
+	stdin io.Closer
+}
+
+func (r relayCloser) Close() error {
+	_ = r.stdin.Close()
+	if r.cmd.Process != nil {
+		_ = r.cmd.Process.Kill()
+	}
+	_ = r.cmd.Wait()
+	return nil
+}
