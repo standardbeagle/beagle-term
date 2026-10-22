@@ -13,6 +13,7 @@
   import type { DesktopProcess } from '$lib/types/desktop';
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import StateRing from './StateRing.svelte';
 
   interface Props {
@@ -55,6 +56,14 @@
    */
   const interrupted = $derived(interruptions.forOwner(process.id));
 
+  /**
+   * The daemon's classification of this terminal, when it has one: it reads the live screen, so it
+   * can see a permission prompt in a pane nobody is looking at. Absent for an older daemon or a
+   * program it does not recognise — that is "unknown", and the card then behaves as it always did.
+   */
+  const daemonActivity = $derived(processActivity.get(process.daemonProcessId ?? process.id));
+  const waitingOnUser = $derived(daemonActivity?.state === 'needs-input');
+
   const state = $derived(
     interrupted === 'daemon-restarted'
       // The pane's session is gone; the only act is to dismiss it. Disconnected, like a dead
@@ -65,8 +74,8 @@
         ? 'needs-input'
         : resolveActivityState({
             connected: process.state !== 'exited',
-            busy: executing,
-            blockedOnUser: false,
+            busy: executing || daemonActivity?.state === 'working',
+            blockedOnUser: waitingOnUser,
             lastActivityAt: Date.now(),
             now: Date.now()
           })
@@ -92,6 +101,7 @@
     `${process.name}${process.command ? ` — ${process.command}` : ''}` +
       `\n${ACTIVITY_STATE_LABEL[state]}` +
       (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
+      (waitingOnUser && daemonActivity?.evidence ? `\n${daemonActivity.evidence}` : '') +
       (process.state === 'exited' && process.exitCode !== undefined
         ? ` (exit ${process.exitCode})`
         : '')
@@ -128,6 +138,8 @@
       <span class="dock-name">{process.name}</span>
       {#if interrupted}
         <span class="dock-detail interrupted">{INTERRUPTION_LABEL[interrupted] ?? interrupted}</span>
+      {:else if waitingOnUser && daemonActivity?.evidence}
+        <span class="dock-detail waiting" title={daemonActivity.evidence}>{daemonActivity.evidence}</span>
       {:else if process.state === 'exited'}
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if process.source?.cwd}
@@ -184,6 +196,11 @@
 
   .dock-card.interrupted {
     border-left: 2px dashed var(--fg-muted, currentColor);
+  }
+
+  .dock-detail.waiting {
+    opacity: 0.9;
+    color: var(--accent-yellow, inherit);
   }
 
   .dock-detail.interrupted {

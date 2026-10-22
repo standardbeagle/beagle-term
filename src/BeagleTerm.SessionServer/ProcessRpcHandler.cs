@@ -42,6 +42,20 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     internal bool TryGetLiveProcess(string processId, out ManagedProcess managed) =>
         _processIndex.TryGetValue(processId, out managed!) && managed.Model.State != ProcessModelState.Exited;
 
+    /// <summary>Every indexed process that is not over, for the activity publisher's poll.</summary>
+    internal IEnumerable<ManagedProcess> LiveProcesses() =>
+        _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);
+
+    /// <summary>The connected client currently holding a process's exit notifications, if any.</summary>
+    internal bool TryGetOwnerClient(string processId, out ServerClient client)
+    {
+        client = null!;
+        return _processOwners.TryGetValue(processId, out var ownerId) && _clients.TryGetValue(ownerId, out client!);
+    }
+
+    /// <summary>Test seam: name the client that owns an indexed process.</summary>
+    internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
+
     /// <summary>Test seam: index a process without spawning one.</summary>
     internal void SeedProcessForTest(ManagedProcess process) => _processIndex[process.Model.Id] = process;
 

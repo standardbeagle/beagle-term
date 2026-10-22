@@ -60,6 +60,7 @@ public sealed class SessionServer : IAsyncDisposable
     // fd is released rather than held for the daemon's lifetime.
     private static readonly TimeSpan ExitedProcessTtl = TimeSpan.FromMinutes(10);
     private Timer? _abandonedSweepTimer;
+    private ActivityPublisher? _activityPublisher;
 
     /// <summary>
     /// Whether the "kept abandoned" line has been logged for <paramref name="id"/> since it was
@@ -346,6 +347,8 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>
     private void StartAbandonedSweep()
     {
+        _activityPublisher ??= new ActivityPublisher(_processHandler);
+        _activityPublisher.Start();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();
@@ -1452,6 +1455,7 @@ public sealed class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _activityPublisher?.Dispose();
         _idleTimer?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one

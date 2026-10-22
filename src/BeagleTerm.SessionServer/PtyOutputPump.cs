@@ -283,7 +283,6 @@ internal sealed class PtyOutputPump
     public string Append(byte[] buffer, int count)
     {
         var data = Convert.ToBase64String(buffer, 0, count);
-        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
         lock (_lock)
         {
             _ring.Append(data, count);
@@ -300,6 +299,10 @@ internal sealed class PtyOutputPump
             // is the cost of doing so.
             if (_hasScreen) _screen.Feed(buffer.AsSpan(0, count));
         }
+        // Stamped AFTER the feed: the activity classifier caches its screen read against this value,
+        // so a stamp that led the feed let a poll in between pair the new time with the old screen
+        // and keep that wrong verdict until the next chunk.
+        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
         return data;
     }
 

@@ -39,6 +39,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // The daemon's classification of an ordinary terminal (needs-input / working / idle), pushed
+            // when it changes. Absent from older daemons; the frontend reads absence as "unknown".
+            ["process.activity"] = "process:activity",
             // The daemon telling THIS bridge that another client took a process it held. This is
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.
