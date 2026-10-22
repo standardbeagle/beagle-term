@@ -216,5 +216,9 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
   Built: `WorkspaceSliceStore` (CAS versions, bounds), `workspace.*` RPCs, `slice:*` relay, `WorkspaceHome` export/import
   (remote-only; profile GUIDs and local resources are skipped and counted), `home:publish` / `home:open`, `workspaceHome` store, E2E `workspace-slice.spec.ts`.
   Import creates DETACHED desktops and runs nothing; reattach goes through the existing restore path.
-  Not built: UI to pick the home host / workspace, per-host attachment and editor-draft slices, takeover batching,
-  the daemon-side `/claude` pending-permission parser (needed before `/claude` passes the acceptance test), and an E2E for `home:*`.
+  Also built: `/workspace list|publish|open` (the host is the one the terminal is on), E2E `workspace-home.spec.ts`.
+  Findings that retire earlier "not built" items:
+  - Editor drafts and widget/agent attachments already travel: the home record carries every attachment of a remote desktop with its payload, so separate per-host attachment slices are not needed for the first cut.
+  - `/claude` needs no daemon-side parser for takeover: a second computer's `process:attach` replays the pipes ring and `ClaudeChat` re-raises the unsettled permission from it (`replayedPrompts`). A parser would only matter for showing pending prompts WITHOUT attaching.
+  - Per-resource takeover is the existing `desktop:reattach` restore (verify per session, interruptions per casualty); no separate batch API.
+  Still open: a Detached-list refresh after `home:open` without reload, an E2E that imports a REMOTE desktop (needs the Docker SSH fixtures, unavailable here), and the owner's confirmation of the model.
