@@ -46,6 +46,8 @@
     psSessionId?: string;
     attachSessionId?: string;
     sessionManagerId?: string;
+    /** Where the process starts (an isolated task's worktree). Applies to a fresh spawn only; a reattach keeps its own. */
+    cwd?: string;
     executionId: string;
     isFullscreen?: boolean;
     completed?: boolean;
@@ -57,7 +59,7 @@
   }
 
   let {
-    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId,
+    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd,
     executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
     onSessionCreated, onSessionExited, onFocus, onBlur
@@ -401,11 +403,11 @@
           if (adopted) {
             spawnCorrelationId = adopted;
           } else {
-            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
+            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd);
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
             desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
-              { command: command ?? '', args, cols: lastCols, rows: lastRows });
+              { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd });
           }
         }
       }

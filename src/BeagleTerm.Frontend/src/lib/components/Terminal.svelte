@@ -21,6 +21,8 @@
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
+  import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
+  import { taskStore } from '$lib/stores/tasks.svelte';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
@@ -548,7 +550,7 @@
    */
   function createInlinePtyExecution(
     command: string,
-    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string },
+    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string },
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
@@ -643,10 +645,48 @@
   }
 
   /**
+   * `/task`: cut a branch into its own worktree and open the worker there. The worktree is made
+   * first — the terminal opens only if it exists — and the terminal's cwd is the worktree, so the
+   * agent in it cannot write into the checkout the user is standing in.
+   */
+  async function startTaskFromCommand(command: string, task: TaskCommand | string): Promise<void> {
+    if (typeof task === 'string') {
+      desktopStore.addSystemError(command, task);
+      return;
+    }
+    // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
+    const target = desktopStore.captureExecutionTarget();
+    const desktopId = desktopStore.activeDesktopId;
+    const { sessionManagerId } = getContextFor(target);
+    const cwd = sessionManagerStore.getCwd(sessionManagerId);
+    if (!target || !desktopId || !sessionManagerId || !cwd) {
+      desktopStore.addSystemError(command, 'No session to start a task in');
+      return;
+    }
+    const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base);
+    if ('error' in started) {
+      desktopStore.addSystemError(command, started.error);
+      return;
+    }
+    const executionId = createInlinePtyExecution(
+      command,
+      { command: task.command, args: task.args, cwd: started.task.worktreePath },
+      target
+    );
+    if (executionId) taskStore.setWorker(started.task.id, executionId);
+  }
+
+  /**
    * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
    * Returns true if the command was handled.
    */
   function handlePtySlashCommand(command: string): boolean {
+    const task = parseTaskCommand(command);
+    if (task !== null) {
+      void startTaskFromCommand(command, task);
+      return true;
+    }
+
     const tile = parseTileCommand(command);
     if (tile) {
       openPtyTile(command, tile);

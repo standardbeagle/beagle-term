@@ -17,7 +17,7 @@
     | { type: 'objects'; objects: ObjectData[] }
     | { type: 'error'; message: string }
     | { type: 'info'; message: string }
-    | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string }
+    | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
     | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
   );
 
@@ -115,7 +115,8 @@
           host: output.host,
           psSessionId: output.psSessionId,
           attachSessionId: output.attachSessionId,
-          sessionManagerId: output.sessionManagerId
+          sessionManagerId: output.sessionManagerId,
+          cwd: output.cwd
         });
       } else {
         flushObjects();
@@ -288,6 +289,7 @@
             psSessionId={group.psSessionId}
             attachSessionId={group.attachSessionId ?? liveSessionId}
             sessionManagerId={group.sessionManagerId}
+            cwd={group.cwd}
             executionId={execution.id}
             isFullscreen={isFullscreen}
             {refreshToken}

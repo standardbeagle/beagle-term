@@ -124,7 +124,7 @@ public sealed class GitProxyTests
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
 
-        Assert.Equal(45, routes.Count);
+        Assert.Equal(52, routes.Count);
         Assert.Contains("git:checkoutConflict", routes.Keys);
 
         using var payload = JsonDocument.Parse(

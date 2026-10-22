@@ -158,7 +158,8 @@ function createProcessStore() {
     cols: number,
     rows: number,
     args?: string[],
-    usePty: boolean = true
+    usePty: boolean = true,
+    cwd?: string
   ): string {
     const correlationId = crypto.randomUUID();
     pendingSpawns.set(correlationId, {
@@ -169,7 +170,7 @@ function createProcessStore() {
       cols,
       rows
     });
-    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty });
+    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd });
     return correlationId;
   }
 

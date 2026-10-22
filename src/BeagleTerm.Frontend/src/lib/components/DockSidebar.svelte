@@ -21,6 +21,8 @@
     DOCK_MIN_WIDTH
   } from '$lib/stores/dock.svelte';
   import DockCard from './DockCard.svelte';
+  import TaskPanel from './TaskPanel.svelte';
+  import { taskStore } from '$lib/stores/tasks.svelte';
 
   interface Props {
     desktop: Desktop;
@@ -32,6 +34,7 @@
   let resizing = $state(false);
   let stopDrag: (() => void) | null = null;
 
+  const hasTasks = $derived(taskStore.tasksFor(desktop.id).length > 0);
   const dockedIds = $derived(dockStore.dockedFor(desktop.id));
 
   /**
@@ -90,7 +93,7 @@
   $effect(() => () => stopDrag?.());
 </script>
 
-{#if dockedProcesses.length > 0}
+{#if dockedProcesses.length > 0 || hasTasks}
   <aside
     class="dock-sidebar"
     class:collapsed={dockStore.collapsed}
@@ -123,6 +126,7 @@
     </div>
 
     <div class="dock-cards">
+      {#if !dockStore.collapsed}<TaskPanel desktopId={desktop.id} />{/if}
       {#each dockedProcesses as proc (proc.id)}
         <DockCard
           process={proc}

@@ -51,6 +51,7 @@ export interface InlineSpawnRequest {
   args?: string[];
   cols: number;
   rows: number;
+  cwd?: string;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -831,7 +832,7 @@ function createDesktopStore() {
         for (const o of e.outputs) if (o.type === 'pty') o.sessionManagerId = sessionManagerId;
       });
       const correlationId = processStore.spawnProcess(
-        sessionManagerId, request.command, request.cols, request.rows, request.args);
+        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();

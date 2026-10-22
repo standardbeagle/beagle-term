@@ -182,6 +182,26 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     return task;
   }
 
+  /**
+   * Start a task from wherever the user is standing: find the repository's MAIN checkout through
+   * the host (the cwd may itself be inside another task's worktree), and cut the task from `base`,
+   * or from the branch the main checkout is on.
+   */
+  async function startFromCwd(
+    desktopId: string,
+    sessionManagerId: string,
+    cwd: string,
+    title: string,
+    base: string | null
+  ): Promise<{ task: Task } | { error: string }> {
+    const listed = await call({ sessionManagerId, repoPath: cwd }, 'git:worktree:list', {});
+    const trees = (listed?.worktrees as { path: string; branch?: string | null; isMain?: boolean }[] | undefined) ?? [];
+    const main = trees.find((w) => w.isMain);
+    if (!main) return { error: 'Not inside a git repository on this host' };
+    const task = await start(desktopId, { sessionManagerId, repoPath: main.path }, title, base ?? main.branch ?? 'HEAD');
+    return task ? { task } : { error: 'Could not create the worktree (see the host for details)' };
+  }
+
   /** Link the agent chat or terminal that is working in the worktree. */
   function setWorker(taskId: string, workerId: string | null): void {
     const hit = find(taskId);
@@ -317,7 +337,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     byDesktop = {};
   }
 
-  return { tasksFor, start, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g) };
+  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g) };
 }
 
 export const taskStore = createTaskStore();

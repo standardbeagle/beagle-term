@@ -187,6 +187,13 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["usePty"] = ptyEl.ValueKind == JsonValueKind.True;
         }
 
+        // The daemon validates it (an existing absolute directory) and refuses otherwise; this hop only carries it.
+        if (payload.TryGetProperty("cwd", out var cwdEl) && cwdEl.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(cwdEl.GetString()))
+        {
+            rpcParams["cwd"] = cwdEl.GetString()!;
+        }
+
         if (payload.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
         {
             rpcParams["args"] = argsEl.EnumerateArray()
