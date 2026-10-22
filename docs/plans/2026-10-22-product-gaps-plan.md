@@ -222,3 +222,10 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
   - `/claude` needs no daemon-side parser for takeover: a second computer's `process:attach` replays the pipes ring and `ClaudeChat` re-raises the unsettled permission from it (`replayedPrompts`). A parser would only matter for showing pending prompts WITHOUT attaching.
   - Per-resource takeover is the existing `desktop:reattach` restore (verify per session, interruptions per casualty); no separate batch API.
   `home:open` now adds the imported desktops to the Detached list without a reload. Task Finish now stops the worker (retry after a plain removal failure; never on a refusal). E2E `workspace-home.spec.ts` now opens a record written by another computer (remote-host attachment) end to end: import, idempotent re-open, detached in the layout, reattach, shutdown. Still open: importing a desktop whose PROCESSES are live on a remote host (needs the SSH fixtures), and the owner's confirmation of the model.
+
+### Verification of the "retired" Phase 4 items (2026-10-22)
+
+Each was checked against existing tests rather than assumed:
+- **Takeover from another computer:** `process.attach` already carries `AttachTakeover` — a live foreign holder is refused (`Attach_DoesNotStealAProcessFromAHealthyClient`) unless the caller asks to take over, and the refusal surfaces as a `held-elsewhere` interruption. `AttachTakeoverTests` + `ManagedProcessReattachTests`: 44 passed. Per-resource, so the batch is `desktop:reattach` over its attachments; no new API.
+- **`/claude` pending permission on a second client:** the daemon replays a pipes process's whole transcript from the top to any attaching client (`PipesAttach_ReplaysTheWholeTranscript_NotJustWhatArrivedWhileDetached`, `PipesAttach_ReplaysFromTheTop_EvenForTheClientAlreadyAttached`), and `ClaudeChat` raises an unsettled replayed prompt once the burst is quiet and never auto-answers (`ClaudeChat reattach replay`, 30 passed). Both halves are tested; a live two-machine run is not.
+- **Attachments and editor drafts:** carried in the home record's attachment payloads (E2E `workspace-home.spec.ts`).
