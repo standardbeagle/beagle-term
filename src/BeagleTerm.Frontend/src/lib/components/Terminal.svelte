@@ -708,8 +708,9 @@
     } else {
       const r = await workspaceHome.open(sessionManagerId, cmd.workspaceId);
       if (!r.ok) { desktopStore.addSystemError(command, r.error.message, target); return; }
+      desktopStore.addDetachedDesktops(r.value.desktops ?? []);
       desktopStore.addSystemInfo(command,
-        `Imported ${r.value.imported.length} desktop(s) as detached (${r.value.alreadyPresent.length} already here). Reload to see them under Detached, then reattach.`, target);
+        `Imported ${r.value.imported.length} desktop(s) as detached (${r.value.alreadyPresent.length} already here). They are under Detached; reattach to bring one back.`, target);
     }
   }
 

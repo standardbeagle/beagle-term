@@ -106,6 +106,11 @@ internal sealed class WorkspaceHomeHandler : IMessageHandler
                 ["workspaceId"] = workspaceId,
                 ["imported"] = imported.Imported,
                 ["alreadyPresent"] = imported.AlreadyPresent,
+                // What the Detached list needs to show the new entries without a reload.
+                ["desktops"] = _layout.GetLayout().Desktops
+                    .Where(d => imported.Imported.Contains(d.Id) && d.DetachedAt is not null)
+                    .Select(d => new { id = d.Id, name = d.Name, detachedAt = d.DetachedAt!.Value.ToString("O"), processCount = d.Processes.Count })
+                    .ToArray(),
             });
         }
         catch (ArgumentException)

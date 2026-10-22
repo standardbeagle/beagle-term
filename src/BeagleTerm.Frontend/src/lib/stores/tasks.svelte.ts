@@ -202,6 +202,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     return task ? { task } : { error: 'Could not create the worktree (see the host for details)' };
   }
 
+  let stopWorker: ((workerId: string) => void) | null = null;
+
   /** Link the agent chat or terminal that is working in the worktree. */
   function setWorker(taskId: string, workerId: string | null): void {
     const hit = find(taskId);
@@ -256,13 +258,23 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     const { task, desktopId } = hit;
 
     // Worktree removal runs from the main checkout; the daemon will not remove the one it runs in.
-    const removed = await call(task.target, 'git:worktree:remove', {
-      path: task.worktreePath,
-      acknowledge: options.acknowledgeLoss
-    });
+    const remove = () =>
+      call(task.target, 'git:worktree:remove', { path: task.worktreePath, acknowledge: options.acknowledgeLoss });
+    let removed = await remove();
     if (!removed) return { done: false };
+    // A refusal leaves the worker alone: stopping an agent for a finish that did not happen would
+    // cost the user its session. A plain failure with a worker running is the Windows directory lock,
+    // so stop it and try once more.
     if (removed.refused === true) return asRefusal(removed);
+    if (removed.success !== true && task.workerId && stopWorker) {
+      stopWorker(task.workerId);
+      removed = await remove();
+      if (!removed) return { done: false };
+      if (removed.refused === true) return asRefusal(removed);
+    }
     if (removed.success !== true) return { done: false };
+    // Where removal succeeded under a live worker (POSIX), it is now running in a deleted directory.
+    if (task.workerId) stopWorker?.(task.workerId);
 
     let branchKept: TaskRefusal | undefined;
     if (options.deleteBranch !== false) {
@@ -337,7 +349,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     byDesktop = {};
   }
 
-  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g) };
+  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g), setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f) };
 }
 
 export const taskStore = createTaskStore();

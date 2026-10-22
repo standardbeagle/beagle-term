@@ -27,6 +27,8 @@ export interface OpenResult {
   workspaceId: string;
   imported: string[];
   alreadyPresent: string[];
+  /** The imported desktops, shaped for the Detached list. */
+  desktops?: { id: string; name: string; detachedAt: string; processCount: number }[];
 }
 
 /** `host` is a session-manager id: the connection whose daemon holds the home rows. */

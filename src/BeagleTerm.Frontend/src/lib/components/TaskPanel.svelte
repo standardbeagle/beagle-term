@@ -4,6 +4,7 @@
    * cannot write into the checkout the user is standing in. Finish removes the worktree; the
    * daemon refuses when that would lose work, and this asks the user to confirm exactly what.
    */
+  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { taskStore, type Task, type TaskRefusal } from '$lib/stores/tasks.svelte';
 
   interface Props {
@@ -11,6 +12,9 @@
   }
 
   let { desktopId }: Props = $props();
+
+  // The worker is a block's terminal; ending it is the desktop store's act.
+  taskStore.setWorkerStopper((id) => desktopStore.endInlinePty(id));
 
   const tasks = $derived(taskStore.tasksFor(desktopId));
   let refusals = $state<Record<string, TaskRefusal>>({});

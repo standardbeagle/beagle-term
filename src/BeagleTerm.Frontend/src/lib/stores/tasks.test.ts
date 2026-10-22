@@ -128,3 +128,34 @@ describe('diff', () => {
     expect(c.params).toEqual({ base: 'main' });
   });
 });
+
+describe('finish and the worker', () => {
+  const seed = async () => {
+    replies['git:worktree:create'] = { success: true };
+    const t = await taskStore.start(D, target, 'Fix', 'main');
+    taskStore.setWorker(t!.id, 'exec-9');
+    return t!;
+  };
+
+  it('stops the worker and retries when removal fails with one running', async () => {
+    const stopped: string[] = [];
+    taskStore.setWorkerStopper((id) => stopped.push(id));
+    const t = await seed();
+    let n = 0;
+    taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n === 1 ? { success: false } : { success: true }) : { success: true }));
+    const r = await taskStore.finish(t.id);
+    expect(r).toMatchObject({ done: true });
+    expect(n).toBe(2);
+    expect(stopped).toEqual(['exec-9', 'exec-9']);
+  });
+
+  it('leaves the worker alone when the daemon refuses', async () => {
+    const stopped: string[] = [];
+    taskStore.setWorkerStopper((id) => stopped.push(id));
+    const t = await seed();
+    replies['git:worktree:remove'] = { refused: true, reason: 'unsaved', wouldLose: ['a.txt'] };
+    const r = await taskStore.finish(t.id);
+    expect(r).toMatchObject({ refused: true });
+    expect(stopped).toEqual([]);
+  });
+});
