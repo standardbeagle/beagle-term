@@ -61,7 +61,14 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:cherryPick:abort"] = GitCapabilityMethods.CherryPickAbort,
             ["git:cherryPick:continue"] = GitCapabilityMethods.CherryPickContinue,
             ["git:resolveFile"] = GitCapabilityMethods.ResolveFile,
-            ["git:checkoutConflict"] = GitCapabilityMethods.CheckoutConflict
+            ["git:checkoutConflict"] = GitCapabilityMethods.CheckoutConflict,
+            ["git:diffSinceBase"] = GitCapabilityMethods.DiffSinceBase,
+            ["git:worktree:list"] = GitCapabilityMethods.WorktreeList,
+            ["git:worktree:status"] = GitCapabilityMethods.WorktreeStatus,
+            ["git:worktree:add"] = GitCapabilityMethods.WorktreeAdd,
+            ["git:worktree:remove"] = GitCapabilityMethods.WorktreeRemove,
+            ["git:branch:create"] = GitCapabilityMethods.BranchCreate,
+            ["git:branch:delete"] = GitCapabilityMethods.BranchDelete
         };
 
     private readonly MessageSender _sender;

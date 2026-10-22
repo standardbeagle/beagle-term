@@ -217,6 +217,12 @@ public static class DesktopAttachmentKinds
     /// with the user's edits instead of discarding them.
     /// </summary>
     public const string Editor = "editor";
+    /// <summary>
+    /// An isolated parallel task: a branch in its own worktree. A binding like <see cref="Widget"/> —
+    /// the payload carries host-side paths and the branch; status and diff are re-derived, and a
+    /// worktree that has vanished is shown as missing, never deleted.
+    /// </summary>
+    public const string Task = "task";
     /// <summary>An open file-viewer overlay. The payload carries the path; content is re-read.</summary>
     public const string Viewer = "viewer";
 

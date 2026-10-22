@@ -1,0 +1,323 @@
+import { flushSync } from 'svelte';
+import { send } from '$lib/stores/messages';
+import { createGitClient, type GitTarget } from '$lib/stores/git';
+
+/** Attachment kind for a task. Mirrors `DesktopAttachmentKinds.Task`. */
+const TASK_ATTACHMENT_KIND = 'task';
+
+/**
+ * A task is one unit of parallel work in a repository: a branch checked out in its own worktree,
+ * so two agents never write into the same files and each task's diff is its own.
+ *
+ * ## What persists
+ *
+ * The BINDING (host, repository, worktree, branch, base), as a desktop attachment — the same
+ * mechanism widget panels use, and for the same reason: a task is not a session, so there is
+ * nothing to verify against a daemon and nothing that can be "gone" in the sense restore must
+ * act on. Status and diff are re-derived. A task whose worktree vanished outside the app comes
+ * back marked **missing**, never deleted: not finding a directory is not proof the user is done
+ * with the task.
+ *
+ * ## Where safety lives
+ *
+ * Not here. Whether a worktree may be removed is decided by the daemon (`git.worktree.remove`
+ * refuses anything unsaved and names it); this store only carries the refusal to the caller and
+ * passes an acknowledgement back. A UI that skipped this store would meet the same refusals.
+ */
+
+export type TaskState = 'unknown' | 'clean' | 'dirty' | 'missing';
+
+export interface TaskStatus {
+  state: TaskState;
+  dirty: number;
+  untracked: number;
+  unpushed: number;
+  inProgress: string | null;
+}
+
+export interface Task {
+  /** The attachment id. */
+  id: string;
+  title: string;
+  /** Which host, and the MAIN checkout the worktree hangs off. */
+  target: GitTarget;
+  worktreePath: string;
+  branch: string;
+  baseRef: string;
+  /** The agent chat or terminal working in the worktree, once one is started. */
+  workerId: string | null;
+  status: TaskStatus;
+}
+
+interface TaskPayload {
+  title: string;
+  repoPath: string;
+  worktreePath: string;
+  branch: string;
+  baseRef: string;
+  workerId?: string | null;
+}
+
+export interface TaskAttachment {
+  id: string;
+  kind: string;
+  ownerProcessId?: string | null;
+  payload?: Partial<TaskPayload> | null;
+}
+
+/** A refusal from the daemon: nothing was removed, and this is what would have been. */
+export interface TaskRefusal {
+  refused: true;
+  reason: string;
+  wouldLose: string[];
+}
+
+export type GitCall = (target: GitTarget, method: string, params: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+
+const defaultGitCall: GitCall = async (target, method, params) => {
+  const client = createGitClient(target);
+  try {
+    const outcome = await client.call(method, params);
+    return outcome.ok ? (outcome.value as Record<string, unknown>) : null;
+  } finally {
+    client.dispose();
+  }
+};
+
+const UNKNOWN: TaskStatus = { state: 'unknown', dirty: 0, untracked: 0, unpushed: 0, inProgress: null };
+
+/** A branch-safe slug: lowercase, ascii, dash-separated. */
+export function slugify(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return slug || 'task';
+}
+
+/** The parent directory of a path, on either separator, and the separator it used. */
+function splitParent(path: string): { parent: string; sep: string; name: string } {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const i = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const sep = trimmed.includes('\\') && !trimmed.includes('/') ? '\\' : '/';
+  return i < 0
+    ? { parent: '', sep, name: trimmed }
+    : { parent: trimmed.slice(0, i) || sep, sep, name: trimmed.slice(i + 1) };
+}
+
+/** Where a task's worktree goes: beside the repository, never inside it. */
+export function worktreePathFor(repoPath: string, slug: string): string {
+  const { parent, sep, name } = splitParent(repoPath);
+  return `${parent}${sep}${name}.tasks${sep}${slug}`;
+}
+
+function createTaskStore(gitCall: GitCall = defaultGitCall) {
+  let byDesktop = $state<Record<string, Task[]>>({});
+  let call = gitCall;
+
+  function tasksFor(desktopId: string): Task[] {
+    return byDesktop[desktopId] ?? [];
+  }
+
+  function find(taskId: string): { desktopId: string; task: Task } | null {
+    for (const [desktopId, list] of Object.entries(byDesktop)) {
+      const task = list.find((t) => t.id === taskId);
+      if (task) return { desktopId, task };
+    }
+    return null;
+  }
+
+  function persist(desktopId: string, task: Task): void {
+    send('desktop:recordAttachment', {
+      desktopId,
+      id: task.id,
+      kind: TASK_ATTACHMENT_KIND,
+      ownerProcessId: undefined,
+      payload: {
+        title: task.title,
+        repoPath: task.target.repoPath,
+        worktreePath: task.worktreePath,
+        branch: task.branch,
+        baseRef: task.baseRef,
+        workerId: task.workerId
+      } satisfies TaskPayload
+    });
+  }
+
+  function mutate(taskId: string, fn: (t: Task) => void): void {
+    const hit = find(taskId);
+    if (!hit) return;
+    fn(hit.task);
+    byDesktop = { ...byDesktop };
+    flushSync();
+  }
+
+  /**
+   * Create the branch and its worktree, then record the task. Returns null (and records nothing)
+   * if the daemon refused: a task row for a worktree that does not exist is the failure this
+   * order avoids.
+   */
+  async function start(
+    desktopId: string,
+    target: GitTarget,
+    title: string,
+    baseRef: string
+  ): Promise<Task | null> {
+    const id = `task-${crypto.randomUUID()}`;
+    const slug = `${slugify(title)}-${id.slice(5, 11)}`;
+    const branch = `task/${slug}`;
+    const worktreePath = worktreePathFor(target.repoPath, slug);
+
+    const reply = await call(target, 'git:worktree:add', { path: worktreePath, branch, base: baseRef });
+    if (!reply || reply.success !== true) return null;
+
+    const task: Task = $state({
+      id, title, target, worktreePath: (reply.path as string) ?? worktreePath, branch, baseRef,
+      workerId: null, status: { ...UNKNOWN, state: 'clean' }
+    });
+    byDesktop = { ...byDesktop, [desktopId]: [...tasksFor(desktopId), task] };
+    flushSync();
+    persist(desktopId, task);
+    return task;
+  }
+
+  /** Link the agent chat or terminal that is working in the worktree. */
+  function setWorker(taskId: string, workerId: string | null): void {
+    const hit = find(taskId);
+    if (!hit) return;
+    mutate(taskId, (t) => (t.workerId = workerId));
+    persist(hit.desktopId, hit.task);
+  }
+
+  /** Re-read the task's state from the host. A vanished worktree is `missing`, not an error. */
+  async function refresh(taskId: string): Promise<void> {
+    const hit = find(taskId);
+    if (!hit) return;
+    const reply = await call(hit.task.target, 'git:worktree:status', { path: hit.task.worktreePath });
+    if (!reply) return; // unreachable host: keep what was last known
+    mutate(taskId, (t) => {
+      if (reply.missing === true) {
+        t.status = { ...UNKNOWN, state: 'missing' };
+        return;
+      }
+      t.status = {
+        state: reply.clean === true ? 'clean' : 'dirty',
+        dirty: Number(reply.dirty ?? 0),
+        untracked: Number(reply.untracked ?? 0),
+        unpushed: Number(reply.unpushed ?? 0),
+        inProgress: (reply.inProgress as string | null) ?? null
+      };
+    });
+  }
+
+  /** The task's own diff: everything since it left its base, committed or not. */
+  async function diff(taskId: string): Promise<Record<string, unknown> | null> {
+    const hit = find(taskId);
+    if (!hit) return null;
+    return call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:diffSinceBase', {
+      base: hit.task.baseRef
+    });
+  }
+
+  /**
+   * Finish: remove the worktree, then the branch. The caller stops the worker FIRST — removing a
+   * directory under a running process is the race this ordering exists to avoid.
+   *
+   * A refusal is returned, not thrown: it is the normal answer for a task with unsaved work, and
+   * the caller shows `wouldLose` and calls again with `acknowledge` set to exactly that list.
+   */
+  async function finish(
+    taskId: string,
+    options: { acknowledgeLoss?: string[]; deleteBranch?: boolean; acknowledgeUnmerged?: boolean } = {}
+  ): Promise<{ done: true; branchKept?: TaskRefusal } | TaskRefusal | { done: false }> {
+    const hit = find(taskId);
+    if (!hit) return { done: false };
+    const { task, desktopId } = hit;
+
+    // Worktree removal runs from the main checkout; the daemon will not remove the one it runs in.
+    const removed = await call(task.target, 'git:worktree:remove', {
+      path: task.worktreePath,
+      acknowledge: options.acknowledgeLoss
+    });
+    if (!removed) return { done: false };
+    if (removed.refused === true) return asRefusal(removed);
+    if (removed.success !== true) return { done: false };
+
+    let branchKept: TaskRefusal | undefined;
+    if (options.deleteBranch !== false) {
+      const del = await call(task.target, 'git:branch:delete', {
+        name: task.branch,
+        acknowledge: options.acknowledgeUnmerged ? ['unmerged'] : undefined
+      });
+      // The worktree is already gone, so the task is over either way; an unmerged branch is kept and
+      // reported so the user decides whether its commits matter.
+      if (del?.refused === true) branchKept = asRefusal(del);
+    }
+
+    byDesktop = { ...byDesktop, [desktopId]: tasksFor(desktopId).filter((t) => t.id !== taskId) };
+    flushSync();
+    send('desktop:forgetAttachment', { id: taskId });
+    return branchKept ? { done: true, branchKept } : { done: true };
+  }
+
+  function asRefusal(r: Record<string, unknown>): TaskRefusal {
+    return { refused: true, reason: String(r.reason ?? 'refused'), wouldLose: (r.wouldLose as string[]) ?? [] };
+  }
+
+  /** Forget a task without touching the host — for a task whose worktree the user already removed. */
+  function dismiss(taskId: string): void {
+    const hit = find(taskId);
+    if (!hit) return;
+    byDesktop = { ...byDesktop, [hit.desktopId]: tasksFor(hit.desktopId).filter((t) => t.id !== taskId) };
+    flushSync();
+    send('desktop:forgetAttachment', { id: taskId });
+  }
+
+  /**
+   * Bring tasks back from the layout. Status is unknown until the first refresh, which restore
+   * triggers per task. Replaces rather than appends: restore may run twice for one desktop.
+   */
+  function restore(
+    desktopId: string,
+    attachments: readonly TaskAttachment[],
+    resolveSessionManagerId: (ownerProcessId: string | null) => string | undefined
+  ): void {
+    const restored: Task[] = [];
+    for (const a of attachments) {
+      if (a.kind !== TASK_ATTACHMENT_KIND) continue;
+      const p = a.payload;
+      if (!p?.repoPath || !p.worktreePath || !p.branch) continue; // a binding with no tree cannot be re-established
+      const task: Task = $state({
+        id: a.id,
+        title: p.title ?? p.branch,
+        target: { sessionManagerId: resolveSessionManagerId(a.ownerProcessId ?? null) ?? '', repoPath: p.repoPath },
+        worktreePath: p.worktreePath,
+        branch: p.branch,
+        baseRef: p.baseRef ?? 'HEAD',
+        workerId: p.workerId ?? null,
+        status: { ...UNKNOWN }
+      });
+      restored.push(task);
+    }
+    if (restored.length === 0) return;
+    const existing = tasksFor(desktopId).filter((t) => !restored.some((r) => r.id === t.id));
+    byDesktop = { ...byDesktop, [desktopId]: [...existing, ...restored] };
+    flushSync();
+    for (const t of restored) if (t.target.sessionManagerId) void refresh(t.id);
+  }
+
+  /** Give a restored task its host once its owner has reconnected. */
+  function bindSession(taskId: string, sessionManagerId: string): void {
+    mutate(taskId, (t) => (t.target = { ...t.target, sessionManagerId }));
+    void refresh(taskId);
+  }
+
+  function reset(): void {
+    byDesktop = {};
+  }
+
+  return { tasksFor, start, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g) };
+}
+
+export const taskStore = createTaskStore();

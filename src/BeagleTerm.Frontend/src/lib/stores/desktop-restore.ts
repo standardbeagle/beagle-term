@@ -29,6 +29,7 @@ import { interruptions, describeLostSession } from '$lib/stores/interruptions.sv
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+import { taskStore } from '$lib/stores/tasks.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { identityFromPayload } from '$lib/utils/editor-file';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
@@ -520,6 +521,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
         ownerProcessId
           ? ctx.getDesktops().flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
           : undefined
+      );
+
+      // A task is a binding too (a worktree on a host): restored at once, status re-derived, and a
+      // worktree that has vanished comes back marked missing rather than dropped.
+      taskStore.restore(d.id, attachments, (ownerProcessId) =>
+        ownerProcessId
+          ? ctx.getDesktops().flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
+          : ctx.getDesktops().find((x) => x.id === d.id)?.processes.find((x) => x.sessionManagerId)?.sessionManagerId
       );
 
        // Editors carry a durable owner as well as the path and draft. They queue immediately;
