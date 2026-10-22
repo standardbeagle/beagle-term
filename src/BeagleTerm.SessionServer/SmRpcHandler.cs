@@ -1355,6 +1355,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         });
 
         // PTY processes
+        var now = DateTime.UtcNow;
         foreach (var managed in sm.GetAllProcesses())
         {
             processes.Add(new
@@ -1362,7 +1363,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 id = managed.Model.Id,
                 kind = managed.Model.Kind.ToString().ToLowerInvariant(),
                 state = managed.Model.State.ToString().ToLowerInvariant(),
-                name = managed.Model.Name
+                name = managed.Model.Name,
+                // Activity rides the list the GUI already polls (and forwards verbatim), so a hidden
+                // pane's "needs input" needs no second request. Absent from an older daemon.
+                lastOutputAt = managed.LastOutputAt?.ToString("O"),
+                activity = ProcessRpcHandler.ActivityWire(managed, now)
             });
         }
 

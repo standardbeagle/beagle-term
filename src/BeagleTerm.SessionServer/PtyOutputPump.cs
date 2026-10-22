@@ -66,6 +66,14 @@ internal sealed class PtyOutputPump
     private long _deliveredThroughSeq = -1;
     private long _claimEpoch;
 
+    // UTC ticks of the last chunk read, 0 before any. A plain timestamp write per chunk: classification
+    // reads it on a poll, never on the read path (the throughput comment on Append is why).
+    private long _lastOutputTicks;
+
+    /// <summary>When output last arrived, or null if the program has not written anything yet.</summary>
+    public DateTime? LastOutputAt =>
+        Interlocked.Read(ref _lastOutputTicks) is var t and > 0 ? new DateTime(t, DateTimeKind.Utc) : null;
+
     /// <param name="label">"Session id" / "Process id" — names the PTY in the daemon log.</param>
     /// <param name="hasScreen">Screen mode (a terminal) or pipes mode (a line protocol).</param>
     /// <param name="serializeOutput">Builds the output notification for one base64 chunk.</param>
@@ -275,6 +283,7 @@ internal sealed class PtyOutputPump
     public string Append(byte[] buffer, int count)
     {
         var data = Convert.ToBase64String(buffer, 0, count);
+        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
         lock (_lock)
         {
             _ring.Append(data, count);

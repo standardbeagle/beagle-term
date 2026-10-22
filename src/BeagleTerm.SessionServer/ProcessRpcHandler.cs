@@ -29,6 +29,13 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     private readonly ConcurrentDictionary<string, ManagedProcess> _processIndex = new();
 
     /// <summary>
+    /// The wire shape of a process's activity, or null once it has exited. Optional on the wire: an
+    /// older daemon omits it and a client treats absence as "unknown", never as "idle".
+    /// </summary>
+    internal static object? ActivityWire(ManagedProcess process, DateTime now) =>
+        process.CurrentActivity(now) is { } v ? new { state = v.State, evidence = v.Evidence } : null;
+
+    /// <summary>
     /// A process that is still alive, for operation.cancel. Alive is "not Exited", not "Running": a
     /// backgrounded or detached process is alive and is exactly what a headless client wants to stop.
     /// </summary>
@@ -226,6 +233,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
 
         var processes = new List<object>();
+        var now = DateTime.UtcNow;
         foreach (var managed in sm.GetAllProcesses())
         {
             var m = managed.Model;
@@ -242,7 +250,9 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                 cols = m.Cols,
                 rows = m.Rows,
                 startedAt = m.StartedAt.ToString("O"),
-                exitedAt = m.ExitedAt?.ToString("O")
+                exitedAt = m.ExitedAt?.ToString("O"),
+                lastOutputAt = managed.LastOutputAt?.ToString("O"),
+                activity = ActivityWire(managed, now)
             });
         }
 

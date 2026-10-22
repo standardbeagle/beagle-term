@@ -86,6 +86,43 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The output pump (tests reach the deliver gate through it).</summary>
     internal PtyOutputPump Pump => _pump;
 
+    // The expensive half of activity classification (reading the screen, matching rules) cached
+    // against the output that produced it, so a poll of many panes only re-reads one whose output
+    // changed since the last poll. The clock-dependent half is cheap and runs every time.
+    private readonly object _activityLock = new();
+    private long _activityForTicks = -1;
+    private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
+
+    /// <summary>When this process last wrote anything, or null if never.</summary>
+    internal DateTime? LastOutputAt => _pump.LastOutputAt;
+
+    /// <summary>
+    /// What this process is doing right now (see <see cref="ActivityClassifier"/>), or null once it
+    /// has exited. A pipes process (a /claude chat) has no screen to read and reports unknown: its
+    /// own protocol says when it wants input, and the chat surface already shows that.
+    /// </summary>
+    internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow)
+    {
+        if (Model.State == ProcessModelState.Exited) return null;
+        if (!_pump.HasScreen) return ActivityClassifier.Verdict.UnknownVerdict;
+
+        var last = _pump.LastOutputAt;
+        ActivityClassifier.Verdict match;
+        lock (_activityLock)
+        {
+            var ticks = last?.Ticks ?? 0;
+            if (ticks != _activityForTicks)
+            {
+                var tail = _pump.TryScreenTail(ActivityClassifier.InspectedLines, 4096);
+                _activityMatch = ActivityClassifier.MatchPrompt(Model.Command, tail);
+                _activityForTicks = ticks;
+            }
+            match = _activityMatch;
+        }
+
+        return ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value);
+    }
+
     public ManagedProcess(ProcessModel model, IPtyConnection connection,
         Action<string, string, int>? onExited, bool hasScreen = true)
         : this(model, connection, onExited,
