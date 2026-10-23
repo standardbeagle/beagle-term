@@ -12,9 +12,9 @@ The survey was read-only and did not read every file it touches. Each phase ther
 | 1 | Operate work without the GUI | L | Fixes daemon addressing, durable exit state and "wait". Gaps 2 and 4 expose their results through it. |
 | 2 | Know which agent terminal needs attention | M | The daemon classifies state. The fleet view and `bterm wait` consume it. |
 | 3 | Parallel agents in one repository | M | Needs only daemon git RPCs plus a task binding. Independent of 1 and 2, but its acceptance test is nicer with `bterm`. |
-| 4 | Continue the workspace from another computer | L | The largest change and the only one with an architectural decision. Do it last, on top of stable host identity and the daemon APIs from 1–3. |
+| 4 | A desktop is owned by a daemon (attach from another computer) | L | The largest change and the only one with an architectural decision. Do it last, on top of the daemon APIs from 1–3. |
 
-Gaps 1–3 can overlap once the spikes are done. Gap 4's design decision (below) can be settled in parallel with them.
+Gaps 1–3 can overlap once the spikes are done. Gap 4's spike can run in parallel with them.
 
 ## Rules that apply to every phase
 
@@ -126,36 +126,40 @@ These are repo rules, not suggestions. A change that breaks one fails CI or rein
 
 ---
 
-## Phase 4: Continue the workspace from another computer
+## Phase 4: A desktop is owned by a daemon
 
-**Goal.** Close computer A. On a clean computer B, discover and restore the same workspace: remote shells, a running agent with a pending permission, an editor draft, a Git panel and a service, with explicit ownership transfer and no command rerun.
+**Goal.** Close computer A. On a clean computer B, connect to the host and attach to the same desktop, with its live processes, a running agent with a pending permission, an editor draft and a Git panel, with explicit ownership transfer and no command rerun.
 
-**What exists.** Processes, agent journals and transcripts already live on the daemon and survive. The catalog does not: desktops, their order and layout, process rows, `desktop_attachments` (editor drafts, widget bindings, agent links) and `detached_at` live only in the GUI's local `sessions.db`. A second computer can adopt individual sessions but cannot learn which desktop they belonged to. Ownership transfer exists per resource (`sm.attach` with `force`, `sm.displaced`), not per workspace.
+**Decision (owner, 2026-10-22).** There is one kind of desktop. It is owned by one daemon. The local daemon is the cheapest case, and a WSL or SSH daemon is the same thing behind a different channel. A second computer connects to that daemon and attaches. Only dev and test desktops exist today, so there is **no migration**.
 
-**Decision needed before any work (see Open decisions).** Which daemon holds the catalog. A desktop can span several hosts, and computer B has no access to A's local daemon.
+**What exists.** Processes, agent journals and transcripts already live on the daemon and survive. The arrangement (desktops, their order and layout, process rows, `desktop_attachments` such as editor drafts, widget bindings and agent links, and `detached_at`) lives only in the GUI's local `sessions.db` through `LayoutService`. That is why a second computer can adopt individual sessions but cannot learn which desktop they belonged to. `BeagleTerm.SessionServer` already references `BeagleTerm.Services`, so `LayoutService` and `SessionStore` can run inside the daemon on a daemon-owned database. Ownership transfer already exists per resource (`sm.attach` with `force`, `sm.displaced`, `AttachTakeover`).
 
-**Recommended model: per-host slices plus a small home record.**
-- Each daemon owns the **slice** for its own host: process rows and attachments (including editor drafts and widget bindings) whose resources live there. This matches how `daemon_instance_id` already ties rows to hosts, and it is stored next to `TranscriptStore`.
-- Desktop-level data (names, order, `layout_json`, which hosts take part) is a **home record** kept on one user-chosen remote host (the "workspace home"). A user with only local work keeps today's behaviour and has nothing to restore from another computer.
-- The GUI database becomes a cache plus client-only preferences (focus, UI state). The authority moves to the daemons, which is what `single-source-of-truth` and `tmux-architecture` already say.
+**Model**
+- Each daemon holds its desktops: `desktop.list / create / rename / reorder / detach / reattach / shutdown / addProcess / recordAttachment / forgetAttachment / removeProcess / setForeground / updateProcess`. These are the operations `LayoutService` has today, exposed as RPCs. Every one needs a `DispatchOrdering` entry (a per-desktop chain for mutations; `desktop.list` unordered).
+- The GUI backend's `LayoutHandler` becomes a relay to the owning daemon, addressed by connection key the way `SmHandler` is. A GUI shows the desktops of every daemon it is connected to, grouped by host.
+- Per-GUI state stays in the GUI: which desktop is the active tab, window size, dock width. (`LayoutService` already treats the active desktop as per process.)
+- A panel in a desktop points at its host by URI (`sourceKind`/`sourceUri`), never by a connection-profile id, which is minted per install. The daemon-owned model must never store one.
+- The process rows already carry `daemon_process_id` and `daemon_instance_id`. With the desktop on the same daemon that owns the process, restore stops being cross-host verification in the common case. `SessionReconciler` keeps ruling for panels that point at another host.
+- Two computers attached to one desktop is the situation of two GUIs on one daemon. Live sessions follow `AttachTakeover` (a live foreign holder is refused unless takeover is requested). Layout edits from two GUIs are serialised by the desktop's ordering key; last write wins per field, as today.
+- If a host is unreachable, its desktops are unreachable. The UI shows the host as disconnected with its desktops greyed out and never removes them (never delete state on a failed or unverified restore).
 
-**Spike (2 days).** Before committing to the model:
-1. Confirm where a pending agent permission lives and that it is recoverable from the daemon after a GUI restart (the acceptance test needs this).
-2. Define what replaces `connection_profile_id` and the local-path `source_uri` on a second machine. Candidate: a host reference by canonical URI plus a profile resolved on B (B must supply its own credentials; credentials are never stored on the home host).
-3. Prototype slice storage on `TranscriptStore`'s writer (single queue, bounded) and check what the write rate for layout changes looks like.
+**MVP: single-host desktops.** A desktop's panels are all on its owning host. The local daemon's desktop may still hold panels pointing at remote hosts, as today. A remote desktop holding panels on a third host comes after the MVP.
 
-**Work.**
-1. **Stable host identity.** A persisted host id per daemon install, separate from `SessionServer.InstanceId` (a per-process GUID). Stamp it on rows.
-2. **Slice store and RPCs** in the daemon: `workspace.slice.get|put|delete`, versioned per row with compare-and-set so two clients cannot silently overwrite each other. Rows are small and written through, like attachments are today.
-3. **Home record.** Same store on the home host, with `workspace.list` so a clean client can discover the user's workspaces.
-4. **GUI migration.** `LayoutService` writes through to the daemon and reads from it on restore, with the local database as the offline cache. A one-time import copies an existing local catalog to the chosen home. Migration never deletes the local copy until the import is confirmed.
-5. **Restore on B.** Discover workspaces on a saved host, choose one, and run the existing restore pipeline (verify, reattach, replay) against the daemon-supplied catalog. No command is rerun: restore reattaches by id and uses `args_json` only for an explicit "restart".
-6. **Workspace takeover.** One user action that performs the per-resource takeovers for the workspace as a batch, reports per-resource results, and records the new holder. A partial failure leaves the workspace usable, with the failed resources shown as held elsewhere. Competing reconnect loops must not trade ownership (the rule N03 established).
-7. **Drafts.** Editor drafts move into the slice of the host that owns the file, with the same conflict check the editor already does on save.
+**Spike (1 day).** Before building:
+1. Inspect `layout_json` and `payload_json` contents for machine-specific values.
+2. Confirm which `LayoutService` callers assume the GUI's database (`DesktopShutdown`, restore, reconciliation) and list what must move.
+3. Confirm where a pending agent permission lives and that a second client can recover it (see the spike notes below).
 
-**Done when.** The six-step acceptance from the blockers review passes end to end on two physical or virtual machines: create the state on A; close A; open a clean B; discover and restore the same workspace; transfer control explicitly; verify the pending permission and the draft; confirm nothing was rerun. Also: a daemon restart between A and B shows the interruptions UI, not an empty desktop; a workspace spanning two hosts survives one host being down.
+**Work**
+1. Daemon hosts `LayoutService` on a daemon-owned database, with the RPCs above, ordering entries, error scrubbing, bounds on counts and lengths, and unit tests (temp store only).
+2. GUI backend relays `desktop:*` to the owning daemon; the local daemon is the default owner. Existing frontend message names stay; replies echo ids.
+3. Frontend: list desktops per connected host; create a desktop on a chosen host; attach and detach; show a disconnected host.
+4. E2E: create a desktop on the WSL distro and on the Docker SSH host, close the GUI page, open a fresh page (a different client), attach, and find the same arrangement with the live process; then the same with a second concurrent page for takeover.
+5. Delete the unused prototype code: `WorkspaceSliceStore`, `WorkspaceRpcHandler`, `SliceMessageHandler`, `WorkspaceHome`, `WorkspaceHomeHandler`, the `workspace-home` store, `/workspace`, and their tests and specs.
 
-**Risks.** The largest of the four. Row-level conflicts between two writers. Credentials and host references across machines. Old databases with null `daemon_instance_id` or `args_json` (they restore as unverified, as today). Migration must be reversible. Do not start before the home-record decision is made.
+**Done when.** From a clean computer B: connect to the host, see the desktop, attach, find the arrangement and live processes, transfer control explicitly, verify a pending permission and an editor draft, and confirm nothing was rerun. Also: a daemon restart between A and B shows the interruptions UI, not an empty desktop; an unreachable host leaves its desktops visible and greyed out; two computers attached at once follow the takeover rules.
+
+**Risks.** Moving layout writes onto the daemon's dispatch path (ordering and latency). Old databases with null `daemon_instance_id` or `args_json` (they restore as unverified, as today). Mixed-version hosts: an older daemon has no desktop RPCs, so the UI must treat "absent" as "this host cannot own desktops yet".
 
 ---
 
@@ -184,43 +188,15 @@ All four spikes were read-only code surveys. Nothing was built or run. Each resu
 - **Agent attachments record no cwd or payload**, and restore reattaches by id, not by respawn. The `task` attachment must carry the worktree path itself.
 - **Git:** `git.diff` has no base/ref parameter. `GitService.GetDiffBetween(from, to)` exists but is unused and is not a merge-base diff. `CreateBranch`/`DeleteBranch`/`SwitchBranch` exist as service methods with no RPC. Worktree methods do not exist. `Revision()` validation can be reused.
 
-### Phase 4: second computer
+### Phase 4: desktops on a daemon
 
-- **The daemon has no layout or desktop RPC.** `TranscriptStore` says so deliberately. The catalog is GUI-only (`sessions.db`, migrations v1-v11).
-- **`TranscriptStore` is the wrong base for slices.** No compare-and-set or version, a 7-day sweep that would delete idle records, and best-effort drops. Use a new small per-host store (SQLite or atomic JSON) with a version column. Correction to the plan: "stored next to `TranscriptStore`" is fine as a directory, not as a mechanism.
-- **No persisted host id.** `SessionServer.InstanceId` is a per-process GUID. A new per-install id is required.
-- **Machine-specific columns:** `connection_profile_id` (per-install GUIDs), `identity_files`, local-path `source_uri`/`cwd`/`command`, and runtime handles (`pid`, `daemon_process_id`, `session_key`, `daemon_instance_id`). Portable: desktop name and order, UI preferences. `layout_json` and `payload_json` contents were not inspected; check them before designing the schema.
-- **Pending permissions:** ACP (`pendingPermissionIds` on `acp.attached`) and Copilot (full prompts on `copilot.attached`) are recoverable from a live daemon, and lost on a daemon restart (recovered entries are read-only). `/claude` has no daemon-side representation: the GUI re-derives it from the replayed ring. The acceptance test's "pending permission" must name which agent it uses, and `/claude` needs a daemon-side parser before it can pass.
+- **The daemon has no layout or desktop RPC.** `TranscriptStore` says so deliberately. The arrangement is GUI-only (`sessions.db`, migrations v1-v11, `LayoutService`).
+- **Machine-specific columns:** `connection_profile_id` (per-install GUIDs), `identity_files`, local-path `source_uri`/`cwd`/`command`, and runtime handles (`pid`, `daemon_process_id`, `session_key`, `daemon_instance_id`). Portable: desktop name and order, UI preferences. `layout_json` and `payload_json` contents were not inspected; check them before designing the daemon-side schema.
+- **Pending permissions:** ACP (`pendingPermissionIds` on `acp.attached`) and Copilot (full prompts on `copilot.attached`) are recoverable from a live daemon, and lost on a daemon restart (recovered entries are read-only). `/claude` has no daemon-side representation: the GUI re-derives it from the replayed ring. An acceptance test that checks a pending permission must name which agent it uses.
 
-## Phase 4 (revised): a desktop is owned by a daemon
 
-Decided with the owner 2026-10-22. Supersedes the home-record/slice design. There is one kind of desktop. It is owned by one daemon; the local daemon is the cheap case and a WSL/SSH daemon is the same thing behind a different channel. Another computer does not import a copy: it connects to that daemon and attaches. Only the existing dev/test desktops exist, so there is **no migration**.
 
-**Why this fits.** The daemon already owns the terminals, agent chats and history a desktop displays. Only the arrangement (tabs, panes, which process is where) lives in the GUI's `sessions.db` through `LayoutService`, which is why it cannot leave the machine. `BeagleTerm.SessionServer` already references `BeagleTerm.Services`, so `LayoutService` + `SessionStore` can run inside the daemon on a daemon-owned database.
-
-**Model**
-- Each daemon holds its desktops: `desktop.list / create / rename / reorder / detach / reattach / shutdown / addProcess / recordAttachment / forgetAttachment / removeProcess / setForeground / updateProcess`. Same operations as `LayoutService` today, exposed as RPCs. Every one needs a `DispatchOrdering` entry (a per-desktop chain for mutations; `desktop.list` unordered).
-- The GUI backend's `LayoutHandler` becomes a relay to the owning daemon, addressed by connection key the way `SmHandler` is. A GUI shows the desktops of every daemon it is connected to, grouped by host.
-- Per-GUI state stays in the GUI: which desktop is the active tab, window size, dock width. (`LayoutService` already says the active desktop is per process.)
-- A panel in a desktop points at its host by URI (`sourceKind`/`sourceUri`), never by a connection-profile id, which is minted per install. `WorkspaceHome.Export` already strips them; the daemon-owned model must never store one.
-- The process rows already carry `daemon_process_id`/`daemon_instance_id`; with the desktop on the same daemon that owns the process, restore stops being cross-host verification for the common case. `SessionReconciler` keeps ruling for panels that point at another host.
-- Two computers attached to one desktop is the existing situation of two GUIs on one daemon. Live sessions follow `AttachTakeover` (a live foreign holder is refused unless takeover is requested). Layout edits from two GUIs are serialised by the desktop's ordering key; last write wins per field, as today.
-- Unreachable host: its desktops are unreachable. The UI shows the host as disconnected with its desktops greyed out, never removes them (never delete state on a failed or unverified restore).
-
-**MVP: single-host desktops.** A desktop's panels are all on its owning host (the local daemon's desktop may still hold panels pointing at remote hosts, as today; a *remote* desktop holding panels on a third host comes after the MVP).
-
-**Steps**
-1. Daemon hosts `LayoutService` on a daemon-owned database, with the RPCs above, ordering entries, error scrubbing, bounds on counts/lengths, and unit tests (temp store only).
-2. GUI backend relays `desktop:*` to the owning daemon; the local daemon is the default owner. Existing frontend messages keep their names; replies echo ids.
-3. Frontend: list desktops per connected host; create a desktop on a chosen host; attach/detach; disconnected-host display.
-4. E2E: create a desktop on the WSL distro and on the Docker SSH host, close the GUI page, open a fresh page (a different client), attach, and find the same arrangement with the live process; then the same with a second concurrent page for takeover.
-5. Remove the replication code: `WorkspaceSliceStore`, `workspace.*` RPCs, `slice:*`, `home:*`, `WorkspaceHome`, `/workspace`, their tests and specs.
-
-**Open (non-blocking):** whether a remote desktop may later hold panels on other hosts (owner: probably yes, MVP no); whether a desktop can move between hosts (not planned).
-
-## Open decisions
-
-1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). The spikes support the recommendation: the daemon already owns every live resource and has the only authoritative copy of a pending permission, while the GUI database is full of per-install ids that cannot move between machines. **Status: WITHDRAWN (2026-10-22).** The owner rejected peer/hub replication of desktop records after thinking it through, and said the built flows were not a working product. Direction instead, MVP: (a) a local desktop owns its arrangement and its panels point at hosts (local or remote, mixed); (b) a *remote desktop* is owned by one host's daemon like a tmux session, and any computer attaches to it rather than importing a copy. MVP of (b) is a single-host container (all its panels on that host); remote panels on other hosts inside a server-owned desktop come later. "Continue from another computer" becomes "attach to the server-owned desktop". The slice store, `home:*` handlers and `/workspace publish|open` are the replication design and are candidates to remove or shrink to a plain export; the session takeover/reattach machinery stays.
+1. **Where a desktop lives (Phase 4).** Decided 2026-10-22: in the daemon that owns it, local or remote, reached over that daemon's transport. A second computer attaches to the desktop. MVP: a desktop's panels are on its owning host.
 2. **Which agent CLIs ship with detection (Phase 2).** Proposed first set: `claude`, `codex`, `gemini`. Others report `unknown` until a rule is added.
 3. **Retention window for operation records (Phase 1).** Proposed: reuse the exited-PTY retention.
 4. **Whether `bterm` may take over input from a GUI-held shell (Phase 1).** Proposed: only with the same explicit `force` decision as any other client.
@@ -236,22 +212,11 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
 - **Gap 3 (tasks/worktrees)** — done: worktree/branch RPCs with daemon-enforced cleanup safety, `taskStore`, `/task`, Tasks panel, E2E `tasks.spec.ts`.
   Worktrees are siblings of the repo (`<repo>.task-<slug>`) because the daemon requires an existing parent.
   Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is now enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
-- **Gap 4 (continue from another computer)** — foundation built on a WORKING CHOICE, not owner-confirmed:
-  per-host slices plus a "home" record on a user-chosen host (the plan's recommended model for Open decision 1).
-  The plan said Phase 4 waits for confirmation; it was started under the session goal "do all the next steps". The owner later withdrew the model (see Open decision 1); the E2Es for it only exercised the message interface, not a user flow.
-  Built: `WorkspaceSliceStore` (CAS versions, bounds), `workspace.*` RPCs, `slice:*` relay, `WorkspaceHome` export/import
-  (remote-only; profile GUIDs and local resources are skipped and counted), `home:publish` / `home:open`, `workspaceHome` store, E2E `workspace-slice.spec.ts`.
-  Import creates DETACHED desktops and runs nothing; reattach goes through the existing restore path.
-  Also built: `/workspace list|publish|open` (the host is the one the terminal is on), E2E `workspace-home.spec.ts`.
-  Findings that retire earlier "not built" items:
-  - Editor drafts and widget/agent attachments already travel: the home record carries every attachment of a remote desktop with its payload, so separate per-host attachment slices are not needed for the first cut.
-  - `/claude` needs no daemon-side parser for takeover: a second computer's `process:attach` replays the pipes ring and `ClaudeChat` re-raises the unsettled permission from it (`replayedPrompts`). A parser would only matter for showing pending prompts WITHOUT attaching.
-  - Per-resource takeover is the existing `desktop:reattach` restore (verify per session, interruptions per casualty); no separate batch API.
-  `home:open` now adds the imported desktops to the Detached list without a reload. Task Finish now stops the worker (retry after a plain removal failure; never on a refusal). E2E `workspace-home.spec.ts` now opens a record written by another computer (remote-host attachment) end to end: import, idempotent re-open, detached in the layout, reattach, shutdown. E2E `workspace-home-wsl.spec.ts` round-trips a desktop on a LIVE WSL daemon (dedicated distro) through a home row, imported under ids this computer never had, reattached with host and session key intact. The same round trip passes against the Docker SSH fixture (`workspace-home-ssh.spec.ts`; Docker lives in WSL and the fixtures stop when the distro idles). Still open: a run on two physical machines, and the owner's confirmation of the model.
+- **Gap 4 (a desktop is owned by a daemon)** — not started. See Phase 4 above for the design the owner chose.
+  Earlier prototype code from a rejected design (a published copy of the desktops on a chosen host, with per-host sync rows) is still in the tree and is deleted in Phase 4 step 5. It is not part of the product, and its tests exercised only the message interface, not a user flow.
 
-### Verification of the "retired" Phase 4 items (2026-10-22)
+### Verification of takeover and `/claude` (2026-10-22)
 
-Each was checked against existing tests rather than assumed:
-- **Takeover from another computer:** `process.attach` already carries `AttachTakeover` — a live foreign holder is refused (`Attach_DoesNotStealAProcessFromAHealthyClient`) unless the caller asks to take over, and the refusal surfaces as a `held-elsewhere` interruption. `AttachTakeoverTests` + `ManagedProcessReattachTests`: 44 passed. Per-resource, so the batch is `desktop:reattach` over its attachments; no new API.
+Checked against existing tests rather than assumed:
+- **Takeover from another computer:** `process.attach` already carries `AttachTakeover`. A live foreign holder is refused (`Attach_DoesNotStealAProcessFromAHealthyClient`) unless the caller asks to take over, and the refusal surfaces as a `held-elsewhere` interruption. `AttachTakeoverTests` + `ManagedProcessReattachTests`: 44 passed. Takeover is per resource.
 - **`/claude` pending permission on a second client:** the daemon replays a pipes process's whole transcript from the top to any attaching client (`PipesAttach_ReplaysTheWholeTranscript_NotJustWhatArrivedWhileDetached`, `PipesAttach_ReplaysFromTheTop_EvenForTheClientAlreadyAttached`), and `ClaudeChat` raises an unsettled replayed prompt once the burst is quiet and never auto-answers (`ClaudeChat reattach replay`, 30 passed). Both halves are tested; a live two-machine run is not.
-- **Attachments and editor drafts:** carried in the home record's attachment payloads (E2E `workspace-home.spec.ts`).
