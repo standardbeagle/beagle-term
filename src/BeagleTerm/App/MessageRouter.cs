@@ -142,10 +142,25 @@ public sealed class MessageRouter : IDisposable
         // Jobs and modules are a session manager's own state: ask the host that owns it.
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
+        // Desktops live on the daemon that owns them; this window relays to it. The default owner
+        // is this computer's daemon, reached the way every local session is.
+        var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
+        {
+            TransportConfig config = new LocalTransportConfig();
+            if (host is not null)
+            {
+                if (!transportResolver.TryParse(host, out var parsed) || parsed is null)
+                    throw new ArgumentException("Invalid host");
+                config = parsed;
+            }
+            var manager = runtimeResolver.ManagerFor(config)
+                ?? throw new InvalidOperationException("No session server for that host");
+            return await manager.GetOrCreateBridgeAsync(config, ct);
+        });
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
-            _backgroundedExecutions, _services.LayoutService,
+            _backgroundedExecutions, desktopBackend,
             bridge =>
             {
                 _smHandler.WireIfNeeded(bridge);
@@ -156,7 +171,7 @@ public sealed class MessageRouter : IDisposable
         [
             _smHandler,
             _processHandler,
-            new LayoutHandler(_dispatcher.Sender, _services.LayoutService,
+            new LayoutHandler(_dispatcher.Sender, desktopBackend,
                 stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
                     _sessionTransportRegistry,
                     id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),

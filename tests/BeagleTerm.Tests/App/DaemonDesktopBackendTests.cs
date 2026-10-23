@@ -1,0 +1,168 @@
+using System.Text.Json;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// The GUI side of daemon-owned desktops: each operation goes to the host that owns the desktop,
+/// an unreachable host is reported rather than treated as empty, and nothing is invented on a
+/// host that was only asked to list.
+/// </summary>
+public sealed class DaemonDesktopBackendTests
+{
+    private static JsonElement J(string raw) => JsonDocument.Parse(raw).RootElement.Clone();
+
+    private sealed class FakeDaemon : ISessionBridge
+    {
+        public string Host => "fake";
+        public List<(string Method, JsonElement Args)> Calls { get; } = [];
+        public Func<string, JsonRpcResponse?> Reply { get; set; } = _ => null;
+        public string DesktopsJson { get; set; } = "[]";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            Calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+            if (Reply(method) is { } custom) return Task.FromResult(custom);
+            var result = method == "desktop.list" ? J($$"""{"daemonInstanceId":"d","desktops":{{DesktopsJson}}}""") : J("""{"ok":true}""");
+            return Task.FromResult(new JsonRpcResponse(1, result, null));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private static string Desktop(string id, bool detached = false) =>
+        $$"""{"id":"{{id}}","name":"{{id}}","sortOrder":0,"isActive":false,"createdAt":"2026-10-23T00:00:00Z","processes":[{"id":"p-{{id}}","name":"n","type":"pty","state":"running","isForeground":false,"sortOrder":0}],"attachments":[]{{(detached ? ""","detachedAt":"2026-10-23T00:00:00Z" """ : "")}}}""";
+
+    private static (DaemonDesktopBackend Backend, FakeDaemon Local, FakeDaemon Remote) Make(FakeDaemon? remote = null)
+    {
+        var local = new FakeDaemon();
+        remote ??= new FakeDaemon();
+        var r = remote;
+        return (new DaemonDesktopBackend((host, _) => host is null ? Task.FromResult<ISessionBridge>(local)
+            : host == "wsl://down" ? throw new IOException("no route")
+            : Task.FromResult<ISessionBridge>(r)), local, remote);
+    }
+
+    [Fact]
+    public async Task ThisComputersDaemon_IsMadeToHoldADesktop_WhenItHasNoneAttached()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = "[]";
+
+        await backend.GetLayoutAsync(null);
+
+        Assert.Contains(local.Calls, c => c.Method == "desktop.create");
+    }
+
+    [Fact]
+    public async Task AnotherHost_IsOnlyAsked_NeverGivenADesktop()
+    {
+        var (backend, local, remote) = Make();
+        remote.DesktopsJson = "[]";
+
+        var layout = await backend.GetLayoutAsync("workspace://me@host:22");
+
+        Assert.Empty(layout.Desktops);
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "desktop.create");
+        Assert.Empty(local.Calls);
+    }
+
+    [Fact]
+    public async Task AnOperation_GoesToTheHostThatListedTheDesktop_NotToTheLocalDaemon()
+    {
+        var (backend, local, remote) = Make();
+        remote.DesktopsJson = $"[{Desktop("far")}]";
+        await backend.GetLayoutAsync("workspace://me@host:22");
+
+        await backend.RenameAsync("far", "Renamed");
+        await backend.RemoveProcessAsync("p-far");
+        await backend.RecordAttachmentAsync("far", "e1", "editor", null, null, null, null, null, """{"draft":"x"}""");
+
+        Assert.Contains(remote.Calls, c => c.Method == "desktop.rename");
+        Assert.Contains(remote.Calls, c => c.Method == "desktop.removeProcess");
+        var record = remote.Calls.Single(c => c.Method == "desktop.recordAttachment").Args;
+        Assert.Equal("x", record.GetProperty("payload").GetProperty("draft").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method is "desktop.rename" or "desktop.removeProcess" or "desktop.recordAttachment");
+    }
+
+    [Fact]
+    public async Task ADesktopNobodyHasListed_BelongsToThisComputersDaemon()
+    {
+        var (backend, local, remote) = Make();
+
+        await backend.RenameAsync("never-seen", "x");
+
+        Assert.Contains(local.Calls, c => c.Method == "desktop.rename");
+        Assert.Empty(remote.Calls);
+    }
+
+    [Fact]
+    public async Task AnUnreachableHost_IsReported_WithFixedText()
+    {
+        var (backend, _, _) = Make();
+
+        var ex = await Assert.ThrowsAsync<DesktopHostException>(() => backend.GetLayoutAsync("wsl://down"));
+
+        Assert.Equal("That host could not be reached", ex.Message);
+        Assert.False(ex.Unsupported);
+    }
+
+    [Fact]
+    public async Task AnOlderDaemonWithNoDesktopRpcs_IsUnsupported_NotEmpty()
+    {
+        var old = new FakeDaemon { Reply = m => new JsonRpcResponse(1, null, new JsonRpcError(-32601, "Method 'desktop.list' not found")) };
+        var (backend, _, _) = Make(old);
+
+        var ex = await Assert.ThrowsAsync<DesktopHostException>(() => backend.GetLayoutAsync("workspace://old@host:22"));
+
+        Assert.True(ex.Unsupported);
+    }
+
+    [Fact]
+    public async Task TheActiveTab_StaysInThisWindow_AndIsNeverSentToADaemon()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("a")},{Desktop("b")}]";
+        await backend.SetActiveAsync("b");
+
+        var layout = await backend.GetLayoutAsync(null);
+
+        Assert.Equal("b", layout.ActiveDesktopId);
+        Assert.True(layout.Desktops.Single(d => d.Id == "b").IsActive);
+        Assert.DoesNotContain(local.Calls, c => c.Method.Contains("setActive", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Reattach_ReportsDetachedToAttached_AndHandsBackTheDesktop()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("d", detached: true)}]";
+        local.Reply = m => m == "desktop.reattach"
+            ? new JsonRpcResponse(1, J($$"""{"reattached":true,"known":true,"desktop":{{Desktop("d")}}}"""), null)
+            : null;
+        await backend.GetLayoutAsync(null);
+
+        var result = await backend.ReattachAsync("d");
+
+        Assert.True(result.Reattached);
+        Assert.Equal("p-d", result.Snapshot!.Desktops.Single().Processes.Single().Id);
+    }
+
+    [Fact]
+    public async Task Clear_ForgetsEachDesktopThroughShutdown_NotAWipeRpc()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("a")},{Desktop("b")}]";
+
+        await backend.ClearAsync();
+
+        Assert.Equal(2, local.Calls.Count(c => c.Method == "desktop.shutdown"));
+        Assert.DoesNotContain(local.Calls, c => c.Method.Contains("clear", StringComparison.OrdinalIgnoreCase));
+    }
+}

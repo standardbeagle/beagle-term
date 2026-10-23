@@ -23,7 +23,7 @@ internal static class LayoutWire
     public static Dictionary<string, object?> ToRestoredPayload(LayoutSnapshot snapshot)
         => new(StringComparer.Ordinal)
         {
-            ["desktops"] = snapshot.Desktops.Select(ToDesktop).ToArray(),
+            ["desktops"] = snapshot.Desktops.Select(d => ToDesktop(d, null)).ToArray(),
         };
 
     /// <summary>
@@ -42,11 +42,16 @@ internal static class LayoutWire
         => new(StringComparer.Ordinal)
         {
             ["id"] = id,
-            ["desktops"] = snapshot.Desktops.Where(d => d.Id == id).Select(ToDesktop).ToArray(),
+            ["desktops"] = snapshot.Desktops.Where(d => d.Id == id).Select(d => ToDesktop(d, null)).ToArray(),
         };
 
-    private static object ToDesktop(DesktopSnapshot d) => new
+    /// <summary>The desktops of one remote host, each stamped with the host that owns it.</summary>
+    public static IEnumerable<object> ToRestoredPayloadFor(LayoutSnapshot snapshot, string host)
+        => snapshot.Desktops.Select(d => ToDesktop(d, host));
+
+    private static object ToDesktop(DesktopSnapshot d, string? host) => new
     {
+        host,
         id = d.Id,
         name = d.Name,
         sortOrder = d.SortOrder,

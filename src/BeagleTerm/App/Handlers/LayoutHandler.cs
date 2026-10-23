@@ -17,7 +17,7 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class LayoutHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    private readonly LayoutService _layout;
+    private readonly IDesktopBackend _layout;
     private readonly bool _failRestore;
     private readonly Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? _stopDesktop;
     private readonly HashSet<string> _shuttingDown = new();
@@ -50,6 +50,12 @@ internal sealed class LayoutHandler : IMessageHandler
     /// captured into a static.
     /// </param>
     public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null,
+        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? stopDesktop = null)
+        : this(sender, new LocalDesktopBackend(layout), failRestore, stopDesktop)
+    {
+    }
+
+    public LayoutHandler(MessageSender sender, IDesktopBackend layout, bool? failRestore = null,
         Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? stopDesktop = null)
     {
         _sender = sender;
@@ -114,19 +120,19 @@ internal sealed class LayoutHandler : IMessageHandler
     /// no process. Hence one FIFO chain; enqueueing it is all the read thread does.
     /// </para>
     /// </summary>
-    private Task Enqueue(Action work)
+    private Task Enqueue(Func<Task> work)
     {
         lock (_queueGate)
         {
             var next = _tail.ContinueWith(_ => work(), CancellationToken.None,
-                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
             _tail = next;
             return next;
         }
     }
 
     /// <summary>A request that answers for itself (restore, reattach), queued behind earlier writes.</summary>
-    private Task Read(JsonElement p, Action<JsonElement> handler) => Enqueue(() => handler(p));
+    private Task Read(JsonElement p, Func<JsonElement, Task> handler) => Enqueue(() => handler(p));
 
     /// <summary>
     /// A layout mutation, queued. A request that carries a correlation id is answered
@@ -135,14 +141,14 @@ internal sealed class LayoutHandler : IMessageHandler
     /// window went on showing a layout the database did not hold. One without ids gets no reply —
     /// it would be a broadcast nobody could attribute.
     /// </summary>
-    private Task Command(string method, JsonElement p, Action<JsonElement> mutation)
+    private Task Command(string method, JsonElement p, Func<JsonElement, Task> mutation)
     {
         var ids = RequestIds.From(p);
-        return Enqueue(() =>
+        return Enqueue(async () =>
         {
             try
             {
-                mutation(p);
+                await mutation(p).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -171,7 +177,7 @@ internal sealed class LayoutHandler : IMessageHandler
     /// that carried none: the window stayed empty forever with no error and no retry affordance.
     /// </para>
     /// </summary>
-    private void HandleRestore(JsonElement p)
+    private async Task HandleRestore(JsonElement p)
     {
         var ids = RequestIds.From(p);
         Dictionary<string, object?> payload;
@@ -179,7 +185,8 @@ internal sealed class LayoutHandler : IMessageHandler
         {
             if (_failRestore && Interlocked.Decrement(ref _failuresRemaining) >= 0)
                 throw new InvalidOperationException($"{FailRestoreEnvVar} is set");
-            payload = LayoutWire.ToRestoredPayload(_layout.GetLayout());
+            payload = LayoutWire.ToRestoredPayload(await _layout.GetLayoutAsync(null).ConfigureAwait(false));
+            await AddHostsAsync(p, payload).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -194,19 +201,19 @@ internal sealed class LayoutHandler : IMessageHandler
 
     // -- Desktop commands -----------------------------------------------------
 
-    private void HandleCreate(JsonElement p)
+    private Task HandleCreate(JsonElement p)
     {
         var name = Str(p, "name");
         var id = Str(p, "id");
-        _layout.CreateDesktop(name, id);
+        return _layout.CreateAsync(Str(p, "host"), name, id);
     }
 
-    private void HandleDetach(JsonElement p)
+    private Task HandleDetach(JsonElement p)
     {
         var id = Str(p, "id");
         // replacementId/replacementName: the stand-in tab the GUI rendered when this was its last
         // one, so the backend's replacement is that desktop rather than a second, unknown one.
-        if (id is not null) _layout.DetachDesktop(id, Str(p, "replacementId"), Str(p, "replacementName"));
+        return id is null ? Task.CompletedTask : _layout.DetachAsync(id, Str(p, "replacementId"), Str(p, "replacementName"));
     }
 
     /// <summary>Allowlisted <c>desktop:reattach:error</c> messages — both echo nothing but the outcome.</summary>
@@ -214,7 +221,7 @@ internal sealed class LayoutHandler : IMessageHandler
     internal const string ReattachAlreadyAttached = "Desktop is already attached";
     internal const string ReattachMissingId = "desktop:reattach requires an id";
 
-    private void HandleReattach(JsonElement p)
+    private async Task HandleReattach(JsonElement p)
     {
         var ids = RequestIds.From(p);
         var id = Str(p, "id");
@@ -228,10 +235,16 @@ internal sealed class LayoutHandler : IMessageHandler
         // frontend rebuilds the tab from that reply, so sending it for a desktop that was already
         // a tab replaced the live tab with a restore of itself, and for an unknown id rendered a
         // tab out of an empty desktops array.
-        if (!_layout.ReattachDesktop(id))
+        ReattachResult result;
+        try { result = await _layout.ReattachAsync(id).ConfigureAwait(false); }
+        catch (DesktopHostException)
         {
-            _sender.ReplyError("desktop:reattach", ids,
-                _layout.IsKnownDesktop(id) ? ReattachAlreadyAttached : ReattachUnknownDesktop);
+            _sender.ReplyError("desktop:reattach", ids, HostUnreachable);
+            return;
+        }
+        if (!result.Reattached)
+        {
+            _sender.ReplyError("desktop:reattach", ids, result.Known ? ReattachAlreadyAttached : ReattachUnknownDesktop);
             return;
         }
 
@@ -239,7 +252,7 @@ internal sealed class LayoutHandler : IMessageHandler
         // re-verified, transcript restored — and nothing renders the desktop:layout broadcast,
         // so answer with this desktop in the restored shape, stamped with the request's ids.
         // See LayoutWire.ToReattachedPayload.
-        _sender.ReplyAs("desktop:reattached", ids, LayoutWire.ToReattachedPayload(id, _layout.GetLayout()));
+        _sender.ReplyAs("desktop:reattached", ids, LayoutWire.ToReattachedPayload(id, result.Snapshot ?? await _layout.GetLayoutAsync(null).ConfigureAwait(false)));
     }
 
     /// <summary>
@@ -276,7 +289,7 @@ internal sealed class LayoutHandler : IMessageHandler
         }
         try
         {
-            var desktop = _layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id);
+            var desktop = await _layout.FindDesktopAsync(id).ConfigureAwait(false);
             if (desktop is not null)
             {
                 var bindings = new List<DesktopProcessBinding>();
@@ -309,7 +322,7 @@ internal sealed class LayoutHandler : IMessageHandler
                     // The user confirmed forgetting rows whose work could not be verified. Do not
                     // pass an expected snapshot: there was no stop to race, and a row the layout
                     // reports differently now is exactly the residue force exists to clear.
-                    _layout.ShutdownDesktop(id);
+                    await _layout.ShutdownAsync(id, null).ConfigureAwait(false);
                 }
                 else
                 {
@@ -317,7 +330,7 @@ internal sealed class LayoutHandler : IMessageHandler
                     else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
                         a.Kind is not ("widget" or "editor" or "viewer")) == true)
                         throw new InvalidOperationException("Desktop shutdown service is unavailable");
-                    _layout.ShutdownDesktop(id, desktop);
+                    await _layout.ShutdownAsync(id, desktop).ConfigureAwait(false);
                 }
             }
             _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
@@ -334,89 +347,123 @@ internal sealed class LayoutHandler : IMessageHandler
         }
     }
 
-    private void HandleRename(JsonElement p)
+    private Task HandleRename(JsonElement p)
     {
         var id = Str(p, "id");
         var name = Str(p, "name");
-        if (id is not null && name is not null) _layout.RenameDesktop(id, name);
+        return id is not null && name is not null ? _layout.RenameAsync(id, name) : Task.CompletedTask;
     }
 
-    private void HandleReorder(JsonElement p)
+    private Task HandleReorder(JsonElement p)
     {
         var from = Int(p, "fromIndex");
         var to = Int(p, "toIndex");
-        if (from is not null && to is not null) _layout.ReorderDesktop(from.Value, to.Value);
+        return from is not null && to is not null ? _layout.ReorderAsync(from.Value, to.Value) : Task.CompletedTask;
     }
 
-    private void HandleSetActive(JsonElement p)
+    private Task HandleSetActive(JsonElement p)
     {
         var id = Str(p, "id");
-        if (id is not null) _layout.SetActiveDesktop(id);
+        return id is not null ? _layout.SetActiveAsync(id) : Task.CompletedTask;
     }
 
     // -- Process commands -----------------------------------------------------
 
-    private void HandleAddProcess(JsonElement p)
+    private Task HandleAddProcess(JsonElement p)
     {
         var desktopId = Str(p, "desktopId");
-        if (desktopId is null || !p.TryGetProperty("process", out var procEl)) return;
-        _layout.AddProcess(desktopId, ParseProcess(procEl, desktopId));
+        if (desktopId is null || !p.TryGetProperty("process", out var procEl)) return Task.CompletedTask;
+        return _layout.AddProcessAsync(desktopId, ParseProcess(procEl, desktopId));
     }
 
-    private void HandleRemoveProcess(JsonElement p)
+    private Task HandleRemoveProcess(JsonElement p)
     {
         var processId = Str(p, "processId");
-        if (processId is not null) _layout.RemoveProcess(processId);
+        return processId is not null ? _layout.RemoveProcessAsync(processId) : Task.CompletedTask;
     }
 
-    private void HandleSetForeground(JsonElement p)
+    private Task HandleSetForeground(JsonElement p)
     {
         var desktopId = Str(p, "desktopId");
         var processId = Str(p, "processId");
-        if (desktopId is not null && processId is not null) _layout.SetForeground(desktopId, processId);
+        return desktopId is not null && processId is not null ? _layout.SetForegroundAsync(desktopId, processId) : Task.CompletedTask;
     }
 
-    private void HandleUpdateProcess(JsonElement p)
+    private Task HandleUpdateProcess(JsonElement p)
     {
         var processId = Str(p, "processId");
-        if (processId is null) return;
-        _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"),
-            daemonProcessId: Str(p, "daemonProcessId"),
-            daemonInstanceId: Str(p, "daemonInstanceId"),
-            sessionKey: Str(p, "sessionKey"),
-            name: Str(p, "name"));
+        if (processId is null) return Task.CompletedTask;
+        return _layout.UpdateProcessAsync(processId, Str(p, "state"), Int(p, "pid"), Str(p, "cwd"),
+            Str(p, "daemonProcessId"), Str(p, "daemonInstanceId"), Str(p, "sessionKey"), Str(p, "name"));
     }
 
     /// <summary>
     /// Records an attachment. <c>kind</c> is required and never inferred: a row whose kind was
     /// guessed is restored through the wrong path, which cannot find it and silently drops it.
     /// </summary>
-    private void HandleRecordAttachment(JsonElement p)
+    private Task HandleRecordAttachment(JsonElement p)
     {
         var desktopId = Str(p, "desktopId");
         var id = Str(p, "id");
         var kind = Str(p, "kind");
-        if (desktopId is null || id is null || kind is null) return;
+        if (desktopId is null || id is null || kind is null) return Task.CompletedTask;
 
-        _layout.RecordAttachment(
+        return _layout.RecordAttachmentAsync(
             desktopId,
             id,
             kind,
-            command: Str(p, "command"),
-            ownerProcessId: Str(p, "ownerProcessId"),
-            sourceKind: Str(p, "sourceKind"),
-            sourceUri: Str(p, "sourceUri"),
-            daemonInstanceId: Str(p, "daemonInstanceId"),
+            Str(p, "command"),
+            Str(p, "ownerProcessId"),
+            Str(p, "sourceKind"),
+            Str(p, "sourceUri"),
+            Str(p, "daemonInstanceId"),
             // Stored verbatim. The layout does not interpret a kind's own fields — see
             // LayoutService.RecordAttachment.
-            payload: RawObject(p, "payload"));
+            RawObject(p, "payload"));
     }
 
-    private void HandleForgetAttachment(JsonElement p)
+    private Task HandleForgetAttachment(JsonElement p)
     {
         var id = Str(p, "id");
-        if (id is not null) _layout.ForgetAttachment(id);
+        return id is not null ? _layout.ForgetAttachmentAsync(id) : Task.CompletedTask;
     }
+
+    // -- Other hosts ------------------------------------------------------------
+
+    /// <summary>Allowlisted text for a host whose desktops could not be listed.</summary>
+    internal const string HostUnreachable = "That host could not be reached";
+
+    /// <summary>
+    /// Appends the desktops of every host the request names (<c>hosts</c>, connection URIs) to a
+    /// restore payload, each stamped with its <c>host</c>. A host that cannot be asked is reported
+    /// in <c>unreachableHosts</c> and its desktops are simply absent — never deleted, and never a
+    /// reason to fail the restore of this computer's own.
+    /// </summary>
+    private async Task AddHostsAsync(JsonElement p, Dictionary<string, object?> payload)
+    {
+        if (!p.TryGetProperty("hosts", out var hosts) || hosts.ValueKind != JsonValueKind.Array) return;
+        var desktops = new List<object>((object[])payload["desktops"]!);
+        var unreachable = new List<object>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var h in hosts.EnumerateArray().Take(MaxHosts))
+        {
+            var host = h.ValueKind == JsonValueKind.String ? h.GetString() : null;
+            if (string.IsNullOrWhiteSpace(host) || host.Length > 512 || !seen.Add(host)) continue;
+            try
+            {
+                var snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
+                desktops.AddRange(LayoutWire.ToRestoredPayloadFor(snapshot, host));
+            }
+            catch (DesktopHostException ex)
+            {
+                unreachable.Add(new { host, reason = ex.Unsupported ? "unsupported" : "unreachable" });
+            }
+        }
+        payload["desktops"] = desktops.ToArray();
+        payload["unreachableHosts"] = unreachable.ToArray();
+    }
+
+    internal const int MaxHosts = 16;
 
     // -- Parsing helpers ------------------------------------------------------
 

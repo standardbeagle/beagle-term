@@ -1,0 +1,305 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Layout;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>What a reattach found: moved, already a tab, or unknown — three different answers.</summary>
+internal sealed record ReattachResult(bool Reattached, bool Known, LayoutSnapshot? Snapshot);
+
+/// <summary>
+/// Where a desktop's arrangement is kept. <see cref="LayoutHandler"/> speaks to this and nothing
+/// else, so it neither knows nor cares whether a desktop lives in the GUI's own database (the
+/// in-process <see cref="LocalDesktopBackend"/>, which the unit tests use) or on a daemon
+/// (<see cref="DaemonDesktopBackend"/>, which production uses).
+/// </summary>
+internal interface IDesktopBackend
+{
+    /// <summary>The desktops owned by <paramref name="host"/> (null = this computer's daemon).</summary>
+    Task<LayoutSnapshot> GetLayoutAsync(string? host);
+    /// <summary>One desktop wherever its owner is, or null when none is known by that id.</summary>
+    Task<DesktopSnapshot?> FindDesktopAsync(string id);
+    Task CreateAsync(string? host, string? name, string? id);
+    Task DetachAsync(string id, string? replacementId, string? replacementName);
+    Task<ReattachResult> ReattachAsync(string id);
+    /// <summary>Forgets the desktop's rows. Stopping its work is the caller's job and comes first.</summary>
+    Task ShutdownAsync(string id, DesktopSnapshot? expected);
+    Task RenameAsync(string id, string name);
+    Task ReorderAsync(int fromIndex, int toIndex);
+    Task SetActiveAsync(string id);
+    Task AddProcessAsync(string desktopId, DesktopProcess process);
+    Task RemoveProcessAsync(string processId);
+    Task SetForegroundAsync(string desktopId, string processId);
+    Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
+        string? daemonInstanceId, string? sessionKey, string? name);
+    Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
+        string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload);
+    Task ForgetAttachmentAsync(string id);
+    /// <summary>Test reset: forget every desktop.</summary>
+    Task ClearAsync();
+}
+
+/// <summary>A host could not be asked for its desktops. The message is fixed, client-safe text.</summary>
+internal sealed class DesktopHostException(string message, bool unsupported = false) : Exception(message)
+{
+    /// <summary>True when the host answered but has no desktop RPCs (an older daemon).</summary>
+    public bool Unsupported { get; } = unsupported;
+}
+
+/// <summary>The GUI's own <see cref="LayoutService"/>, unchanged: what every desktop used to be.</summary>
+internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBackend
+{
+    public Task<LayoutSnapshot> GetLayoutAsync(string? host) => Task.FromResult(layout.GetLayout());
+    public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
+        Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
+    public Task CreateAsync(string? host, string? name, string? id) { layout.CreateDesktop(name, id); return Task.CompletedTask; }
+    public Task DetachAsync(string id, string? replacementId, string? replacementName)
+    { layout.DetachDesktop(id, replacementId, replacementName); return Task.CompletedTask; }
+
+    public Task<ReattachResult> ReattachAsync(string id)
+    {
+        if (!layout.ReattachDesktop(id)) return Task.FromResult(new ReattachResult(false, layout.IsKnownDesktop(id), null));
+        return Task.FromResult(new ReattachResult(true, true, layout.GetLayout()));
+    }
+
+    public Task ShutdownAsync(string id, DesktopSnapshot? expected) { layout.ShutdownDesktop(id, expected); return Task.CompletedTask; }
+    public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
+    public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
+    public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
+    public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
+    public Task RemoveProcessAsync(string processId) { layout.RemoveProcess(processId); return Task.CompletedTask; }
+    public Task SetForegroundAsync(string desktopId, string processId) { layout.SetForeground(desktopId, processId); return Task.CompletedTask; }
+
+    public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
+        string? daemonInstanceId, string? sessionKey, string? name)
+    {
+        layout.UpdateProcess(processId, state: state, pid: pid, cwd: cwd, daemonProcessId: daemonProcessId,
+            daemonInstanceId: daemonInstanceId, sessionKey: sessionKey, name: name);
+        return Task.CompletedTask;
+    }
+
+    public Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
+        string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload)
+    {
+        layout.RecordAttachment(desktopId, id, kind, command: command, ownerProcessId: ownerProcessId,
+            sourceKind: sourceKind, sourceUri: sourceUri, daemonInstanceId: daemonInstanceId, payload: payload);
+        return Task.CompletedTask;
+    }
+
+    public Task ForgetAttachmentAsync(string id) { layout.ForgetAttachment(id); return Task.CompletedTask; }
+    public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
+}
+
+/// <summary>
+/// Relays desktop operations to the daemon that owns the desktop (<c>desktop.*</c>). A desktop's
+/// owner is the host it was listed from or created on; every later operation names only the
+/// desktop (or process, or attachment), so this remembers which host each one belongs to. Anything
+/// it has not met belongs to this computer's daemon — the default owner.
+///
+/// <para>
+/// What stays in the GUI is only what belongs to this window: which desktop is the active tab.
+/// A daemon-owned desktop is never copied here, and an unreachable host's desktops are simply not
+/// listed — nothing is deleted because a host could not be asked.
+/// </para>
+/// </summary>
+internal sealed class DaemonDesktopBackend : IDesktopBackend
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly Func<string?, CancellationToken, Task<ISessionBridge>> _acquire;
+    private readonly ConcurrentDictionary<string, string?> _desktopHost = new();
+    private readonly ConcurrentDictionary<string, string?> _processHost = new();
+    private readonly ConcurrentDictionary<string, string?> _attachmentHost = new();
+    private string? _activeId;
+
+    /// <param name="acquire">The bridge to a host's daemon; a null host is this computer's.</param>
+    public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire) => _acquire = acquire;
+
+    private async Task<JsonElement> CallAsync(string? host, string method, object? args)
+    {
+        ISessionBridge bridge;
+        try { bridge = await _acquire(host, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] {method}: host unreachable: {ex}");
+            throw new DesktopHostException("That host could not be reached");
+        }
+
+        JsonRpcResponse response;
+        try { response = await bridge.SendRequestAsync(method, args).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] {method} failed on the bridge: {ex}");
+            throw new DesktopHostException("That host did not answer");
+        }
+
+        if (response.IsError)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] {method} refused: {response.Error?.Code} {response.Error?.Message}");
+            // -32601: an older daemon with no desktop RPCs. Its desktops cannot live there yet.
+            if (response.Error?.Code == -32601) throw new DesktopHostException("That host cannot own desktops yet", unsupported: true);
+            throw new DesktopHostException("That host refused the request");
+        }
+        return response.Result ?? default;
+    }
+
+    private string? OwnerOfDesktop(string id) => _desktopHost.TryGetValue(id, out var h) ? h : null;
+
+    private static string? Normalize(string? host) =>
+        string.IsNullOrWhiteSpace(host) || host.Equals("local", StringComparison.OrdinalIgnoreCase) ? null : host;
+
+    private void Learn(string? host, IEnumerable<DesktopSnapshot> desktops)
+    {
+        foreach (var d in desktops)
+        {
+            _desktopHost[d.Id] = host;
+            foreach (var p in d.Processes) _processHost[p.Id] = host;
+            foreach (var a in d.Attachments ?? []) _attachmentHost[a.Id] = host;
+        }
+    }
+
+    private async Task<DesktopSnapshot[]> ListAsync(string? host)
+    {
+        var result = await CallAsync(host, "desktop.list", null).ConfigureAwait(false);
+        var desktops = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("desktops", out var arr)
+            ? arr.Deserialize<DesktopSnapshot[]>(Json) ?? []
+            : [];
+        Learn(host, desktops);
+        return desktops;
+    }
+
+    public async Task<LayoutSnapshot> GetLayoutAsync(string? host)
+    {
+        host = Normalize(host);
+        var desktops = await ListAsync(host).ConfigureAwait(false);
+
+        // The window must always have a desktop to show. Only THIS computer's daemon is made to
+        // hold one; asking another host for its desktops must never create anything on it.
+        if (host is null && desktops.All(d => d.DetachedAt is not null))
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await CallAsync(null, "desktop.create", new { id }).ConfigureAwait(false);
+            desktops = await ListAsync(null).ConfigureAwait(false);
+        }
+
+        var attached = desktops.Where(d => d.DetachedAt is null).ToList();
+        var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id ?? (host is null ? attached.FirstOrDefault()?.Id : null);
+        if (host is null) _activeId = active;
+        var shaped = desktops.Select((d, i) => d with { SortOrder = i, IsActive = d.Id == active }).ToList();
+        return new LayoutSnapshot(shaped, active);
+    }
+
+    public async Task<DesktopSnapshot?> FindDesktopAsync(string id)
+    {
+        var host = OwnerOfDesktop(id);
+        return (await ListAsync(host).ConfigureAwait(false)).FirstOrDefault(d => d.Id == id);
+    }
+
+    public async Task CreateAsync(string? host, string? name, string? id)
+    {
+        host = Normalize(host);
+        id ??= Guid.NewGuid().ToString("N");
+        var result = await CallAsync(host, "desktop.create", new { id, name }).ConfigureAwait(false);
+        var made = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("id", out var v) ? v.GetString() ?? id : id;
+        _desktopHost[made] = host;
+        _activeId = made;
+    }
+
+    public async Task DetachAsync(string id, string? replacementId, string? replacementName)
+    {
+        var host = OwnerOfDesktop(id);
+        await CallAsync(host, "desktop.detach", new { id, replacementId, replacementName }).ConfigureAwait(false);
+        if (replacementId is not null) _desktopHost.TryAdd(replacementId, host);
+        if (_activeId == id) _activeId = null;
+    }
+
+    public async Task<ReattachResult> ReattachAsync(string id)
+    {
+        var host = OwnerOfDesktop(id);
+        var r = await CallAsync(host, "desktop.reattach", new { id }).ConfigureAwait(false);
+        var reattached = r.TryGetProperty("reattached", out var a) && a.ValueKind == JsonValueKind.True;
+        var known = r.TryGetProperty("known", out var k) && k.ValueKind == JsonValueKind.True;
+        if (!reattached) return new ReattachResult(false, known, null);
+
+        var desktop = r.TryGetProperty("desktop", out var d) && d.ValueKind == JsonValueKind.Object
+            ? d.Deserialize<DesktopSnapshot>(Json) : null;
+        if (desktop is null) return new ReattachResult(true, true, null);
+        Learn(host, [desktop]);
+        _activeId = id;
+        return new ReattachResult(true, true, new LayoutSnapshot([desktop with { IsActive = true }], id));
+    }
+
+    public async Task ShutdownAsync(string id, DesktopSnapshot? expected)
+    {
+        // `expected` guards against forgetting work added during the stop; the daemon store has
+        // no such guard yet, so the stop-then-forget window is the same one a force-close has.
+        var host = OwnerOfDesktop(id);
+        await CallAsync(host, "desktop.shutdown", new { id }).ConfigureAwait(false);
+        _desktopHost.TryRemove(id, out _);
+        if (_activeId == id) _activeId = null;
+    }
+
+    public Task RenameAsync(string id, string name) => CallAsync(OwnerOfDesktop(id), "desktop.rename", new { id, name });
+
+    // Tab order is one list, but each daemon keeps its own. Reordering is applied to this
+    // computer's daemon, whose desktops are the tabs a window always has.
+    public Task ReorderAsync(int fromIndex, int toIndex) => CallAsync(null, "desktop.reorder", new { fromIndex, toIndex });
+
+    // The active tab belongs to this window, not to the daemon that owns the desktop.
+    public Task SetActiveAsync(string id) { _activeId = id; return Task.CompletedTask; }
+
+    public async Task AddProcessAsync(string desktopId, DesktopProcess p)
+    {
+        var host = OwnerOfDesktop(desktopId);
+        await CallAsync(host, "desktop.addProcess", new { desktopId, process = p }).ConfigureAwait(false);
+        _processHost[p.Id] = host;
+    }
+
+    public async Task RemoveProcessAsync(string processId)
+    {
+        var host = _processHost.TryGetValue(processId, out var h) ? h : null;
+        await CallAsync(host, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
+        _processHost.TryRemove(processId, out _);
+    }
+
+    public Task SetForegroundAsync(string desktopId, string processId) =>
+        CallAsync(OwnerOfDesktop(desktopId), "desktop.setForeground", new { desktopId, processId });
+
+    public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
+        string? daemonInstanceId, string? sessionKey, string? name) =>
+        CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.updateProcess",
+            new { processId, state, pid, cwd, daemonProcessId, daemonInstanceId, sessionKey, name });
+
+    public async Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
+        string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload)
+    {
+        var host = OwnerOfDesktop(desktopId);
+        // The payload is stored verbatim as an object; the RPC carries it as JSON, not as a string.
+        object? body = payload is null ? null : JsonDocument.Parse(payload).RootElement.Clone();
+        await CallAsync(host, "desktop.recordAttachment", new
+        {
+            desktopId, id, kind, command, ownerProcessId, sourceKind, sourceUri, daemonInstanceId, payload = body,
+        }).ConfigureAwait(false);
+        _attachmentHost[id] = host;
+    }
+
+    public async Task ForgetAttachmentAsync(string id)
+    {
+        var host = _attachmentHost.TryGetValue(id, out var h) ? h : null;
+        await CallAsync(host, "desktop.forgetAttachment", new { id }).ConfigureAwait(false);
+        _attachmentHost.TryRemove(id, out _);
+    }
+
+    public async Task ClearAsync()
+    {
+        // Forget this computer's daemon's desktops one by one, through the same RPC a user's
+        // shutdown ends in — there is deliberately no wholesale-wipe RPC on a daemon.
+        foreach (var d in await ListAsync(null).ConfigureAwait(false))
+            await CallAsync(null, "desktop.shutdown", new { id = d.Id }).ConfigureAwait(false);
+        _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
+        _activeId = null;
+    }
+}

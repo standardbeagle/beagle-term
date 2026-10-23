@@ -33,7 +33,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly PtySessionManager _ptySessionManager;
     private readonly NotificationService _notificationService;
     private readonly ConcurrentDictionary<string, string> _backgroundedExecutions;
-    private readonly LayoutService _layout;
+    private readonly IDesktopBackend _layout;
     private readonly Action<ISessionBridge>? _wireLocalBridge;
 
     /// <summary>
@@ -52,6 +52,21 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         NotificationService notificationService,
         ConcurrentDictionary<string, string> backgroundedExecutions,
         LayoutService layout,
+        Action<ISessionBridge>? wireLocalBridge = null)
+        : this(sender, sessionManager, sessionContextManager, backgroundManager, ptySessionManager,
+            notificationService, backgroundedExecutions, new LocalDesktopBackend(layout), wireLocalBridge)
+    {
+    }
+
+    public TerminalExecutionHandler(
+        MessageSender sender,
+        SessionManager sessionManager,
+        SessionContextManager sessionContextManager,
+        BackgroundProcessManager backgroundManager,
+        PtySessionManager ptySessionManager,
+        NotificationService notificationService,
+        ConcurrentDictionary<string, string> backgroundedExecutions,
+        IDesktopBackend layout,
         Action<ISessionBridge>? wireLocalBridge = null)
     {
         _sender = sender;
@@ -232,7 +247,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         // fresh with a single default desktop. LayoutService is the authoritative
         // in-memory owner, so clearing only the store would leave stale desktops
         // in memory that restore would still return.
-        _layout.Clear();
+        try { await _layout.ClearAsync(); }
+        catch (DesktopHostException ex) { DiagnosticLog.Log($"[TerminalExecutionHandler] closeAllSessions: desktop clear failed: {ex.Message}"); }
 
         _backgroundedExecutions.Clear();
 
