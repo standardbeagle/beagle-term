@@ -76,16 +76,16 @@ test.describe('Desktops owned by a host daemon', () => {
       await installBackendSocketSeam(a);
       await waitForSession(a, `/?auto-session=${encodeURIComponent(uri)}`);
 
-      const before = await hostSection(a, fragment).locator('.detached-item').count().catch(() => 0);
+      const before = await hostSection(a, fragment).locator('.host-item').count().catch(() => 0);
       await createOnHost(a, fragment);
       // The daemon, not this page, is the record: it shows the desktop once the create lands.
-      await expect(hostSection(a, fragment).locator('.detached-item')).toHaveCount(before + 1, { timeout: 30_000 });
+      await expect(hostSection(a, fragment).locator('.host-item')).toHaveCount(before + 1, { timeout: 30_000 });
 
       // A second page that has never seen this desktop connects to the same host.
       const b = await ctxB.newPage();
       await installBackendSocketSeam(b);
       await waitForSession(b, `/?auto-session=${encodeURIComponent(uri)}`);
-      const listed = hostSection(b, fragment).locator('.detached-item');
+      const listed = hostSection(b, fragment).locator('.host-item');
       await expect(listed).toHaveCount(before + 1, { timeout: 60_000 });
 
       const tabsBefore = await tabs(b).count();

@@ -485,33 +485,33 @@
       -->
       {#if !collapsed}
         {#each hostListings as listing (listing.host)}
-          <div class="detached-section host-section" data-testid="host-desktops" data-host={listing.host}>
-            <div class="detached-header host-header" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
+          <div class="host-section" data-testid="host-desktops" data-host={listing.host}>
+            <div class="host-header" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
               <span>{uriHost(listing.host)}</span>
               {#if hostStatusText(listing.status)}
-                <span class="detached-count" data-testid="host-status">{hostStatusText(listing.status)}</span>
+                <span class="host-count" data-testid="host-status">{hostStatusText(listing.status)}</span>
               {/if}
               <button
                 type="button"
-                class="detached-action"
+                class="host-action"
                 title={`New desktop on ${uriHost(listing.host)}`}
                 aria-label={`New desktop on ${uriHost(listing.host)}`}
                 disabled={listing.status !== 'ok'}
                 onclick={() => hostDesktopsStore.createOn(listing.host)}
               >＋</button>
             </div>
-            <ul class="detached-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
+            <ul class="host-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
               {#each listing.desktops as d (d.id)}
-                <li class="detached-item" data-desktop-id={d.id}>
+                <li class="host-item" data-desktop-id={d.id}>
                   <button
                     type="button"
-                    class="detached-name"
+                    class="host-name"
                     title={`Attach ${d.name}`}
                     disabled={listing.status !== 'ok' || listing.attaching !== null}
                     onclick={() => hostDesktopsStore.attach(listing.host, d.id)}
                   >
-                    <span class="detached-title">{d.name}</span>
-                    <span class="detached-meta">
+                    <span class="host-title">{d.name}</span>
+                    <span class="host-meta">
                       {listing.attaching === d.id ? 'attaching…' : `${d.processCount} ${d.processCount === 1 ? 'process' : 'processes'}`}{d.detachedAt ? ' · detached' : ''}
                     </span>
                   </button>
@@ -856,6 +856,101 @@
   }
 
   .detached-action:hover {
+    background: var(--bg-active, #383838);
+    color: var(--intent-success, #6cc96c);
+  }
+
+  .host-section {
+    margin-top: 10px;
+    border-top: 1px solid var(--border-color, #333);
+    padding-top: 6px;
+  }
+
+  .host-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    background: none;
+    border: none;
+    padding: 4px 8px;
+    cursor: pointer;
+    color: var(--text-muted, #999);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .host-header:hover {
+    color: var(--text-primary, #eee);
+  }
+
+  .host-count {
+    margin-left: auto;
+    opacity: 0.8;
+  }
+
+  .host-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .host-item {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 4px 2px 8px;
+    border-radius: 4px;
+  }
+
+  .host-item:hover {
+    background: var(--bg-hover, #2a2a2a);
+  }
+
+  /* A detached desktop is deliberately quieter than a tab: it is still there, but it is not
+     where you are. */
+  .host-name {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: none;
+    padding: 3px 2px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text-secondary, #bbb);
+  }
+
+  .host-title {
+    font-size: 0.82rem;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .host-meta {
+    font-size: 0.68rem;
+    color: var(--text-muted, #888);
+  }
+
+  .host-action {
+    background: none;
+    border: none;
+    color: var(--text-muted, #999);
+    cursor: pointer;
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .host-action:hover {
     background: var(--bg-active, #383838);
     color: var(--intent-success, #6cc96c);
   }
