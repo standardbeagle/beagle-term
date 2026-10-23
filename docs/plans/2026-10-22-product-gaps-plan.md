@@ -211,9 +211,9 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
 - **Gap 2 (attention for agent terminals)** — done: `process.reportActivity/listActivity`, `BEAGLE_PROCESS_ID`, DockCard attention.
 - **Gap 3 (tasks/worktrees)** — done: worktree/branch RPCs with daemon-enforced cleanup safety, `taskStore`, `/task`, Tasks panel, E2E `tasks.spec.ts`.
   Worktrees are siblings of the repo (`<repo>.task-<slug>`) because the daemon requires an existing parent.
-  Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is now enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
+  Finish stops the worker before removing the worktree. Task-scoped binding is enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
 - **Gap 4 (a desktop is owned by a daemon)** — not started. See Phase 4 above for the design the owner chose.
-  Earlier prototype code from a rejected design (a published copy of the desktops on a chosen host, with per-host sync rows) is still in the tree and is deleted in Phase 4 step 5. It is not part of the product, and its tests exercised only the message interface, not a user flow.
+  Unused prototype code is still in the tree and is deleted in Phase 4 work item 5. It is not part of the product.
 
 ### Verification of takeover and `/claude` (2026-10-22)
 
