@@ -38,17 +38,23 @@ interface ListedPayload {
   desktops?: any[];
 }
 
-/** Hosts this window is connected to: one per distinct non-local connection URI. */
+/**
+ * Hosts this window is connected to: one per DAEMON. Two session managers can name the same host
+ * with different URI spellings (`workspace://u@h` and `workspace://u@h:2232`); the connection key
+ * the backend reports is what says they are one daemon, so it decides, and the first URI (sorted)
+ * stands for it.
+ */
 export function connectedHostUris(
-  managers: Iterable<{ connectionKind?: string; connectionUri?: string | null; state?: string }>
+  managers: Iterable<{ connectionKind?: string; connectionUri?: string | null; connectionKey?: string; state?: string }>
 ): string[] {
-  const uris = new Set<string>();
+  const byDaemon = new Map<string, string>();
   for (const sm of managers) {
-    if (sm.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri && sm.state === 'connected') {
-      uris.add(sm.connectionUri);
-    }
+    if (!sm.connectionKind || sm.connectionKind === 'local' || !sm.connectionUri || sm.state !== 'connected') continue;
+    const key = sm.connectionKey ?? sm.connectionUri;
+    const known = byDaemon.get(key);
+    if (known === undefined || sm.connectionUri < known) byDaemon.set(key, sm.connectionUri);
   }
-  return [...uris].sort();
+  return [...byDaemon.values()].sort();
 }
 
 export function toHostDesktop(record: any): HostDesktop {

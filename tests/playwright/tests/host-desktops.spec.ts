@@ -11,6 +11,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   closeAllSessions,
+  runCommand,
   tabs,
   waitForSession,
   checkWslFixture,
@@ -19,13 +20,24 @@ import {
   checkSshFixture,
   checkWorkspaceServer,
 } from '../fixtures';
-import { installBackendSocketSeam } from '../fixtures/layout-signals';
+import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
-const hostSection = (page: Page, hostFragment: string) =>
+const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
+const hostSection =(page: Page, hostFragment: string) =>
   page.locator(`[data-testid="host-desktops"][data-host*="${hostFragment}"]`);
+
+/** Ends the desktop a test made on the host: the daemon owns it, so closing the page does not. */
+async function shutdownActiveDesktop(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, force?: boolean): Promise<boolean> };
+    };
+    await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, true);
+  }).catch(() => undefined);
+}
 
 async function createOnHost(page: Page, hostFragment: string): Promise<void> {
   const section = hostSection(page, hostFragment);
@@ -58,8 +70,9 @@ test.describe('Desktops owned by a host daemon', () => {
   ): Promise<void> {
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
+    let a: Page | undefined;
     try {
-      const a = await ctxA.newPage();
+      a = await ctxA.newPage();
       await installBackendSocketSeam(a);
       await waitForSession(a, `/?auto-session=${encodeURIComponent(uri)}`);
 
@@ -79,10 +92,82 @@ test.describe('Desktops owned by a host daemon', () => {
       await listed.first().getByRole('button').click();
       await expect(tabs(b)).toHaveCount(tabsBefore + 1, { timeout: 30_000 });
     } finally {
+      if (a) await shutdownActiveDesktop(a);
       await ctxA.close();
       await ctxB.close();
     }
   }
+
+  /**
+   * A host-owned desktop holds a live shell. A fresh page (another computer, as far as the host can
+   * tell) attaches and finds the SAME shell: its cwd survived and nothing was rerun.
+   */
+  async function liveProcessSurvivesAttach(
+    browser: import('@playwright/test').Browser,
+    uri: string,
+    kind: 'ssh' | 'wsl',
+    fragment: string
+  ): Promise<void> {
+    const ctxA = await browser.newContext();
+    const ctxB = await browser.newContext();
+    let a: Page | undefined;
+    try {
+      a = await ctxA.newPage();
+      await installBackendSocketSeam(a);
+      await waitForSession(a, `/?auto-session=${encodeURIComponent(uri)}`);
+      await createOnHost(a, fragment);
+      const desktopId = await a.evaluate(async () => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } };
+        return ds.desktopStore.activeDesktopId;
+      });
+
+      // The new desktop is the active tab; give it a shell on the host.
+      await a.evaluate(async ([k, u]) => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string; createAndConnectProcess(d: string, k: string, u: string, n: string): string };
+        };
+        ds.desktopStore.createAndConnectProcess(ds.desktopStore.activeDesktopId, k, u, '');
+      }, [kind, uri]);
+      await expect(connLabel(a)).toContainText(fragment, { timeout: 120_000 });
+      await runCommand(a, 'Set-Location /tmp');
+      await runCommand(a, 'Write-Output "host-desktop-marker"');
+      await waitForLayoutPersisted(a);
+
+      const b = await ctxB.newPage();
+      await installBackendSocketSeam(b);
+      await waitForSession(b, `/?auto-session=${encodeURIComponent(uri)}`);
+      // This test's own desktop, by id, once it holds the shell: other runs may have left others.
+      const listed = hostSection(b, fragment).locator(`[data-desktop-id="${desktopId}"]`);
+      await expect(listed).toContainText('1 process', { timeout: 60_000 });
+      const tabsBefore = await tabs(b).count();
+      await listed.getByRole('button').click();
+      await expect(tabs(b)).toHaveCount(tabsBefore + 1, { timeout: 30_000 });
+
+      // The attached desktop is the active tab: its transcript came back, and it is the same
+      // runspace (still in /tmp), not a new one.
+      await expect(connLabel(b)).toContainText(fragment, { timeout: 120_000 });
+      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').filter({ hasText: 'host-desktop-marker' }))
+        .not.toHaveCount(0, { timeout: 60_000 });
+      await runCommand(b, 'Get-Location | Select-Object -ExpandProperty Path');
+      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('/tmp', { timeout: 30_000 });
+    } finally {
+      if (a) await shutdownActiveDesktop(a);
+      await ctxA.close();
+      await ctxB.close();
+    }
+  }
+
+  test('SSH: an attached host desktop finds its live shell', async ({ browser }) => {
+    test.skip(!sshReady, 'SSH fixture/workspace-server not available');
+    test.setTimeout(360_000);
+    await liveProcessSurvivesAttach(browser, SSH_URI, 'ssh', 'beagle-test-ssh');
+  });
+
+  test('WSL: an attached host desktop finds its live shell', async ({ browser }) => {
+    test.skip(!wslReady, 'WSL fixture/session-server not available');
+    test.setTimeout(360_000);
+    await liveProcessSurvivesAttach(browser, `wsl://${distro}`, 'wsl', distro!);
+  });
 
   test('SSH: a second page lists and attaches a desktop created on the host', async ({ browser }) => {
     test.skip(!sshReady, 'SSH fixture/workspace-server not available');

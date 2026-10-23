@@ -502,7 +502,7 @@
             </div>
             <ul class="detached-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
               {#each listing.desktops as d (d.id)}
-                <li class="detached-item">
+                <li class="detached-item" data-desktop-id={d.id}>
                   <button
                     type="button"
                     class="detached-name"

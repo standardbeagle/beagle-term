@@ -40,6 +40,17 @@ describe('connectedHostUris', () => {
   });
 });
 
+describe('connectedHostUris (one daemon, two spellings)', () => {
+  it('lists a daemon once when its sessions name it two ways', () => {
+    expect(
+      connectedHostUris([
+        { connectionKind: 'ssh', connectionUri: 'workspace://u@h:2232', connectionKey: 'u@h:2232', state: 'connected' },
+        { connectionKind: 'ssh', connectionUri: 'workspace://u@h', connectionKey: 'u@h:2232', state: 'connected' }
+      ])
+    ).toEqual(['workspace://u@h']);
+  });
+});
+
 describe('toHostDesktop', () => {
   it('counts processes', () => {
     expect(toHostDesktop(rec('a')).processCount).toBe(1);
