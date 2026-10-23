@@ -65,6 +65,19 @@ describe('hostDesktopsStore', () => {
     expect(hostDesktopsStore.listings[HOST].desktops.map((d) => d.id)).toEqual(['a']);
   });
 
+  it('asks a host once while its listing is still pending', async () => {
+    let release!: (v: unknown) => void;
+    tryRequest.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [] } });
+    const first = hostDesktopsStore.refresh(HOST);
+    const second = hostDesktopsStore.refresh(HOST);
+    expect(tryRequest).toHaveBeenCalledTimes(1);
+    release({ ok: true, value: { status: 'ok', desktops: [] } });
+    await Promise.all([first, second]);
+    await hostDesktopsStore.refresh(HOST);
+    expect(tryRequest).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the last listing when the host cannot be asked', async () => {
     tryRequest.mockResolvedValueOnce({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
     await hostDesktopsStore.refresh(HOST);

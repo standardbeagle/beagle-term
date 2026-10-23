@@ -1,6 +1,6 @@
 <script lang="ts">
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -54,10 +54,13 @@
   const hostUris = $derived(connectedHostUris(sessionManagerStore.sessionManagers.values()));
   const hostListings = $derived(hostUris.map((h) => hostDesktopsStore.listings[h]).filter(Boolean));
 
+  // Re-list when the SET of connected hosts changes — keyed on a string, so a session-manager
+  // change that leaves the set alone does not ask every host again. The refresh itself reads and
+  // writes the store's own state, so it runs untracked: tracked, it re-triggers this effect forever.
+  const hostKey = $derived(hostUris.join('|'));
   $effect(() => {
-    // Re-list when the set of connected hosts changes.
-    void hostUris.join('|');
-    void hostDesktopsStore.refreshConnected();
+    void hostKey;
+    untrack(() => void hostDesktopsStore.refreshConnected());
   });
 
   function hostStatusText(status: string): string {

@@ -76,7 +76,18 @@ function createHostDesktopsStore() {
     flushSync();
   }
 
-  async function refresh(host: string): Promise<void> {
+  // One listing per host at a time: a slow host must not collect a queue of identical questions.
+  const inFlight = new Map<string, Promise<void>>();
+
+  function refresh(host: string): Promise<void> {
+    const running = inFlight.get(host);
+    if (running) return running;
+    const p = doRefresh(host).finally(() => inFlight.delete(host));
+    inFlight.set(host, p);
+    return p;
+  }
+
+  async function doRefresh(host: string): Promise<void> {
     if (!listings[host]) patch(host, {});
     const outcome = await tryRequest<ListedPayload>('desktop:list', { host }, {
       resultTypes: ['desktop:listed'],
@@ -153,6 +164,7 @@ function createHostDesktopsStore() {
     createOn,
     reset() {
       listings = {};
+      inFlight.clear();
     }
   };
 }

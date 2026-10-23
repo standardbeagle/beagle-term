@@ -114,6 +114,20 @@ public sealed class DaemonDesktopBackendTests
     }
 
     [Fact]
+    public async Task AHostThatNeverAnswersTheConnect_IsUnreachableWithinTheListBudget()
+    {
+        // The acquire honours its token, as a real connect does: it only ends when cancelled.
+        var backend = new DaemonDesktopBackend(
+            async (host, ct) => { await Task.Delay(Timeout.Infinite, ct); return new FakeDaemon(); },
+            listBudget: TimeSpan.FromMilliseconds(150));
+
+        var ex = await Assert.ThrowsAsync<DesktopHostException>(() => backend.GetLayoutAsync("wsl://slow")
+            .WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal("That host could not be reached", ex.Message);
+    }
+
+    [Fact]
     public async Task AnOlderDaemonWithNoDesktopRpcs_IsUnsupported_NotEmpty()
     {
         var old = new FakeDaemon { Reply = m => new JsonRpcResponse(1, null, new JsonRpcError(-32601, "Method 'desktop.list' not found")) };

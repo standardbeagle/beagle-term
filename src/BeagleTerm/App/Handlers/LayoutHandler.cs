@@ -77,7 +77,9 @@ internal sealed class LayoutHandler : IMessageHandler
 
         // One host's desktops, answered even when the host cannot be asked: a host that is down
         // is a status the sidebar greys out, not an error to retry into a spinner.
-        register("desktop:list", p => Read(p, HandleList));
+        // NOT on the layout queue: it reads ANOTHER daemon, and a host that is slow to answer must
+        // not hold up a restore or a layout write behind it (the queue is one global FIFO).
+        register("desktop:list", HandleList);
 
         register("desktop:create", p => Command("desktop:create", p, HandleCreate));
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running

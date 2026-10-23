@@ -116,21 +116,35 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
     private string? _activeId;
 
     /// <param name="acquire">The bridge to a host's daemon; a null host is this computer's.</param>
-    public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire) => _acquire = acquire;
-
-    private async Task<JsonElement> CallAsync(string? host, string method, object? args)
+    /// <param name="listBudget">How long listing another host may take; default 8 seconds.</param>
+    public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire, TimeSpan? listBudget = null)
     {
+        _acquire = acquire;
+        _listBudget = listBudget ?? TimeSpan.FromSeconds(8);
+    }
+
+    /// <summary>
+    /// How long listing ANOTHER host may take before it is reported unreachable. A listing is a
+    /// question the sidebar asks about every connected host, so it must never start a long connect
+    /// or wait on one: a host that misses the budget is greyed out and asked again later.
+    /// </summary>
+    private readonly TimeSpan _listBudget;
+
+    private async Task<JsonElement> CallAsync(string? host, string method, object? args, TimeSpan? budget = null)
+    {
+        using var budgetCts = budget is { } b ? new CancellationTokenSource(b) : null;
+        var token = budgetCts?.Token ?? CancellationToken.None;
         ISessionBridge bridge;
-        try { bridge = await _acquire(host, CancellationToken.None).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        try { bridge = await _acquire(host, token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || budgetCts?.IsCancellationRequested == true)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method}: host unreachable: {ex}");
             throw new DesktopHostException("That host could not be reached");
         }
 
         JsonRpcResponse response;
-        try { response = await bridge.SendRequestAsync(method, args).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        try { response = await bridge.SendRequestAsync(method, args, token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || budgetCts?.IsCancellationRequested == true)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method} failed on the bridge: {ex}");
             throw new DesktopHostException("That host did not answer");
@@ -163,7 +177,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
 
     private async Task<DesktopSnapshot[]> ListAsync(string? host)
     {
-        var result = await CallAsync(host, "desktop.list", null).ConfigureAwait(false);
+        var result = await CallAsync(host, "desktop.list", null, host is null ? null : _listBudget).ConfigureAwait(false);
         var desktops = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("desktops", out var arr)
             ? arr.Deserialize<DesktopSnapshot[]>(Json) ?? []
             : [];
