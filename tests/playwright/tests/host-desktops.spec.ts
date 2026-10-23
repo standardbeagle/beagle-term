@@ -150,6 +150,17 @@ test.describe('Desktops owned by a host daemon', () => {
         .not.toHaveCount(0, { timeout: 60_000 });
       await runCommand(b, 'Get-Location | Select-Object -ExpandProperty Path');
       await expect(b.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('/tmp', { timeout: 30_000 });
+
+      // Two pages are attached to one shell now. B's work lands in the shell A also holds, and A is
+      // neither dropped nor blank: it still runs commands, in the same cwd, on the same runspace.
+      await runCommand(b, 'Write-Output "from-b"');
+      await runCommand(a, 'Get-Location | Select-Object -ExpandProperty Path');
+      await expect(a.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('/tmp', { timeout: 60_000 });
+      await runCommand(a, 'Write-Output "from-a"');
+      await expect(a.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('from-a', { timeout: 30_000 });
+      // The daemon serialises them: a third look from B still shows its own command and a live shell.
+      await runCommand(b, 'Write-Output "b-again"');
+      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('b-again', { timeout: 30_000 });
     } finally {
       if (a) await shutdownActiveDesktop(a);
       await ctxA.close();
