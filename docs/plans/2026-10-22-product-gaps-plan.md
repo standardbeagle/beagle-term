@@ -218,7 +218,9 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
   - The sidebar lists connected hosts, creates a desktop on one, attaches it, and greys out unreachable or unsupported hosts without emptying them.
   - E2E `host-desktops.spec.ts` passes on the `beagle-e2e` WSL distro and the Docker SSH host: one page creates a desktop on the host and a second, separate page lists and attaches it. The local desktop specs (`desktops`, `desktop-persistence`) also pass with local desktops now stored by the daemon.
   - The rejected prototype (slice store, workspace home, `/workspace`) is deleted with its tests and specs.
-  - **Not yet shown:** that an attached host desktop finds its live process still running, and takeover between two pages holding the same live session. The spec covers listing and attaching only. The full batch E2E suite was not run: the runner stopped on its memory floor.
+  - The same spec also shows an attached host desktop finding its live shell (same transcript, same cwd) on both hosts, and takeover: two pages run commands in one shell at once.
+  - A starvation bug found by the first full run is fixed (`3cd8638`): `desktop:list` ran on the single layout queue with no time limit and the sidebar re-requested it in a loop, so an unreachable host left pages on "Loading desktops". It now runs off the queue with an 8s budget, refreshes dedupe per host, and the effect no longer re-triggers itself.
+  - **Full E2E suite (run 20261023-173753, commit 3cd8638, 12 batches, about 28 minutes):** every batch finished. Failures: `attach-session-adopt`, `sidebar-interactions` indicators and `tasks` /task each failed once under load and pass alone (`attach-session-adopt` had also failed in earlier runs, so it stays on the flake list). Three specs (`workspace-command`, `workspace-home-ssh`, `workspace-home-wsl`) tested the deleted prototype and are removed.
 
 ### Verification of takeover and `/claude` (2026-10-22)
 
