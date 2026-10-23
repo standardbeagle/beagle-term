@@ -1416,14 +1416,6 @@ function createDesktopStore() {
     /** Ends the live inline PTY a block holds (kill + forget its record). */
     endInlinePty: (executionId: string) => exec.endInlinePty(executionId),
     shutdownDesktop,
-    /** Adds entries to the Detached list (a workspace opened from another computer); known ids are left alone. */
-    addDetachedDesktops(entries: DetachedDesktop[]) {
-      const known = new Set(detachedDesktops.map((d) => d.id));
-      const fresh = entries.filter((d) => !known.has(d.id));
-      if (fresh.length === 0) return;
-      detachedDesktops = [...detachedDesktops, ...fresh];
-      flushSync();
-    },
     get detachedDesktops() {
       return detachedDesktops;
     },

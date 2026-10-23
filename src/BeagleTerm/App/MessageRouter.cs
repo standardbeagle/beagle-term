@@ -183,9 +183,6 @@ public sealed class MessageRouter : IDisposable
 
             new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new SliceMessageHandler(_dispatcher.Sender, runtimeResolver),
-            new WorkspaceHomeHandler(_dispatcher.Sender, runtimeResolver, _services.LayoutService),
-
             new DbMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             _workspaceHandler = new WorkspaceMessageHandler(

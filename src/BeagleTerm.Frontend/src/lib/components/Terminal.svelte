@@ -23,8 +23,6 @@
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore } from '$lib/stores/tasks.svelte';
-  import { parseWorkspaceCommand, type WorkspaceCommand } from '$lib/utils/workspace-command';
-  import { workspaceHome } from '$lib/stores/workspace-home.svelte';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
@@ -679,54 +677,10 @@
   }
 
   /**
-   * `/workspace`: publish this computer's remote desktops to the host this terminal is on, list the
-   * workspaces published there, or open one. Opening imports detached desktops; nothing is rerun.
-   */
-  async function runWorkspaceCommand(command: string, cmd: WorkspaceCommand | string): Promise<void> {
-    if (typeof cmd === 'string') {
-      desktopStore.addSystemError(command, cmd);
-      return;
-    }
-    const target = desktopStore.captureExecutionTarget();
-    const { sessionManagerId } = getContextFor(target);
-    if (!target || !sessionManagerId) {
-      desktopStore.addSystemError(command, 'No session to use as the workspace host');
-      return;
-    }
-    if (cmd.action === 'list') {
-      const r = await workspaceHome.list(sessionManagerId);
-      if (!r.ok) { desktopStore.addSystemError(command, r.error.message, target); return; }
-      desktopStore.addSystemInfo(command, r.value.length
-        ? r.value.map((w) => `${w.workspaceId}  ${w.name ?? ''}  (v${w.version})`).join('\n')
-        : 'No workspaces published on this host', target);
-    } else if (cmd.action === 'publish') {
-      const r = await workspaceHome.publish(sessionManagerId, cmd.workspaceId, cmd.name);
-      if (!r.ok) { desktopStore.addSystemError(command, r.error.message, target); return; }
-      const { desktops, skipped, version } = r.value;
-      desktopStore.addSystemInfo(command,
-        `Published ${desktops} desktop(s) as v${version}; left ${skipped.localProcesses} local process(es) and ${skipped.localAttachments} local attachment(s) behind`, target);
-    } else {
-      const r = await workspaceHome.open(sessionManagerId, cmd.workspaceId);
-      if (!r.ok) { desktopStore.addSystemError(command, r.error.message, target); return; }
-      desktopStore.addDetachedDesktops(r.value.desktops ?? []);
-      // Takeover is per desktop: each reattach verifies its own sessions and reports its own loss.
-      if (cmd.reattach) for (const id of r.value.imported) desktopStore.reattachDesktop(id);
-      desktopStore.addSystemInfo(command,
-        `Imported ${r.value.imported.length} desktop(s) as detached (${r.value.alreadyPresent.length} already here). They are under Detached; reattach to bring one back.`, target);
-    }
-  }
-
-  /**
    * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
    * Returns true if the command was handled.
    */
   function handlePtySlashCommand(command: string): boolean {
-    const workspace = parseWorkspaceCommand(command);
-    if (workspace !== null) {
-      void runWorkspaceCommand(command, workspace);
-      return true;
-    }
-
     const task = parseTaskCommand(command);
     if (task !== null) {
       void startTaskFromCommand(command, task);

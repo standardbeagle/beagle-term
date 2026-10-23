@@ -212,8 +212,13 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
 - **Gap 3 (tasks/worktrees)** — done: worktree/branch RPCs with daemon-enforced cleanup safety, `taskStore`, `/task`, Tasks panel, E2E `tasks.spec.ts`.
   Worktrees are siblings of the repo (`<repo>.task-<slug>`) because the daemon requires an existing parent.
   Finish stops the worker before removing the worktree. Task-scoped binding is enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
-- **Gap 4 (a desktop is owned by a daemon)** — not started. See Phase 4 above for the design the owner chose.
-  Unused prototype code is still in the tree and is deleted in Phase 4 work item 5. It is not part of the product.
+- **Gap 4 (a desktop is owned by a daemon)** — built (2026-10-23):
+  - The daemon hosts `LayoutService` on its own `desktops.db` with `desktop.*` RPCs (`DesktopRpcHandler`, `DesktopRpcTests`).
+  - The GUI backend relays `desktop:*` to the owning daemon (`DaemonDesktopBackend`); this computer's daemon is the default owner. `desktop:list` lists a host's desktops.
+  - The sidebar lists connected hosts, creates a desktop on one, attaches it, and greys out unreachable or unsupported hosts without emptying them.
+  - E2E `host-desktops.spec.ts` passes on the `beagle-e2e` WSL distro and the Docker SSH host: one page creates a desktop on the host and a second, separate page lists and attaches it. The local desktop specs (`desktops`, `desktop-persistence`) also pass with local desktops now stored by the daemon.
+  - The rejected prototype (slice store, workspace home, `/workspace`) is deleted with its tests and specs.
+  - **Not yet shown:** that an attached host desktop finds its live process still running, and takeover between two pages holding the same live session. The spec covers listing and attaching only. The full batch E2E suite was not run: the runner stopped on its memory floor.
 
 ### Verification of takeover and `/claude` (2026-10-22)
 

@@ -214,10 +214,6 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity");
-        // Workspace slice (WorkspaceRpcHandler). Reads own no stream; writes to one workspace are one chain.
-        Add(Unordered, "workspace.hostId", "workspace.list", "workspace.slice.get", "workspace.slice.list");
-        Add((r, _) => "workspace:" + (r.GetStringParam("workspaceId") ?? "<none>"),
-            "workspace.slice.put", "workspace.slice.delete");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
         Add(Unordered, "desktop.list");
         Add((_, _) => "desktop:layout",
