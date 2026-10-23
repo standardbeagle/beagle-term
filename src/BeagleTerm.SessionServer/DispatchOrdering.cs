@@ -218,6 +218,12 @@ internal static class DispatchOrdering
         Add(Unordered, "workspace.hostId", "workspace.list", "workspace.slice.get", "workspace.slice.list");
         Add((r, _) => "workspace:" + (r.GetStringParam("workspaceId") ?? "<none>"),
             "workspace.slice.put", "workspace.slice.delete");
+        // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
+        Add(Unordered, "desktop.list");
+        Add((_, _) => "desktop:layout",
+            "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
+            "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
+            "desktop.recordAttachment", "desktop.forgetAttachment");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

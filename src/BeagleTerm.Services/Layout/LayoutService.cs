@@ -118,6 +118,20 @@ public sealed class LayoutService
         }
     }
 
+    /// <summary>
+    /// The desktops this store holds, exactly as stored. Unlike <see cref="GetLayout"/> it never
+    /// creates one: a daemon that owns desktops for several clients must list zero when none were
+    /// made, not mint a "Desktop 1" for whoever asked first.
+    /// </summary>
+    public LayoutSnapshot ListDesktops()
+    {
+        lock (_lock)
+        {
+            Load();
+            return SnapshotLocked();
+        }
+    }
+
     // -- Desktop mutations ----------------------------------------------------
 
     /// <summary>
