@@ -192,6 +192,32 @@ All four spikes were read-only code surveys. Nothing was built or run. Each resu
 - **Machine-specific columns:** `connection_profile_id` (per-install GUIDs), `identity_files`, local-path `source_uri`/`cwd`/`command`, and runtime handles (`pid`, `daemon_process_id`, `session_key`, `daemon_instance_id`). Portable: desktop name and order, UI preferences. `layout_json` and `payload_json` contents were not inspected; check them before designing the schema.
 - **Pending permissions:** ACP (`pendingPermissionIds` on `acp.attached`) and Copilot (full prompts on `copilot.attached`) are recoverable from a live daemon, and lost on a daemon restart (recovered entries are read-only). `/claude` has no daemon-side representation: the GUI re-derives it from the replayed ring. The acceptance test's "pending permission" must name which agent it uses, and `/claude` needs a daemon-side parser before it can pass.
 
+## Phase 4 (revised): a desktop is owned by a daemon
+
+Decided with the owner 2026-10-22. Supersedes the home-record/slice design. There is one kind of desktop. It is owned by one daemon; the local daemon is the cheap case and a WSL/SSH daemon is the same thing behind a different channel. Another computer does not import a copy: it connects to that daemon and attaches. Only the existing dev/test desktops exist, so there is **no migration**.
+
+**Why this fits.** The daemon already owns the terminals, agent chats and history a desktop displays. Only the arrangement (tabs, panes, which process is where) lives in the GUI's `sessions.db` through `LayoutService`, which is why it cannot leave the machine. `BeagleTerm.SessionServer` already references `BeagleTerm.Services`, so `LayoutService` + `SessionStore` can run inside the daemon on a daemon-owned database.
+
+**Model**
+- Each daemon holds its desktops: `desktop.list / create / rename / reorder / detach / reattach / shutdown / addProcess / recordAttachment / forgetAttachment / removeProcess / setForeground / updateProcess`. Same operations as `LayoutService` today, exposed as RPCs. Every one needs a `DispatchOrdering` entry (a per-desktop chain for mutations; `desktop.list` unordered).
+- The GUI backend's `LayoutHandler` becomes a relay to the owning daemon, addressed by connection key the way `SmHandler` is. A GUI shows the desktops of every daemon it is connected to, grouped by host.
+- Per-GUI state stays in the GUI: which desktop is the active tab, window size, dock width. (`LayoutService` already says the active desktop is per process.)
+- A panel in a desktop points at its host by URI (`sourceKind`/`sourceUri`), never by a connection-profile id, which is minted per install. `WorkspaceHome.Export` already strips them; the daemon-owned model must never store one.
+- The process rows already carry `daemon_process_id`/`daemon_instance_id`; with the desktop on the same daemon that owns the process, restore stops being cross-host verification for the common case. `SessionReconciler` keeps ruling for panels that point at another host.
+- Two computers attached to one desktop is the existing situation of two GUIs on one daemon. Live sessions follow `AttachTakeover` (a live foreign holder is refused unless takeover is requested). Layout edits from two GUIs are serialised by the desktop's ordering key; last write wins per field, as today.
+- Unreachable host: its desktops are unreachable. The UI shows the host as disconnected with its desktops greyed out, never removes them (never delete state on a failed or unverified restore).
+
+**MVP: single-host desktops.** A desktop's panels are all on its owning host (the local daemon's desktop may still hold panels pointing at remote hosts, as today; a *remote* desktop holding panels on a third host comes after the MVP).
+
+**Steps**
+1. Daemon hosts `LayoutService` on a daemon-owned database, with the RPCs above, ordering entries, error scrubbing, bounds on counts/lengths, and unit tests (temp store only).
+2. GUI backend relays `desktop:*` to the owning daemon; the local daemon is the default owner. Existing frontend messages keep their names; replies echo ids.
+3. Frontend: list desktops per connected host; create a desktop on a chosen host; attach/detach; disconnected-host display.
+4. E2E: create a desktop on the WSL distro and on the Docker SSH host, close the GUI page, open a fresh page (a different client), attach, and find the same arrangement with the live process; then the same with a second concurrent page for takeover.
+5. Remove the replication code: `WorkspaceSliceStore`, `workspace.*` RPCs, `slice:*`, `home:*`, `WorkspaceHome`, `/workspace`, their tests and specs.
+
+**Open (non-blocking):** whether a remote desktop may later hold panels on other hosts (owner: probably yes, MVP no); whether a desktop can move between hosts (not planned).
+
 ## Open decisions
 
 1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). The spikes support the recommendation: the daemon already owns every live resource and has the only authoritative copy of a pending permission, while the GUI database is full of per-install ids that cannot move between machines. **Status: WITHDRAWN (2026-10-22).** The owner rejected peer/hub replication of desktop records after thinking it through, and said the built flows were not a working product. Direction instead, MVP: (a) a local desktop owns its arrangement and its panels point at hosts (local or remote, mixed); (b) a *remote desktop* is owned by one host's daemon like a tmux session, and any computer attaches to it rather than importing a copy. MVP of (b) is a single-host container (all its panels on that host); remote panels on other hosts inside a server-owned desktop come later. "Continue from another computer" becomes "attach to the server-owned desktop". The slice store, `home:*` handlers and `/workspace publish|open` are the replication design and are candidates to remove or shrink to a plain export; the session takeover/reattach machinery stays.
