@@ -194,7 +194,7 @@ All four spikes were read-only code surveys. Nothing was built or run. Each resu
 
 ## Open decisions
 
-1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). The spikes support the recommendation: the daemon already owns every live resource and has the only authoritative copy of a pending permission, while the GUI database is full of per-install ids that cannot move between machines. **Status: recommended, not confirmed.** Phase 4 does not start until the owner confirms it.
+1. **Where the desktop shell lives (Phase 4).** Recommended: a user-chosen remote "workspace home". Alternatives: sync through a cloud service (new infrastructure, credentials, privacy surface) or keep the catalog client-side and add export/import (cheap, but not seamless). The spikes support the recommendation: the daemon already owns every live resource and has the only authoritative copy of a pending permission, while the GUI database is full of per-install ids that cannot move between machines. **Status: confirmed by the owner on 2026-10-22** (the recommended model: per-host slices plus a home record on a user-chosen host).
 2. **Which agent CLIs ship with detection (Phase 2).** Proposed first set: `claude`, `codex`, `gemini`. Others report `unknown` until a rule is added.
 3. **Retention window for operation records (Phase 1).** Proposed: reuse the exited-PTY retention.
 4. **Whether `bterm` may take over input from a GUI-held shell (Phase 1).** Proposed: only with the same explicit `force` decision as any other client.
@@ -212,7 +212,7 @@ Every phase ends with the same checks: `tman gate`, `tman vitest`, `tman check`,
   Known gaps: Finish does not stop the worker first (would lock the directory on Windows for a long-running worker); task-scoped binding is now enforced: `git.worktree.add {taskId}` records the root in the daemon (`TaskWorktreeRegistry`, persisted, unbound on remove) and any git request naming a `taskId` is refused unless its resolved root is that worktree (`GitWorktreeRpcTests`; the diff panel sends it). Tasks created before this have no binding and their diff is refused until recreated.
 - **Gap 4 (continue from another computer)** — foundation built on a WORKING CHOICE, not owner-confirmed:
   per-host slices plus a "home" record on a user-chosen host (the plan's recommended model for Open decision 1).
-  The plan said Phase 4 waits for confirmation; it was started under the session goal "do all the next steps". Revisit before relying on it.
+  The plan said Phase 4 waits for confirmation; it was started under the session goal "do all the next steps". The owner confirmed the model afterwards (2026-10-22).
   Built: `WorkspaceSliceStore` (CAS versions, bounds), `workspace.*` RPCs, `slice:*` relay, `WorkspaceHome` export/import
   (remote-only; profile GUIDs and local resources are skipped and counted), `home:publish` / `home:open`, `workspaceHome` store, E2E `workspace-slice.spec.ts`.
   Import creates DETACHED desktops and runs nothing; reattach goes through the existing restore path.
