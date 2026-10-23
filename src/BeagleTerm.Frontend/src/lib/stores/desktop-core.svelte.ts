@@ -63,13 +63,19 @@ export function createDesktopCore(ctx: DesktopContext) {
   // session the optimistic copy is the source of truth. Client-generated ids are
   // passed to the backend so the persisted layout matches exactly (no divergence).
 
-  function createDesktop(name?: string): string {
+  /**
+   * @param host Connection URI of the host whose daemon should own the desktop; omitted = this
+   * computer's. The backend remembers the owner, so no later command names it.
+   */
+  function createDesktop(name?: string, host?: string): string {
     const desktop = makeDesktop(name ?? nextDesktopName(ctx.getDesktops()));
     flushSync(() => {
       ctx.setDesktops([...ctx.getDesktops(), desktop]);
       ctx.setActiveDesktopId(desktop.id);
     });
-    sendLayoutCommand('desktop:create', { id: desktop.id, name: desktop.name });
+    sendLayoutCommand('desktop:create', host
+      ? { id: desktop.id, name: desktop.name, host }
+      : { id: desktop.id, name: desktop.name });
     return desktop.id;
   }
 

@@ -75,6 +75,10 @@ internal sealed class LayoutHandler : IMessageHandler
         // plus a granular command, and a mutation that needs the backend's contents gets an
         // explicit reply (desktop:reattached). See .claude/rules/message-naming.md, dead messages.
 
+        // One host's desktops, answered even when the host cannot be asked: a host that is down
+        // is a status the sidebar greys out, not an error to retry into a spinner.
+        register("desktop:list", p => Read(p, HandleList));
+
         register("desktop:create", p => Command("desktop:create", p, HandleCreate));
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
         // with nothing pointing at them. `desktop:close` keeps its name because it is what the
@@ -197,6 +201,30 @@ internal sealed class LayoutHandler : IMessageHandler
         }
 
         _sender.ReplyAs("desktop:restored", ids, payload);
+    }
+
+    private async Task HandleList(JsonElement p)
+    {
+        var ids = RequestIds.From(p);
+        var host = Str(p, "host");
+        if (host is { Length: > 512 })
+        {
+            _sender.ReplyError("desktop:list", ids, "Invalid host");
+            return;
+        }
+        var payload = new Dictionary<string, object?> { ["host"] = host };
+        try
+        {
+            var snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
+            payload["status"] = "ok";
+            payload["desktops"] = LayoutWire.ToRestoredPayloadFor(snapshot, host ?? "").ToArray();
+        }
+        catch (DesktopHostException ex)
+        {
+            payload["status"] = ex.Unsupported ? "unsupported" : "unreachable";
+            payload["desktops"] = Array.Empty<object>();
+        }
+        _sender.ReplyAs("desktop:listed", ids, payload);
     }
 
     // -- Desktop commands -----------------------------------------------------

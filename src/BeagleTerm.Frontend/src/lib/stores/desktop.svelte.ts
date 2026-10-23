@@ -1405,6 +1405,14 @@ function createDesktopStore() {
     /** Detaches: the tab closes, the work keeps running, the desktop joins the reconnect list. */
     closeDesktop,
     reattachDesktop: core.reattachDesktop,
+    /**
+     * Opens a desktop that a daemon owns as a tab in this window, from the backend's record of it
+     * (`desktop:listed` / `desktop:reattached`). Renders it the way a reattach does; nothing is
+     * copied anywhere — the daemon stays the owner.
+     */
+    attachOwnedDesktop(id: string, records: unknown[]) {
+      ctx.renderReattachedDesktop(id, records as any[]);
+    },
     /** Ends the live inline PTY a block holds (kill + forget its record). */
     endInlinePty: (executionId: string) => exec.endInlinePty(executionId),
     shutdownDesktop,

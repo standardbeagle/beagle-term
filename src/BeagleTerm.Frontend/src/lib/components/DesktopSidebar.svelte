@@ -5,6 +5,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { uriHost } from '$lib/utils/source';
+  import { hostDesktopsStore, connectedHostUris } from '$lib/stores/host-desktops.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
@@ -44,6 +45,27 @@
   let dragFromIndex = $state<number | null>(null);
   let dropTargetIndex = $state<number | null>(null);
   let dropPosition = $state<'above' | 'below' | null>(null);
+
+  // --- Desktops that other hosts own ----------------------------------------
+  // A desktop lives on the daemon it runs on. These are the ones on hosts this window is connected
+  // to; attaching opens one here without copying it. A host that cannot be asked stays listed,
+  // greyed out — "could not ask" is never rendered as "has none".
+
+  const hostUris = $derived(connectedHostUris(sessionManagerStore.sessionManagers.values()));
+  const hostListings = $derived(hostUris.map((h) => hostDesktopsStore.listings[h]).filter(Boolean));
+
+  $effect(() => {
+    // Re-list when the set of connected hosts changes.
+    void hostUris.join('|');
+    void hostDesktopsStore.refreshConnected();
+  });
+
+  function hostStatusText(status: string): string {
+    if (status === 'unreachable') return 'unreachable';
+    if (status === 'unsupported') return 'cannot own desktops yet';
+    if (status === 'loading') return 'loading…';
+    return '';
+  }
 
   // --- Detached desktops (the reconnect list) ------------------------------
 
@@ -461,6 +483,45 @@
         neither seen nor stopped. Reattach brings one back with everything it had; shut down is
         the deliberate act that ends it.
       -->
+      {#if !collapsed}
+        {#each hostListings as listing (listing.host)}
+          <div class="detached-section host-section" data-testid="host-desktops" data-host={listing.host}>
+            <div class="detached-header host-header" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
+              <span>{uriHost(listing.host)}</span>
+              {#if hostStatusText(listing.status)}
+                <span class="detached-count" data-testid="host-status">{hostStatusText(listing.status)}</span>
+              {/if}
+              <button
+                type="button"
+                class="detached-action"
+                title={`New desktop on ${uriHost(listing.host)}`}
+                aria-label={`New desktop on ${uriHost(listing.host)}`}
+                disabled={listing.status !== 'ok'}
+                onclick={() => hostDesktopsStore.createOn(listing.host)}
+              >＋</button>
+            </div>
+            <ul class="detached-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
+              {#each listing.desktops as d (d.id)}
+                <li class="detached-item">
+                  <button
+                    type="button"
+                    class="detached-name"
+                    title={`Attach ${d.name}`}
+                    disabled={listing.status !== 'ok' || listing.attaching !== null}
+                    onclick={() => hostDesktopsStore.attach(listing.host, d.id)}
+                  >
+                    <span class="detached-title">{d.name}</span>
+                    <span class="detached-meta">
+                      {listing.attaching === d.id ? 'attaching…' : `${d.processCount} ${d.processCount === 1 ? 'process' : 'processes'}`}{d.detachedAt ? ' · detached' : ''}
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/each}
+      {/if}
+
       {#if detached.length > 0 && !collapsed}
         <div class="detached-section">
           <button
@@ -695,6 +756,10 @@
   }
 
   /* --- Detached desktops (the reconnect list) ---------------------------- */
+
+  .host-down {
+    opacity: 0.5;
+  }
 
   .detached-section {
     margin-top: 10px;
