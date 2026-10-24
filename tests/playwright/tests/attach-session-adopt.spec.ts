@@ -77,10 +77,18 @@ test.describe('attaching a discovered PowerShell session', () => {
         await page.locator('.context-menu .context-menu-item', { hasText: 'Attach Session' }).click();
         const dialog = page.getByRole('dialog', { name: 'Attach remote session' });
         await expect(dialog).toBeVisible({ timeout: 5_000 });
-        await dialog.locator('.item-btn').first().click();
+        const connections = (await dialog.locator('.item-btn').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+        // The dialog lists every connected host, and an earlier spec can leave an SSH host connected
+        // ahead of the distro (it did: "127.0.0.1" first), so the distro is picked by name.
+        await dialog.locator('.item-btn', { hasText: distro! }).click();
         // The shell is recognisable by its cwd.
         const entry = dialog.locator('.item-btn', { hasText: tag });
-        await expect(entry, 'the original shell was not listed').toHaveCount(1, { timeout: 30_000 });
+        try {
+          await expect(entry).toHaveCount(1, { timeout: 30_000 });
+        } catch (e) {
+          const shown = (await dialog.innerText().catch(() => '<dialog gone>')).replace(/\s+/g, ' ').trim();
+          throw new Error(`the original shell was not listed. Connections offered: ${JSON.stringify(connections)}; dialog now shows: ${shown}`, { cause: e });
+        }
         await expect(entry).toContainText('PowerShell');
         await entry.click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
