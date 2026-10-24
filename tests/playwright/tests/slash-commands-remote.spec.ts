@@ -128,7 +128,14 @@ test.describe('slash commands from workspace session (SSH + server)', () => {
     await sshPage.keyboard.type('Modified workspace content');
 
     await editorSaveBtn(sshPage).click();
-    await expect(editorSaveBtn(sshPage)).toBeDisabled({ timeout: 5000 });
+    // A disabled Save no longer proves the save landed: it is also disabled while a conflict
+    // banner is up (B04). The buffer reading clean, with no conflict, is what a completed save
+    // looks like — and closing before that point closes over an unsaved buffer, which keeps the
+    // editor open (the assertion below then fails).
+    await expect(sshPage.locator('.desktop-content:not(.hidden) .file-editor .modified-indicator'),
+      'the save did not complete').toHaveCount(0, { timeout: 10_000 });
+    await expect(sshPage.locator('.desktop-content:not(.hidden) .file-editor .editor-conflict'),
+      'the save was refused as a conflict').toHaveCount(0);
 
     await editorCloseBtn(sshPage).click();
     await expect(fileEditor(sshPage)).not.toBeVisible({ timeout: 5000 });
