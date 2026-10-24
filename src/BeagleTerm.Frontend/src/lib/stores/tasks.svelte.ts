@@ -6,6 +6,8 @@ import { createGitClient, type GitTarget } from '$lib/stores/git';
 const TASK_ATTACHMENT_KIND = 'task';
 /** How long Finish keeps retrying a worktree removal after stopping the worker (about 4s). */
 const RELEASE_RETRIES = 8;
+/** How long a stopped worker is given to exit and let go of the worktree before it is removed. */
+const WORKER_EXIT_MS = 2_000;
 const RELEASE_RETRY_MS = 500;
 
 /**
@@ -265,25 +267,35 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // Worktree removal runs from the main checkout; the daemon will not remove the one it runs in.
     const remove = () =>
       call(task.target, 'git:worktree:remove', { path: task.worktreePath, acknowledge: options.acknowledgeLoss });
+    // `null` is a failed attempt, not a verdict: the git client turns a reply that carries an
+    // `error` string (what a failed `git worktree remove` answers) into a failed outcome, so the
+    // directory lock arrives here as null and must reach the retry below.
+    // On Windows a worker holding the directory makes `git worktree remove` fail AFTER git has
+    // dropped the registration, so no retry can succeed ("not a working tree", directory left).
+    // The worker must be gone before the first attempt. Only when the finish is going ahead anyway
+    // (nothing to lose, or the user acknowledged it): a refusal must leave the worker running.
+    if (task.workerId && stopWorker && (options.acknowledgeLoss || task.status.state === 'clean')) {
+      stopWorker(task.workerId);
+      await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
+    }
     let removed = await remove();
-    if (!removed) return { done: false };
     // A refusal leaves the worker alone: stopping an agent for a finish that did not happen would
     // cost the user its session. A plain failure with a worker running is the Windows directory lock,
-    // so stop it and try once more.
-    if (removed.refused === true) return asRefusal(removed);
-    if (removed.success !== true && task.workerId && stopWorker) {
-      stopWorker(task.workerId);
-      // Stopping is a request: the process lets go of the directory a moment later, so one
-      // immediate retry loses that race (seen as "Could not finish the task" on a cold daemon).
+    // so stop it and try again.
+    if (removed?.refused === true) return asRefusal(removed);
+    if (removed?.success !== true) {
+      if (task.workerId && stopWorker) stopWorker(task.workerId);
+      // Stopping is a request, and a worker that was already ending is not ours to stop: either way
+      // the process lets go of the directory a moment later, so one immediate retry loses that race
+      // (seen as "Could not finish the task" when Finish is clicked while a short worker exits).
       for (let attempt = 0; attempt <= RELEASE_RETRIES; attempt++) {
         if (attempt > 0) await new Promise((r) => setTimeout(r, RELEASE_RETRY_MS));
         removed = await remove();
-        if (!removed) return { done: false };
-        if (removed.refused === true) return asRefusal(removed);
-        if (removed.success === true) break;
+        if (removed?.refused === true) return asRefusal(removed);
+        if (removed?.success === true) break;
       }
     }
-    if (removed.success !== true) return { done: false };
+    if (removed?.success !== true) return { done: false };
     // Where removal succeeded under a live worker (POSIX), it is now running in a deleted directory.
     if (task.workerId) stopWorker?.(task.workerId);
 

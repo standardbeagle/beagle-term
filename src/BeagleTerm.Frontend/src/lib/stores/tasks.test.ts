@@ -138,16 +138,41 @@ describe('finish and the worker', () => {
     return t!;
   };
 
+  it('stops the worker BEFORE the first removal when nothing would be lost', async () => {
+    vi.useFakeTimers();
+    try {
+      const order: string[] = [];
+      taskStore.setWorkerStopper((id) => order.push(`stop:${id}`));
+      const t = await seed();
+      taskStore.setGitCall(async (_t, method) => {
+        if (method === 'git:worktree:remove') order.push('remove');
+        return { success: true };
+      });
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await pending).toMatchObject({ done: true });
+      expect(order.slice(0, 2)).toEqual(['stop:exec-9', 'remove']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops the worker and retries when removal fails with one running', async () => {
-    const stopped: string[] = [];
-    taskStore.setWorkerStopper((id) => stopped.push(id));
-    const t = await seed();
-    let n = 0;
-    taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n === 1 ? { success: false } : { success: true }) : { success: true }));
-    const r = await taskStore.finish(t.id);
-    expect(r).toMatchObject({ done: true });
-    expect(n).toBe(2);
-    expect(stopped).toEqual(['exec-9', 'exec-9']);
+    vi.useFakeTimers();
+    try {
+      const stopped: string[] = [];
+      taskStore.setWorkerStopper((id) => stopped.push(id));
+      const t = await seed();
+      let n = 0;
+      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n === 1 ? { success: false } : { success: true }) : { success: true }));
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await pending).toMatchObject({ done: true });
+      expect(n).toBe(2);
+      expect(stopped.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps retrying while a stopped worker is still releasing the directory', async () => {
@@ -166,6 +191,39 @@ describe('finish and the worker', () => {
     }
   });
 
+  it('retries even when no worker is known, because a short worker may still be exiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await seed();
+      taskStore.setWorker(t.id, null);
+      let n = 0;
+      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 1 ? { success: false } : { success: true }) : { success: true }));
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await pending).toMatchObject({ done: true });
+      expect(n).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats an error reply (a null result) as a failed attempt and retries it', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await seed();
+      taskStore.setWorker(t.id, null);
+      let n = 0;
+      // A failed `git worktree remove` answers with an `error` string, which the client reports as null.
+      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 2 ? null : { success: true }) : { success: true }));
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toMatchObject({ done: true });
+      expect(n).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives up when the directory is never released', async () => {
     vi.useFakeTimers();
     try {
@@ -174,7 +232,7 @@ describe('finish and the worker', () => {
       let n = 0;
       taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n, { success: false }) : { success: true }));
       const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(15_000);
       expect(await pending).toEqual({ done: false });
       expect(n).toBe(10); // the first attempt, then the retry after stopping, then 8 more
     } finally {
@@ -186,6 +244,8 @@ describe('finish and the worker', () => {
     const stopped: string[] = [];
     taskStore.setWorkerStopper((id) => stopped.push(id));
     const t = await seed();
+    replies['git:worktree:status'] = { missing: false, clean: false, dirty: 1, untracked: 0, unpushed: 0 };
+    await taskStore.refresh(t.id);
     replies['git:worktree:remove'] = { refused: true, reason: 'unsaved', wouldLose: ['a.txt'] };
     const r = await taskStore.finish(t.id);
     expect(r).toMatchObject({ refused: true });
