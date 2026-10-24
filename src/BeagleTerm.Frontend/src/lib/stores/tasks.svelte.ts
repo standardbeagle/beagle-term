@@ -4,6 +4,9 @@ import { createGitClient, type GitTarget } from '$lib/stores/git';
 
 /** Attachment kind for a task. Mirrors `DesktopAttachmentKinds.Task`. */
 const TASK_ATTACHMENT_KIND = 'task';
+/** How long Finish keeps retrying a worktree removal after stopping the worker (about 4s). */
+const RELEASE_RETRIES = 8;
+const RELEASE_RETRY_MS = 500;
 
 /**
  * A task is one unit of parallel work in a repository: a branch checked out in its own worktree,
@@ -270,9 +273,15 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     if (removed.refused === true) return asRefusal(removed);
     if (removed.success !== true && task.workerId && stopWorker) {
       stopWorker(task.workerId);
-      removed = await remove();
-      if (!removed) return { done: false };
-      if (removed.refused === true) return asRefusal(removed);
+      // Stopping is a request: the process lets go of the directory a moment later, so one
+      // immediate retry loses that race (seen as "Could not finish the task" on a cold daemon).
+      for (let attempt = 0; attempt <= RELEASE_RETRIES; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, RELEASE_RETRY_MS));
+        removed = await remove();
+        if (!removed) return { done: false };
+        if (removed.refused === true) return asRefusal(removed);
+        if (removed.success === true) break;
+      }
     }
     if (removed.success !== true) return { done: false };
     // Where removal succeeded under a live worker (POSIX), it is now running in a deleted directory.

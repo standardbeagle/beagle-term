@@ -150,6 +150,38 @@ describe('finish and the worker', () => {
     expect(stopped).toEqual(['exec-9', 'exec-9']);
   });
 
+  it('keeps retrying while a stopped worker is still releasing the directory', async () => {
+    vi.useFakeTimers();
+    try {
+      taskStore.setWorkerStopper(() => {});
+      const t = await seed();
+      let n = 0;
+      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 3 ? { success: false } : { success: true }) : { success: true }));
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await pending).toMatchObject({ done: true });
+      expect(n).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up when the directory is never released', async () => {
+    vi.useFakeTimers();
+    try {
+      taskStore.setWorkerStopper(() => {});
+      const t = await seed();
+      let n = 0;
+      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n, { success: false }) : { success: true }));
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toEqual({ done: false });
+      expect(n).toBe(10); // the first attempt, then the retry after stopping, then 8 more
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves the worker alone when the daemon refuses', async () => {
     const stopped: string[] = [];
     taskStore.setWorkerStopper((id) => stopped.push(id));
