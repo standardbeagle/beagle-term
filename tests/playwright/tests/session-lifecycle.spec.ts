@@ -136,6 +136,17 @@ test('Ctrl+C before the daemon has started the command still cancels it', async 
     await expect(block.locator('.badge.cancelled')).toBeVisible({ timeout: 20_000 });
     await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
   } finally {
+    // The daemon owns this page's desktop, so closing the context leaves it behind — and the
+    // next spec that reloads restores it, cancelled command and all (sidebar-interactions'
+    // state dot then reads "error"). End it.
+    for (const p of context.pages()) {
+      await p.evaluate(async () => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, force?: boolean): Promise<boolean> };
+        };
+        await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, true);
+      }).catch(() => undefined);
+    }
     await context.close();
   }
 });
