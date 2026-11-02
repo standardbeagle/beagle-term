@@ -131,6 +131,11 @@
   let selectedIndex = $state(-1);
   let showDropdown = $state(false);
   let phantomText = $state('');
+  // The last popup's rows, kept on screen (read-only) while the next reply is in flight. Clearing
+  // the popup on every keystroke made it vanish and reappear ~150ms+ later — a flicker on each
+  // character. Only the paint is retained: `completions`/`completionResult` are cleared at once so
+  // no key can apply a list whose offsets belong to the previous input.
+  let ghostCompletions = $state<CompletionItem[]>([]);
   // The completion request currently in flight. Superseded on every keystroke: a request the
   // user has already typed past is not merely stale, it is wrong, so it is aborted rather than
   // left to race the new one.
@@ -226,6 +231,7 @@
     // flushSync required: this runs from a message-bus callback (outside Svelte's event
     // system), so $state updates won't propagate to the DOM without an explicit flush.
     flushSync(() => {
+      ghostCompletions = [];
       completionResult = result;
       completions = result.completions;
       selectedIndex = -1;
@@ -279,6 +285,7 @@
   }
 
   function clearCompletions() {
+    ghostCompletions = [];
     completions = [];
     completionResult = null;
     selectedIndex = -1;
@@ -304,6 +311,7 @@
       const matches = getSlashCommandCompletions(trimmed);
       if (matches.length > 0) {
         flushSync(() => {
+          ghostCompletions = [];
           completionResult = {
             replacementIndex: 0,
             replacementLength: trimmed.length,
@@ -580,8 +588,15 @@
     desktopStore.setInput(value);
     syncOverlayScroll();
 
-    // Clear existing completions on input change
-    clearCompletions();
+    // The list on screen no longer matches the input: make it inert at once, but leave it painted
+    // until the reply for the new input lands (see ghostCompletions).
+    if (!value.trim()) {
+      clearCompletions();
+    } else {
+      const shown = showDropdown && completions.length > 1 ? completions : null;
+      clearCompletions();
+      if (shown) ghostCompletions = shown;
+    }
 
     // Debounce completion requests for phantom text as you type
     if (debounceTimer) clearTimeout(debounceTimer);
@@ -640,7 +655,7 @@
   }
 
   // Group completions: smart pipeline completions first, then history, then native
-  function getGroupedCompletions(): {
+  function getGroupedCompletions(list: CompletionItem[]): {
     smartGroup: { typeName: string; kindLabel: string; items: { item: CompletionItem; globalIndex: number }[] } | null;
     historyGroup: { items: { item: CompletionItem; globalIndex: number }[] } | null;
     nativeItems: { item: CompletionItem; globalIndex: number }[];
@@ -651,8 +666,8 @@
     let typeName = '';
     let completionKind: string | undefined;
 
-    for (let i = 0; i < completions.length; i++) {
-      const item = completions[i];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       if (isPipelineCompletion(item)) {
         smart.push({ item, globalIndex: i });
         if (!typeName && item.sourceTypeName) {
@@ -786,10 +801,13 @@
     </button>
   {/if}
 
-  {#if showDropdown && completions.length > 1}
-    {@const grouped = getGroupedCompletions()}
+  {#if (showDropdown && completions.length > 1) || ghostCompletions.length > 1}
+    {@const live = showDropdown && completions.length > 1}
+    {@const grouped = getGroupedCompletions(live ? completions : ghostCompletions)}
     <div
       class="completion-dropdown"
+      class:ghost={!live}
+      aria-busy={!live}
       class:placement-below={dropdownPlacement === 'below'}
       style:max-height="{dropdownMaxHeight}px"
       role="listbox"
@@ -1117,6 +1135,11 @@
   /* Flipped: the input row is near the top of the window, so the list hangs below it.
      The shadow flips with it — a shadow cast upward under a list that opens downward
      reads as the panel belonging to whatever is above it. */
+  /* The previous list, held on screen until the reply for the new input arrives. Not interactive. */
+  .completion-dropdown.ghost {
+    pointer-events: none;
+  }
+
   .completion-dropdown.placement-below {
     bottom: auto;
     top: 100%;
