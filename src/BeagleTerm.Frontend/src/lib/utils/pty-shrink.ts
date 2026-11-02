@@ -18,6 +18,28 @@ export interface ShrinkBuffer {
 }
 
 /**
+ * Wrapper height for a terminal that is still RUNNING and has drawn `usedLines` rows: the content,
+ * never less than `minLines`, never more than the full inline height. A command whose output is a
+ * few lines (`git pull`) used to occupy the full height until it exited and then snap to its
+ * content; fitting as it goes removes the jump. Only the visible wrapper follows this — the PTY's
+ * row count stays at the full geometry, so the program is never sent a resize for it.
+ *
+ * @param alternateScreen  a full-screen program (htop, vim) owns the whole area: full height.
+ */
+export function computeLiveFitHeight(
+  usedLines: number,
+  cellHeight: number,
+  borderH: number,
+  maxHeight: number,
+  alternateScreen = false,
+  minLines = 1,
+): number {
+  if (alternateScreen || !(cellHeight > 0)) return maxHeight;
+  const lines = Math.max(minLines, usedLines);
+  return Math.min(maxHeight, Math.ceil(lines * cellHeight + borderH));
+}
+
+/**
  * Compute how many rows an exited terminal should display and the wrapper height.
  * @param buf          xterm active buffer
  * @param cellHeight   CSS-pixel height of one cell row

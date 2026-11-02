@@ -100,3 +100,36 @@ test('dragging the handle resizes the terminal and the height survives a desktop
   await page.keyboard.type('exit');
   await page.keyboard.press('Enter');
 });
+
+test('a running inline terminal fits its output instead of holding the full height', async ({
+  localPage: page
+}) => {
+  test.setTimeout(90_000);
+
+  await textarea(page).fill('/x pwsh');
+  await textarea(page).press('Enter');
+  await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toContain('PS ');
+
+  const wrapper = page.locator('.desktop-content:not(.hidden) .inline-pty');
+  const fitted = await wrapper.evaluate((el) => el.getBoundingClientRect().height);
+  // A prompt and a banner line are not 500px of output.
+  expect(fitted).toBeLessThan(300);
+
+  // Fitting is cosmetic: the PTY keeps the full row count, so the program is never resized.
+  const geometry = await readXtermGeometry(page);
+  expect(geometry?.rows ?? 0).toBeGreaterThan(15);
+
+  // More output grows the block (growth only, up to the full inline height).
+  await focusXterm(page);
+  await page.keyboard.type('1..60');
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(async () => wrapper.evaluate((el) => el.getBoundingClientRect().height), { timeout: 15_000 })
+    .toBeGreaterThan(fitted + 100);
+  expect((await readXtermGeometry(page))?.rows).toBe(geometry?.rows);
+
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+  await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
+});

@@ -28,6 +28,7 @@
    */
   import { onMount } from 'svelte';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
+  import { computeLiveFitHeight } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { on } from '$lib/stores/messages';
@@ -194,6 +195,56 @@
     desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
   }
 
+  // ── Live fit ────────────────────────────────────────────────────────────────
+  // A running block used to hold the full inline height until it exited and then snapped to its
+  // content (`git pull`: a tall empty box, then a jump). While live, only the VISIBLE wrapper
+  // follows the output: the container keeps its full pixel height, so the ResizeObserver never
+  // fires and the PTY keeps the full row count — the program is not sent a resize for cosmetics.
+  // Growth only; a full-screen (alternate-buffer) program gets the whole area at once.
+  let liveFit = false;
+  let liveFullHeight = 0;
+
+  function wrapperBorderH(): number {
+    if (!wrapperRef) return 0;
+    const style = getComputedStyle(wrapperRef);
+    return (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  }
+
+  function beginLiveFit(containerHeight: number) {
+    if (liveFit || exited || isFullscreen || !wrapperRef || !containerRef || !cellHeight) return;
+    liveFit = true;
+    liveFullHeight = containerHeight;
+    containerRef.style.height = `${containerHeight}px`;
+    wrapperRef.style.minHeight = '0';
+    wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, wrapperBorderH(), containerHeight + wrapperBorderH())}px`;
+  }
+
+  function growLiveFit() {
+    if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
+    const buf = pty.terminal.buffer.active;
+    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    const borderH = wrapperBorderH();
+    const next = computeLiveFitHeight(usedLines, cellHeight, borderH, liveFullHeight + borderH, buf.type === 'alternate');
+    if (next > (parseFloat(wrapperRef.style.height) || 0)) wrapperRef.style.height = `${next}px`;
+  }
+
+  /** @param keepHeight leave the wrapper at the height it shows now (a manual drag starts from it). */
+  function endLiveFit(keepHeight = false) {
+    if (!liveFit) return;
+    liveFit = false;
+    const shown = wrapperRef?.getBoundingClientRect().height ?? 0;
+    if (containerRef) containerRef.style.height = '';
+    if (wrapperRef) {
+      wrapperRef.style.minHeight = '';
+      wrapperRef.style.height = keepHeight && shown > 0 ? `${Math.round(shown)}px` : '';
+    }
+  }
+
+  // Full screen is owned by the layout: let go of the inline fit.
+  $effect(() => {
+    if (isFullscreen) endLiveFit();
+  });
+
   function handleContainerClick() {
     if (exited) return;
     focused = true;
@@ -322,6 +373,8 @@
       function handleExit(exitCode: number) {
         exited = true;
         focused = false;
+        // shrinkToContent sets the final height itself; just release the live fit's pixel lock.
+        endLiveFit(true);
         resizeObserver?.disconnect();
         resizeObserver = null;
         function waitAndShrink() {
@@ -353,6 +406,7 @@
           const buf = pty!.terminal.buffer.active;
           const pos = buf.baseY + buf.cursorY;
           if (pos > maxCursorY) maxCursorY = pos;
+          growLiveFit();
         });
       }
 
@@ -374,6 +428,7 @@
         lastCols = result.cols;
         lastRows = result.rows;
         ignoreResizeUntil = Date.now() + 2000;
+        beginLiveFit(rect.height);
 
         if (attachSessionId) {
           processId = attachSessionId;
@@ -568,6 +623,8 @@
 
     const startY = e.clientY;
     const startHeight = wrapperRef.getBoundingClientRect().height;
+    // The user is choosing a size now: stop fitting to the output (and keep what is on screen).
+    endLiveFit(true);
     resizingHeight = true;
 
     function onMove(ev: MouseEvent) {

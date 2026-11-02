@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeShrinkHeight, type ShrinkBuffer } from './pty-shrink';
+import { computeShrinkHeight, computeLiveFitHeight, type ShrinkBuffer } from './pty-shrink';
 
 /** Helper to build a mock buffer from an array of line strings. */
 function mockBuffer(lines: string[]): ShrinkBuffer {
@@ -115,5 +115,28 @@ describe('computeShrinkHeight', () => {
     const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
     expect(usedLines).toBe(4); // lines 0-3 inclusive
     expect(height).toBe(4 * CELL_H + BORDER);
+  });
+});
+
+describe('computeLiveFitHeight', () => {
+  it('fits a few lines of output instead of the full inline height', () => {
+    // 3 rows of 20px plus 2px of border, in a 500px block.
+    expect(computeLiveFitHeight(3, 20, 2, 500)).toBe(62);
+  });
+
+  it('never shows less than one row', () => {
+    expect(computeLiveFitHeight(0, 20, 2, 500)).toBe(22);
+  });
+
+  it('is capped at the full inline height', () => {
+    expect(computeLiveFitHeight(400, 20, 2, 500)).toBe(500);
+  });
+
+  it('gives a full-screen program the whole area at once', () => {
+    expect(computeLiveFitHeight(1, 20, 2, 500, true)).toBe(500);
+  });
+
+  it('falls back to the full height until a cell has been measured', () => {
+    expect(computeLiveFitHeight(3, 0, 2, 500)).toBe(500);
   });
 });
