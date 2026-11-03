@@ -145,6 +145,13 @@ public static class Program
         }
         else
         {
+            // `--exit` / `--close-all` (the Jump List tasks) talk to a running GUI; they never start one.
+            if (OperatingSystem.IsWindows() && AppControl.TryRunCommandLine(args))
+                return;
+
+            if (OperatingSystem.IsWindows())
+                WindowsShell.SetProcessAppId();
+
             var devUrl = GetStringArg(args, "--dev-url");
             using var host = new AppHost(devUrl);
             host.Run();
@@ -163,6 +170,10 @@ public static class Program
             {
                 DiagnosticLog.Log("Shutdown cleanup timed out after 3s — force exiting");
             }
+
+            // "Close all": only now, with the router gone, so nothing respawns the daemon.
+            if (host.CloseAllRequested)
+                AppControl.StopLocalDaemon("close all");
             Environment.Exit(0);
         }
     }

@@ -108,7 +108,49 @@ public sealed class AppHost : IDisposable
         // From here a crash is "stopped unexpectedly", not "could not start": the user has seen
         // the window, and the crash dialog says so (CrashExplainer).
         _window.RegisterWindowCreatedHandler((_, _) => Crash.CrashPhase.MarkRunning());
+
+        // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
+        // second `BeagleTerm.exe --exit` / `--close-all`. All four funnel into RequestCommand.
+        _router.RegisterAppHandlers(RequestCommand);
+        _control = new AppControl.Listener(RequestCommand);
+        if (OperatingSystem.IsWindows())
+        {
+            _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
+            _ = Task.Run(WindowsShell.PublishJumpList);
+        }
     }
+
+    private AppControl.Listener? _control;
+    private TrayIcon? _tray;
+
+    /// <summary>True when the run ended by "Close all": the caller stops the local daemon AFTER dispose.</summary>
+    public bool CloseAllRequested { get; private set; }
+
+    /// <summary>
+    /// Exit closes the window and leaves the sessions running (the tmux model). Close all also
+    /// stops the local daemon — but only once the router is disposed, because its bridge manager
+    /// reconnects (and respawns) a daemon that dies underneath it.
+    /// </summary>
+    private void RequestCommand(AppCommand command)
+    {
+        if (command == AppCommand.CloseAll) CloseAllRequested = true;
+        DiagnosticLog.Log($"[AppHost] {command} requested");
+        _window.Invoke(() => _window.Close());
+    }
+
+    private void ShowWindow()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        _window.Invoke(() =>
+        {
+            var handle = _window.WindowHandle;
+            ShowWindow(handle, 9 /* SW_RESTORE */);
+            SetForegroundWindow(handle);
+        });
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int cmd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
 
     public void Run()
     {
@@ -151,6 +193,8 @@ public sealed class AppHost : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _tray?.Dispose();
+        _control?.Dispose();
         _router.Dispose();
         _sessionManager.Dispose();
         WorkspaceConnectionManager.Default.Dispose();

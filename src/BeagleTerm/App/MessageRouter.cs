@@ -336,6 +336,17 @@ public sealed class MessageRouter : IDisposable
         });
     }
 
+    /// <summary>
+    /// The window's own life: `app:exit` closes the GUI and leaves sessions running; `app:closeAll`
+    /// also stops the local daemon. Registered by the host, which owns the window — the router
+    /// cannot close what it does not hold.
+    /// </summary>
+    internal void RegisterAppHandlers(Action<AppCommand> onCommand)
+    {
+        _dispatcher.RegisterHandler("app:exit", _ => { onCommand(AppCommand.Exit); return Task.CompletedTask; });
+        _dispatcher.RegisterHandler("app:closeAll", _ => { onCommand(AppCommand.CloseAll); return Task.CompletedTask; });
+    }
+
     public void HandleMessage(string message) => _dispatcher.HandleMessage(message);
 
     internal PluginService PluginService => _services.PluginService;
