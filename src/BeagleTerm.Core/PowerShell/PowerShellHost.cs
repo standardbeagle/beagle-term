@@ -519,14 +519,31 @@ public sealed class PowerShellHost : IDisposable
     /// </para>
     /// </summary>
     internal static string KeepObjectsForObjectCmdlets(string transpiled) =>
-        BashTextBeforeObjectCmdlet.Replace(transpiled, "| ");
+        BashTextBeforeObjectCmdlet.Replace(
+            BashNativeStdinBeforeObjectCmdlet.Replace(transpiled, "| "), "| ");
 
-    private static readonly System.Text.RegularExpressions.Regex BashTextBeforeObjectCmdlet = new(
-        @"\|\s*ForEach-Object\s*\{\s*Get-BashText\s+\$_\s*\}\s*\|\s*" +
-        @"(?=(?:[A-Za-z]+-Object|Format-[A-Za-z]+|ConvertTo-[A-Za-z]+|Export-[A-Za-z]+|Get-Member|Out-GridView)(?![\w-]))",
+    /// <summary>The cmdlets whose whole job is to shape objects (a whole name, never a prefix).</summary>
+    private const string ObjectCmdletNames =
+        @"(?:[A-Za-z]+-Object|Format-[A-Za-z]+|ConvertTo-[A-Za-z]+|Export-[A-Za-z]+|Get-Member|Out-GridView)";
+
+    private const System.Text.RegularExpressions.RegexOptions FlatteningOptions =
         System.Text.RegularExpressions.RegexOptions.IgnoreCase |
         System.Text.RegularExpressions.RegexOptions.CultureInvariant |
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+        System.Text.RegularExpressions.RegexOptions.Compiled;
+
+    // PsBash up to 0.11.x: `| ForEach-Object { Get-BashText $_ } | Select-Object …`. Still matched,
+    // because a session server on a host that was not redeployed can run an older module.
+    private static readonly System.Text.RegularExpressions.Regex BashTextBeforeObjectCmdlet = new(
+        @"\|\s*ForEach-Object\s*\{\s*Get-BashText\s+\$_\s*\}\s*\|\s*" +
+        @"(?=" + ObjectCmdletNames + @"(?![\w-]))",
+        FlatteningOptions);
+
+    // PsBash 0.12+: `| ConvertTo-BashNativeStdin 'Select-Object' | Select-Object …`. The helper takes the
+    // downstream command's NAME and renders the stream as native stdin text — for a cmdlet too, which
+    // is the same flattening. The quotes make the name match exact, so `'Select-ObjectFoo'` is left alone.
+    private static readonly System.Text.RegularExpressions.Regex BashNativeStdinBeforeObjectCmdlet = new(
+        @"\|\s*ConvertTo-BashNativeStdin\s+'" + ObjectCmdletNames + @"'\s*\|\s*",
+        FlatteningOptions);
 
     /// <summary>
     /// Get default PowerShell module paths for the current platform

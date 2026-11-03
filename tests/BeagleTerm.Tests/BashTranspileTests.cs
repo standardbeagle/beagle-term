@@ -34,15 +34,36 @@ public class BashTranspileStaticTests
         // For a cmdlet that reads text the bash rendering IS the right input.
         var result = PowerShellHost.TranspileBashStatic(command);
         Assert.NotNull(result);
-        Assert.Contains("Get-BashText", result);
+        // PsBash 0.11 spelled the flattening `ForEach-Object { Get-BashText $_ }`; 0.12+ spells it
+        // `ConvertTo-BashNativeStdin '<cmdlet>'`. Either way it is still in front of a text reader.
+        Assert.True(
+            result!.Contains("Get-BashText", StringComparison.Ordinal) ||
+            result.Contains("ConvertTo-BashNativeStdin", StringComparison.Ordinal),
+            $"expected the bash text flattening to be kept, got: {result}");
     }
 
-    [Fact]
-    public void ObjectCmdletMatch_IsAWholeName_NotAPrefix()
+    [Theory]
+    [InlineData("Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-ObjectFoo")]
+    [InlineData("Invoke-BashLs | ConvertTo-BashNativeStdin 'Select-ObjectFoo' | Select-ObjectFoo")]
+    public void ObjectCmdletMatch_IsAWholeName_NotAPrefix(string transpiled)
     {
         // `Select-ObjectFoo` is somebody's own command; nothing is known about what it reads.
-        const string transpiled = "Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-ObjectFoo";
         Assert.Equal(transpiled, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
+    }
+
+    [Theory]
+    [InlineData(
+        "Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-Object -First 3",
+        "Invoke-BashLs | Select-Object -First 3")]
+    [InlineData(
+        "Invoke-BashLs | ConvertTo-BashNativeStdin 'Select-Object' | Select-Object -First 3",
+        "Invoke-BashLs | Select-Object -First 3")]
+    [InlineData(
+        "Invoke-BashLs | ConvertTo-BashNativeStdin 'Sort-Object' | Sort-Object Name | ConvertTo-BashNativeStdin 'Select-Object' | Select-Object -First 1",
+        "Invoke-BashLs | Sort-Object Name | Select-Object -First 1")]
+    public void KeepObjects_RemovesTheFlattening_InEitherSpelling(string transpiled, string expected)
+    {
+        Assert.Equal(expected, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
     }
 
     [Fact]
