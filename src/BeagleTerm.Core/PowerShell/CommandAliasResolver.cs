@@ -392,6 +392,7 @@ public static class CommandAliasResolver
         }
 
         var pinnedArgs = "";
+        var pinnedEnv = "";
         for (var depth = 0; depth < 8 && info is not null; depth++)
         {
             switch (info)
@@ -403,7 +404,9 @@ public static class CommandAliasResolver
 
                 case System.Management.Automation.FunctionInfo fn:
                 {
-                    var (head, wrapperArgs) = ParseWrapperBody(fn.Definition);
+                    var (head, wrapperArgs, wrapperEnv) = ParseWrapperBody(fn.Definition);
+                    if (wrapperEnv.Length > 0)
+                        pinnedEnv = pinnedEnv.Length == 0 ? wrapperEnv : $"{wrapperEnv} {pinnedEnv}";
                     if (head is null ||
                         string.Equals(head, fn.Name, StringComparison.OrdinalIgnoreCase))
                     {
@@ -437,7 +440,11 @@ public static class CommandAliasResolver
             return null;
         }
 
-        var parts = new List<string> { info.Name };
+        // A PTY spawns an executable directly, so `VAR=1 cmd` has to go through env(1) to
+        // reach the child; the alias's `VAR=1` prefix is otherwise silently dropped.
+        var parts = new List<string>();
+        if (pinnedEnv.Length > 0) { parts.Add("env"); parts.Add(pinnedEnv); }
+        parts.Add(info.Name);
         if (pinnedArgs.Length > 0) parts.Add(pinnedArgs);
         if (userArgs.Length > 0) parts.Add(userArgs);
         return string.Join(' ', parts);
@@ -597,16 +604,16 @@ public static class CommandAliasResolver
     /// PowerShell to a PTY and costs the user their rich object output, so anything that is not
     /// obviously a single concrete invocation is left alone.
     /// </remarks>
-    private static (string? Head, string PinnedArgs) ParseWrapperBody(string? body)
+    private static (string? Head, string PinnedArgs, string PinnedEnv) ParseWrapperBody(string? body)
     {
-        if (string.IsNullOrWhiteSpace(body)) return (null, "");
+        if (string.IsNullOrWhiteSpace(body)) return (null, "", "");
 
         var ast = SmaLang.Parser.ParseInput(body, out _, out var errors);
-        if (errors is { Length: > 0 }) return (null, "");
+        if (errors is { Length: > 0 }) return (null, "", "");
 
         // A param block means the wrapper transforms its input; expanding it would drop that.
         if (ast.Find(a => a is SmaLang.ParamBlockAst, searchNestedScriptBlocks: true) is not null)
-            return (null, "");
+            return (null, "", "");
 
         var commands = ast
             .FindAll(a => a is SmaLang.CommandAst, searchNestedScriptBlocks: true)
@@ -614,15 +621,30 @@ public static class CommandAliasResolver
             .ToList();
 
         // Not exactly one invocation — a pipeline or multi-step function is real PowerShell.
-        if (commands.Count != 1) return (null, "");
+        if (commands.Count != 1) return (null, "", "");
 
         var command = commands[0];
-        var head = command.GetCommandName();
-        if (string.IsNullOrEmpty(head)) return (null, "");
-        if (IsPowerShellSyntax(head) || PowerShellKeywords.Contains(head)) return (null, "");
+
+        // ps-bash wraps `alias x='VAR=1 cmd'` as `& VAR=1 cmd @args`. PowerShell cannot run that
+        // (VAR=1 is not a command), but it is the user's bash intent: leading NAME=value words are
+        // an environment prefix for the command that follows.
+        var elements = command.CommandElements.ToList();
+        var env = new List<string>();
+        while (elements.Count > 1 && elements[0] is SmaLang.StringConstantExpressionAst envWord
+               && EnvAssignment.IsMatch(envWord.Extent.Text))
+        {
+            env.Add(envWord.Extent.Text);
+            elements.RemoveAt(0);
+        }
+
+        var head = env.Count > 0
+            ? (elements[0] as SmaLang.StringConstantExpressionAst)?.Value
+            : command.GetCommandName();
+        if (string.IsNullOrEmpty(head)) return (null, "", "");
+        if (IsPowerShellSyntax(head) || PowerShellKeywords.Contains(head)) return (null, "", "");
 
         var pinned = new List<string>();
-        foreach (var element in command.CommandElements.Skip(1))
+        foreach (var element in elements.Skip(1))
         {
             var text = element.Extent.Text;
 
@@ -636,13 +658,13 @@ public static class CommandAliasResolver
             if (element is not SmaLang.StringConstantExpressionAst
                 and not SmaLang.CommandParameterAst)
             {
-                return (null, "");
+                return (null, "", "");
             }
 
             pinned.Add(text);
         }
 
-        return (head, string.Join(' ', pinned));
+        return (head, string.Join(' ', pinned), string.Join(' ', env));
     }
 
     /// <summary>
@@ -650,4 +672,7 @@ public static class CommandAliasResolver
     /// genuine PowerShell that must not be re-routed to a PTY.
     /// </summary>
     private static string? FirstCommandToken(string? body) => ParseWrapperBody(body).Head;
+
+    private static readonly System.Text.RegularExpressions.Regex EnvAssignment =
+        new(@"^[A-Za-z_][A-Za-z0-9_]*=\S*$", System.Text.RegularExpressions.RegexOptions.Compiled);
 }

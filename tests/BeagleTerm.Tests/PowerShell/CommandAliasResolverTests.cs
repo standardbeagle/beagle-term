@@ -295,6 +295,32 @@ public class CommandAliasResolverTests
         Assert.DoesNotContain("bt-cdsp", decision.ExpandedCommand);
     }
 
+    // `alias cdsp='CLAUDE_FLAG=1 claude --dangerously-skip-permissions'` — ps-bash 0.11 wraps it as
+    // `& CLAUDE_FLAG=1 claude ... @args`, which PowerShell cannot execute. The env prefix is the
+    // user's bash intent: route to a PTY and carry the variable through env(1).
+    [Fact]
+    public void ResolveForPty_EnvPrefixedWrapper_RoutesToPtyAndCarriesTheEnv()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-cdsp-env {{ & BT_FLAG=1 {NativeExe} --pinned @args }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-cdsp-env --typed", rs);
+
+        Assert.True(decision.UsePty);
+        Assert.Equal($"env BT_FLAG=1 {NativeExe} --pinned --typed", decision.ExpandedCommand);
+    }
+
+    [Fact]
+    public void ShouldUsePty_EnvPrefixedWrapper_RoutesToPty()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-cdsp-env2 {{ & BT_A=1 BT_B=2 {NativeExe} @args }}");
+
+        Assert.True(CommandAliasResolver.ShouldUsePty("bt-cdsp-env2", rs));
+        Assert.Equal($"env BT_A=1 BT_B=2 {NativeExe}",
+            CommandAliasResolver.ResolveForPty("bt-cdsp-env2", rs).ExpandedCommand);
+    }
+
     [Fact]
     public void ResolveForPty_WrapperFunction_PinnedFlagsPrecedeUserArgs()
     {
