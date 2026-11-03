@@ -184,6 +184,14 @@ export interface ExecutionRenderState {
    *  Applied as inline style on remount so the terminal doesn't flash
    *  back to its default 300px height. */
   shrunkHeight?: string;
+  /**
+   * The terminal's last screen (scrollback included), serialized by xterm's SerializeAddon, and
+   * the column width it was drawn at. Taken when an inline PTY exits and when a mounted one is
+   * torn down. A COMPLETED block has no process left to attach to, so a remount (a foreground
+   * switch, a dock) has nothing else to draw from: it replays this into a read-only terminal.
+   * Without it the block came back as an empty box where its output had been.
+   */
+  screen?: { data: string; cols: number };
 }
 
 export interface Execution {

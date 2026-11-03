@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest';
 
 // Mounts the REAL terminal block; force Svelte's client build (see file-editor.test.ts).
 vi.mock('svelte', async () => {
@@ -38,7 +38,7 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       this.options = { ...options };
       FakeTerminal.instances.push(this);
     }
-    loadAddon() {}
+    loadAddon(addon: { terminal?: FakeTerminal }) { addon.terminal = this; }
     attachCustomKeyEventHandler() {}
     open(container: HTMLElement) {
       this.element = document.createElement('div');
@@ -58,13 +58,17 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     scrollToTop() {}
     dispose() { this.disposed = true; }
   }
-  class Addon {}
+  class Addon { terminal?: FakeTerminal; }
+  /** The screen as replayable bytes: here, everything the terminal was given. */
+  class SerializeAddon extends Addon {
+    serialize() { return this.terminal?.written.join('') ?? ''; }
+  }
 
   return {
     handlers: new Map<string, Set<(payload: unknown) => void>>(),
     mockSend: vi.fn(),
     gate: { opened, open },
-    FakeTerminal: Object.assign(FakeTerminal, { Addon })
+    FakeTerminal: Object.assign(FakeTerminal, { Addon, SerializeAddon })
   };
 });
 
@@ -89,12 +93,14 @@ vi.mock('../terminal/xterm', async () => {
     WebLinksAddon: FakeTerminal.Addon,
     Unicode11Addon: FakeTerminal.Addon,
     UnicodeGraphemesAddon: FakeTerminal.Addon,
-    SerializeAddon: FakeTerminal.Addon
+    SerializeAddon: FakeTerminal.SerializeAddon
   };
 });
 
 import InlinePtyTerminal from './InlinePtyTerminal.svelte';
 import { processStore } from '$lib/stores/process.svelte';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import type { ExecutionRenderState } from '$lib/types';
 
 const mounted: Array<{ instance: Record<string, unknown>; host: HTMLElement }> = [];
 
@@ -192,5 +198,98 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     expect(sent('process:spawn')).toHaveLength(0);
     expect(sent('process:attach')[0]).toMatchObject({ processId: 'proc-2', cols: 99, rows: 18 });
     expect(FakeTerminal.instances[0].written.join('')).toBe('screen');
+  });
+});
+
+/**
+ * A completed block has no process to re-attach to, so its remount (a foreground switch, a dock)
+ * has only what the store kept. It kept the height and nothing else, and the block came back as
+ * an empty box where `git status` had been.
+ */
+describe('an inline terminal\'s screen across a remount', () => {
+  const renderStates = new Map<string, ExecutionRenderState>();
+
+  beforeAll(() => {
+    // Opened by the first describe already; opened here too so this one also runs alone.
+    gate.open();
+  });
+
+  beforeEach(() => {
+    renderStates.clear();
+    vi.spyOn(desktopStore, 'getExecutionRenderState').mockImplementation((id) => renderStates.get(id));
+    vi.spyOn(desktopStore, 'updateExecutionRenderState').mockImplementation((id, update) => {
+      renderStates.set(id, { ...renderStates.get(id), ...update });
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    // restoreAllMocks also drops beforeAll's layout stub; put it back for the next test.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect
+    );
+  });
+
+  it('keeps the screen of a terminal that exits', async () => {
+    mountBlock({ executionId: 'exec-exits', command: 'git', args: ['--version'] });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId, processId: 'proc-git', pid: 7, sessionManagerId: 'sm-1' });
+    deliver('process:output', { processId: 'proc-git', data: btoa('git version 2.35.3\r\n') });
+    deliver('process:exited', { processId: 'proc-git', exitCode: 0 });
+
+    await vi.waitFor(() => expect(renderStates.get('exec-exits')?.screen).toBeDefined());
+    expect(renderStates.get('exec-exits')).toMatchObject({
+      shrunkHeight: expect.stringMatching(/px$/),
+      screen: { data: 'git version 2.35.3\r\n', cols: 99 }
+    });
+  });
+
+  it('replays a completed block\'s screen into a read-only terminal, attaching to nothing', async () => {
+    renderStates.set('exec-done', {
+      shrunkHeight: '18px',
+      screen: { data: 'git version 2.35.3\r\n', cols: 120 }
+    });
+
+    const { host } = mountBlock({ executionId: 'exec-done', command: 'git', completed: true });
+
+    await vi.waitFor(() => expect(FakeTerminal.instances).toHaveLength(1));
+    const term = FakeTerminal.instances[0];
+    expect(term.written.join('')).toBe('git version 2.35.3\r\n');
+    expect(term.cols).toBe(120);
+    expect(term.options.disableStdin).toBe(true);
+    expect(host.querySelector('.inline-pty')?.classList.contains('exited')).toBe(true);
+    // The process is gone: nothing is spawned for it, and nothing tries to attach to it.
+    await pastFirstLayout();
+    expect(sent('process:spawn')).toHaveLength(0);
+    expect(sent('process:attach')).toHaveLength(0);
+    // The replay is not mistaken for new contents: what was kept is kept.
+    expect(renderStates.get('exec-done')?.screen).toEqual({ data: 'git version 2.35.3\r\n', cols: 120 });
+  });
+
+  it('keeps what a running terminal showed when it is unmounted, for a block that ends meanwhile', async () => {
+    const { instance, host } = mountBlock({ executionId: 'exec-running', attachSessionId: 'proc-run' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    deliver('process:output', { processId: 'proc-run', data: btoa('building...\r\n') });
+
+    const unmounting = unmount(instance);
+    // Never written from inside the teardown itself: a teardown reads `$state` as it was before
+    // the batch, so a write there copies a block that was just REMOVED back into the store (a
+    // Ctrl+L'd terminal came back live). It lands once the flush is over.
+    expect(renderStates.get('exec-running')?.screen).toBeUndefined();
+    await unmounting;
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    host.remove();
+
+    await vi.waitFor(() =>
+      expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99 })
+    );
+  });
+
+  it('a completed block with nothing kept still mounts, as an empty record', async () => {
+    mountBlock({ executionId: 'exec-legacy', command: 'git', completed: true });
+    await pastFirstLayout();
+    expect(FakeTerminal.instances).toHaveLength(0);
+    expect(sent('process:spawn')).toHaveLength(0);
   });
 });

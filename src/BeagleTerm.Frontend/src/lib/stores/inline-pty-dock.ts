@@ -94,14 +94,19 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     send('desktop:forgetAttachment', { id: daemonProcessId });
 
     ctx.addProcess(desktopId, tile);
+    // addProcess put the new tile in front; docking is "not taking room", so the prompt the
+    // user typed into stays where it was. Put it back BEFORE docking: `dock` flushes (dock.svelte
+    // `setDocked`), and a flush with the tile in front paints the owner's transcript out and back
+    // in — every block in it remounts. A completed inline terminal then came back empty, and one
+    // whose process had exited but not yet been reported (the daemon drains a ConPTY for ~2s
+    // before `process.exited`) re-attached to a dead process: "Cannot attach process in state
+    // 'Exited'" where its output had been.
+    ctx.setForeground(desktopId, ownerId);
     deps.createDesktopPtyTerminal(tileId, { command: tile.command, args: tile.args }, {
       sessionManagerId,
       attachSessionId: daemonProcessId
     });
     deps.dock(desktopId, tileId);
-    // addProcess put the new tile in front; docking is "not taking room", so the prompt the
-    // user typed into stays where it was.
-    ctx.setForeground(desktopId, ownerId);
     return { ok: true, processId: tileId };
   }
 

@@ -745,6 +745,30 @@ describe('docking an inline terminal', () => {
     expect(attach).toMatchObject({ attachSessionId: 'process:htop', sessionManagerId: 'sm-1' });
   });
 
+  // Docking flushes (dock.svelte `setDocked`). Flushed with the new tile in front, the tab's
+  // transcript was painted out and back in, and every block in it remounted: a completed terminal
+  // came back empty, and one whose exit the daemon had not yet reported re-attached to a dead
+  // process ("Cannot attach process in state 'Exited'"). The owner is back in front before then.
+  it('never shows the new tile in front, so the tab\'s other blocks are not remounted', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    startInlinePty('process:git');
+    const executionId = startInlinePty('process:htop');
+    const foregroundWhenDocked: (string | null)[] = [];
+    const dockSpy = vi.spyOn(dockStore, 'dock').mockImplementation(() => {
+      foregroundWhenDocked.push(desktopStore.desktops[0].foregroundProcessId);
+    });
+
+    try {
+      const outcome = desktopStore.dockTerminal(executionId);
+      expect(outcome.ok).toBe(true);
+      expect(foregroundWhenDocked).toEqual(['d1-p0']);
+    } finally {
+      dockSpy.mockRestore();
+    }
+  });
+
   it('closing the docked tile kills only its own process, not its tab\'s other terminals', async () => {
     restoreWslTab();
     await Promise.resolve();

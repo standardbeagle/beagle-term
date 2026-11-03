@@ -16,6 +16,9 @@
    *
    * Preserved via ExecutionRenderState:
    *   - shrunkHeight: pixel height after an exited terminal shrinks to fit
+   *   - screen: the terminal's serialized screen, taken at exit and at teardown. A COMPLETED
+   *     block has no process to re-attach to, so its remount replays this into a read-only
+   *     terminal — before, it remounted as an empty box where its output had been.
    *
    * UNMOUNT NEVER KILLS THE PROCESS. The session lives in the session server
    * (tmux model) and outlives this component; a remount for a still-running
@@ -39,6 +42,7 @@
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import type { ExecutionRenderState } from '$lib/types';
 
   interface Props {
     command?: string;
@@ -90,6 +94,8 @@
   let ignoreResizeUntil = 0;
   let pendingWrites = 0;
   let maxCursorY = 0;
+  /** The store already holds this terminal's final screen (shrinkToContent, or a replay of it). */
+  let screenSaved = false;
 
   // Desktop lifecycle: save terminal state before hide, restore on show.
   // The callbacks are read when FIRED, not when registered, so the effect below
@@ -191,8 +197,39 @@
     const h = `${Math.ceil(canvasH + borderH)}px`;
     wrapperRef.style.height = h;
     wrapperRef.style.minHeight = 'auto';
-    // Persist to store so height survives component destroy/recreate on desktop switch
-    desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
+    // Persist to store so height AND contents survive component destroy/recreate
+    const screen = captureScreen();
+    desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
+    if (screen) screenSaved = true;
+  }
+
+  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
+  function captureScreen(): ExecutionRenderState['screen'] | undefined {
+    if (!pty) return undefined;
+    try {
+      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols };
+    } catch (err) {
+      console.warn('[pty] could not serialize the terminal screen', err);
+      return undefined;
+    }
+  }
+
+  /**
+   * Draws a completed block's saved screen into a fresh, read-only terminal, then fits the block
+   * to it exactly as the exit did. No process, no subscriptions: the block is a record now.
+   */
+  function replayScreen(xterm: XtermModule, screen: NonNullable<ExecutionRenderState['screen']>) {
+    if (!containerRef) return;
+    pty = createPtyInstance(xterm, containerRef);
+    pty.terminal.options.disableStdin = true;
+    // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
+    if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
+    pendingWrites++;
+    pty.terminal.write(screen.data, () => {
+      pendingWrites--;
+      if (destroyed || !pty) return;
+      shrinkToContent();
+    });
   }
 
   // ── Live fit ────────────────────────────────────────────────────────────────
@@ -292,6 +329,51 @@
   }
 
   onMount(() => {
+    let unsubProcessSpawned: (() => void) | null = null;
+    let unsubProcessExited: (() => void) | null = null;
+    let unsubProcessError: (() => void) | null = null;
+    let unsubSpawnFailed: (() => void) | null = null;
+    let unsubSpawnResent: (() => void) | null = null;
+    let unsubProcessOutput: (() => void) | null = null;
+
+    const teardown = () => {
+      destroyed = true;
+      if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
+      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
+      if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
+      if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
+      if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
+      unsubProcessSpawned?.();
+      unsubProcessExited?.();
+      unsubProcessError?.();
+      unsubSpawnFailed?.();
+      unsubSpawnResent?.();
+      unsubProcessOutput?.();
+      resizeObserver?.disconnect();
+      // What is on screen, for a remount that finds the block completed: its process may exit
+      // while nothing is mounted (the store ends the block then), and an exit whose shrink this
+      // teardown just cancelled never saved it. A still-running block re-attaches instead and
+      // the server repaints it, so for that one this is never read.
+      //
+      // Taken now (the terminal is disposed below) but WRITTEN after this batch: a teardown reads
+      // `$state` as it was before the batch, so a write from here would find a block that was just
+      // removed (Ctrl+L, a close) still in its process state and copy it back in — a live block
+      // resurrected from nothing. A microtask runs once the flush has committed, when a removed
+      // block is really gone and the write finds nothing to update.
+      if (!screenSaved) {
+        const screen = captureScreen();
+        const executionId = _executionId;
+        if (screen) queueMicrotask(() => desktopStore.updateExecutionRenderState(executionId, { screen }));
+      }
+      // Deliberately no kill here: an unmount is a detach, never a close. See the header —
+      // the process is server-owned and the next mount re-attaches to it. The kill happens
+      // where the execution block is removed (execution-actions.removeExecutions), which is the
+      // only act that actually ends it.
+      pty?.dispose();
+      pty = null;
+    };
+
     if (completed) {
       const renderState = desktopStore.getExecutionRenderState(_executionId);
       if (renderState?.shrunkHeight && wrapperRef) {
@@ -299,7 +381,18 @@
         wrapperRef.style.minHeight = 'auto';
         exited = true;
       }
-      return;
+      // The process is gone, so there is nothing to attach to: the block's contents are the
+      // screen it was left with. Replayed read-only; the store already holds it.
+      const screen = renderState?.screen;
+      if (screen) {
+        exited = true;
+        screenSaved = true;
+        loadXterm().then(
+          (xterm) => { if (!destroyed) replayScreen(xterm, screen); },
+          (cause: unknown) => { console.warn('[pty] terminal emulator failed to load', cause); }
+        );
+      }
+      return teardown;
     }
 
     if (!sessionManagerId && !attachSessionId) {
@@ -310,13 +403,6 @@
     // terminal, the layout pass that spawns or attaches, the subscriptions — starts once it has
     // landed, in the order it always ran, so no process exists for this block before the
     // terminal that will draw it does. An unmount while it loads starts nothing.
-    let unsubProcessSpawned: (() => void) | null = null;
-    let unsubProcessExited: (() => void) | null = null;
-    let unsubProcessError: (() => void) | null = null;
-    let unsubSpawnFailed: (() => void) | null = null;
-    let unsubSpawnResent: (() => void) | null = null;
-    let unsubProcessOutput: (() => void) | null = null;
-
     loadXterm().then(
       (xterm) => {
         if (!destroyed) startTerminal(xterm);
@@ -579,28 +665,7 @@
       }
     }
 
-    return () => {
-      destroyed = true;
-      if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
-      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
-      if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
-      if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
-      if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
-      if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
-      unsubProcessSpawned?.();
-      unsubProcessExited?.();
-      unsubProcessError?.();
-      unsubSpawnFailed?.();
-      unsubSpawnResent?.();
-      unsubProcessOutput?.();
-      resizeObserver?.disconnect();
-      // Deliberately no kill here: an unmount is a detach, never a close. See the header —
-      // the process is server-owned and the next mount re-attaches to it. The kill happens
-      // where the execution block is removed (execution-actions.removeExecutions), which is the
-      // only act that actually ends it.
-      pty?.dispose();
-      pty = null;
-    };
+    return teardown;
   });
 
   // ── Drag to resize ──────────────────────────────────────────────────────────
