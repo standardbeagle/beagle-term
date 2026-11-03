@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { keybindingsStore, type KeyBinding } from '$lib/stores/keybindings.svelte';
 
   interface Props {
     onClose: () => void;
@@ -8,84 +8,88 @@
 
   let { onClose }: Props = $props();
 
-  const tier1 = keybindingsStore.getBindingsByTier(1);
-  const tier2 = keybindingsStore.getBindingsByTier(2);
-  const tier3 = keybindingsStore.getBindingsByTier(3);
-  const treeBindings = keybindingsStore.getTreeBindings();
+  interface Section {
+    title: string;
+    badge: string;
+    bindings: KeyBinding<string>[];
+  }
+
+  const sections: Section[] = [
+    { title: 'Browsing history', badge: 'Alt+Up to enter', bindings: keybindingsStore.getBlockBindings() },
+    { title: 'Desktop Management', badge: 'Ctrl', bindings: keybindingsStore.getBindingsByTier(1) },
+    { title: 'Process Management', badge: 'Shift+Alt', bindings: keybindingsStore.getBindingsByTier(2) },
+    { title: 'Advanced', badge: 'Ctrl+Alt', bindings: keybindingsStore.getBindingsByTier(3) },
+    { title: 'General', badge: '', bindings: keybindingsStore.getBindingsByTier(4) },
+    { title: 'Directory Tree / Object Navigator', badge: 'when focused', bindings: keybindingsStore.getTreeBindings() },
+  ];
+
+  let query = $state('');
+  let filterEl: HTMLInputElement | undefined = $state();
+
+  const visible = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sections;
+    return sections
+      .map((sec) => ({
+        ...sec,
+        bindings: sec.bindings.filter(
+          (b) => b.keys.toLowerCase().includes(q) || b.description.toLowerCase().includes(q)
+            || sec.title.toLowerCase().includes(q),
+        ),
+      }))
+      .filter((sec) => sec.bindings.length > 0);
+  });
 
   onMount(() => {
-    function dismiss(event: KeyboardEvent | MouseEvent) {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
+    filterEl?.focus();
+    // Capture phase so the terminal underneath never sees keys meant for the help.
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape' || event.key === 'F1') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
     }
-    // Dismiss on any key or click (capture phase to beat xterm)
-    window.addEventListener('keydown', dismiss, { capture: true, once: true });
-    window.addEventListener('click', dismiss, { capture: true, once: true });
-    return () => {
-      window.removeEventListener('keydown', dismiss, { capture: true });
-      window.removeEventListener('click', dismiss, { capture: true });
-    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
   });
 </script>
 
-<div class="overlay">
-  <div class="help-card">
-    <h2>Keybindings</h2>
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="overlay" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  <div class="help-card" role="dialog" aria-modal="true" aria-label="Keyboard help">
+    <h2>Keyboard help</h2>
+    <input
+      bind:this={filterEl}
+      bind:value={query}
+      class="filter"
+      type="search"
+      placeholder="Filter by key or action…"
+      spellcheck="false"
+      autocomplete="off"
+    />
 
-    <h3 class="tier-header">Desktop Management <span class="modifier-badge">Ctrl</span></h3>
-    <table>
-      <thead><tr><th>Keys</th><th>Action</th></tr></thead>
-      <tbody>
-        {#each tier1 as binding}
-          <tr>
-            <td class="key-cell"><kbd>{binding.keys}</kbd></td>
-            <td>{binding.description}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    {#each visible as sec (sec.title)}
+      <h3 class="tier-header">
+        {sec.title}
+        {#if sec.badge}<span class="modifier-badge">{sec.badge}</span>{/if}
+      </h3>
+      <table>
+        <tbody>
+          {#each sec.bindings as binding}
+            <tr>
+              <td class="key-cell"><kbd>{binding.keys}</kbd></td>
+              <td>{binding.description}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else}
+      <p class="empty">Nothing matches “{query}”.</p>
+    {/each}
 
-    <h3 class="tier-header">Process Management <span class="modifier-badge">Shift+Alt</span></h3>
-    <table>
-      <thead><tr><th>Keys</th><th>Action</th></tr></thead>
-      <tbody>
-        {#each tier2 as binding}
-          <tr>
-            <td class="key-cell"><kbd>{binding.keys}</kbd></td>
-            <td>{binding.description}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-
-    <h3 class="tier-header">Advanced <span class="modifier-badge">Ctrl+Alt</span></h3>
-    <table>
-      <thead><tr><th>Keys</th><th>Action</th></tr></thead>
-      <tbody>
-        {#each tier3 as binding}
-          <tr>
-            <td class="key-cell"><kbd>{binding.keys}</kbd></td>
-            <td>{binding.description}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-
-    <h3 class="tier-header">Directory Tree / Object Navigator <span class="modifier-badge">when focused</span></h3>
-    <table>
-      <thead><tr><th>Keys</th><th>Action</th></tr></thead>
-      <tbody>
-        {#each treeBindings as binding}
-          <tr>
-            <td class="key-cell"><kbd>{binding.keys}</kbd></td>
-            <td>{binding.description}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-
-    <p class="dismiss-hint">Press any key or click to dismiss</p>
+    <p class="dismiss-hint">Esc or F1 to close · type to filter</p>
   </div>
 </div>
 
@@ -148,15 +152,6 @@
     border-collapse: collapse;
   }
 
-  thead th {
-    text-align: left;
-    font-size: 0.8em;
-    font-weight: 500;
-    color: var(--text-subtle);
-    padding: 4px 8px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-
   tbody td {
     padding: 6px 8px;
     font-size: 0.9em;
@@ -179,6 +174,29 @@
     color: var(--text-primary);
     min-width: 18px;
     text-align: center;
+  }
+
+  .filter {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0 0 12px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+  }
+
+  .filter:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .empty {
+    color: var(--text-subtle);
+    text-align: center;
+    margin: 24px 0;
   }
 
   .dismiss-hint {

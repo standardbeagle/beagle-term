@@ -47,7 +47,25 @@ export type KeybindingAction =
   // Sidebar
   | 'sidebar:toggle-collapse'
   // Command input
-  | 'command:focus';
+  | 'command:focus'
+  // General
+  | 'help:toggle';
+
+/** Moving through the command history blocks (context: `blocks`). */
+export type BlockAction =
+  | 'block:enter'
+  | 'block:prev'
+  | 'block:next'
+  | 'block:first'
+  | 'block:last'
+  | 'block:prev-live'
+  | 'block:next-live'
+  | 'block:toggle'
+  | 'block:stop'
+  | 'block:dock'
+  | 'block:fullscreen'
+  | 'block:exit'
+  | 'block:help';
 
 /** Tree / object-navigator navigation actions (context: `tree`). */
 export type TreeAction =
@@ -60,16 +78,16 @@ export type TreeAction =
   | 'tree:activate'
   | 'tree:info';
 
-export type KeyContext = 'global' | 'tree';
+export type KeyContext = 'global' | 'tree' | 'blocks';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction> {
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
   description: string;
   context: KeyContext;
-  /** Help-overlay grouping for the `global` context. */
-  tier?: 1 | 2 | 3;
+  /** Help-overlay grouping for the `global` context (4 = unmodified general keys). */
+  tier?: 1 | 2 | 3 | 4;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,6 +128,31 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   // Tier 3: Ctrl+Alt
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
+
+  // Tier 4: no modifier
+  { keys: 'F1', action: 'help:toggle', description: 'Show / hide this help', context: 'global', tier: 4 },
+];
+
+/**
+ * Walking the history. `Alt+Up` is the only entry point (from the command input, or from
+ * anywhere in the terminal pane); the rest apply while a block header has focus. Bare letters
+ * are safe here because a header is not a text field. Dispatched locally by Terminal.svelte.
+ */
+const BLOCK_BINDINGS: KeyBinding<BlockAction>[] = [
+  { keys: 'Alt+Up', action: 'block:enter', description: 'Browse history blocks (from the input)', context: 'blocks' },
+  { keys: 'Up', action: 'block:prev', description: 'Previous block', context: 'blocks' },
+  { keys: 'Down', action: 'block:next', description: 'Next block (past the last returns to the input)', context: 'blocks' },
+  { keys: 'Home', action: 'block:first', description: 'First block', context: 'blocks' },
+  { keys: 'End', action: 'block:last', description: 'Last block', context: 'blocks' },
+  { keys: 'P', action: 'block:prev-live', description: 'Previous running block', context: 'blocks' },
+  { keys: 'N', action: 'block:next-live', description: 'Next running block', context: 'blocks' },
+  { keys: 'Enter', action: 'block:toggle', description: 'Fold / unfold output', context: 'blocks' },
+  { keys: 'Space', action: 'block:toggle', description: 'Fold / unfold output', context: 'blocks' },
+  { keys: 'X', action: 'block:stop', description: 'Stop / dismiss the command', context: 'blocks' },
+  { keys: 'D', action: 'block:dock', description: 'Dock the terminal to the right rail', context: 'blocks' },
+  { keys: 'F', action: 'block:fullscreen', description: 'Toggle fullscreen terminal', context: 'blocks' },
+  { keys: 'Esc', action: 'block:exit', description: 'Back to the command input', context: 'blocks' },
+  { keys: '?', action: 'block:help', description: 'Open this help', context: 'blocks' },
 ];
 
 const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
@@ -125,9 +168,14 @@ const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
 ];
 
 /** All bindings, by context. */
-export const KEYMAP: { global: KeyBinding<KeybindingAction>[]; tree: KeyBinding<TreeAction>[] } = {
+export const KEYMAP: {
+  global: KeyBinding<KeybindingAction>[];
+  tree: KeyBinding<TreeAction>[];
+  blocks: KeyBinding<BlockAction>[];
+} = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
+  blocks: BLOCK_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -189,9 +237,10 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
 };
 
 function createKeybindingsStore() {
@@ -205,11 +254,23 @@ function createKeybindingsStore() {
     return (COMPILED.tree.get(eventSignature(event)) as TreeAction) ?? null;
   }
 
+  /** Match a keyboard event against the `blocks` context (a focused history block). */
+  function matchBlockAction(event: KeyboardEvent): BlockAction | null {
+    // '?' arrives as Shift+/ on most layouts; the signature is built from event.key, so match it bare.
+    const sig = event.key === '?' ? '?' : null;
+    if (sig) return 'block:help';
+    return (COMPILED.blocks.get(eventSignature(event)) as BlockAction) ?? null;
+  }
+
+  function getBlockBindings(): KeyBinding<BlockAction>[] {
+    return BLOCK_BINDINGS;
+  }
+
   function getBindings(): KeyBinding<KeybindingAction>[] {
     return GLOBAL_BINDINGS;
   }
 
-  function getBindingsByTier(tier: 1 | 2 | 3): KeyBinding<KeybindingAction>[] {
+  function getBindingsByTier(tier: 1 | 2 | 3 | 4): KeyBinding<KeybindingAction>[] {
     return GLOBAL_BINDINGS.filter((b) => b.tier === tier);
   }
 
@@ -229,6 +290,8 @@ function createKeybindingsStore() {
   return {
     processKeyEvent,
     matchTreeAction,
+    matchBlockAction,
+    getBlockBindings,
     getBindings,
     getBindingsByTier,
     getTreeBindings,

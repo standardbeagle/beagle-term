@@ -492,7 +492,8 @@
         break;
 
       case 'ArrowUp':
-        if (!showDropdown) {
+        // Alt+Up leaves the input for the history blocks (Terminal.svelte), it is not recall.
+        if (!showDropdown && !event.altKey) {
           // Only navigate history when cursor is on the first line
           const upPos = inputElement?.selectionStart ?? 0;
           const textBeforeCursorUp = desktopStore.inputBuffer.slice(0, upPos);
@@ -505,7 +506,7 @@
         break;
 
       case 'ArrowDown':
-        if (!showDropdown) {
+        if (!showDropdown && !event.altKey) {
           // Only navigate history when cursor is on the last line
           const downPos = inputElement?.selectionStart ?? 0;
           const textAfterCursorDown = desktopStore.inputBuffer.slice(downPos);
@@ -798,6 +799,15 @@
     >
       <kbd>{focusCombo}</kbd>
       <span class="focus-hint-label">to focus</span>
+    </button>
+  {/if}
+
+  {#if inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
+    <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
+    <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
+      onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
+      <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
+      <kbd>F1</kbd><span class="focus-hint-label">help</span>
     </button>
   {/if}
 

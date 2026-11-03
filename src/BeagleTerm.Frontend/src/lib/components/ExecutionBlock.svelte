@@ -65,6 +65,12 @@
 
   const hasPty = $derived(execution.outputs.some(o => o.type === 'pty'));
 
+  const showNoOutput = $derived(
+    !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
+  );
+  // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
+  const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
+
   // Group consecutive object outputs of the same kind into tables
   const groupCache = new WeakMap<TerminalOutput[], OutputGroup[]>();
 
@@ -151,7 +157,21 @@
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
 >
-  <div class="command-header">
+  <!--
+    The header is the block's keyboard handle: Terminal.svelte moves focus between headers
+    (Alt+Up from the input, then arrows) and acts on the controls inside the focused one.
+    data-live marks a block still doing something, so `n` / `p` can jump between those.
+  -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="command-header"
+    class:has-content={hasContent}
+    tabindex="0"
+    role="group"
+    aria-label={`Command: ${execution.command}`}
+    data-block-header
+    data-live={!execution.endTime ? '' : undefined}
+  >
     <button
       type="button"
       class="collapse-toggle"
@@ -210,6 +230,10 @@
         title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
       >recovered</span>
     {/if}
+    {#if showNoOutput}
+      <!-- Inline in the header: an empty command costs one line, not two. -->
+      <span class="no-output">no output</span>
+    {/if}
     <div class="controls">
       {#if stopControl}
         <button
@@ -237,11 +261,11 @@
       {/if}
       {#if hasPty}
         {#if isFullscreen}
-          <button type="button" class="ctrl-btn" onclick={onToggleFullscreen} title="Standard size">
+          <button type="button" class="ctrl-btn" data-action="fullscreen" onclick={onToggleFullscreen} title="Standard size">
             Standard
           </button>
         {:else}
-          <button type="button" class="ctrl-btn" onclick={onToggleFullscreen} title="Fullscreen">
+          <button type="button" class="ctrl-btn" data-action="fullscreen" onclick={onToggleFullscreen} title="Fullscreen">
             Fullscreen
           </button>
         {/if}
@@ -312,17 +336,18 @@
           sessionManagerId={execution.sessionManagerId}
         />
       {/if}
-      {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed}
-        <div class="no-output">(no output)</div>
-      {/if}
     </div>
   {/if}
 </div>
 
 <style>
   .execution-block {
-    margin-bottom: var(--spacing-md);
+    margin-bottom: var(--spacing-xs);
     position: relative;
+  }
+
+  .execution-block:has(.command-header.has-content) {
+    margin-bottom: var(--spacing-sm);
   }
 
   .execution-block.fullscreen {
@@ -343,7 +368,18 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
-    margin-bottom: var(--spacing-xs);
+    border-radius: 3px;
+    outline: none;
+  }
+
+  .command-header.has-content {
+    margin-bottom: 2px;
+  }
+
+  /* The keyboard cursor through history: visible, but not a heavy box. */
+  .command-header:focus-visible {
+    background: color-mix(in srgb, var(--accent-blue) 14%, transparent);
+    box-shadow: -2px 0 0 var(--accent-blue);
   }
 
   .fullscreen .command-header {
@@ -497,7 +533,7 @@
   .no-output {
     color: var(--fg-muted);
     font-style: italic;
-    font-size: 0.9em;
+    font-size: 0.8em;
   }
 
   .ai-response {

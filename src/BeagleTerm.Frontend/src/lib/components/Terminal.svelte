@@ -2,6 +2,7 @@
   import { onMount, tick, setContext, flushSync } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
@@ -840,6 +841,80 @@
     commandInputRef?.focus();
   }
 
+  // --- Keyboard navigation through the history blocks ---------------------------------------
+  // Focus is the cursor (a DOM fact that is meaningless across a desktop switch, so it is not
+  // kept in a store); each block's header is the focus target. See KEYMAP.blocks.
+
+  let blockCursorActive = $state(false);
+
+  function blockHeaders(): HTMLElement[] {
+    return outputContainer
+      ? Array.from(outputContainer.querySelectorAll<HTMLElement>('[data-block-header]'))
+      : [];
+  }
+
+  function focusBlockAt(headers: HTMLElement[], index: number) {
+    const el = headers[Math.max(0, Math.min(headers.length - 1, index))];
+    if (!el) return;
+    el.focus();
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Enter the history: the newest block that has something to say (else the last one). */
+  export function focusLastBlock(): boolean {
+    const headers = blockHeaders();
+    if (headers.length === 0) return false;
+    focusBlockAt(headers, headers.length - 1);
+    return true;
+  }
+
+  function clickInBlock(header: HTMLElement, selector: string) {
+    header.querySelector<HTMLElement>(selector)?.click();
+  }
+
+  function handleBlockKeyDown(event: KeyboardEvent) {
+    const header = event.target as HTMLElement;
+    // Only while a header itself has focus: keys typed into a block's terminal or a table
+    // inside it belong to that element.
+    if (!header?.matches?.('[data-block-header]')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const action = keybindingsStore.matchBlockAction(event);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const headers = blockHeaders();
+    const i = headers.indexOf(header);
+    const liveIndexes = headers.flatMap((h, idx) => (h.hasAttribute('data-live') ? [idx] : []));
+
+    switch (action) {
+      case 'block:prev': focusBlockAt(headers, i - 1); break;
+      case 'block:next':
+        if (i >= headers.length - 1) commandInputRef?.focus();
+        else focusBlockAt(headers, i + 1);
+        break;
+      case 'block:first': focusBlockAt(headers, 0); break;
+      case 'block:last': focusBlockAt(headers, headers.length - 1); break;
+      case 'block:prev-live': {
+        const t = [...liveIndexes].reverse().find((n) => n < i);
+        if (t !== undefined) focusBlockAt(headers, t);
+        break;
+      }
+      case 'block:next-live': {
+        const t = liveIndexes.find((n) => n > i);
+        if (t !== undefined) focusBlockAt(headers, t);
+        break;
+      }
+      case 'block:toggle': clickInBlock(header, '.collapse-toggle'); break;
+      case 'block:stop': clickInBlock(header, '[data-testid="execution-stop"]'); break;
+      case 'block:dock': clickInBlock(header, '[data-testid="execution-dock"]'); break;
+      case 'block:fullscreen': clickInBlock(header, '[data-action="fullscreen"]'); break;
+      case 'block:exit': commandInputRef?.focus(); break;
+      case 'block:help': window.dispatchEvent(new CustomEvent('beagle:open-help')); break;
+    }
+  }
+
   // Focus input when clicking empty space in the terminal
   function handleTerminalClick(event: MouseEvent) {
     const target = event.target as HTMLElement;
@@ -987,6 +1062,14 @@
     // a plain control code. While a terminal has focus they are its input, not app shortcuts.
     if (shouldYieldToTerminal(event)) return;
 
+    // Alt+Up: step out of the input and into the history. Only from the command input (or
+    // with nothing focused) — a focused table or editor owns Alt+Up for itself.
+    if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey && event.key === 'ArrowUp') {
+      const t = event.target as HTMLElement | null;
+      const fromInput = !t || t === document.body || t.classList?.contains('input');
+      if (fromInput && focusLastBlock()) event.preventDefault();
+    }
+
     // Ctrl+C to cancel current execution
     if (event.ctrlKey && event.key === 'c' && desktopStore.cancel()) {
       event.preventDefault();
@@ -1099,7 +1182,14 @@
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  <div class="output-container" bind:this={outputContainer}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="output-container"
+    bind:this={outputContainer}
+    onkeydown={handleBlockKeyDown}
+    onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
+    onfocusout={() => { blockCursorActive = false; }}
+  >
     {#if unverifiedProcess?.sessionId}
       <PaneInterruptionMarker
         sessionId={unverifiedProcess.sessionId}
@@ -1157,6 +1247,19 @@
     {/if}
   </div>
 
+  <!-- Floating key hints while the history cursor is active; it vanishes when focus leaves. -->
+  {#if blockCursorActive}
+    <div class="block-hints" aria-hidden="true">
+      <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+      <span><kbd>Enter</kbd> fold</span>
+      <span><kbd>n</kbd><kbd>p</kbd> running</span>
+      <span><kbd>x</kbd> stop</span>
+      <span><kbd>d</kbd> dock</span>
+      <span><kbd>Esc</kbd> input</span>
+      <span><kbd>?</kbd> help</span>
+    </div>
+  {/if}
+
   {#if doctorHost}
     <ConnectionDoctor host={doctorHost} onClose={() => { doctorHost = null; }} />
   {/if}
@@ -1191,6 +1294,34 @@
 
   .command-input-slot {
     display: contents;
+  }
+
+  .block-hints {
+    position: absolute;
+    left: var(--spacing-md);
+    right: var(--spacing-md);
+    bottom: 56px;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--bg-tertiary) 94%, transparent);
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 0.75em;
+    pointer-events: none;
+  }
+
+  .block-hints kbd {
+    padding: 0 5px;
+    margin-right: 2px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-secondary);
+    color: var(--fg-secondary);
   }
 
   /* Input at the top: move the command input above the scrolling output and flip its

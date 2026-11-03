@@ -49,7 +49,7 @@
   import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
   import { fileTreeStore } from '$lib/stores/filetree.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { on } from '$lib/stores/messages';
+  import { on, send as sendMessage } from '$lib/stores/messages';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
   import type {
@@ -125,6 +125,19 @@
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
+  let showPowerMenu = $state(false);
+
+  // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
+  // daemon; Close all stops the local daemon too, so it asks first.
+  function appExit() {
+    showPowerMenu = false;
+    sendMessage('app:exit', {});
+  }
+  function appCloseAll() {
+    showPowerMenu = false;
+    if (!confirm('Stop every session and the background server, then exit?\n\nRunning commands and terminals will end.')) return;
+    sendMessage('app:closeAll', {});
+  }
   let showProcessPicker = $state(false);
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
@@ -275,6 +288,7 @@
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
+      case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
     }
     if (action.startsWith('desktop:switch-')) {
       const n = parseInt(action.split('-')[1], 10);
@@ -464,6 +478,8 @@
     window.addEventListener('blur', handleWindowBlur);
 
     window.addEventListener('keydown', globalKeyDown, { capture: true });
+    const openHelp = () => { showKeybindingsHelp = true; };
+    window.addEventListener('beagle:open-help', openHelp);
 
     function handleFocusIn(event: FocusEvent) {
       const o = overlayManager.activeOverlay;
@@ -513,6 +529,7 @@
 
     return () => {
       window.removeEventListener('keydown', globalKeyDown, { capture: true });
+      window.removeEventListener('beagle:open-help', openHelp);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
@@ -736,6 +753,35 @@
       >
         &#x2699;
       </button>
+      <span class="status-separator">|</span>
+      <span
+        class="power-wrap"
+        role="presentation"
+        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showPowerMenu = false; }}
+      >
+        <button
+          type="button"
+          class="status-btn power-btn"
+          class:active={showPowerMenu}
+          onclick={() => { showPowerMenu = !showPowerMenu; }}
+          title="Exit or close everything"
+          aria-label="Exit menu"
+          aria-haspopup="menu"
+          aria-expanded={showPowerMenu}
+        >
+          &#x23FB;
+        </button>
+        {#if showPowerMenu}
+          <div class="power-menu" role="menu" data-testid="power-menu">
+            <button type="button" role="menuitem" data-testid="app-exit" onclick={appExit}>
+              Exit <small>sessions keep running</small>
+            </button>
+            <button type="button" role="menuitem" data-testid="app-close-all" onclick={appCloseAll}>
+              Close all <small>stop every session, then exit</small>
+            </button>
+          </div>
+        {/if}
+      </span>
     {/snippet}
   </StatusBar>
   <NotificationToast />
@@ -917,6 +963,39 @@
     flex-shrink: 0;
     overflow: hidden;
   }
+
+  .power-wrap { position: relative; display: inline-block; }
+  .power-menu {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    z-index: 50;
+    min-width: 230px;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-secondary, #252526);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    padding: 4px;
+  }
+  .power-menu button {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 6px 10px;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    color: var(--fg-primary, inherit);
+    font-size: 0.9em;
+    cursor: pointer;
+    text-align: left;
+  }
+  .power-menu button:hover,
+  .power-menu button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, 0.08)); outline: none; }
+  .power-menu small { color: var(--fg-muted); font-size: 0.8em; }
 
   .status-separator {
     color: var(--border-color);
