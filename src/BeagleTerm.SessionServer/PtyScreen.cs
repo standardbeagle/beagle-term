@@ -138,6 +138,33 @@ internal sealed class PtyScreen
     }
 
     /// <summary>
+    /// What the terminal shows right now — the visible rows, top to bottom, at the PTY's own
+    /// geometry — so a card can draw a miniature of the SAME shape rather than a tail of text.
+    /// Rows keep their position (blank ones too): that is what makes the copy proportional.
+    /// Null when it cannot be produced.
+    /// </summary>
+    public (int Cols, int Rows, string[] Lines)? TryViewportText()
+    {
+        try
+        {
+            var buffer = _terminal.Buffer;
+            var cols = _terminal.Cols;
+            var rows = _terminal.Rows;
+            var lines = new string[rows];
+            // YBase is the buffer index of the active screen's first row; the rows above it are
+            // scrollback, which a miniature of the visible panel does not show.
+            for (var i = 0; i < rows; i++)
+                lines[i] = buffer.GetLine(buffer.YBase + i)?.TranslateToString(trimRight: true) ?? string.Empty;
+            return (cols, rows, lines);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen viewport failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The current screen as a base64 payload of replayable escape sequences, or null when it
     /// cannot be produced.
     /// </summary>

@@ -418,7 +418,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!_processIndex.TryGetValue(id, out var managed) || managed.Model.State == ProcessModelState.Exited) continue;
             if (managed.Preview() is not { } text) continue;
-            previews[id] = new { lines = text.Split('\n'), lastOutputAt = managed.LastOutputAt?.ToString("O") };
+            // `lines` (the tail) is kept for clients that predate `screen`; `screen` is the visible
+            // panel at its own cols x rows, which the dock card scales down as a miniature.
+            object? screen = managed.PreviewScreen() is { } s
+                ? new { cols = s.Cols, rows = s.Rows, lines = s.Lines }
+                : null;
+            previews[id] = new { lines = text.Split('\n'), screen, lastOutputAt = managed.LastOutputAt?.ToString("O") };
         }
 
         await client.WriteResponseAsync(request.Id, new { previews }, cancellationToken);

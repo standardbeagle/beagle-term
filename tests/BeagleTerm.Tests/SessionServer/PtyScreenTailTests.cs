@@ -47,6 +47,30 @@ public class PtyScreenTailTests
     }
 
     [Fact]
+    public void Viewport_IsTheVisibleRowsAtTheScreensOwnGeometry()
+    {
+        var screen = ScreenWith("one\r\ntwo", cols: 30, rows: 6);
+
+        var (cols, rows, lines) = screen.TryViewportText()!.Value;
+
+        Assert.Equal(30, cols);
+        Assert.Equal(6, rows);
+        // Every row is present, blank ones included: that is what keeps a miniature the panel's shape.
+        Assert.Equal(["one", "two", "", "", "", ""], lines);
+    }
+
+    [Fact]
+    public void Viewport_ExcludesScrollback_AndFollowsTheBottomOfTheOutput()
+    {
+        var screen = ScreenWith(string.Join("\r\n", Enumerable.Range(1, 20).Select(i => $"line {i}")), rows: 4);
+
+        var (_, rows, lines) = screen.TryViewportText()!.Value;
+
+        Assert.Equal(4, rows);
+        Assert.Equal(["line 17", "line 18", "line 19", "line 20"], lines);
+    }
+
+    [Fact]
     public void Tail_OfAnEmptyScreen_IsEmpty()
     {
         Assert.Equal(string.Empty, new PtyScreen("tail-test", 40, 5).TryTailText(10, 1000));

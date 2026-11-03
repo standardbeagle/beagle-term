@@ -13,7 +13,7 @@ vi.mock('svelte', async () => {
 const h = vi.hoisted(() => ({
   activity: new Map<string, Record<string, unknown>>(),
   notices: new Map<string, { seq: number; title: string; body: string }>(),
-  preview: new Map<string, { lines: string[] }>(),
+  preview: new Map<string, { lines: string[]; screen?: { cols: number; rows: number; lines: string[] } }>(),
   watch: vi.fn(),
   release: vi.fn(),
   request: vi.fn(),
@@ -105,6 +105,29 @@ describe('DockCard docked-app surface', () => {
     await settle();
     expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent).toBe('$ tail -f log\nline two');
     expect(h.watch).toHaveBeenCalledWith('p1', 'sm-1');
+  });
+
+  it('draws a miniature at the terminal\'s own proportions when the daemon sends the screen', async () => {
+    h.preview.set('p1', {
+      lines: ['$ ls'],
+      screen: { cols: 100, rows: 25, lines: ['$ ls', ...Array(24).fill('')] },
+    });
+    render();
+    await settle();
+    const mini = host!.querySelector<HTMLElement>('[data-testid="dock-mini"]');
+    expect(mini).not.toBeNull();
+    // cols*0.6 : rows*1.2 — the aspect of a 100x25 terminal, not of a four-line tail.
+    expect(mini!.style.aspectRatio.replace(/\s/g, '')).toBe('60/30');
+    // Blank rows are kept: they are what makes the copy the same shape as the panel.
+    expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent?.split('\n')).toHaveLength(25);
+  });
+
+  it('falls back to the plain tail when the screen does not match its own geometry', async () => {
+    h.preview.set('p1', { lines: ['x'], screen: { cols: 80, rows: 24, lines: ['x'] } });
+    render();
+    await settle();
+    expect(host!.querySelector('[data-testid="dock-mini"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent).toBe('x');
   });
 
   it('collapsed rail shows no preview and does not poll', async () => {

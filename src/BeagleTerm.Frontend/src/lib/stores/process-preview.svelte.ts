@@ -12,8 +12,19 @@
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 
-export interface ProcessPreview {
+/** The terminal's visible panel at its own geometry — what a proportional miniature is drawn from. */
+export interface PreviewScreen {
+  cols: number;
+  rows: number;
+  /** Exactly `rows` entries, top to bottom; blank rows are kept (they carry the shape). */
   lines: string[];
+}
+
+export interface ProcessPreview {
+  /** The last few non-blank lines. Present on every daemon; the fallback when `screen` is absent. */
+  lines: string[];
+  /** Absent from a daemon that predates it: the card then shows `lines` as a plain tail. */
+  screen?: PreviewScreen;
   lastOutputAt?: string;
 }
 

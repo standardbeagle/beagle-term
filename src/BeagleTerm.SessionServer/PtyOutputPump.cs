@@ -323,6 +323,13 @@ internal sealed class PtyOutputPump
         lock (_lock) return _screen.TryTailText(maxLines, maxChars);
     }
 
+    /// <summary>The visible screen with its geometry, or null for a pipe / when it cannot be produced.</summary>
+    public (int Cols, int Rows, string[] Lines)? TryScreenViewport()
+    {
+        if (!_hasScreen) return null;
+        lock (_lock) return _screen.TryViewportText();
+    }
+
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
     public void ResizeScreen(int cols, int rows)
     {
