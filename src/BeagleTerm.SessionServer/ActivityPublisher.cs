@@ -24,7 +24,8 @@ internal sealed class ActivityPublisher : IDisposable
     // processId -> the state last sent and to whom (or last seen, for a first-time unknown). Per owner:
     // a GUI that reconnects is a new owner and has heard nothing, so it is told the current state
     // again — a prompt that went unanswered while the GUI was closed must still be there on reopen.
-    private readonly Dictionary<string, (string State, string? Owner)> _sent = new();
+    private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
+    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface)> _sent = new();
     private Timer? _timer;
     private int _polling;
 
@@ -48,10 +49,29 @@ internal sealed class ActivityPublisher : IDisposable
 
                 _processes.TryGetOwnerClient(id, out var owner);
                 var ownerId = owner?.Id;
+
+                // A notification is news once: taken (and so forgotten) even when nobody is attached,
+                // because replaying a stale "build finished" to a GUI that reconnects an hour later is noise.
+                var notes = process.TakeNotifications();
+                if (owner is not null)
+                {
+                    foreach (var (title, body) in notes)
+                    {
+                        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.notify", new
+                        {
+                            processId = id,
+                            sessionManagerId = process.Model.SessionManagerId,
+                            title,
+                            body,
+                        }), CancellationToken.None);
+                    }
+                }
+
+                var surface = process.CurrentSurface();
                 var had = _sent.TryGetValue(id, out var previous);
-                if (had ? previous.State == verdict.State && previous.Owner == ownerId
-                        : verdict.State == ActivityClassifier.Unknown) continue;
-                _sent[id] = (verdict.State, ownerId);
+                if (had ? previous.State == verdict.State && previous.Owner == ownerId && previous.Surface == surface
+                        : verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
+                _sent[id] = (verdict.State, ownerId, surface);
                 if (owner is null) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
                 {
@@ -60,6 +80,9 @@ internal sealed class ActivityPublisher : IDisposable
                     state = verdict.State,
                     evidence = verdict.Evidence,
                     lastOutputAt = process.LastOutputAt,
+                    status = surface.Status,
+                    progress = surface.Progress,
+                    progressState = surface.ProgressState,
                 });
                 _ = owner.WriteLineAsync(notification, CancellationToken.None);
             }

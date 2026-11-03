@@ -84,6 +84,13 @@ public class Terminal
     public event EventHandler<TerminalEvents.TitleChangeEventArgs>? TitleChanged;
 
     /// <summary>
+    /// Fired with the raw payload (<c>"9;text"</c>, <c>"777;notify;t;b"</c>) of EVERY OSC sequence,
+    /// before the built-in handling. Lets a host act on sequences the emulator has no screen effect for
+    /// (notifications, progress, app-defined state). Handlers run on the feeding thread: keep them cheap.
+    /// </summary>
+    public event Action<string>? OscReceived;
+
+    /// <summary>
     /// Fired when the terminal bell is activated.
     /// </summary>
     public event EventHandler? BellRang;
@@ -270,6 +277,8 @@ public class Terminal
     /// </summary>
     private void OnParserOsc(object? sender, OscEventArgs e)
     {
+        try { OscReceived?.Invoke(e.Data); }
+        catch { /* a host observer must never break the parse */ }
         _inputHandler.HandleOsc(e.Data);
     }
 
@@ -685,6 +694,7 @@ public class Terminal
         // Clear all event subscriptions
         DataReceived = null;
         TitleChanged = null;
+        OscReceived = null;
         BellRang = null;
         Resized = null;
         Scrolled = null;

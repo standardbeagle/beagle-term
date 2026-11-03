@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
 // cmdActivity implements `bterm activity list|report`.
 //
 //	list   [--needs-input] [--host URI]   every live process on the daemon with what it is doing
-//	report --state S [--evidence T] [--process ID]
+//	report [--state S] [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]
 //	                                      an agent's own hook saying what it is doing
 //
 // `report` is for hooks (Claude Code's Notification and Stop, say). The daemon puts the process's own
@@ -36,15 +37,40 @@ func cmdActivity(args []string) {
 		if process == "" {
 			process = os.Getenv("BEAGLE_PROCESS_ID")
 		}
-		if state == "" {
-			fatal("activity report requires --state needs-input|working|idle")
+		status := flagValue(remaining, "--status")
+		progress := flagValue(remaining, "--progress")
+		notifyTitle := flagValue(remaining, "--notify-title")
+		notifyBody := flagValue(remaining, "--notify")
+		if state == "" && status == "" && progress == "" && notifyTitle == "" && notifyBody == "" {
+			fatal("activity report needs something to say: --state needs-input|working|idle, --status TEXT, --progress 0-100|clear|indeterminate, or --notify TEXT [--notify-title T]")
 		}
 		if process == "" {
 			fatal("activity report needs a process: pass --process, or run it inside a terminal BeagleTerm started (BEAGLE_PROCESS_ID)")
 		}
-		params := map[string]any{"processId": process, "state": state}
+		params := map[string]any{"processId": process}
+		if state != "" {
+			params["state"] = state
+		}
 		if ev := flagValue(remaining, "--evidence"); ev != "" {
 			params["evidence"] = ev
+		}
+		if status != "" {
+			params["status"] = status
+		}
+		switch progress {
+		case "":
+		case "clear", "indeterminate":
+			params["progressState"] = progress
+		default:
+			pct, err := strconv.Atoi(progress)
+			if err != nil || pct < 0 || pct > 100 {
+				fatal("--progress must be 0-100, clear or indeterminate")
+			}
+			params["progressState"] = "normal"
+			params["progress"] = pct
+		}
+		if notifyTitle != "" || notifyBody != "" {
+			params["notify"] = map[string]any{"title": notifyTitle, "body": notifyBody}
 		}
 		runActivityCall(host, func(c *Client) (json.RawMessage, error) {
 			return c.Call("process.reportActivity", params)

@@ -90,6 +90,13 @@ internal sealed class PtyOutputPump
 
     public bool HasScreen => _hasScreen;
 
+    /// <summary>See <see cref="PtyScreen.OscObserver"/>. Screen mode only: a pipe has no terminal to write OSC to.</summary>
+    public Action<string>? OscObserver
+    {
+        get => _screen.OscObserver;
+        set => _screen.OscObserver = value;
+    }
+
     /// <summary>Id of the attached client, or null.</summary>
     public string? AttachedClientId { get { lock (_lock) return _client?.Id; } }
 

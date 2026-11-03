@@ -1,0 +1,72 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+const tryRequest = vi.fn();
+vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => tryRequest(...a) }));
+
+import { processPreview, PREVIEW_INTERVAL_MS } from './process-preview.svelte';
+
+const reply = (previews: Record<string, { lines: string[] }>) => ({ ok: true, value: { result: { previews } } });
+
+describe('processPreview', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    tryRequest.mockReset();
+    processPreview.reset();
+  });
+  afterEach(() => {
+    processPreview.reset();
+    vi.useRealTimers();
+  });
+
+  it('asks once for exactly the watched processes, grouped by session manager', async () => {
+    tryRequest.mockResolvedValue(reply({ d1: { lines: ['a', 'b'] } }));
+    const release1 = processPreview.watch('d1', 'sm-a');
+    const release2 = processPreview.watch('d2', 'sm-b');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const calls = tryRequest.mock.calls.map((c) => c[1]);
+    expect(calls).toContainEqual({ processIds: ['d1'], sessionManagerId: 'sm-a' });
+    expect(calls).toContainEqual({ processIds: ['d2'], sessionManagerId: 'sm-b' });
+    release1();
+    release2();
+  });
+
+  it('exposes the answer, and keeps the last one when a poll misses', async () => {
+    tryRequest.mockResolvedValueOnce(reply({ d1: { lines: ['hello'] } }));
+    const release = processPreview.watch('d1', 'sm');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(processPreview.get('d1')?.lines).toEqual(['hello']);
+
+    tryRequest.mockResolvedValueOnce({ ok: false, error: new Error('old daemon') });
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(processPreview.get('d1')?.lines).toEqual(['hello']); // a transient miss must not blank the card
+    release();
+  });
+
+  it('polls on an interval only while something is watched', async () => {
+    tryRequest.mockResolvedValue(reply({}));
+    const release = processPreview.watch('d1');
+    await vi.advanceTimersByTimeAsync(0);
+    const afterFirst = tryRequest.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS * 3);
+    expect(tryRequest.mock.calls.length).toBeGreaterThan(afterFirst);
+
+    release();
+    const afterRelease = tryRequest.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS * 3);
+    expect(tryRequest.mock.calls.length).toBe(afterRelease);
+  });
+
+  it('a released watch is not released twice (a second card for the same process keeps polling)', async () => {
+    tryRequest.mockResolvedValue(reply({}));
+    const a = processPreview.watch('d1');
+    const b = processPreview.watch('d1');
+    a();
+    a();
+    const before = tryRequest.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS * 2);
+    expect(tryRequest.mock.calls.length).toBeGreaterThan(before);
+    b();
+  });
+});

@@ -35,6 +35,8 @@ func main() {
 		cmdSend(args)
 	case "wait":
 		cmdWait(args)
+	case "hooks":
+		cmdHooks(args)
 	case "activity":
 		cmdActivity(args)
 	case "op":
@@ -66,6 +68,7 @@ Usage:
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   bterm activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   bterm activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  bterm hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   bterm op list [--running]     List operations the session server knows (works with the GUI closed)
   bterm op get <id>             Read one operation: state, exit code, output tail
   bterm op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code

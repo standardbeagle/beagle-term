@@ -14,6 +14,7 @@
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { processPreview } from '$lib/stores/process-preview.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from './StateRing.svelte';
 
@@ -69,6 +70,45 @@
    */
   const daemonActivity = $derived(processActivity.get(process.daemonProcessId ?? process.id));
   const waitingOnUser = $derived(daemonActivity?.state === 'needs-input');
+
+  /**
+   * What the program itself says (OSC / hook): a status line and progress. Shown instead of the cwd,
+   * because "what is it doing" beats "where is it" once the program has said.
+   */
+  const status = $derived(daemonActivity?.status);
+  const progress = $derived(daemonActivity?.progress);
+  const progressState = $derived(daemonActivity?.progressState);
+
+  /**
+   * The mini terminal: the last screen lines, pulled from the daemon while this card is on the
+   * expanded rail and its process is alive. Plain text, no xterm — the card is a glance, and the
+   * tile itself is one click away.
+   */
+  const previewId = $derived(process.daemonProcessId ?? process.id);
+  const preview = $derived(processPreview.get(previewId));
+  const showPreview = $derived(!collapsed && process.state !== 'exited');
+  $effect(() => {
+    if (!showPreview) return;
+    return processPreview.watch(previewId, process.sessionManagerId);
+  });
+
+  /**
+   * A notification the program raised is news once: light the desktop's tab (non-durable, so looking at
+   * it retires it) and never re-raise the same one. Keyed by the notification's own sequence number.
+   */
+  const notification = $derived(processActivity.notification(previewId));
+  let notifiedSeq = 0;
+  $effect(() => {
+    const n = notification;
+    if (!n || !desktopId || n.seq <= notifiedSeq) return;
+    notifiedSeq = n.seq;
+    attentionStore.request(
+      desktopId,
+      `process-notify:${process.id}`,
+      n.title ? `${n.title}: ${n.body}` : n.body,
+      { desktopName, durable: false }
+    );
+  });
 
   const state = $derived(
     interrupted === 'daemon-restarted'
@@ -165,6 +205,8 @@
         <span class="dock-detail waiting" title={daemonActivity.evidence}>{daemonActivity.evidence}</span>
       {:else if process.state === 'exited'}
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
+      {:else if status}
+        <span class="dock-detail status" title={status}>{status}</span>
       {:else if process.source?.cwd}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
@@ -187,6 +229,25 @@
     >&#8599;</button>
   {/if}
 
+  {#if showPreview && progressState && progressState !== 'clear'}
+    <div
+      class="dock-progress"
+      class:error={progressState === 'error'}
+      class:indeterminate={progressState === 'indeterminate' || progress === undefined}
+      role="progressbar"
+      aria-label={`${process.name} progress`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress}
+    >
+      <span class="dock-progress-fill" style:width={progress !== undefined ? `${progress}%` : undefined}></span>
+    </div>
+  {/if}
+
+  {#if showPreview && preview && preview.lines.some((l) => l.trim() !== '')}
+    <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{preview.lines.join('\n')}</pre>
+  {/if}
+
   <span class="sr-only" role="status">{process.name}: {ACTIVITY_STATE_LABEL[state]}</span>
 </div>
 
@@ -203,6 +264,7 @@
     cursor: pointer;
     user-select: none;
     overflow: hidden;
+    flex-wrap: wrap; /* the mini terminal and progress bar take a full row below the header */
   }
 
   .dock-card:hover {
@@ -229,6 +291,65 @@
   .dock-detail.interrupted {
     opacity: 0.9;
     color: var(--accent-yellow, inherit);
+  }
+
+  .dock-detail.status {
+    opacity: 0.85;
+  }
+
+  .dock-preview {
+    flex: 1 1 100%;
+    margin: 0;
+    padding: 4px 6px;
+    border-radius: 3px;
+    background-color: var(--bg-terminal, rgba(0, 0, 0, 0.35));
+    color: var(--fg-terminal, inherit);
+    font-family: var(--font-mono, monospace);
+    font-size: 9px;
+    line-height: 1.25;
+    white-space: pre;
+    overflow: hidden; /* a glance, not a viewport: the line is cut, never wrapped */
+    text-overflow: clip;
+    max-height: calc(4 * 1.25em + 8px);
+    opacity: 0.9;
+    pointer-events: none;
+  }
+
+  .dock-progress {
+    flex: 1 1 100%;
+    height: 3px;
+    border-radius: 2px;
+    background-color: var(--border-color);
+    overflow: hidden;
+  }
+
+  .dock-progress-fill {
+    display: block;
+    height: 100%;
+    background-color: var(--accent-color, #4a9eff);
+    transition: width 0.3s ease;
+  }
+
+  .dock-progress.error .dock-progress-fill {
+    background-color: var(--accent-red, #e5534b);
+  }
+
+  .dock-progress.indeterminate .dock-progress-fill {
+    width: 35%;
+    animation: dock-progress-slide 1.2s ease-in-out infinite;
+  }
+
+  @keyframes dock-progress-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dock-progress.indeterminate .dock-progress-fill {
+      animation: none;
+      width: 100%;
+      opacity: 0.4;
+    }
   }
 
   .dock-card.collapsed {

@@ -173,7 +173,92 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             data => JsonRpcProtocol.SerializeNotification("process.output", new { processId = id, data }));
 
         _connection.ProcessExited += OnProcessExited;
+        if (hasScreen) _pump.OscObserver = OnOsc;
     }
+
+    // ── What the program says about itself, in-band (see OscSignals) ───────────────────────
+
+    internal const int MaxPendingNotifications = 8;
+    private readonly Queue<(string Title, string Body)> _notifications = new();
+    private string? _status;
+    private (string State, int? Percent)? _progress;
+
+    /// <summary>
+    /// Called from the screen feed, under the output lock: parse, record, return. Notifications queue
+    /// (bounded; the oldest is dropped) for the publisher to deliver once, so a program that prints a
+    /// thousand of them costs a queue of eight, never a thousand toasts and never a stalled read loop.
+    /// </summary>
+    private void OnOsc(string payload)
+    {
+        if (OscSignals.Parse(payload) is not { } signal) return;
+        lock (_activityLock)
+        {
+            switch (signal)
+            {
+                case OscSignals.Notify n:
+                    if (_notifications.Count >= MaxPendingNotifications) _notifications.Dequeue();
+                    _notifications.Enqueue((n.Title, n.Body));
+                    break;
+                case OscSignals.Progress p:
+                    _progress = p.State == "clear" ? null : (p.State, p.Percent);
+                    break;
+                case OscSignals.State s:
+                    _reported = (s.Value, s.Evidence, DateTime.UtcNow);
+                    break;
+                case OscSignals.Status st:
+                    _status = st.Text.Length == 0 ? null : st.Text;
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Records a notification raised over RPC (the same queue the OSC path feeds).</summary>
+    internal void Notify(string title, string body)
+    {
+        lock (_activityLock)
+        {
+            if (_notifications.Count >= MaxPendingNotifications) _notifications.Dequeue();
+            _notifications.Enqueue((OscSignals.Clean(title, OscSignals.MaxTitleChars), OscSignals.Clean(body, OscSignals.MaxTextChars)));
+        }
+    }
+
+    /// <summary>Sets the status line and progress over RPC. A null <paramref name="status"/> leaves it; empty clears.</summary>
+    internal void SetSurface(string? status, string? progressState, int? percent)
+    {
+        lock (_activityLock)
+        {
+            if (status is not null) _status = status.Length == 0 ? null : OscSignals.Clean(status, OscSignals.MaxTextChars);
+            if (progressState is not null)
+                _progress = progressState == "clear" ? null : (progressState, percent is { } p ? Math.Clamp(p, 0, 100) : null);
+        }
+    }
+
+    internal sealed record Surface(string? Status, string? ProgressState, int? Progress);
+
+    /// <summary>The program's own status line and progress, as last stated.</summary>
+    internal Surface CurrentSurface()
+    {
+        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent);
+    }
+
+    /// <summary>Notifications raised since the last call, oldest first. Each is returned exactly once.</summary>
+    internal IReadOnlyList<(string Title, string Body)> TakeNotifications()
+    {
+        lock (_activityLock)
+        {
+            if (_notifications.Count == 0) return [];
+            var list = _notifications.ToArray();
+            _notifications.Clear();
+            return list;
+        }
+    }
+
+    /// <summary>The last few lines the terminal shows, for a card that is not showing the terminal.</summary>
+    internal string? Preview() =>
+        _pump.HasScreen ? _pump.TryScreenTail(PreviewLines, PreviewChars) : null;
+
+    internal const int PreviewLines = 4;
+    internal const int PreviewChars = 480;
 
     internal const string TranscriptKind = "pipes";
 

@@ -94,6 +94,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.attach", HandleProcessAttach);
         Register("process.reportActivity", HandleReportActivity);
         Register("process.listActivity", HandleListActivity);
+        Register("process.preview", HandlePreview);
     }
 
     private async Task HandleProcessSpawn(ServerClient client, JsonRpcRequest request,
@@ -341,10 +342,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     {
         var processId = request.GetStringParam("processId");
         var state = request.GetStringParam("state");
+        var status = request.GetStringParam("status");
+        var progressState = request.GetStringParam("progressState");
+        var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
         string? error = null;
         if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
-        else if (state is not (ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle))
+        else if (state is null && status is null && progressState is null && !hasNotify)
+            error = "Nothing to report: pass 'state', 'status', 'progressState' or 'notify'";
+        else if (state is not null && state is not (ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle))
             error = "'state' must be needs-input, working or idle";
+        else if (progressState is not null && progressState is not ("clear" or "normal" or "error" or "indeterminate" or "paused"))
+            error = "'progressState' must be clear, normal, error, indeterminate or paused";
 
         if (error is not null)
         {
@@ -361,13 +369,59 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var evidence = request.GetStringParam("evidence");
-        if (evidence is { Length: > ManagedProcess.MaxReportedEvidenceChars })
-            evidence = evidence[..ManagedProcess.MaxReportedEvidenceChars];
-        managed.ReportActivity(state!, evidence, DateTime.UtcNow);
+        if (state is not null)
+        {
+            var evidence = request.GetStringParam("evidence");
+            if (evidence is { Length: > ManagedProcess.MaxReportedEvidenceChars })
+                evidence = evidence[..ManagedProcess.MaxReportedEvidenceChars];
+            managed.ReportActivity(state, evidence, DateTime.UtcNow);
+        }
+
+        if (status is not null || progressState is not null)
+        {
+            int? percent = request.GetParam("progress") is { ValueKind: JsonValueKind.Number } pe && pe.TryGetInt32(out var pv) ? pv : null;
+            managed.SetSurface(status, progressState, percent);
+        }
+
+        if (request.GetParam("notify") is { ValueKind: JsonValueKind.Object } notify)
+        {
+            var title = notify.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+            var body = notify.TryGetProperty("body", out var bd) && bd.ValueKind == JsonValueKind.String ? bd.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(body))
+                managed.Notify(title ?? "", body ?? "");
+        }
 
         if (!request.IsNotification)
             await client.WriteResponseAsync(request.Id, new { processId, state }, cancellationToken);
+    }
+
+    /// <summary>Most processes one preview call answers for; a rail of docked cards, not a bulk read.</summary>
+    internal const int MaxPreviewProcesses = 32;
+
+    /// <summary>
+    /// The last few screen lines of each named process, for a docked card. Pulled by the GUI for only the
+    /// processes it is showing: pushing it would send a screenful for every terminal on the daemon, docked
+    /// or not. An id that is unknown, exited or screenless is omitted — absence is "nothing to show".
+    /// </summary>
+    private async Task HandlePreview(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var ids = new List<string>();
+        if (request.GetParam("processIds") is { ValueKind: JsonValueKind.Array } arr)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } id && ids.Count < MaxPreviewProcesses)
+                    ids.Add(id);
+
+        var previews = new Dictionary<string, object?>();
+        foreach (var id in ids)
+        {
+            if (!_processIndex.TryGetValue(id, out var managed) || managed.Model.State == ProcessModelState.Exited) continue;
+            if (managed.Preview() is not { } text) continue;
+            previews[id] = new { lines = text.Split('\n'), lastOutputAt = managed.LastOutputAt?.ToString("O") };
+        }
+
+        await client.WriteResponseAsync(request.Id, new { previews }, cancellationToken);
     }
 
     private async Task HandleProcessKill(ServerClient client, JsonRpcRequest request,

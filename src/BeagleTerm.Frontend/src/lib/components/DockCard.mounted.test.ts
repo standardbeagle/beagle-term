@@ -1,0 +1,145 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL card; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({
+  activity: new Map<string, Record<string, unknown>>(),
+  notices: new Map<string, { seq: number; title: string; body: string }>(),
+  preview: new Map<string, { lines: string[] }>(),
+  watch: vi.fn(),
+  release: vi.fn(),
+  request: vi.fn(),
+  clear: vi.fn()
+}));
+
+vi.mock('$lib/stores/process-activity.svelte', () => ({
+  processActivity: {
+    get: (id: string) => h.activity.get(id),
+    notification: (id: string) => h.notices.get(id)
+  }
+}));
+vi.mock('$lib/stores/process-preview.svelte', () => ({
+  processPreview: {
+    get: (id: string) => h.preview.get(id),
+    watch: (...a: unknown[]) => {
+      h.watch(...a);
+      return h.release;
+    }
+  }
+}));
+vi.mock('$lib/stores/attention.svelte', () => ({
+  attentionStore: { request: (...a: unknown[]) => h.request(...a), clear: (...a: unknown[]) => h.clear(...a) }
+}));
+vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined } }));
+
+import { mount, unmount, tick } from 'svelte';
+import DockCard from './DockCard.svelte';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+const proc = { id: 'p1', name: 'claude', state: 'running', sessionManagerId: 'sm-1' };
+
+function render(over: Record<string, unknown> = {}) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(DockCard, {
+    target: host,
+    props: {
+      process: proc,
+      isForeground: false,
+      executing: false,
+      collapsed: false,
+      desktopId: 'd1',
+      desktopName: 'Desktop 1',
+      onRestore: () => {},
+      onActivate: () => {},
+      ...over
+    }
+  } as never) as Record<string, unknown>;
+}
+
+async function settle() {
+  for (let i = 0; i < 4; i++) {
+    await tick();
+    await Promise.resolve();
+  }
+}
+
+beforeEach(() => {
+  h.activity.clear();
+  h.notices.clear();
+  h.preview.clear();
+  h.watch.mockClear();
+  h.release.mockClear();
+  h.request.mockClear();
+  h.clear.mockClear();
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+});
+
+describe('DockCard docked-app surface', () => {
+  it('shows the program-supplied status in place of the cwd', async () => {
+    h.activity.set('p1', { state: 'unknown', status: 'Running tests (3/12)' });
+    render();
+    await settle();
+    expect(host!.querySelector('.dock-detail.status')?.textContent).toBe('Running tests (3/12)');
+  });
+
+  it('renders the preview lines, and watches only while expanded', async () => {
+    h.preview.set('p1', { lines: ['$ tail -f log', 'line two'] });
+    render();
+    await settle();
+    expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent).toBe('$ tail -f log\nline two');
+    expect(h.watch).toHaveBeenCalledWith('p1', 'sm-1');
+  });
+
+  it('collapsed rail shows no preview and does not poll', async () => {
+    h.preview.set('p1', { lines: ['x'] });
+    render({ collapsed: true });
+    await settle();
+    expect(host!.querySelector('[data-testid="dock-preview"]')).toBeNull();
+    expect(h.watch).not.toHaveBeenCalled();
+  });
+
+  it('releases the watch when destroyed', async () => {
+    render();
+    await settle();
+    unmount(mounted!);
+    mounted = null;
+    expect(h.release).toHaveBeenCalled();
+  });
+
+  it('draws a determinate progress bar', async () => {
+    h.activity.set('p1', { state: 'working', progressState: 'normal', progress: 40 });
+    render();
+    await settle();
+    const bar = host!.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute('aria-valuenow')).toBe('40');
+    expect((bar!.querySelector('.dock-progress-fill') as HTMLElement).style.width).toBe('40%');
+  });
+
+  it('raises a notification once, non-durably, on the owning desktop', async () => {
+    h.notices.set('p1', { seq: 1, title: 'Build', body: 'Finished' });
+    render();
+    await settle();
+    const calls = h.request.mock.calls.filter((c) => String(c[1]).startsWith('process-notify'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe('d1');
+    expect(calls[0][2]).toBe('Build: Finished');
+    expect(calls[0][3]).toMatchObject({ durable: false });
+  });
+});

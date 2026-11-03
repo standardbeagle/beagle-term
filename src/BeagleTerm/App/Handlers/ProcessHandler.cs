@@ -42,6 +42,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // The daemon's classification of an ordinary terminal (needs-input / working / idle), pushed
             // when it changes. Absent from older daemons; the frontend reads absence as "unknown".
             ["process.activity"] = "process:activity",
+            // A program's own notification (OSC 9 / 777, or process.reportActivity {notify}); one-shot.
+            ["process.notify"] = "process:notify",
             // The daemon telling THIS bridge that another client took a process it held. This is
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.
@@ -67,6 +69,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // process.list RPCs are untouched — this removes the GUI relay, not the capability.
         register("process:attach", HandleProcessAttachAsync);
         register("process:transcript", HandleProcessTranscriptAsync);
+        register("process:preview", HandleProcessPreviewAsync);
     }
 
     /// <summary>
@@ -462,6 +465,49 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (!reply.TryGetResult(out var result))
         {
             scope.Error(BridgeRefusals.NoResult("process.transcript"));
+            return;
+        }
+
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
+    /// The last screen lines of the named processes (one session manager), for docked cards. A request /
+    /// reply pair like <c>process:transcript</c>. An older daemon has no <c>process.preview</c>: that
+    /// surfaces as an error the card treats as "no preview", never as a failure of the terminal.
+    /// </summary>
+    private async Task HandleProcessPreviewAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:preview", ids);
+
+        var processIds = new List<string>();
+        if (payload.TryGetProperty("processIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } pid)
+                    processIds.Add(pid);
+        if (processIds.Count == 0)
+        {
+            scope.Error("Missing required 'processIds' parameter");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.preview",
+            new Dictionary<string, object?> { ["processIds"] = processIds }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.preview failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.preview"));
             return;
         }
 

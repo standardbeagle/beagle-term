@@ -9,13 +9,19 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 
-export type DaemonActivity = 'needs-input' | 'working' | 'idle';
+export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
 export interface ProcessActivity {
   state: DaemonActivity;
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
   evidence?: string;
   lastOutputAt?: string;
+  /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
+  status?: string;
+  /** 0-100 when the program reports determinate progress. */
+  progress?: number;
+  /** normal | error | indeterminate | paused — absent when no progress is shown. */
+  progressState?: string;
 }
 
 interface ActivityPayload {
@@ -23,6 +29,22 @@ interface ActivityPayload {
   state?: string;
   evidence?: string | null;
   lastOutputAt?: string | null;
+  status?: string | null;
+  progress?: number | null;
+  progressState?: string | null;
+}
+
+/** A program's own notification (`process:notify`). `seq` makes two identical ones distinct. */
+export interface ProcessNotification {
+  seq: number;
+  title: string;
+  body: string;
+}
+
+interface NotifyPayload {
+  processId?: string;
+  title?: string;
+  body?: string;
 }
 
 const KNOWN = new Set<string>(['needs-input', 'working', 'idle']);
@@ -34,18 +56,40 @@ function createProcessActivityStore() {
   function apply(payload: ActivityPayload) {
     const id = payload.processId;
     if (!id) return;
-    // A state this build does not know is treated as no information, not as a guess.
-    if (!payload.state || !KNOWN.has(payload.state)) {
+    // A state this build does not know is treated as no information, not as a guess. The exception is a
+    // program that has told us something itself (a status line, progress): the daemon cannot classify a
+    // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
+    const known = !!payload.state && KNOWN.has(payload.state);
+    const hasOwnWords = !!payload.status || typeof payload.progress === 'number' ||
+      (!!payload.progressState && payload.progressState !== 'clear');
+    if (!known && !hasOwnWords) {
       forget(id);
       return;
     }
     byProcess = {
       ...byProcess,
       [id]: {
-        state: payload.state as DaemonActivity,
+        state: known ? (payload.state as DaemonActivity) : 'unknown',
         evidence: payload.evidence ?? undefined,
-        lastOutputAt: payload.lastOutputAt ?? undefined
+        lastOutputAt: payload.lastOutputAt ?? undefined,
+        status: payload.status ?? undefined,
+        progress: typeof payload.progress === 'number' ? payload.progress : undefined,
+        progressState: payload.progressState ?? undefined
       }
+    };
+    flushSync();
+  }
+
+  let notifySeq = 0;
+  let notifications = $state<Record<string, ProcessNotification>>({});
+
+  /** Only the latest per process is kept: a notification is news once, and the consumer reacts to `seq`. */
+  function applyNotify(payload: NotifyPayload) {
+    const id = payload.processId;
+    if (!id || (!payload.title && !payload.body)) return;
+    notifications = {
+      ...notifications,
+      [id]: { seq: ++notifySeq, title: payload.title ?? '', body: payload.body ?? '' }
     };
     flushSync();
   }
@@ -65,10 +109,16 @@ function createProcessActivityStore() {
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
     apply,
+    applyNotify,
+    /** The latest notification this process raised, if any. */
+    notification(processId: string | undefined): ProcessNotification | undefined {
+      return processId ? notifications[processId] : undefined;
+    },
     start() {
       if (unsubs.length) return;
       unsubs = [
         on<ActivityPayload>('process:activity', apply),
+        on<NotifyPayload>('process:notify', applyNotify),
         on<{ processId?: string }>('process:exited', (p) => p.processId && forget(p.processId))
       ];
     },
@@ -79,6 +129,7 @@ function createProcessActivityStore() {
     /** Test seam. */
     reset() {
       byProcess = {};
+      notifications = {};
     }
   };
 }

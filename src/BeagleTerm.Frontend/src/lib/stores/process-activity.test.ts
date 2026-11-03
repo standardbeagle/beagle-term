@@ -28,4 +28,32 @@ describe('processActivity', () => {
     processActivity.answered('p1');
     expect(processActivity.get('p1')).toBeUndefined();
   });
+
+  it('keeps what an unclassifiable program said about itself, under an honest unknown', () => {
+    processActivity.apply({ processId: 'p1', state: 'unknown', status: 'compiling 3/10', progress: 30, progressState: 'normal' });
+    expect(processActivity.get('p1')).toMatchObject({
+      state: 'unknown',
+      status: 'compiling 3/10',
+      progress: 30,
+      progressState: 'normal'
+    });
+    // ...and drops it again once it has nothing left to say.
+    processActivity.apply({ processId: 'p1', state: 'unknown' });
+    expect(processActivity.get('p1')).toBeUndefined();
+  });
+
+  it('records a notification once per arrival, newest wins, and identical ones stay distinct', () => {
+    expect(processActivity.notification('p1')).toBeUndefined();
+    processActivity.applyNotify({ processId: 'p1', title: 'Build', body: 'done' });
+    const first = processActivity.notification('p1');
+    expect(first).toMatchObject({ title: 'Build', body: 'done' });
+    processActivity.applyNotify({ processId: 'p1', title: 'Build', body: 'done' });
+    expect(processActivity.notification('p1')!.seq).toBeGreaterThan(first!.seq);
+  });
+
+  it('ignores an empty notification or one with no process', () => {
+    processActivity.applyNotify({ processId: 'p1' });
+    processActivity.applyNotify({ title: 'x', body: 'y' });
+    expect(processActivity.notification('p1')).toBeUndefined();
+  });
 });

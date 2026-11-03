@@ -56,7 +56,14 @@ internal sealed class PtyScreen
         if (!TerminalGeometry.IsValid(cols, rows)) (cols, rows) = (80, 24);
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
+        _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
     }
+
+    /// <summary>
+    /// Told the raw payload of every OSC sequence in the stream. Runs on the feeding thread under the
+    /// owner's lock, so it must only record and return.
+    /// </summary>
+    public Action<string>? OscObserver { get; set; }
 
     /// <summary>
     /// Applies raw PTY bytes to the screen.

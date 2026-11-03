@@ -27,7 +27,7 @@ Vendoring the source costs a re-sync step and buys a build that works from a pla
 
 ## What the fork adds
 
-Four changes on top of upstream, each a separate commit so they can be sent upstream
+Five changes on top of upstream, each a separate commit so they can be sent upstream
 independently:
 
 - **`TerminalByteFeed`** — stateful UTF-8 decoding across chunk boundaries. `Terminal.Write` takes
@@ -37,6 +37,8 @@ independently:
   rather than history-sized, which is what attach needs.
 - **`BufferCell.Hyperlink`** — OSC 8 was raised as an event and never stored, so links vanished
   from any redraw.
+- **`Terminal.OscReceived`** — the raw payload of every OSC sequence, before built-in handling, so a
+  host can act on notifications/progress/app state the emulator draws nothing for.
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
   margin.
 
