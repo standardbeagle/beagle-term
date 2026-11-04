@@ -40,6 +40,7 @@ import { restartInvocation } from '$lib/utils/process-resume';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
+import { renderableExecutions } from './desktop-executions';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -184,6 +185,17 @@ function createDesktopStore() {
     const d = desktops.find((x) => x.id === desktopId);
     const fg = d?.foregroundProcessId ?? null;
     return fg ? processStates.get(fg)?.executions ?? [] : [];
+  }
+
+  /** Blocks to mount for a desktop: the foreground process's, plus other processes' live terminals, parked. */
+  function renderableExecutionsForDesktop(desktopId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    if (!d) return [];
+    return renderableExecutions(
+      d.processes.map((p) => p.id),
+      d.foregroundProcessId ?? null,
+      (id) => processStates.get(id)?.executions
+    );
   }
 
   // --- Immutable update helpers ---
@@ -1398,6 +1410,7 @@ function createDesktopStore() {
     get detachedPtyProcesses() { return detachedPtyProcesses; },
     get executions() { return executions; },
     executionsForDesktop,
+    renderableExecutionsForDesktop,
     get isExecuting() { return isExecuting; },
     get activeExecutionIds() { return activeExecutionIds; },
     get isSessionReady() { return isSessionReady; },

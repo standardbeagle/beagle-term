@@ -17,6 +17,21 @@ public class InputHandler
     private readonly Terminal _terminal;
     private Buffer.TerminalBuffer _buffer;
     private AttributeData _curAttr;
+
+    /// <summary>
+    /// What an erase, insert, delete or scroll fills with: background colour only (BCE). The rest of the
+    /// current rendition (underline, bold, inverse...) must not leak into blank cells, or a snapshot of
+    /// the screen shows underlined or reversed blanks the live terminal never drew.
+    /// </summary>
+    private AttributeData EraseAttr
+    {
+        get
+        {
+            var a = AttributeData.Default;
+            a.Bg = _curAttr.Bg;
+            return a;
+        }
+    }
     private readonly Dictionary<CharsetMode, Dictionary<char, string>?> _charsets;
     private CharsetMode _currentCharset;
 
@@ -944,7 +959,7 @@ public class InputHandler
     {
         var mode = parameters.GetParam(0, 0);
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         switch (mode)
         {
@@ -980,7 +995,7 @@ public class InputHandler
             return;
 
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         switch (mode)
         {
@@ -1033,7 +1048,7 @@ public class InputHandler
         {
             _buffer.Lines.Splice(_buffer.YBase + _buffer.ScrollBottom, 1);
             _buffer.Lines.Splice(_buffer.Y + _buffer.YBase, 0,
-                _buffer.GetBlankLine(_curAttr));
+                _buffer.GetBlankLine(EraseAttr));
         }
     }
 
@@ -1050,7 +1065,7 @@ public class InputHandler
         {
             _buffer.Lines.Splice(_buffer.Y + _buffer.YBase, 1);
             _buffer.Lines.Splice(_buffer.YBase + _buffer.ScrollBottom, 0,
-                _buffer.GetBlankLine(_curAttr));
+                _buffer.GetBlankLine(EraseAttr));
         }
     }
 
@@ -1067,7 +1082,7 @@ public class InputHandler
 
         // Blank the inserted cells at cursor position
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
         line.Fill(emptyCell, _buffer.X, Math.Min(_buffer.X + count, _terminal.Cols));
     }
 
@@ -1087,7 +1102,7 @@ public class InputHandler
 
         // Fill vacated cells at right edge with current attributes (BCE)
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
         line.Fill(emptyCell, _terminal.Cols - count, _terminal.Cols);
     }
 
@@ -1097,7 +1112,7 @@ public class InputHandler
         var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
 
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         line?.Fill(emptyCell, _buffer.X, Math.Min(_buffer.X + count, _terminal.Cols));
     }

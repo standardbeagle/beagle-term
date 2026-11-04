@@ -47,6 +47,7 @@ const mockCreateSessionManager = vi.fn((..._args: any[]) =>
 const mockDisconnect = vi.fn();
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
+getCwd: () => undefined,
     connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: any[]) => mockGetSessionManager(...(args as [])),
