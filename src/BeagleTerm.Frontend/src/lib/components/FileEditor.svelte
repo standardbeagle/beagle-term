@@ -6,7 +6,7 @@
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
   import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput } from '@codemirror/language';
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-  import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+  import { searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from '@codemirror/search';
   import { tryRequest } from '$lib/stores/rpc';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
@@ -98,6 +98,14 @@
   const diff = $derived(comparing && diskContent !== null
     ? diffLines(diskContent, buffer.content ?? '') : null);
   const editableCompartment = new Compartment();
+  // Word wrap (Alt+Z, as in Edit). Per mount: a view preference, not buffer state.
+  const wrapCompartment = new Compartment();
+  let wordWrap = $state(false);
+
+  function toggleWordWrap() {
+    wordWrap = !wordWrap;
+    editorView?.dispatch({ effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []) });
+  }
 
   // Restore can render the binding before its owner reconnects. Start the read when that
   // owner becomes available, without replacing an existing unsaved buffer on reconnect.
@@ -219,17 +227,26 @@
         highlightSelectionMatches(),
 
         // Keymaps
+        // Controls follow Microsoft Edit (the `edit` TUI). Listed first so they win over the
+        // CodeMirror defaults they replace (Ctrl+G is "go to line" there, not "find next").
+        // Escape is deliberately NOT bound: it closes the search panel and nothing else, as in
+        // Edit, where it dismisses menus and dialogs but never the file. Closing is Ctrl+Q / Ctrl+W.
         keymap.of([
+          { key: 'Mod-s', run: () => { void saveFile(); return true; } },
+          { key: 'Mod-Shift-s', run: () => { openSaveAs(); return true; } },
+          { key: 'Mod-q', run: () => { closeEditor(); return true; } },
+          { key: 'Mod-w', run: () => { closeEditor(); return true; } },
+          { key: 'Mod-g', run: gotoLine },
+          { key: 'Mod-r', run: openSearchPanel },
+          { key: 'Mod-h', run: openSearchPanel },
+          { key: 'Alt-z', run: () => { toggleWordWrap(); return true; } },
           ...closeBracketsKeymap,
           ...defaultKeymap,
           ...searchKeymap,
           ...historyKeymap,
           indentWithTab,
-          // Ctrl+S to save
-          { key: 'Mod-s', run: () => { saveFile(); return true; } },
-          // Escape to close (if no changes)
-          { key: 'Escape', run: () => { if (!hasChanges) { closeEditor(); return true; } return false; } },
         ]),
+        wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
 
         // Theme (compartment so it can be reconfigured on app theme change)
         themeCompartment.of(editorThemeFor(themeStore.current)),
@@ -562,7 +579,7 @@
         type="button"
         class="editor-btn close-btn"
         onclick={closeEditor}
-        title={hasChanges ? 'Close (has unsaved changes)' : 'Close (Esc)'}
+        title={hasChanges ? 'Close (Ctrl+Q — has unsaved changes)' : 'Close (Ctrl+Q)'}
       >
         Close
       </button>
@@ -610,7 +627,9 @@
   {/if}
 
   {#if saveAsOpen}
-    <form class="save-as-form" onsubmit={(e) => { e.preventDefault(); void confirmSaveAs(); }}>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form class="save-as-form" onsubmit={(e) => { e.preventDefault(); void confirmSaveAs(); }}
+      onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); saveAsOpen = false; saveAsError = null; editorView?.focus(); } }}>
       <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
       <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
       <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || !saveAsPath.trim()}>Save</button>
