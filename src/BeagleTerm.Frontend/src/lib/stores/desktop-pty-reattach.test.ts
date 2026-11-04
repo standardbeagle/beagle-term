@@ -47,6 +47,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
@@ -81,6 +82,7 @@ function restoreWslDesktopWithPtys(
     command: string;
     ownerProcessId?: string | null;
     daemonInstanceId?: string | null;
+    payload?: Record<string, unknown> | null;
   }>
 ) {
   // One list, discriminated by kind — see the partition in restoreDesktops.
@@ -90,6 +92,7 @@ function restoreWslDesktopWithPtys(
     command: p.command,
     ownerProcessId: p.ownerProcessId,
     daemonInstanceId: p.daemonInstanceId,
+    payload: p.payload,
   }));
   emit('desktop:restored', {
     desktops: [{
@@ -440,6 +443,30 @@ describe('inline PTY reattach on restore', () => {
       type: 'pty', command: 'htop', args: ['-d', '5'], sessionManagerId: 'sm-wsl'
     });
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  // The report behind this: after a daemon upgrade, Restart brought `claude` back in `~` — the fresh
+  // session's directory — instead of the project it was running in, so its conversation was gone.
+  it('restarts in the directory the process was recorded in, resuming a program that has a resume rule', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-claude', command: '/x claude --model opus', ownerProcessId: 'proc-ps',
+        daemonInstanceId: 'daemon-A', payload: { cwd: '/home/u/projects/app' } },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+
+    interruptions.entryFor('p-claude')?.restart?.('p-claude');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({
+      type: 'pty', command: 'claude', args: ['--continue', '--model', 'opus'],
+      cwd: '/home/u/projects/app', sessionManagerId: 'sm-wsl'
+    });
   });
 
   /**

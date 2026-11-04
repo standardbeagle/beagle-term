@@ -54,7 +54,8 @@ describe('inline PTY daemon-restart interruption', () => {
     entry.retire?.('p-1');
     expect(deps.forgetRecord).toHaveBeenCalledWith('p-1');
     entry.restart?.('p-1');
-    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1');
+    // The session id rides along so the restart can look up the directory it was recorded in.
+    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-1');
   });
 
   it('ignores any other reason, and sessions restore already reported', () => {

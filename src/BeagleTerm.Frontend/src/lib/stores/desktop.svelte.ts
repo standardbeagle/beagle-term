@@ -36,6 +36,8 @@ import { createProcessRuntime } from './process-runtime';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
+import { restartInvocation } from '$lib/utils/process-resume';
+import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
 
@@ -497,6 +499,7 @@ function createDesktopStore() {
     ctx,
     exec,
     trackUntilFired,
+    resumeRules: () => settingsStore.effectiveResumeRules,
     openSession: sessions.openSession,
     queueOverlayRestores: (desktopId, restores) => {
       pendingOverlayRestores = new Map(pendingOverlayRestores).set(desktopId, restores);
@@ -649,6 +652,10 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(ownerSmId)?.daemonInstanceId
       : undefined;
 
+    // Where the process starts: the session's directory at spawn. Recorded so a restart after the
+    // daemon went away spawns THERE, not in the fresh session's home (see utils/process-resume).
+    const cwd = ownerSmId ? sessionManagerStore.getCwd(ownerSmId) || undefined : undefined;
+
     send('desktop:recordAttachment', {
       desktopId,
       id: sessionId,
@@ -657,13 +664,15 @@ function createDesktopStore() {
       command: execution?.command ?? '',
       sourceKind: owner?.source?.kind,
       sourceUri: owner?.source?.uri,
-      daemonInstanceId
+      daemonInstanceId,
+      ...(cwd ? { payload: { cwd } } : {})
     });
     restore.noteInlinePty(desktopId, {
       sessionId,
       command: execution?.command ?? '',
       ownerProcessId: processId,
-      daemonInstanceId
+      daemonInstanceId,
+      cwd
     });
   }
 
@@ -947,11 +956,12 @@ function createDesktopStore() {
     completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
-    spawnInline: (ownerProcessId, commandLine, sessionManagerId) => {
-      const line = commandLine.replace(/^\/x\s*/, '').trim();
-      const parts = line.length > 0 ? line.split(/\s+/) : [];
-      exec.createPtyExecutionForProcess(ownerProcessId, commandLine || '(shell)', {
-        command: parts[0], args: parts.slice(1), sessionManagerId
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
+      const cwd = sessionId ? restore.recordedPty(sessionId)?.cwd : undefined;
+      const run = restartInvocation(commandLine, cwd, settingsStore.effectiveResumeRules);
+      exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
+        command: run.command, args: run.args, sessionManagerId,
+        ...(run.cwd ? { cwd: run.cwd } : {})
       });
     }
   });

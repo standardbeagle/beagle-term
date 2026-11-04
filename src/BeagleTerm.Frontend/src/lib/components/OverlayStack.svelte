@@ -32,11 +32,6 @@
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
-  // One session-owned cwd (sessionManagerStore.getCwd). This used to prefer the legacy env
-  // context for LOCAL sessions — a different runspace that never sees `cd` — so a local editor
-  // or agent opened in a directory the prompt had long since left.
-  const activeCwd = $derived(sessionManagerStore.getCwd(activeSessionManagerId));
-
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
   // live working directory — see SessionScope / SessionCwd. `cd` runs inside the session's
@@ -480,7 +475,7 @@
             session={slot.session}
             args={slot.session.init?.args as string[] ?? []}
             initialPrompt={slot.session.init?.initialPrompt}
-            cwd={activeCwd}
+            cwd={slot.session.init?.cwd as string | undefined}
             terminalSessionId={desktopStore.activeSessionId}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
             {desktopId}
@@ -490,6 +485,7 @@
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
             onRestart={(init) => void overlay.restartChat('claude', slot.id, {
               args: init.args,
+              cwd: init.cwd,
               resumeSessionId: init.resumeSessionId,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
