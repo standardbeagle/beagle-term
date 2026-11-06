@@ -10,10 +10,8 @@ symptom to look for.
 
 | Sequence | Where | Behaviour today | Symptom |
 | --- | --- | --- | --- |
-| OSC 4 (set palette entry) | `HandleColorPaletteChange` | Parsed, then ignored (`TODO`) | Palette changes are not part of emulator state, so a screen snapshot (`TerminalSerializer`) cannot carry them. |
-| OSC 10/11/12 **set** (fg/bg/cursor colour) | `HandleColorQuery`, set branch | Ignored (`TODO`) | Same: not in state, not in a reattach snapshot. |
-| OSC 10/11/12 **query** (`?`) | `HandleColorQuery` | Replies with a **hard-coded** white/black/white, via `DataReceived` | A program that asks for the background colour gets black whatever the theme is, and only if something subscribes to `DataReceived`. `PtyScreen` subscribes to no terminal events. |
-| OSC 104/110/111/112 (reset colours) | `HandleColorReset` | Empty body (`TODO`) | Nothing to reset, because nothing was set. |
+| OSC 10/11/12 **query** (`?`) with nothing set | `HandleColorQuery` | Replies with a **hard-coded** white/black/white, via `DataReceived` | The emulator does not know the renderer's theme, so a program that asks for the background colour gets black whatever the theme is, and only if something subscribes to `DataReceived`. `PtyScreen` subscribes to no terminal events. A colour the program itself set is answered correctly. |
+| OSC 4 **query** for an entry the program did not change | `HandleColorPaletteChange` | No reply | The theme's palette belongs to the renderer. |
 | OSC 52 **set** (clipboard) | `HandleClipboard` | Base64-decoded, then discarded (`TODO`) | A remote program copying to the clipboard has no effect from this emulator. |
 | OSC 52 **query** (`?`) | `HandleClipboard` | Always replies empty | Deliberate: reading the clipboard from a remote program is a leak. Do not "fix" it. |
 | OSC 1 (icon name) | `HandleOsc` | Ignored | None in practice. |
@@ -26,6 +24,13 @@ OSC 0/2 (title, raises `TitleChanged`), OSC 7 (cwd, raises `DirectoryChanged`), 
 stored per cell), and the OSC 52 set path up to decoding.
 
 ## Fixed, to record when porting to the fork
+
+- Colour state (2026-11-06). OSC 4, 10, 11 and 12 are stored (`Terminal.PaletteOverrides`,
+  `ForegroundOverride`, `BackgroundOverride`, `CursorColorOverride`), OSC 104 and 110-112 clear
+  them, `Terminal.Reset()` clears them, queries answer with them, and `TerminalSerializer` emits
+  them (`TerminalSerializeOptions.IncludeColors`, default on) so a reattach keeps them. Specs are
+  `rgb:R/G/B` with 1-4 hex digits per channel, or `#RRGGBB`; anything else is ignored. Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`.
 
 - Insert mode (`CSI 4 h`) and ICH (`CSI n @`) shifted a line with a forward overlapping copy and
   smeared the line (`abcdef` + `XY` read `XYaaaaaaaa`). Fixed 2026-10-16; see `README.md`, "Local

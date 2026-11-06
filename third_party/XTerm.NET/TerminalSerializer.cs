@@ -29,6 +29,12 @@ public sealed class TerminalSerializeOptions
 
     /// <summary>Emit an OSC 0 title sequence when the terminal has a title.</summary>
     public bool IncludeTitle { get; set; } = true;
+
+    /// <summary>
+    /// Emit palette and default-colour changes the program made (OSC 4, 10, 11, 12). Without them a
+    /// reattach repaints the right cells in the wrong colours.
+    /// </summary>
+    public bool IncludeColors { get; set; } = true;
 }
 
 /// <summary>
@@ -80,6 +86,10 @@ public static class TerminalSerializer
         if (terminal.IsAlternateBufferActive)
             sb.Append(Csi).Append("?1049h");
 
+        // Colours first, so the cells below are painted against the palette they were drawn with.
+        if (options.IncludeColors)
+            SerializeColors(terminal, sb);
+
         SerializeBuffer(terminal, sb, options);
 
         if (options.IncludeModes)
@@ -93,6 +103,21 @@ public static class TerminalSerializer
         }
 
         return sb.ToString();
+    }
+
+    private static void SerializeColors(Terminal terminal, StringBuilder sb)
+    {
+        static string Spec(int rgb) =>
+            $"rgb:{(rgb >> 16) & 0xFF:x2}/{(rgb >> 8) & 0xFF:x2}/{rgb & 0xFF:x2}";
+
+        foreach (var (index, rgb) in terminal.PaletteOverrides)
+            sb.Append(Esc).Append("]4;").Append(index).Append(';').Append(Spec(rgb)).Append('\a');
+        if (terminal.ForegroundOverride is { } fg)
+            sb.Append(Esc).Append("]10;").Append(Spec(fg)).Append('\a');
+        if (terminal.BackgroundOverride is { } bg)
+            sb.Append(Esc).Append("]11;").Append(Spec(bg)).Append('\a');
+        if (terminal.CursorColorOverride is { } cur)
+            sb.Append(Esc).Append("]12;").Append(Spec(cur)).Append('\a');
     }
 
     private static void SerializeBuffer(Terminal terminal, StringBuilder sb, TerminalSerializeOptions options)
