@@ -339,6 +339,12 @@ public static class CommandAliasResolver
         if (trimmed.Length == 0 || IsCompoundCommandLine(trimmed))
             return new PtyRoutingDecision(false, null);
 
+        // A shell alias is bash text the shell owns: expand it with bash's rules and decide on the program
+        // it really runs. (The function ps-bash registers for an alias is a generic trampoline that names
+        // no program, so nothing about the target can be read from it.)
+        if (BashAliasExpansion.TryExpand(trimmed, runspace) is { } aliased)
+            return DecideForExpandedAlias(aliased, runspace);
+
         // A single simple invocation — the common case. ONE Get-Command of its head serves both
         // the routing decision and the expansion. They used to be two lookups of the same name,
         // and a Get-Command for an application searches PATH, on the session's runspace, before
@@ -450,9 +456,38 @@ public static class CommandAliasResolver
         return string.Join(' ', parts);
     }
 
+    /// <summary>Terminal or session for an alias that expanded to one simple command: by what that command resolves to.</summary>
+    private static PtyRoutingDecision DecideForExpandedAlias(
+        BashAliasExpansion.SimpleInvocation inv, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        var line = BashAliasExpansion.ToCommandLine(inv);
+        var head = inv.Argv[0];
+        if (IsPowerShellSyntax(head) || PowerShellKeywords.Contains(head))
+            return new PtyRoutingDecision(false, null);
+
+        var found = FindCommand(head, runspace);
+        // Not known to the session: the terminal's shell has its own PATH, same rule as an unaliased command.
+        if (found.Count == 0) return new PtyRoutingDecision(true, line);
+        if (found[0].BaseObject is not System.Management.Automation.CommandInfo info)
+            return new PtyRoutingDecision(false, null);
+
+        var underlying = ResolveToUnderlyingCommand(info, runspace);
+        var runsNative = underlying.CommandType is System.Management.Automation.CommandTypes.Application
+            or System.Management.Automation.CommandTypes.ExternalScript;
+        if (!runsNative)
+            return IsShadowedInteractiveShell(line, head, runspace)
+                ? new PtyRoutingDecision(true, line)
+                : new PtyRoutingDecision(false, null);
+        return IsNonInteractiveShellInvocation(line, head)
+            ? new PtyRoutingDecision(false, null)
+            : new PtyRoutingDecision(true, line);
+    }
+
     public static bool ShouldUsePty(string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
         if (IsCompoundCommandLine(command)) return false;
+        if (BashAliasExpansion.TryExpand(command.Trim(), runspace) is { } aliased)
+            return DecideForExpandedAlias(aliased, runspace).UsePty;
 
         var segments = command.Split(['|', '\n', '\r']);
 
