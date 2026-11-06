@@ -421,7 +421,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             // `lines` (the tail) is kept for clients that predate `screen`; `screen` is the visible
             // panel at its own cols x rows, which the dock card scales down as a miniature.
             object? screen = managed.PreviewScreen() is { } s
-                ? new { cols = s.Cols, rows = s.Rows, lines = s.Lines }
+                ? new { cols = s.Cols, rows = s.Rows, lines = s.Lines, runs = s.Runs, fg = s.Foreground, bg = s.Background }
                 : null;
             previews[id] = new { lines = text.Split('\n'), screen, lastOutputAt = managed.LastOutputAt?.ToString("O") };
         }

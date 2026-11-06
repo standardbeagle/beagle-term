@@ -1,4 +1,26 @@
+using System.Text;
+using System.Text.Json.Serialization;
+using XTerm.Buffer;
+
 namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// A run of cells on one preview row that share a style. Colours are left for the client to resolve
+/// against ITS theme: a palette index (0-255) is sent as an integer, a true colour (or a palette entry
+/// the program redefined with OSC 4) as "#rrggbb", and the default as absent.
+/// </summary>
+/// <param name="Attrs">Bit set: 1 bold, 2 dim, 4 italic, 8 underline, 16 inverse, 32 strikethrough, 64 invisible.</param>
+internal sealed record PreviewRun(
+    [property: JsonPropertyName("t")] string Text,
+    [property: JsonPropertyName("fg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? Fg,
+    [property: JsonPropertyName("bg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? Bg,
+    [property: JsonPropertyName("a"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Attrs);
+
+/// <summary>The visible panel with its geometry, its plain text, and the same rows as styled runs.</summary>
+/// <param name="Foreground">The default foreground the program set with OSC 10, or null.</param>
+/// <param name="Background">The default background the program set with OSC 11, or null.</param>
+internal sealed record ScreenViewport(
+    int Cols, int Rows, string[] Lines, PreviewRun[][] Runs, string? Foreground, string? Background);
 
 /// <summary>
 /// A PTY's screen as the server sees it: a terminal emulator fed from the same bytes the client
@@ -163,6 +185,99 @@ internal sealed class PtyScreen
             return null;
         }
     }
+
+    /// <summary>
+    /// <see cref="TryViewportText"/> plus the same rows as styled runs, read in one pass so the text
+    /// and the colours always describe the same frame. Null when it cannot be produced.
+    /// </summary>
+    public ScreenViewport? TryViewport()
+    {
+        try
+        {
+            if (TryViewportText() is not { } text) return null;
+            var buffer = _terminal.Buffer;
+            var runs = new PreviewRun[text.Rows][];
+            for (var i = 0; i < text.Rows; i++)
+                runs[i] = RunsOf(buffer.GetLine(buffer.YBase + i), text.Cols);
+
+            return new ScreenViewport(
+                text.Cols, text.Rows, text.Lines, runs,
+                _terminal.ForegroundOverride is { } fg ? Hex(fg) : null,
+                _terminal.BackgroundOverride is { } bg ? Hex(bg) : null);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen viewport runs failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static string Hex(int rgb) => $"#{rgb & 0xFFFFFF:x6}";
+
+    private PreviewRun[] RunsOf(BufferLine? line, int cols)
+    {
+        if (line is null) return [];
+
+        // Trailing cells matter when they CARRY style: a status bar is blank text on a coloured
+        // background, and trimming by content alone would draw it as nothing.
+        var last = -1;
+        for (var col = 0; col < cols; col++)
+        {
+            var cell = line[col];
+            if (cell.Width == 0) continue;
+            var blank = cell.Content.Length == 0 || cell.Content == " ";
+            if (!blank || HasVisibleStyle(cell.Attributes)) last = col;
+        }
+
+        var runs = new List<PreviewRun>();
+        var sb = new StringBuilder();
+        AttributeData? open = null;
+
+        void Flush()
+        {
+            if (open is not { } a || sb.Length == 0) return;
+            runs.Add(new PreviewRun(
+                sb.ToString(),
+                PreviewColor(a.GetFgColorMode(), a.GetFgColor(), isForeground: true),
+                PreviewColor(a.GetBgColorMode(), a.GetBgColor(), isForeground: false),
+                AttrBits(a)));
+            sb.Clear();
+        }
+
+        for (var col = 0; col <= last; col++)
+        {
+            var cell = line[col];
+            if (cell.Width == 0) continue;
+            if (open is null || !cell.Attributes.Equals(open.Value))
+            {
+                Flush();
+                open = cell.Attributes;
+            }
+            sb.Append(cell.Content.Length > 0 ? cell.Content : " ");
+        }
+        Flush();
+        return runs.ToArray();
+    }
+
+    /// <summary>Does this cell look different from empty space even when it holds no text?</summary>
+    private static bool HasVisibleStyle(AttributeData a) =>
+        a.IsInverse() || a.IsUnderline() || a.IsStrikethrough()
+        || PreviewColorIsSet(a.GetBgColorMode(), a.GetBgColor(), defaultSentinel: 257);
+
+    private static bool PreviewColorIsSet(int mode, int color, int defaultSentinel) =>
+        mode == 1 || (color != defaultSentinel && color <= 255);
+
+    private object? PreviewColor(int mode, int color, bool isForeground)
+    {
+        // Mode 1 is 24-bit RGB; otherwise a palette index, where 256 / 257 are the default fg / bg.
+        if (mode == 1) return Hex(color);
+        if (!PreviewColorIsSet(mode, color, isForeground ? 256 : 257)) return null;
+        return _terminal.PaletteOverrides.TryGetValue(color, out var redefined) ? Hex(redefined) : color;
+    }
+
+    private static int AttrBits(AttributeData a) =>
+        (a.IsBold() ? 1 : 0) | (a.IsDim() ? 2 : 0) | (a.IsItalic() ? 4 : 0) | (a.IsUnderline() ? 8 : 0)
+        | (a.IsInverse() ? 16 : 0) | (a.IsStrikethrough() ? 32 : 0) | (a.IsInvisible() ? 64 : 0);
 
     /// <summary>
     /// The current screen as a base64 payload of replayable escape sequences, or null when it

@@ -122,6 +122,43 @@ describe('DockCard docked-app surface', () => {
     expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent?.split('\n')).toHaveLength(25);
   });
 
+  it('colours the miniature from the daemon\'s styled runs', async () => {
+    h.preview.set('p1', {
+      lines: ['ok fail'],
+      screen: {
+        cols: 80,
+        rows: 2,
+        lines: ['ok fail', ''],
+        runs: [[{ t: 'ok ', fg: 2 }, { t: 'fail', fg: 1, a: 1 }], []],
+        bg: '#101820'
+      } as never
+    });
+    render();
+    await settle();
+    const spans = host!.querySelectorAll<HTMLElement>('[data-testid="dock-preview"] span');
+    expect(spans).toHaveLength(2);
+    expect(spans[0].style.color).toBe('var(--ansi-green)');
+    expect(spans[1].style.color).toBe('var(--ansi-red)');
+    expect(spans[1].style.fontWeight).toBe('700');
+    // Text is unchanged by colour, and the program's own background reaches the frame.
+    expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent).toBe('ok fail\n');
+    // happy-dom may echo the hex or normalise it to rgb(); either is the program's colour.
+    expect(host!.querySelector<HTMLElement>('[data-testid="dock-mini"]')!.style.backgroundColor).toMatch(
+      /^(#101820|rgb\(16, 24, 32\))$/
+    );
+  });
+
+  it('draws plain text when the runs do not describe every row', async () => {
+    h.preview.set('p1', {
+      lines: ['a'],
+      screen: { cols: 80, rows: 2, lines: ['a', ''], runs: [[{ t: 'a', fg: 1 }]] } as never
+    });
+    render();
+    await settle();
+    expect(host!.querySelectorAll('[data-testid="dock-preview"] span')).toHaveLength(0);
+    expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent).toBe('a\n');
+  });
+
   it('falls back to the plain tail when the screen does not match its own geometry', async () => {
     h.preview.set('p1', { lines: ['x'], screen: { cols: 80, rows: 24, lines: ['x'] } });
     render();

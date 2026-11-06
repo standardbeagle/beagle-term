@@ -123,7 +123,7 @@ a fix that disappears on the next sync and never reaches upstream.
   were empty, so a screen snapshot lost every palette change a program made. They are now stored on
   `Terminal`, cleared by OSC 104 / 110-112 and `Reset()`, answered on query, and emitted by
   `TerminalSerializer` (`IncludeColors`). Covered by
-  `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`. Port to the fork with the others.
+  `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`. Ported to the fork as `89a3b62` (feature/byte-feed-and-serializer).
 
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).
