@@ -175,7 +175,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
-            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId}");
+            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd ?? sm.Cwd}");
 
             // Reply BEFORE attaching and reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
