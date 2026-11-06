@@ -157,8 +157,8 @@ public class AgentExecutableResolverTests : IDisposable
         var second = Directory.CreateTempSubdirectory("beagle-acp-second").FullName;
         try
         {
-            File.WriteAllText(Path.Combine(first, "dupe"), "");
-            File.WriteAllText(Path.Combine(second, "dupe"), "");
+            WriteExecutable(Path.Combine(first, "dupe"));
+            WriteExecutable(Path.Combine(second, "dupe"));
 
             Assert.Equal(
                 Path.Combine(first, "dupe"),
@@ -177,7 +177,7 @@ public class AgentExecutableResolverTests : IDisposable
         var dir = Directory.CreateTempSubdirectory("beagle-acp-malformed").FullName;
         try
         {
-            File.WriteAllText(Path.Combine(dir, "agent"), "");
+            WriteExecutable(Path.Combine(dir, "agent"));
 
             // A junk PATH entry must not take down the whole spawn.
             var found = AgentExecutableResolver.FindOnPath("agent", ["\0bad\0entry", dir]);
@@ -186,6 +186,39 @@ public class AgentExecutableResolverTests : IDisposable
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>Writes an empty file that the OS may execute (a no-op on Windows, where the extension decides).</summary>
+    private static void WriteExecutable(string path)
+    {
+        File.WriteAllText(path, "");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    // execvp semantics: a non-executable file earlier on PATH is skipped, not chosen. A stray empty
+    // ~/.local/bin/env once shadowed /usr/bin/env and every `env X=1 cmd` spawn died with EACCES (13).
+    [Fact]
+    public void FindOnPath_SkipsANonExecutableFileShadowingARealOne()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var shadow = Directory.CreateTempSubdirectory("beagle-acp-shadow").FullName;
+        var real = Directory.CreateTempSubdirectory("beagle-acp-real").FullName;
+        try
+        {
+            var dud = Path.Combine(shadow, "tool");
+            File.WriteAllText(dud, "");
+            File.SetUnixFileMode(dud, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            WriteExecutable(Path.Combine(real, "tool"));
+
+            Assert.Equal(Path.Combine(real, "tool"), AgentExecutableResolver.FindOnPath("tool", [shadow, real]));
+            Assert.Null(AgentExecutableResolver.FindOnPath("tool", [shadow]));
+        }
+        finally
+        {
+            try { Directory.Delete(shadow, recursive: true); } catch { }
+            try { Directory.Delete(real, recursive: true); } catch { }
         }
     }
 

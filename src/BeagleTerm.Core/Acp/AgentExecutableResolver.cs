@@ -224,11 +224,28 @@ public static class AgentExecutableResolver
             try { candidate = Path.Combine(directory, command + suffix); }
             catch { return null; } // malformed PATH entry — skip rather than fail the whole spawn
 
-            if (File.Exists(candidate))
+            if (File.Exists(candidate) && IsRunnable(candidate))
                 return candidate;
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// On Unix a file is a candidate only if something may execute it — what execvp does when it walks
+    /// PATH. Without this a stray non-executable file (an empty `~/.local/bin/env`) shadowed the real
+    /// binary later on PATH, and the spawn of it died at once with EACCES (exit 13). Windows decides
+    /// runnability by extension, which the suffix list already encodes.
+    /// </summary>
+    private static bool IsRunnable(string path)
+    {
+        if (OperatingSystem.IsWindows()) return true;
+        try
+        {
+            return (File.GetUnixFileMode(path) &
+                (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+        }
+        catch (Exception) { return false; }
     }
 
     /// <summary>
