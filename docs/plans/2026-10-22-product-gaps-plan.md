@@ -3,7 +3,9 @@
 Date: 2026-10-22
 Basis: [production blockers review](../production-blockers-2026-10-19.md) ("Product gaps against the intended remote experience"), stories US-29.1–29.4 in the [production user journeys](2026-10-18-production-user-journeys.md), and a code survey of each area on 2026-10-22.
 
-The survey was read-only and did not read every file it touches. Each phase therefore starts with a **spike** that checks the survey's open items. Nothing below is built yet.
+The survey was read-only and did not read every file it touches. Each phase therefore starts with a **spike** that checks the survey's open items.
+
+> **Status, 2026-11-06: all four phases are built.** The text below is the plan as written on 2026-10-22 and is kept for the reasoning; **Progress (2026-10-22)** at the end records what shipped and how it was verified. Where the two disagree, Progress wins. Known leftovers: `bterm wait <id>` (a GUI execution id on a control-socket method the server never implemented) was removed in favour of `bterm op wait <operation-id>`; the 2026-10-23 full E2E run was on commit `8dd0de1`, so re-run it at HEAD before relying on it; the two-computer takeover and `/claude` pending-permission checks were verified by unit tests, not by a live two-machine run.
 
 ## Summary and order
 

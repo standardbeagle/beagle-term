@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -173,35 +172,6 @@ func cmdSend(args []string) {
 	result, err := client.Call("send", params)
 	if err != nil {
 		fatal(err.Error())
-	}
-
-	outputJSON(json.RawMessage(result), pretty)
-}
-
-func cmdWait(args []string) {
-	remaining, pretty, sessionID := parseFlagsAndArgs(args)
-	if len(remaining) == 0 {
-		fatal("wait requires an execution ID\nUsage: bterm wait <id>")
-	}
-
-	id := remaining[0]
-
-	client, err := ConnectAndAuth()
-	if err != nil {
-		fatal(err.Error())
-	}
-	defer client.Close()
-
-	params := map[string]any{"id": id}
-	if sessionID != "" {
-		params["sessionId"] = sessionID
-	}
-
-	result, err := client.Call("exec.wait", params)
-	if err != nil {
-		// exec.wait may not be implemented yet; show a clear error
-		fmt.Fprintf(os.Stderr, "bterm: wait not yet supported: %v\n", err)
-		os.Exit(1)
 	}
 
 	outputJSON(json.RawMessage(result), pretty)
