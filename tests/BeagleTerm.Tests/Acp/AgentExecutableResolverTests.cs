@@ -61,6 +61,8 @@ public class AgentExecutableResolverTests : IDisposable
             var name = "beagle-fake-agent";
             var full = Path.Combine(dir, name);
             File.WriteAllText(full, "#!/bin/sh\nexit 0\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(full, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
             Assert.Equal(name, AgentExecutableResolver.Resolve(name));   // not yet visible
 
