@@ -5,6 +5,7 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
+  import UpdateButton from '$lib/components/UpdateButton.svelte';
   import TransfersTray from '$lib/components/TransfersTray.svelte';
   import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
@@ -662,6 +663,7 @@
     onOpenProcessPicker={() => { showProcessPicker = true; }}
   >
     {#snippet rightSlot()}
+      <UpdateButton />
       {#if notificationStore.unreadCount > 0}
         <button
           type="button"

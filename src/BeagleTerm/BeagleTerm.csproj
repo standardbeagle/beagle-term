@@ -31,6 +31,7 @@
 
   <ItemGroup>
     <PackageReference Include="Photino.NET" Version="4.*" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
     <PackageReference Include="Porta.Pty" Version="1.0.7" />
     <PackageReference Include="Tmds.Ssh" Version="0.19.*" />
     <PackageReference Include="Docker.DotNet" Version="3.*" />

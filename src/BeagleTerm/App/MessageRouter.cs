@@ -1,3 +1,4 @@
+using BeagleTerm.App.Updates;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
@@ -23,6 +24,7 @@ public sealed class MessageRouter : IDisposable
 
     private readonly MessageDispatcher _dispatcher;
     private readonly ServiceContainer _services;
+    private UpdateHandler? _updateHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
     private readonly ControlSocketHandler _controlSocketHandler;
@@ -240,6 +242,8 @@ public sealed class MessageRouter : IDisposable
 
             new ConfigHandler(_dispatcher.Sender),
 
+            _updateHandler = new UpdateHandler(_dispatcher.Sender, AppUpdates.Service),
+
             new PerfMessageHandler(_dispatcher.Sender),
 
             _portForwardHandler = new PortForwardMessageHandler(
@@ -360,6 +364,7 @@ public sealed class MessageRouter : IDisposable
         _disposed = true;
 
         _eventBridge?.Dispose();
+        _updateHandler?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();
         // Detach bridge notification subscriptions — the bridge survives this MessageRouter

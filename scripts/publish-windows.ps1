@@ -25,7 +25,9 @@
 
 param(
     [string]$Configuration = 'Release',
-    [switch]$NoClean
+    [switch]$NoClean,
+    # Stamped into the assemblies (-p:Version). Release builds pass the tag; local builds leave it.
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,7 +91,8 @@ if (-not $NoClean -and (Test-Path $srcWwwroot)) {
 }
 
 Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
-dotnet publish $project -c $Configuration -r $rid -o $publishDir
+[string[]]$versionArgs = if ($Version) { @("-p:Version=$Version") } else { @() }
+dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -166,7 +169,7 @@ $serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionS
 
 Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
 if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
-dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q
+dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs
 if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
 
 $copied = 0
