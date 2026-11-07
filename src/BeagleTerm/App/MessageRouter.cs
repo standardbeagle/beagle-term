@@ -28,6 +28,7 @@ public sealed class MessageRouter : IDisposable
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
     private readonly ControlSocketHandler _controlSocketHandler;
+    private readonly Browser.BrowserHub _browserHub;
     private readonly SessionManager _sessionManager;
     private readonly ConcurrentDictionary<string, string> _backgroundedExecutions = new();
     private readonly SessionTransportRegistry _sessionTransportRegistry;
@@ -58,9 +59,11 @@ public sealed class MessageRouter : IDisposable
         _eventBridge = new EventBridge(_dispatcher.Sender, _services, _sessionTransportRegistry);
         _eventBridge.WireAll();
 
+        _browserHub = new Browser.BrowserHub(_dispatcher.Sender);
         _controlSocketHandler = new ControlSocketHandler(
             _services,
-            _dispatcher.Sender);
+            _dispatcher.Sender,
+            _browserHub);
 
         WireControlSocket();
         _ = StartControlSocketAsync();
@@ -178,6 +181,8 @@ public sealed class MessageRouter : IDisposable
                     _sessionTransportRegistry,
                     id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+
+            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
 
             new PtyMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
@@ -363,6 +368,7 @@ public sealed class MessageRouter : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
         _dispatcher?.Dispose();

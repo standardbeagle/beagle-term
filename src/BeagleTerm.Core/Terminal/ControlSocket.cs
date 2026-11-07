@@ -9,7 +9,7 @@ namespace BeagleTerm.Terminal;
 /// <summary>
 /// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (beaglectl).
 /// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
-/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send
+/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send, browser
 /// </summary>
 public sealed class ControlSocket : IAsyncDisposable
 {
@@ -34,6 +34,15 @@ public sealed class ControlSocket : IAsyncDisposable
     public Func<string?, Task<ControlStatusResult>>? StatusHandler { get; set; }
     public Func<string, string?, Task<ObjectData?>>? WidgetGetHandler { get; set; }
     public Action<string, JsonElement>? SendHandler { get; set; }
+
+    /// <summary>
+    /// <c>browser</c>: one command for a browser panel (<c>cmd</c>, optional <c>panelId</c>,
+    /// <c>args</c>, <c>timeoutMs</c>), answered with whatever the panel returned. The GUI owns the
+    /// panels, so this is a round trip to the page; the delegate says how. Throw
+    /// <see cref="ControlCommandException"/> for a failure the caller may read; anything else is
+    /// reported as a generic internal error.
+    /// </summary>
+    public Func<JsonElement, CancellationToken, Task<object?>>? BrowserHandler { get; set; }
 
     public string SocketPath { get; }
     public string AuthKey { get; }
@@ -242,6 +251,10 @@ public sealed class ControlSocket : IAsyncDisposable
 
             case "send":
                 await HandleSend(client, request, cancellationToken);
+                break;
+
+            case "browser":
+                await HandleBrowser(client, request, cancellationToken);
                 break;
 
             default:
@@ -469,6 +482,45 @@ public sealed class ControlSocket : IAsyncDisposable
         }
     }
 
+    private async Task HandleBrowser(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        if (string.IsNullOrEmpty(request.GetStringParam("cmd")))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'cmd' parameter", cancellationToken);
+            return;
+        }
+
+        if (BrowserHandler is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                "Browser panels are not available", cancellationToken);
+            return;
+        }
+
+        try
+        {
+            var result = await BrowserHandler(request.Params!.Value.Clone(), cancellationToken);
+            await client.WriteResponseAsync(request.Id, result, cancellationToken);
+        }
+        catch (ControlCommandException ex)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // The client went away; there is nobody to answer.
+        }
+        catch (Exception)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                "The browser command failed", cancellationToken);
+        }
+    }
+
     /// <summary>
     /// Serialize an arbitrary value into a JSON-safe representation.
     /// </summary>
@@ -560,4 +612,14 @@ public sealed class ControlStatusResult
     public bool IsRunning { get; set; }
     public int SessionCount { get; set; }
     public int Pid { get; set; }
+}
+
+/// <summary>
+/// A control-socket command failed in a way the caller may be told about. The message is written for
+/// the CLI user and is sent verbatim; every other exception is reported as a generic failure so
+/// internals do not leak.
+/// </summary>
+public sealed class ControlCommandException : Exception
+{
+    public ControlCommandException(string message) : base(message) { }
 }
