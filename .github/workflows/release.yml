@@ -45,6 +45,11 @@ jobs:
         with:
           version: 10
 
+      # Builds beaglectl (tools/beaglectl) into the app and every host payload.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/beaglectl/go.mod
+
       - name: Install frontend dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 

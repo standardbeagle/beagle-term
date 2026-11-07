@@ -49,4 +49,6 @@ beaglectl op cancel <id>
 
 `op wait` exits with the operation's own exit code, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
 
-`beaglectl` is built from `tools/beaglectl`. The Windows installer is not confirmed to ship it, so build it from source if `beaglectl` is not on your path.
+`beaglectl` is built from `tools/beaglectl`. The Windows package carries `beaglectl.exe` beside `BeagleTerm.exe`, and every WSL and SSH host receives a Linux build with the session server. Terminals that BeagleTerm starts have that directory at the end of `PATH`, so `beaglectl` works in them with no install step. To use it from a shell that BeagleTerm did not start, add the app directory (`%USERPROFILE%\.local\opt\beagle-term` after `tman install-win`) to your `PATH`.
+
+Builds run from a source checkout, rather than a release package, put no `beaglectl` beside the daemon. Build it with `go build` in `tools/beaglectl`.

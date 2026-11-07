@@ -64,7 +64,17 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant.hash"))) {
         $problems += "missing session-server/$variant.hash"
     }
+    # beaglectl in each host payload: a terminal on a WSL/SSH host finds it because the daemon
+    # puts its own directory on PATH. Absent, the documented `beaglectl` command is "not found" there.
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/beaglectl"))) {
+        $problems += "session-server/$variant missing beaglectl"
+    }
 }
+
+# The command-line tool beside the app. The local daemon runs from this directory and puts it
+# on the PATH of the terminals it spawns, so this is the whole "install".
+$ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
+if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
 
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.
@@ -140,6 +150,14 @@ if ($SkipSmoke) {
         } finally {
             Remove-Item $script -ErrorAction SilentlyContinue
         }
+    }
+}
+
+# The tool actually starts (a wrong-OS or truncated binary is present but dead).
+if (-not $SkipSmoke -and $canRun -and (Test-Path $ctl)) {
+    $ctlVersion = (& $ctl version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $ctlVersion -notmatch '^\d+\.\d+\.\d+') {
+        $problems += "packaged beaglectl does not run (version: exit $LASTEXITCODE): $ctlVersion"
     }
 }
 
