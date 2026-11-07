@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createBridgeClient, toTargetUrl } from './browser-bridge-client';
+import { createBridgeClient, normalizeBrowserAddress, toTargetUrl } from './browser-bridge-client';
 
 afterEach(() => vi.useRealTimers());
 
@@ -74,5 +74,20 @@ describe('toTargetUrl', () => {
   it('leaves other addresses alone, including look-alike hosts', () => {
     expect(toTargetUrl('https://example.com/x', base, target)).toBe('https://example.com/x');
     expect(toTargetUrl('http://127.0.0.1:500001/x', base, target)).toBe('http://127.0.0.1:500001/x');
+  });
+});
+
+describe('normalizeBrowserAddress', () => {
+  it.each([
+    ['localhost:5173', 'http://localhost:5173'],
+    ['  example.com/docs ', 'http://example.com/docs'],
+    ['https://example.com/', 'https://example.com/'],
+    ['http://127.0.0.1:3000/x', 'http://127.0.0.1:3000/x']
+  ])('%s -> %s', (input, expected) => {
+    expect(normalizeBrowserAddress(input)).toBe(expected);
+  });
+
+  it('answers null for nothing', () => {
+    expect(normalizeBrowserAddress('   ')).toBeNull();
   });
 });

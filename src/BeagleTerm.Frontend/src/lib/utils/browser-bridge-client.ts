@@ -96,3 +96,13 @@ export function toTargetUrl(shown: string, proxyBase: string, targetOrigin: stri
   }
   return shown;
 }
+
+/**
+ * What a person typed in an address field, as an address: anything with a scheme is left alone, a bare
+ * `localhost:5173` or `example.com/docs` gets `http://`. Empty input is null.
+ */
+export function normalizeBrowserAddress(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`;
+}

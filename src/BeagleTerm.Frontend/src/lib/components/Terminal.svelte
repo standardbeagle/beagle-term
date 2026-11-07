@@ -2,6 +2,8 @@
   import { onMount, tick, setContext, flushSync } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
+  import { normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -216,6 +218,7 @@
           '  /db <file>      Browse a SQLite database (read-only)',
           '  /ssh <host>     SSH into remote host',
           '  /docker <ctr>   Exec into Docker container',
+          '  /browser <url>  Open a web page in a panel (localhost dev servers work)',
           '  /wsl [distro]   Open WSL session',
           '  /workspace <uri> Connect to workspace',
           '  /sessions       List PTY sessions',
@@ -314,6 +317,20 @@
         if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
         else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
         desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
+        return true;
+      }
+
+      case '/browser': {
+        const desktopId = desktopStore.activeDesktopId;
+        const url = normalizeBrowserAddress(rest);
+        if (!desktopId || !url) {
+          desktopStore.addSystemInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
+          return true;
+        }
+        browserPanelStore.open(desktopId, url).then(
+          (panel) => desktopStore.addSystemInfo(command, `Opened ${panel.url}`),
+          (e) => desktopStore.addSystemError(command, e instanceof Error ? e.message : 'Could not open the page')
+        );
         return true;
       }
 

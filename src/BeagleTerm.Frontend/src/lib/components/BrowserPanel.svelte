@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { browserPanelStore, type BrowserPanel } from '$lib/stores/browser-panels.svelte';
-  import { createBridgeClient } from '$lib/utils/browser-bridge-client';
+  import { createBridgeClient, normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
 
   interface Props {
     panel: BrowserPanel;
@@ -56,9 +56,8 @@
   async function go(e: Event) {
     e.preventDefault();
     editing = false;
-    let url = draft.trim();
+    const url = normalizeBrowserAddress(draft);
     if (!url) return;
-    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `http://${url}`;
     try {
       await browserPanelStore.navigate(panel.id, url);
     } catch (err) {
