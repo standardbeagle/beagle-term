@@ -34,8 +34,9 @@ notifications keeps only the newest 8 and delivers them once.
 
 ## Ready-made hooks
 
-`beaglectl hooks print <claude|codex|gemini>` prints the config for that CLI. It never writes it; paste it
-into your own settings.
+`beaglectl hooks print <claude|codex|gemini>` prints the config for that CLI.
+
+`beaglectl hooks install <claude|codex|gemini>` merges it into that CLI's settings file (`~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.codex/config.toml`). It keeps your existing settings and hooks, skips an event that already reports to BeagleTerm, and saves the previous file as `<name>.beagle-bak-<time>` before writing. `--dry-run` shows the result without writing, and `--project` targets the current directory's `.claude/settings.json` or `.gemini/settings.json`. It refuses a settings file that is not plain JSON, and a Codex config that already sets `notify`, and tells you to merge by hand with `hooks print`.
 
 | CLI | Mapping |
 |---|---|

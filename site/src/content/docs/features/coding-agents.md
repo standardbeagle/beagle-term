@@ -25,7 +25,7 @@ A permission prompt on a docked terminal shows as `needs-input` in the dock, so 
 
 ## Hooks for other agent CLIs
 
-`beaglectl hooks print claude`, `codex`, or `gemini` prints a hook configuration that reports working, needs-input, and idle to the dock. It prints the configuration and never writes it. `beaglectl activity report --state <state>` sets a state by hand.
+`beaglectl hooks print claude`, `codex`, or `gemini` prints a hook configuration that reports working, needs-input, and idle to the dock. `beaglectl hooks install claude`, `codex`, or `gemini` merges it into that CLI's settings, keeps what is already there, and saves a backup first; add `--dry-run` to preview. `beaglectl activity report --state <state>` sets a state by hand.
 
 ## Scripting the app
 
