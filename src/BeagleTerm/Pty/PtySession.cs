@@ -201,9 +201,7 @@ public sealed class PtySession : IDisposable
         {
             _terminalSocket = new TerminalSocket(Id);
             await _terminalSocket.StartAsync(cancellationToken);
-            environment["BEAGLE_SOCKET"] = _terminalSocket.SocketPath;
-            environment["BEAGLE_KEY"] = _terminalSocket.AuthKey;
-            environment["BEAGLE_SESSION"] = Id;
+            TerminalSocketEnvironment.Apply(environment, _terminalSocket.SocketPath, _terminalSocket.AuthKey, Id);
 
             // Propagate control socket env vars so child processes can reach the app-level control socket
             var controlSocket = Environment.GetEnvironmentVariable("BEAGLE_CONTROL_SOCKET");

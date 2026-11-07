@@ -33,7 +33,7 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 | `BEAGLE_CONTROL_KEY` | Authentication key for the control socket. |
 | `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `beaglectl op`). |
 | `BEAGLE_DAEMON_KEY` | Authentication key for the daemon, if it needs one. |
-| `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. |
+| `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. `BEAGLE_TERMINAL_SOCKET` and `BEAGLE_TERMINAL_AUTH` carry the same socket and key under the names the SDKs read. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. |
 | `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_TRANSCRIPT_RETENTION_DAYS`, `BEAGLE_TRANSCRIPT_FILE_BYTES` | Where transcripts go (or `off`), how long they are kept (default 7 days) and the per-file cap (default 8 MB). |

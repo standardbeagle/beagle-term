@@ -30,10 +30,9 @@ Set only for PTYs on the local transport (`src/BeagleTerm/Pty/PtySession.cs`):
 | `BEAGLE_KEY` | Authentication key |
 | `BEAGLE_SESSION` | The PTY session id |
 
-The SDK clients under `sdk/` (C, .NET, and the Python demo) read `BEAGLE_TERMINAL_SOCKET`
-and `BEAGLE_TERMINAL_AUTH` instead. The app does not set those names, so an SDK client
-started in a BeagleTerm terminal needs them exported from `BEAGLE_SOCKET` and `BEAGLE_KEY`
-first.
+The SDK clients under `sdk/` (C, .NET, Go and the Python demo) read `BEAGLE_TERMINAL_SOCKET`
+and `BEAGLE_TERMINAL_AUTH`. The app sets those two as well, with the same values as
+`BEAGLE_SOCKET` and `BEAGLE_KEY`, so an SDK client started in a BeagleTerm terminal needs no setup.
 
 ### Control socket (app level)
 
