@@ -17,6 +17,53 @@ public class PtyScreenTailTests
         return screen;
     }
 
+    private static PreviewRun[] Row(string output, int row = 0)
+    {
+        var viewport = ScreenWith(output, cols: 20, rows: 3).TryViewport()!;
+        return viewport.Runs[row];
+    }
+
+    [Fact]
+    public void Runs_CarryPaletteTrueColourAndAttributes_AndMergeEqualNeighbours()
+    {
+        var runs = Row("\u001b[31mred\u001b[0m \u001b[1;38;2;1;2;3mtc\u001b[0m");
+
+        Assert.Equal(
+            new[]
+            {
+                new PreviewRun("red", 1, null, 0),
+                new PreviewRun(" ", null, null, 0),
+                new PreviewRun("tc", "#010203", null, 1),
+            },
+            runs);
+    }
+
+    [Fact]
+    public void Runs_KeepABlankBackgroundBar_ButTrimPlainTrailingSpace()
+    {
+        // A status bar is spaces on a coloured background; trimming by text would erase it.
+        var bar = Row("\u001b[44m     \u001b[0m");
+        Assert.Equal(new[] { new PreviewRun("     ", null, 4, 0) }, bar);
+
+        Assert.Empty(Row("plain   ", row: 1));
+    }
+
+    [Fact]
+    public void Runs_TextMatchesTheViewportLines()
+    {
+        var viewport = ScreenWith("\u001b[32mgo\u001b[0m\r\nnext", cols: 20, rows: 3).TryViewport()!;
+        for (var i = 0; i < viewport.Rows; i++)
+            Assert.Equal(viewport.Lines[i], string.Concat(viewport.Runs[i].Select(r => r.Text)).TrimEnd());
+    }
+
+    [Fact]
+    public void Runs_ResolveAPaletteEntryTheProgramRedefined_ToTrueColour()
+    {
+        var runs = Row("\u001b]4;1;rgb:ff/80/00\u0007\u001b[31mx\u001b[0m\u001b]11;#102030\u0007");
+        Assert.Equal(new PreviewRun("x", "#ff8000", null, 0), Assert.Single(runs));
+        Assert.Equal("#102030", ScreenWith("\u001b]11;#102030\u0007").TryViewport()!.Background);
+    }
+
     [Fact]
     public void Tail_IsPlainText_WithEscapeSequencesApplied()
     {

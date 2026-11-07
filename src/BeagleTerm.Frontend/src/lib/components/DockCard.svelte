@@ -16,6 +16,7 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
+  import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
 
   interface Props {
@@ -97,7 +98,18 @@
   const miniature = $derived.by(() => {
     const s = preview?.screen;
     if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
-    return { ...s, ratio: (s.cols * MINI_CHAR_W) / (s.rows * MINI_LINE_H) };
+    // Styled runs only when they describe every row; otherwise the plain lines are drawn, as for a
+    // daemon that predates colour. The program's own default fg/bg (OSC 10/11) win over the theme's.
+    const fg = previewColor(s.fg);
+    const bg = previewColor(s.bg);
+    return {
+      ...s,
+      ratio: (s.cols * MINI_CHAR_W) / (s.rows * MINI_LINE_H),
+      runs: usableRuns(s.runs, s.rows),
+      fg,
+      bg,
+      defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--bg-terminal, #000)' }
+    };
   });
   $effect(() => {
     if (!showPreview) return;
@@ -269,12 +281,14 @@
         data-testid="dock-mini"
         style:aspect-ratio={`${miniature.cols * MINI_CHAR_W} / ${miniature.rows * MINI_LINE_H}`}
         style:width={`min(100%, ${MINI_MAX_HEIGHT_PX * miniature.ratio}px)`}
+        style:background-color={miniature.bg}
       >
         <pre
           class="dock-preview dock-preview-mini"
           data-testid="dock-preview"
           style:font-size={`calc(100cqw / ${miniature.cols * MINI_CHAR_W})`}
-        >{miniature.lines.join('\n')}</pre>
+          style:color={miniature.fg}
+        >{#if miniature.runs}{#each miniature.runs as row, i}{#each row as run}<span style={runStyle(run, miniature.defaults)}>{run.t}</span>{/each}{#if i < miniature.runs.length - 1}{'\n'}{/if}{/each}{:else}{miniature.lines.join('\n')}{/if}</pre>
       </div>
     {:else}
       <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{preview.lines.join('\n')}</pre>

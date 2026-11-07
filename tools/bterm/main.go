@@ -34,7 +34,8 @@ func main() {
 	case "send":
 		cmdSend(args)
 	case "wait":
-		cmdWait(args)
+		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
+		fatal("wait was replaced by: bterm op wait <operation-id> (see bterm help)")
 	case "hooks":
 		cmdHooks(args)
 	case "activity":
@@ -62,7 +63,6 @@ Usage:
   bterm status                  Terminal status (cwd, git, running state)
   bterm widget <id>             Get widget data by ID
   bterm send <type> <json>      Send an arbitrary message
-  bterm wait <id>               Wait for execution to complete
   bterm op start [--host <uri>] [--cwd <dir>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code)
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)

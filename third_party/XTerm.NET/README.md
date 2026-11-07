@@ -119,5 +119,11 @@ a fix that disappears on the next sync and never reaches upstream.
   (`applyInReverse: true`). Readline inserts with ICH when typing mid-line, so a reattach mid-edit
   painted repeated characters. Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalInsertTests.cs`.
 
+- **Colour state** (2026-11-06, bug). OSC 4 / 10 / 11 / 12 were parsed and dropped and the resets
+  were empty, so a screen snapshot lost every palette change a program made. They are now stored on
+  `Terminal`, cleared by OSC 104 / 110-112 and `Reset()`, answered on query, and emitted by
+  `TerminalSerializer` (`IncludeColors`). Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`. Ported to the fork as `89a3b62` (feature/byte-feed-and-serializer).
+
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

@@ -86,3 +86,4 @@ artifacts/
 # pnpm owns these directories; an npm lockfile beside pnpm-lock.yaml only drifts.
 src/BeagleTerm.Frontend/package-lock.json
 tests/playwright/package-lock.json
+releases/

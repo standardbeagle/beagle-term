@@ -1,0 +1,51 @@
+---
+// A simplified, self-contained stand-in for BeagleTerm's interactive object table. The real widget
+// renders live PowerShell objects; this one filters and sorts static sample rows so the behaviour
+// can be tried on a docs page. The rows are sample data, not output from a real machine.
+const rows = [
+  { Name: 'pwsh', Id: 4120, CPU: 12.4, Memory: 184 },
+  { Name: 'dotnet', Id: 7788, CPU: 41.9, Memory: 512 },
+  { Name: 'node', Id: 2210, CPU: 3.1, Memory: 96 },
+  { Name: 'code', Id: 9032, CPU: 8.7, Memory: 740 },
+  { Name: 'sshd', Id: 311, CPU: 0.2, Memory: 14 },
+];
+const cols = ['Name', 'Id', 'CPU', 'Memory'];
+---
+<div class="live-table" data-live-table>
+  <p class="compare-note"><code>Get-Process | Sort-Object CPU -Descending</code> (sample rows). A stand-in to try sorting and filtering here; BeagleTerm's own table does not sort or filter yet.</p>
+  <input type="search" placeholder="Filter rows" aria-label="Filter rows" data-filter />
+  <table>
+    <thead><tr>{cols.map((c) => <th><button type="button" data-sort={c}>{c}</button></th>)}</tr></thead>
+    <tbody>{rows.map((r) => <tr>{cols.map((c) => <td data-col={c}>{(r as any)[c]}</td>)}</tr>)}</tbody>
+  </table>
+</div>
+<style>
+  .live-table input { width: 100%; margin-bottom: 0.5rem; padding: 0.4rem 0.6rem; font: inherit;
+    background: var(--sl-color-bg-nav); color: var(--sl-color-text); border: 1px solid var(--sl-color-gray-5); border-radius: 4px; }
+  .live-table table { width: 100%; }
+  .live-table th button { all: unset; cursor: pointer; font-weight: 600; }
+  .live-table th button:focus-visible { outline: 2px solid var(--sl-color-accent); }
+</style>
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>('[data-live-table]')) {
+    const body = root.querySelector('tbody')!;
+    const filter = root.querySelector<HTMLInputElement>('[data-filter]')!;
+    let dir = 1;
+    filter.addEventListener('input', () => {
+      const q = filter.value.toLowerCase();
+      for (const tr of body.rows) tr.hidden = !tr.textContent!.toLowerCase().includes(q);
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-sort]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const col = btn.dataset.sort!;
+        dir = -dir;
+        const val = (tr: HTMLTableRowElement) => tr.querySelector(`[data-col="${col}"]`)!.textContent!;
+        const rows = [...body.rows].sort((a, b) => {
+          const x = val(a), y = val(b);
+          const n = Number(x) - Number(y);
+          return dir * (Number.isNaN(n) ? x.localeCompare(y) : n);
+        });
+        rows.forEach((r) => body.appendChild(r));
+      }));
+  }
+</script>

@@ -41,6 +41,7 @@ import type {
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
+import { mergeRules, restartInvocation, type ResumeRule } from '$lib/utils/process-resume';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -175,7 +176,7 @@ export interface RestoreDeps {
     createPtyExecutionForProcess(
       processId: string,
       command: string,
-      ptyInfo: { command?: string; args: string[]; attachSessionId?: string; sessionManagerId?: string }
+      ptyInfo: { command?: string; args: string[]; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
     ): string | null;
     /** A desktop-level PTY tile's terminal — the renderer tile creation uses too. */
     createDesktopPtyTerminal(
@@ -193,6 +194,8 @@ export interface RestoreDeps {
     /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
     releaseEarlyEvents(executionId: string): void;
   };
+  /** The user's resume rules layered over the built-ins (settings). Absent: the built-ins alone. */
+  resumeRules?(): readonly ResumeRule[];
   /** Tracks a one-shot subscription so cleanup() can drop it if its reply never comes. */
   trackUntilFired(unsub: () => void): () => void;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
@@ -504,7 +507,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
           sessionId: a.id,
           command: a.command ?? '',
           ownerProcessId: a.ownerProcessId,
-          daemonInstanceId: a.daemonInstanceId
+          daemonInstanceId: a.daemonInstanceId,
+          // Where the process was started (recorded with it), so a restart can spawn there.
+          cwd: typeof a.payload?.cwd === 'string' ? a.payload.cwd : null
         }));
       if (ptys.length > 0) recordedPtys.set(d.id, ptys);
 
@@ -1725,12 +1730,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // from it. The record itself is retired by the marker's dismiss that follows.
         restart: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
-          const line = (rec?.command ?? '').replace(/^\/x\s*/, '').trim();
-          const parts = line.length > 0 ? line.split(/\s+/) : [];
-          exec.createPtyExecutionForProcess(ownerProcessId, rec?.command || '(shell)', {
-            command: parts[0],
-            args: parts.slice(1),
-            sessionManagerId
+          // In the directory it was started in, resumed the way its program resumes (claude
+          // --continue): a bare re-run in the fresh session's `~` was a different project.
+          const run = restartInvocation(rec?.command ?? '', rec?.cwd, deps.resumeRules?.() ?? mergeRules(undefined));
+          exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
+            command: run.command,
+            args: run.args,
+            sessionManagerId,
+            ...(run.cwd ? { cwd: run.cwd } : {})
           });
         }
       });
@@ -1791,6 +1798,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const entry = recordedByDesktop.get(desktopId) ?? { ptys: [], agents: [] };
     if (entry.ptys.some((r) => r.sessionId === rec.sessionId)) return;
     recordedByDesktop.set(desktopId, { ...entry, ptys: [...entry.ptys, { ...rec, inPage: true }] });
+  }
+
+  /** The recorded inline PTY with this session id, from any desktop (its command, cwd, host). */
+  function recordedPty(sessionId: string): RecordedPtySession | undefined {
+    for (const entry of recordedByDesktop.values()) {
+      const rec = entry.ptys.find((r) => r.sessionId === sessionId);
+      if (rec) return rec;
+    }
+    return undefined;
   }
 
   /** The session exited, was killed, or its record was retired: nothing left to re-verify. */
@@ -2100,6 +2116,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     shutdownBindings,
     rebindProcess,
     noteInlinePty,
+    recordedPty,
     dropInlinePty,
     /** The boot sequence — see startBootstrap. Returns its subscriptions for cleanup(). */
     startBootstrap,

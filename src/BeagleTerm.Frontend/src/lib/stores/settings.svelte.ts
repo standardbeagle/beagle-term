@@ -4,6 +4,7 @@ import { correlationOf, tryRequest } from './rpc';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
+import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
 import {
   DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
@@ -20,6 +21,20 @@ import {
  */
 
 export type InputPosition = 'top' | 'bottom';
+
+/** A stored rule list that is not valid JSON, or has malformed entries, loses only those entries. */
+export function parseResumeRules(value: string | null): ResumeRule[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r): r is ResumeRule =>
+      !!r && typeof r.id === 'string' && r.id.length > 0
+      && typeof r.match === 'string' && typeof r.resume === 'string');
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Where the default `~/.psbashrc` comes from when you open a session on a machine that
@@ -53,7 +68,11 @@ const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 
+/** User resume rules (JSON array of {@link ResumeRule}); layered over the built-ins. */
+const KEY_RESUME_RULES = 'settings.resume.rules';
+
 const ALL_KEYS = [
+  KEY_RESUME_RULES,
   KEY_DEBUG_DIAGNOSTICS,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
@@ -73,6 +92,7 @@ function createSettingsStore() {
   let typography = $state<Typography>({ ...DEFAULT_TYPOGRAPHY });
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
+  let resumeRules = $state<ResumeRule[]>([]);
 
   let initialized = false;
   let loaded = $state(false);
@@ -93,6 +113,9 @@ function createSettingsStore() {
   /** Apply one stored value to in-memory state. Never persists (see applyTypography). */
   function applyStored(key: string, value: string | null) {
     switch (key) {
+      case KEY_RESUME_RULES:
+        resumeRules = parseResumeRules(value);
+        break;
       case KEY_DEBUG_DIAGNOSTICS:
         debugDiagnostics = value === '1';
         break;
@@ -141,6 +164,14 @@ function createSettingsStore() {
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
     get psbashrcPath() { return psbashrcPath; },
+    /** The user's own resume rules (the built-ins are not in this list). */
+    get resumeRules() { return resumeRules; },
+    /** Built-ins with the user's rules layered on top: what a restart actually consults. */
+    get effectiveResumeRules(): ResumeRule[] { return mergeRules(resumeRules); },
+    setResumeRules(rules: ResumeRule[]) {
+      resumeRules = rules;
+      persist(KEY_RESUME_RULES, JSON.stringify(rules));
+    },
     /** True once stored values have been loaded from the backend. */
     get loaded() { return loaded; },
 

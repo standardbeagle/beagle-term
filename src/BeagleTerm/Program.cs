@@ -8,6 +8,10 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Velopack's install / update / uninstall hooks. Runs first and exits the process for those
+        // invocations; for a normal launch (or a dev build) it returns at once.
+        Velopack.VelopackApp.Build().Run();
+
         // FIRST, before Photino, the WebView, or any message pump: take this process's console and
         // hide it. Creating a local PTY allocates one in-process, and in a shell-launched GUI that
         // allocation produces a briefly visible console window. See HiddenConsole.

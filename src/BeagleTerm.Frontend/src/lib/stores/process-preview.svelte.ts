@@ -11,6 +11,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import type { PreviewRun } from '$lib/utils/preview-style';
 
 /** The terminal's visible panel at its own geometry — what a proportional miniature is drawn from. */
 export interface PreviewScreen {
@@ -18,6 +19,11 @@ export interface PreviewScreen {
   rows: number;
   /** Exactly `rows` entries, top to bottom; blank rows are kept (they carry the shape). */
   lines: string[];
+  /** The same rows as styled runs. Absent from a daemon that predates colour: the card shows `lines`. */
+  runs?: PreviewRun[][];
+  /** The default foreground / background the program set (OSC 10 / 11), as "#rrggbb". */
+  fg?: string | null;
+  bg?: string | null;
 }
 
 export interface ProcessPreview {

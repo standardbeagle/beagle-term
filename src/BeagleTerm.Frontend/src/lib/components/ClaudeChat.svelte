@@ -73,14 +73,23 @@
      * Starts this chat again in a fresh overlay, supplied by the overlay stack (only it can close
      * and reopen). Receives what the restart should carry; the chat decides what that is.
      */
-    onRestart?: (init: { args: string[]; resumeSessionId?: string }) => void;
+    onRestart?: (init: { args: string[]; resumeSessionId?: string; cwd?: string }) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, args = [], initialPrompt, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
+  let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
         recovered = false, resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+
+  /**
+   * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
+   * has none and starts in the session's directory; a restart is handed the old one (`cwd` prop),
+   * and a recovered or interrupted chat reads it back from the daemon's persisted transcript
+   * header. Without it a Resume started wherever the new session happened to be (`~` after a
+   * daemon upgrade), and `--resume` looks for the conversation under THAT project.
+   */
+  let claudeCwd: string | null = null;
 
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -152,7 +161,7 @@
     return {
       onRestart: () => {
         lifecycle.requestRestart();
-        onRestart({ args, resumeSessionId: id });
+        onRestart({ args, resumeSessionId: id, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
       },
       restartLabel: id ? 'Resume' : 'Start new'
     };
@@ -166,10 +175,11 @@
    */
   async function loadRecoveredTranscript(sess: AiChatSession, pid: string, helpers: AiChatHelpers) {
     const outcome = await tryRequest<{
-      result?: { found?: boolean; chunks?: string[]; lastActivity?: string };
+      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string };
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
+    if (result?.cwd) claudeCwd = result.cwd;
     if (!outcome.ok || !result?.found) {
       flushSync(() => {
         sess.isConnected = false;
@@ -350,7 +360,9 @@
         // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
         // correctness: under one it cannot see piped input and refuses to start, and satisfying
         // that with a command-line prompt makes it answer once and exit rather than hold a chat.
-        false
+        false,
+        // A restart's directory; a fresh chat passes none and the daemon uses the session's own.
+        cwd || undefined
       );
     },
     /**
@@ -944,6 +956,14 @@
         unsubProcessOutput = null;
         sess.daemonRestarted = claudeSessionId ? { agentSessionId: claudeSessionId } : {};
         showDaemonRestarted(sess);
+        // The directory this CLI was started in is on the host, in the transcript the daemon kept
+        // for it. Read in the background: the restart button reads `claudeCwd` when clicked.
+        const interruptedId = processId;
+        if (!claudeCwd && interruptedId) {
+          void tryRequest<{ result?: { cwd?: string } }>(
+            'process:transcript', { processId: interruptedId, sessionManagerId }, { timeoutMs: 20_000 }
+          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) claudeCwd = o.value.result.cwd; });
+        }
       });
 
     // A reattach that failed names a process the host no longer has — it died between the

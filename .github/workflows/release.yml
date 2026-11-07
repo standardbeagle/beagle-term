@@ -1,0 +1,78 @@
+name: Release
+
+# Push a tag `vX.Y.Z` (or `vX.Y.Z-beta.1` for the beta channel) to publish an update that every
+# installed copy picks up. Builds the Windows package with Velopack, signs the release feed with
+# the update key, and uploads to the PUBLIC releases repo — the private source repo cannot be
+# read by clients, and the updater needs no credentials.
+#
+# Secrets:
+#   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
+#   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RELEASES_REPO: standardbeagle/beagle-term-releases
+      BEAGLE_UPDATE_SIGNING_KEY: ${{ secrets.BEAGLE_UPDATE_SIGNING_KEY }}
+      GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install frontend dependencies
+        run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+
+      - name: Version from tag
+        id: v
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $channel = if ($version -match '-') { 'beta-win' } else { 'win' }
+          "version=$version"  >> $env:GITHUB_OUTPUT
+          "channel=$channel"  >> $env:GITHUB_OUTPUT
+          "prerelease=$($version -match '-')".ToLower() >> $env:GITHUB_OUTPUT
+
+      # Tag a commit whose Fast Checks are green: this job packages and ships, it does not re-run the gate.
+      - name: Refuse a tag whose commit is not on main
+        shell: pwsh
+        run: |
+          git fetch origin main --depth=200
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tag $env:GITHUB_REF_NAME is not on main; releases ship from main only." }
+
+      - name: Build, package, sign
+        shell: pwsh
+        run: pwsh scripts/release-windows.ps1 -Version '${{ steps.v.outputs.version }}' -Channel '${{ steps.v.outputs.channel }}'
+
+      - name: Publish release
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem releases | ForEach-Object FullName
+          $pre = if ('${{ steps.v.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
+          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ steps.v.outputs.version }}' --generate-notes $pre

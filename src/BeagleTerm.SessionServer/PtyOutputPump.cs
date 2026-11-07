@@ -324,10 +324,10 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>The visible screen with its geometry, or null for a pipe / when it cannot be produced.</summary>
-    public (int Cols, int Rows, string[] Lines)? TryScreenViewport()
+    internal ScreenViewport? TryScreenViewport()
     {
         if (!_hasScreen) return null;
-        lock (_lock) return _screen.TryViewportText();
+        lock (_lock) return _screen.TryViewport();
     }
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>

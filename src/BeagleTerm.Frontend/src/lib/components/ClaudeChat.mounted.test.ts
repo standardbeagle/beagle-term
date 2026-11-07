@@ -194,7 +194,8 @@ describe('ClaudeChat whose daemon restarted', () => {
     await settle();
 
     expect(sent('process:kill')).toEqual([]);
-    expect(sent('process:transcript')).toEqual([
+    // Reading the transcript for its spawn directory is not a discard; only `forget` is.
+    expect(sent('process:transcript').filter((m) => m.forget)).toEqual([
       expect.objectContaining({ processId: 'proc-1', sessionManagerId: 'sm-1', forget: true })
     ]);
   });

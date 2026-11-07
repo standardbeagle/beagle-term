@@ -808,6 +808,15 @@
     desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
   );
 
+  // What is mounted: the foreground process's blocks, plus the LIVE terminals of the desktop's other
+  // processes, parked (display:none). A tab switch then toggles CSS instead of tearing a running
+  // TUI down and repainting it from a snapshot. See desktop-executions.ts.
+  const renderedExecutions = $derived(
+    desktopId
+      ? desktopStore.renderableExecutionsForDesktop(desktopId)
+      : scopedExecutions.map((execution) => ({ execution, parked: false }))
+  );
+
   /**
    * The foreground process of THIS terminal's desktop, when its pty-space session has been
    * frozen by `pty:unverified` — a re-attach the daemon refused, or an exhausted reconnect.
@@ -849,7 +858,7 @@
 
   function blockHeaders(): HTMLElement[] {
     return outputContainer
-      ? Array.from(outputContainer.querySelectorAll<HTMLElement>('[data-block-header]'))
+      ? Array.from(outputContainer.querySelectorAll<HTMLElement>('.exec-slot:not(.parked) [data-block-header]'))
       : [];
   }
 
@@ -968,6 +977,19 @@
   $effect(() => desktopLifecycle?.onShow(() => {
     ptyRefreshToken++;
   }) ?? undefined);
+
+  // A parked terminal was laid out at zero size; when its process comes back to the foreground,
+  // refit it (the same nudge a desktop switch gives).
+  let lastForeground: string | null | undefined;
+  $effect(() => {
+    const fg = desktopId
+      ? (desktopStore.desktops.find((d) => d.id === desktopId)?.foregroundProcessId ?? null)
+      : desktopStore.activeForegroundProcess?.id ?? null;
+    if (lastForeground !== undefined && fg !== lastForeground) {
+      tick().then(() => { ptyRefreshToken++; });
+    }
+    lastForeground = fg;
+  });
 
   function handlePtyFocus(executionId: string) {
     focusedPtyExecutionId = executionId;
@@ -1196,7 +1218,8 @@
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
-    {#each scopedExecutions as execution (execution.id)}
+    {#each renderedExecutions as { execution, parked } (execution.id)}
+      <div class="exec-slot" class:parked>
       <ExecutionBlock
         {execution}
         isFullscreen={fullscreenExecutionId === execution.id}
@@ -1213,6 +1236,7 @@
           if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
         }}
       />
+      </div>
     {/each}
 
     {#if showSpinner}
@@ -1283,6 +1307,10 @@
     min-height: 0;
     overflow: hidden;
   }
+
+/* One block per slot. Transparent to layout; a parked one (a live terminal of a background tab) is kept mounted but unseen. */
+  .exec-slot { display: contents; }
+  .exec-slot.parked { display: none; }
 
   .output-container {
     flex: 1;

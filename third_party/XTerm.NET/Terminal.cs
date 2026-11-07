@@ -67,6 +67,40 @@ public class Terminal
     public string? CurrentHyperlink { get; set; }
     public string? HyperlinkId { get; set; }
 
+    private readonly SortedDictionary<int, int> _paletteOverrides = new();
+
+    /// <summary>
+    /// Palette entries a program changed with OSC 4, as 0xRRGGBB keyed by index (0-255). Empty when
+    /// nothing was changed. Kept so a screen snapshot can carry them: a repaint that drops them
+    /// shows the program's colours in the wrong palette.
+    /// </summary>
+    public IReadOnlyDictionary<int, int> PaletteOverrides => _paletteOverrides;
+
+    /// <summary>Default foreground set by OSC 10 as 0xRRGGBB, or null.</summary>
+    public int? ForegroundOverride { get; internal set; }
+
+    /// <summary>Default background set by OSC 11 as 0xRRGGBB, or null.</summary>
+    public int? BackgroundOverride { get; internal set; }
+
+    /// <summary>Cursor colour set by OSC 12 as 0xRRGGBB, or null.</summary>
+    public int? CursorColorOverride { get; internal set; }
+
+    internal void SetPaletteOverride(int index, int rgb) => _paletteOverrides[index] = rgb;
+
+    internal void ResetPaletteOverride(int? index)
+    {
+        if (index is null) _paletteOverrides.Clear();
+        else _paletteOverrides.Remove(index.Value);
+    }
+
+    internal void ClearColorOverrides()
+    {
+        _paletteOverrides.Clear();
+        ForegroundOverride = null;
+        BackgroundOverride = null;
+        CursorColorOverride = null;
+    }
+
     /// <summary>
     /// Fired when the cursor style or blink setting changes.
     /// </summary>
@@ -365,6 +399,7 @@ public class Terminal
         MetaSendsEscape = false;  // Default is disabled
         AltSendsEscape = false;
         Win32InputMode = false;
+        ClearColorOverrides();
 
         // Reset cursor
         _buffer.SetCursor(0, 0);

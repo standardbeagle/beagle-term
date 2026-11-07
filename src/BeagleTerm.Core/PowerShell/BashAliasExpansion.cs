@@ -1,0 +1,137 @@
+using System.Collections;
+using System.Management.Automation.Runspaces;
+using PsBash.Core.Parser;
+using PsBash.Core.Parser.Ast;
+using Command = PsBash.Core.Parser.Ast.Command;
+
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// What a typed line really runs once the shell's own aliases are applied.
+///
+/// <para>
+/// ps-bash keeps a user's aliases as bash text in <c>$global:BashUserAliases</c>; the PowerShell
+/// function it registers for each is a generic trampoline (<c>alias body + args → transpile →
+/// Invoke-Expression</c>) that never names the target program. Reading the function's body to find
+/// out what it launches therefore cannot work for any alias. The bash text is the source of truth,
+/// and bash's own rules say how to read it: expand the first word, strip leading
+/// <c>NAME=value</c> assignments, take the first word of what is left. That is done with
+/// ps-bash's parser, so it is correct for every alias and every program, with no list of names.
+/// </para>
+/// </summary>
+internal static class BashAliasExpansion
+{
+    /// <summary>One simple command, fully expanded: leading assignments, then the program and its argv.</summary>
+    internal readonly record struct SimpleInvocation(IReadOnlyList<(string Name, string Value)> Env, IReadOnlyList<string> Argv);
+
+    private const int MaxAliasDepth = 8;
+
+    /// <summary>
+    /// Expands <paramref name="line"/>'s command word through the session's bash aliases and returns
+    /// the single simple command it becomes. Null when <paramref name="line"/> names no alias, or
+    /// expands to anything other than one simple command with literal words (a pipeline, a
+    /// substitution, a redirection) — those are for the shell to run, not for a terminal to exec.
+    /// </summary>
+    internal static SimpleInvocation? TryExpand(string line, Runspace runspace)
+    {
+        var aliases = ReadAliases(runspace);
+        if (aliases is null || aliases.Count == 0) return null;
+
+        var current = line.Trim();
+        var expandedAny = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var depth = 0; depth < MaxAliasDepth; depth++)
+        {
+            var split = current.IndexOfAny([' ', '\t']);
+            var head = split < 0 ? current : current[..split];
+            // Bash expands a given alias once per command word (that is what stops `alias ls='ls -l'` recursing).
+            if (!aliases.TryGetValue(head, out var body) || !seen.Add(head)) break;
+            current = body.TrimEnd() + (split < 0 ? "" : current[split..]);
+            expandedAny = true;
+        }
+        if (!expandedAny) return null;
+
+        Command? parsed;
+        try { parsed = BashParser.Parse(current); }
+        catch (Exception) { return null; }
+
+        if (parsed is not Command.Simple { Words.Length: > 0 } simple || !simple.Redirects.IsDefaultOrEmpty)
+            return null;
+
+        var env = new List<(string, string)>();
+        foreach (var pair in simple.EnvPairs)
+        {
+            if (pair.Value is null) { env.Add((pair.Name, "")); continue; }
+            if (Literal(pair.Value) is not { } v) return null;
+            env.Add((pair.Name, v));
+        }
+
+        var argv = new List<string>();
+        foreach (var word in simple.Words)
+        {
+            if (Literal(word) is not { } w) return null;
+            argv.Add(w);
+        }
+        return new SimpleInvocation(env, argv);
+    }
+
+    /// <summary>The command line to hand a terminal: <c>env K=V program args…</c>, quoted where a word needs it.</summary>
+    internal static string ToCommandLine(SimpleInvocation inv)
+    {
+        var parts = new List<string>();
+        if (inv.Env.Count > 0)
+        {
+            parts.Add("env");
+            foreach (var (k, v) in inv.Env) parts.Add($"{k}={Quote(v)}");
+        }
+        foreach (var a in inv.Argv) parts.Add(Quote(a));
+        return string.Join(' ', parts);
+    }
+
+    private static string Quote(string s)
+        => s.Length > 0 && s.All(c => char.IsLetterOrDigit(c) || "-_./=:@%+,".Contains(c))
+            ? s
+            : "'" + s.Replace("'", "'\\''") + "'";
+
+    /// <summary>A word's text when it is fixed at parse time (no expansion of any kind), else null.</summary>
+    private static string? Literal(CompoundWord word)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var part in word.Parts)
+        {
+            switch (part)
+            {
+                case WordPart.Literal l: sb.Append(l.Value); break;
+                case WordPart.EscapedLiteral e: sb.Append(e.Value); break;
+                case WordPart.SingleQuoted q: sb.Append(q.Value); break;
+                case WordPart.DoubleQuoted { Parts: var inner }:
+                    foreach (var p in inner)
+                    {
+                        if (p is WordPart.Literal il) sb.Append(il.Value);
+                        else if (p is WordPart.EscapedLiteral ie) sb.Append(ie.Value);
+                        else return null;
+                    }
+                    break;
+                default: return null;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static Dictionary<string, string>? ReadAliases(Runspace runspace)
+    {
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = runspace;
+            ps.AddScript("$global:BashUserAliases");
+            var raw = ps.Invoke();
+            if (raw.Count == 0 || raw[0]?.BaseObject is not IDictionary dict) return null;
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (DictionaryEntry e in dict)
+                if (e.Key is string k && e.Value is { } v) map[k] = v.ToString() ?? "";
+            return map;
+        }
+        catch (Exception) { return null; }
+    }
+}

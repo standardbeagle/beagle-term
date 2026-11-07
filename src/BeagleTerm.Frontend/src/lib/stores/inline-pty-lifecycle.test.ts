@@ -29,6 +29,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     // per session rather than as one global string, so the mock must answer per session too.
     connectingMessageFor: () => null,
     getSessionManager: vi.fn(() => ({ id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A' })),
+    getCwd: vi.fn(() => '/work/proj'),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     reconnect: vi.fn()
   }

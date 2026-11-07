@@ -258,7 +258,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _pump.HasScreen ? _pump.TryScreenTail(PreviewLines, PreviewChars) : null;
 
     /// <summary>The whole visible screen at its real geometry, for a proportional miniature.</summary>
-    internal (int Cols, int Rows, string[] Lines)? PreviewScreen() =>
+    internal ScreenViewport? PreviewScreen() =>
         _pump.HasScreen ? _pump.TryScreenViewport() : null;
 
     internal const int PreviewLines = 4;

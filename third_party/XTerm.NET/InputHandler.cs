@@ -17,6 +17,21 @@ public class InputHandler
     private readonly Terminal _terminal;
     private Buffer.TerminalBuffer _buffer;
     private AttributeData _curAttr;
+
+    /// <summary>
+    /// What an erase, insert, delete or scroll fills with: background colour only (BCE). The rest of the
+    /// current rendition (underline, bold, inverse...) must not leak into blank cells, or a snapshot of
+    /// the screen shows underlined or reversed blanks the live terminal never drew.
+    /// </summary>
+    private AttributeData EraseAttr
+    {
+        get
+        {
+            var a = AttributeData.Default;
+            a.Bg = _curAttr.Bg;
+            return a;
+        }
+    }
     private readonly Dictionary<CharsetMode, Dictionary<char, string>?> _charsets;
     private CharsetMode _currentCharset;
 
@@ -725,7 +740,7 @@ public class InputHandler
                 case OscCommand.ResetForeground:
                 case OscCommand.ResetBackground:
                 case OscCommand.ResetCursor:
-                    HandleColorReset(arg);
+                    HandleColorReset(command, arg);
                     break;
 
                 default:
@@ -743,17 +758,68 @@ public class InputHandler
 
     private void HandleColorPaletteChange(string data)
     {
-        // OSC 4 ; index ; colorspec ST
+        // OSC 4 ; index ; colorspec [; index ; colorspec ...] ST
         // Example: OSC 4;1;rgb:ff/00/00 ST (set color 1 to red)
-        // For now, we just acknowledge but don't actually change colors
-        // A full implementation would parse the color and store it
+        // A spec of "?" asks for the current value; we answer only for an entry the program itself
+        // changed, because the theme's own palette is the renderer's, not ours.
         var parts = data.Split(';');
-        if (parts.Length >= 2)
+        for (var i = 0; i + 1 < parts.Length; i += 2)
         {
-            // Color index in parts[0], color spec in parts[1]
-            // TODO: Implement actual color storage and management
+            if (!int.TryParse(parts[i], out var index) || index < 0 || index > 255)
+                continue;
+
+            if (parts[i + 1] == "?")
+            {
+                if (_terminal.PaletteOverrides.TryGetValue(index, out var current))
+                    _terminal.RaiseDataReceived($"\u001b]4;{index};{FormatColorSpec(current)}\u0007");
+            }
+            else if (TryParseColorSpec(parts[i + 1], out var rgb))
+            {
+                _terminal.SetPaletteOverride(index, rgb);
+            }
         }
     }
+
+    /// <summary>
+    /// Parses an X11 colour spec: <c>rgb:R/G/B</c> with 1-4 hex digits per channel (scaled to 8
+    /// bits), or <c>#RRGGBB</c>. Anything else is rejected, never guessed at.
+    /// </summary>
+    internal static bool TryParseColorSpec(string spec, out int rgb)
+    {
+        rgb = 0;
+        if (spec.StartsWith("#", StringComparison.Ordinal))
+        {
+            return spec.Length == 7
+                && int.TryParse(spec.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier,
+                    System.Globalization.CultureInfo.InvariantCulture, out rgb);
+        }
+
+        if (!spec.StartsWith("rgb:", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var channels = spec.Substring(4).Split('/');
+        if (channels.Length != 3)
+            return false;
+
+        var value = 0;
+        foreach (var channel in channels)
+        {
+            if (channel.Length is < 1 or > 4
+                || !int.TryParse(channel, System.Globalization.NumberStyles.AllowHexSpecifier,
+                    System.Globalization.CultureInfo.InvariantCulture, out var raw))
+                return false;
+
+            // Scale n hex digits to 0-255: f -> ff, ff -> ff, fff -> ff, ffff -> ff.
+            var max = (1 << (4 * channel.Length)) - 1;
+            value = (value << 8) | (raw * 255 + max / 2) / max;
+        }
+
+        rgb = value;
+        return true;
+    }
+
+    private static string FormatColorSpec(int rgb) =>
+        $"rgb:{(rgb >> 16) & 0xFF:x2}/{(rgb >> 8) & 0xFF:x2}/{rgb & 0xFF:x2}";
 
     private void HandleCurrentDirectory(string data)
     {
@@ -821,14 +887,13 @@ public class InputHandler
         // OSC 10/11/12 with color spec sets the color
         if (data == "?")
         {
-            // Query color - respond with current color
+            // Query color - respond with what the program set, else the historical default.
             // Format: OSC colorType ; rgb:rr/gg/bb ST
-            // For now, return a default response
             string response = colorType switch
             {
-                "10" => $"\u001b]{colorType};rgb:ff/ff/ff\u0007",  // Foreground
-                "11" => $"\u001b]{colorType};rgb:00/00/00\u0007",  // Background
-                "12" => $"\u001b]{colorType};rgb:ff/ff/ff\u0007",  // Cursor
+                "10" => $"\u001b]{colorType};{FormatColorSpec(_terminal.ForegroundOverride ?? 0xFFFFFF)}\u0007",
+                "11" => $"\u001b]{colorType};{FormatColorSpec(_terminal.BackgroundOverride ?? 0x000000)}\u0007",
+                "12" => $"\u001b]{colorType};{FormatColorSpec(_terminal.CursorColorOverride ?? 0xFFFFFF)}\u0007",
                 _ => string.Empty
             };
 
@@ -839,8 +904,16 @@ public class InputHandler
         }
         else if (!string.IsNullOrEmpty(data))
         {
-            // Set color - would parse and apply the color
-            // TODO: Implement actual color setting
+            // Set color. Stored for snapshots and later queries; an unparseable spec is ignored.
+            if (TryParseColorSpec(data, out var rgb))
+            {
+                switch (colorType)
+                {
+                    case "10": _terminal.ForegroundOverride = rgb; break;
+                    case "11": _terminal.BackgroundOverride = rgb; break;
+                    case "12": _terminal.CursorColorOverride = rgb; break;
+                }
+            }
         }
     }
 
@@ -881,11 +954,27 @@ public class InputHandler
         }
     }
 
-    private void HandleColorReset(string data)
+    private void HandleColorReset(OscCommand command, string data)
     {
-        // OSC 104 ; index ST (reset specific color)
-        // OSC 104 ST (reset all colors)
-        // TODO: Implement color reset functionality
+        switch (command)
+        {
+            case OscCommand.ResetForeground: _terminal.ForegroundOverride = null; break;
+            case OscCommand.ResetBackground: _terminal.BackgroundOverride = null; break;
+            case OscCommand.ResetCursor: _terminal.CursorColorOverride = null; break;
+            case OscCommand.ResetColor:
+                // OSC 104 ST resets every entry; OSC 104 ; i ; j ST resets those.
+                if (string.IsNullOrEmpty(data))
+                {
+                    _terminal.ResetPaletteOverride(null);
+                    break;
+                }
+                foreach (var part in data.Split(';'))
+                {
+                    if (int.TryParse(part, out var index))
+                        _terminal.ResetPaletteOverride(index);
+                }
+                break;
+        }
     }
 
     // CSI Handler Implementations
@@ -944,7 +1033,7 @@ public class InputHandler
     {
         var mode = parameters.GetParam(0, 0);
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         switch (mode)
         {
@@ -980,7 +1069,7 @@ public class InputHandler
             return;
 
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         switch (mode)
         {
@@ -1033,7 +1122,7 @@ public class InputHandler
         {
             _buffer.Lines.Splice(_buffer.YBase + _buffer.ScrollBottom, 1);
             _buffer.Lines.Splice(_buffer.Y + _buffer.YBase, 0,
-                _buffer.GetBlankLine(_curAttr));
+                _buffer.GetBlankLine(EraseAttr));
         }
     }
 
@@ -1050,7 +1139,7 @@ public class InputHandler
         {
             _buffer.Lines.Splice(_buffer.Y + _buffer.YBase, 1);
             _buffer.Lines.Splice(_buffer.YBase + _buffer.ScrollBottom, 0,
-                _buffer.GetBlankLine(_curAttr));
+                _buffer.GetBlankLine(EraseAttr));
         }
     }
 
@@ -1067,7 +1156,7 @@ public class InputHandler
 
         // Blank the inserted cells at cursor position
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
         line.Fill(emptyCell, _buffer.X, Math.Min(_buffer.X + count, _terminal.Cols));
     }
 
@@ -1087,7 +1176,7 @@ public class InputHandler
 
         // Fill vacated cells at right edge with current attributes (BCE)
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
         line.Fill(emptyCell, _terminal.Cols - count, _terminal.Cols);
     }
 
@@ -1097,7 +1186,7 @@ public class InputHandler
         var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
 
         var emptyCell = BufferCell.Space;
-        emptyCell.Attributes = _curAttr;
+        emptyCell.Attributes = EraseAttr;
 
         line?.Fill(emptyCell, _buffer.X, Math.Min(_buffer.X + count, _terminal.Cols));
     }

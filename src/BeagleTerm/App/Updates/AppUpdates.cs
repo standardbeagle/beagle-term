@@ -1,0 +1,32 @@
+namespace BeagleTerm.App.Updates;
+
+/// <summary>
+/// The one <see cref="UpdateService"/> of the process. App-wide rather than per router: a page
+/// reload builds a new router, and must not restart the schedule or lose a downloaded update.
+/// <para>
+/// Environment: <c>BEAGLE_UPDATE=off</c> disables it; <c>BEAGLE_UPDATE_CHANNEL</c> picks a channel
+/// (e.g. <c>beta</c>); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed).
+/// </para>
+/// </summary>
+internal static class AppUpdates
+{
+    private static readonly Lazy<UpdateService> _service = new(Create);
+
+    public static UpdateService Service => _service.Value;
+
+    private static UpdateService Create()
+    {
+        var enabled = !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
+        var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
+        if (string.IsNullOrWhiteSpace(feed)) feed = UpdateTrust.DefaultFeedBase;
+        if (!feed.EndsWith('/')) feed += "/";
+        var channel = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_CHANNEL");
+
+        var service = new UpdateService(
+            new VelopackUpdateEngine(feed, string.IsNullOrWhiteSpace(channel) ? null : channel),
+            () => AppControl.StopLocalDaemon("applying an update"),
+            enabled: enabled);
+        service.Start();
+        return service;
+    }
+}
