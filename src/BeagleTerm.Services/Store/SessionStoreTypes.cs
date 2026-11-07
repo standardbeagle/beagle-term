@@ -225,6 +225,11 @@ public static class DesktopAttachmentKinds
     public const string Task = "task";
     /// <summary>An open file-viewer overlay. The payload carries the path; content is re-read.</summary>
     public const string Viewer = "viewer";
+    /// <summary>
+    /// A browser panel. A binding like <see cref="Widget"/>: the payload carries the address and
+    /// nothing else; the page is loaded again on restore. Not a session.
+    /// </summary>
+    public const string Browser = "browser";
 
     /// <summary>
     /// True for kinds that name a live server-side session, and so must be verified against the

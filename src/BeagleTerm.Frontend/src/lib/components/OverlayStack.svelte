@@ -12,6 +12,8 @@
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+  import BrowserPanel from '$lib/components/BrowserPanel.svelte';
+  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { tick, untrack } from 'svelte';
   import { onMount } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
@@ -77,6 +79,7 @@
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
+  const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
   const viewerSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.find((p) => p.id === overlay.viewerOwnerProcessId)?.sessionManagerId ?? null);
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -388,6 +391,15 @@
             onClose={(id) => widgetPanelStore.close(desktopId!, id)}
             onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
           />
+        {/each}
+      </div>
+    {/if}
+
+    <!-- Browser panels: a page on the desktop beside the terminal, drivable by agents. -->
+    {#if desktopId && browserPanels.length > 0}
+      <div class="widget-panels browser-panels">
+        {#each browserPanels as panel (panel.id)}
+          <BrowserPanel {panel} onClose={(id) => browserPanelStore.close(id)} />
         {/each}
       </div>
     {/if}
@@ -904,6 +916,11 @@
     overflow: auto;
     max-height: 45%;
     flex-shrink: 0;
+  }
+
+  .browser-panels {
+    max-height: 60%;
+    min-height: 280px;
   }
 
   .widget-panels > :global(*) {
