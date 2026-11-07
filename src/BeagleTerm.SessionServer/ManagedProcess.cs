@@ -92,6 +92,34 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
+    private string? _activityForProgram;
+
+    // The agent running under this pane's shell, found by walking its process tree. Re-checked every
+    // AgentLookupInterval, because a snapshot of the process table is the one costly step and a user
+    // starts or quits an agent a few times an hour.
+    private static readonly TimeSpan AgentLookupInterval = TimeSpan.FromSeconds(2);
+    private string? _foundAgent;
+    private DateTime _agentLookedUpAt = DateTime.MinValue;
+
+    /// <summary>Test hook: how the process table is read.</summary>
+    internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.Snapshot;
+
+    /// <summary>
+    /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
+    /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
+    /// </summary>
+    private string? EffectiveProgram(DateTime utcNow)
+    {
+        if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return Model.Command;
+        var pid = _connection.Pid;
+        if (pid <= 0) return Model.Command;
+        if (utcNow - _agentLookedUpAt >= AgentLookupInterval)
+        {
+            _agentLookedUpAt = utcNow;
+            _foundAgent = AgentProcessDetector.Find(pid, ProcessTable());
+        }
+        return _foundAgent ?? Model.Command;
+    }
 
     internal const int MaxReportedEvidenceChars = 200;
     // Output within this long of a report is the program drawing the very prompt it reported.
@@ -134,11 +162,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             var ticks = last?.Ticks ?? 0;
-            if (ticks != _activityForTicks)
+            var program = EffectiveProgram(utcNow);
+            if (ticks != _activityForTicks || program != _activityForProgram)
             {
                 var tail = _pump.TryScreenTail(ActivityClassifier.InspectedLines, 4096);
-                _activityMatch = ActivityClassifier.MatchPrompt(Model.Command, tail);
+                _activityMatch = ActivityClassifier.MatchPrompt(program, tail);
                 _activityForTicks = ticks;
+                _activityForProgram = program;
             }
             match = _activityMatch;
         }

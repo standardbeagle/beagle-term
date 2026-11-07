@@ -163,6 +163,33 @@ public class ActivityPublisherTests
     }
 
     [Fact]
+    public async Task ABareAgent_UnderAShellPane_IsFollowedLikeASpawnedOne()
+    {
+        // The pane was spawned as a shell; the user typed `claude`. The process table says so.
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        proc.ProcessTable = () =>
+        [
+            new(1, 0, "pwsh.exe", []),
+            new(2, 1, "claude.exe", []),
+        ];
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+
+        Assert.Equal(ActivityClassifier.NeedsInput, proc.CurrentActivity(at + TimeSpan.FromSeconds(2))!.State);
+    }
+
+    [Fact]
+    public async Task AShellPane_WithNoAgentBelowIt_StaysUnknown_EvenShowingAPromptLikeScreen()
+    {
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        proc.ProcessTable = () => [new(1, 0, "pwsh.exe", []), new(2, 1, "vim.exe", [])];
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+
+        Assert.Equal(ActivityClassifier.Unknown, proc.CurrentActivity(at + TimeSpan.FromSeconds(2))!.State);
+    }
+
+    [Fact]
     public async Task AReport_IsDropped_WhenTheProgramPrintsAgain()
     {
         var (_, pty, _, proc, _, _) = Rig("some-agent");
