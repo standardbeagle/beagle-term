@@ -62,37 +62,42 @@ Interpret OSC 133 in the server emulator and the frontend so prompts and command
 ## Out of scope for now
 Web and mobile clients and peer-to-peer relay access (bterm.dev, Rex) are separate products of their own; a built-in Tailscale-style listener is the nearest cheap equivalent and is not planned.
 
-## Gaps from the herdr-demo recreation write-up (added 2026-11-07)
+## Gaps from the herdr-demo recreation write-up (revised 2026-11-07)
 
-Source: `Downloads/Recreating the herdr demo with Beagle Term — plus agentic terminal comparison.md` (Nov 7, 2026). Its author could not open this repo or the video tab, so it assumed a herdr launch demo, and every BeagleTerm claim in it is marked "verify". Its competitor facts (star counts, funding, plugin counts, Rex architecture) are third-party and unchecked here. Its sources embed a different YouTube video (PlN86TvzGy4) than the one you gave (9_FzA-J9S2E), so the shot list below reproduces herdr's launch demo, not necessarily your video.
+Source: `Downloads/Recreating the herdr demo with Beagle Term — plus agentic terminal comparison.md`, rewritten against this repo at commit `4200157`. The reference video is confirmed as NetworkChuck's "you need to use Herdr RIGHT NOW!!" (`9_FzA-J9S2E`, 20:31). Its competitor facts (stars, funding, other products' architecture) are third-party and unchecked here.
 
-The demo's one idea is "a glance tells you which agent needs you". Its eight gaps, with what this repo already does:
+The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. Seven shots can be recorded today; the rest wait on the gaps below. IDs G1-G9 are unchanged; G10-G13 are new from the video.
 
-| # | Gap (demo shot) | What the repo has today | Work |
-|---|---|---|---|
-| G1 | Zero-config agent detection by process name and screen patterns for working / blocked / done / idle (shots 3-4) | Agent chats (`/acp`, `/claude`, `/copilot`) report state through `resolveActivityState`. A bare `claude` or `codex` started in an ordinary PTY pane is **not** detected (not verified; audit). | Detect agent CLIs in PTY panes (`claude`, `codex`, `copilot`, `opencode`, `gemini`, `kimi`) by process name plus screen heuristics, feeding the same activity vocabulary. |
-| G2 | Accept OSC 7501 and OSC 9/99/777 so self-reporting agents win over heuristics (shots 3-4) | OSC 9, 9;4, 777 and 1337 BeagleState/BeagleStatus are read. 99 and 7501 are not. | Add OSC 99 and OSC 7501 (`state=blocked:app=name`) to the emulator observer; self-report outranks heuristics. |
-| G3 | Agent rail: per-pane badge, workspace roll-up count, latest status text (shots 2-4) | State ring, dock and desktop-tab attention exist. No single list of every agent across desktops and hosts. | One cross-desktop, cross-host agent list with counts and last status line (same item as section 4). |
-| G4 | Attention routing: toast and optional sound on a background state change; jump to the latest blocked pane (shot 5) | `attention.svelte.ts` escalates to the tab and the OS. Sound and a jump-to-latest-blocked shortcut are not verified. | Audit; add a sound option and a jump-to-latest-blocked action; click on a toast focuses the pane. |
-| G5 | Agent-callable pane CLI: `split`, `run`, `send`, `read-screen`, `wait --until blocked\|done`, `close`, all with `--json`, scoped by env vars injected into each pane (shot 6) | `beaglectl` has `exec`, `list`, `status`, `op *`, `activity *`. No split, close, read-screen or wait. The panes already export `BEAGLE_SOCKET`, `BEAGLE_KEY` and `BEAGLE_SESSION`; the SDKs read different names (`BEAGLE_TERMINAL_SOCKET`/`AUTH`). | Section 2, widened: add pane verbs, `wait`, `--json`, one env-var contract, and the same verbs as MCP tools. Fix the SDK/app variable-name mismatch in the same change. |
-| G6 | Agents running agents: `run --bg` a helper agent, steer it, receive its final report (optional) | Not present. | After G5: background run, `send` to it, and `wait` plus `output` to collect the report. |
-| G7 | Persistence: agents survive client close and app update (shot 7) | Agent chats survive a client disconnect (journals) and a daemon restart (recovered, read-only, Resume). Windows auto-update ends the local daemon by design, so update is **not** survivable for local agents. Not yet checked: a bare agent CLI in a PTY across a client restart. | E2E script for the demo beat (kill client, relaunch, agent still mid-task). Decide whether update should keep the local daemon alive. |
-| G8 | SSH remote into the sidebar: remote workspaces beside local ones (shot 8) | Remote hosts connect and appear as desktops. A `beagle --remote ssh://…` launch flag is not verified. | Audit; add the cross-host list from G3 and a launch argument that opens a host. |
-| G9 | Widget output an agent can read: the object behind each widget as JSON over MCP or CLI (shot 9, the BeagleTerm-only act) | Objects are rendered as widgets; no agent-facing read of them. | MCP tool and `beaglectl objects --json` returning the typed objects of a command's execution. This is the product's differentiator, so it goes with the MCP server. |
+| ID | Gap (shots) | Status | What exists | Work left |
+|---|---|---|---|---|
+| G5 | Agent-callable pane control (11, 12) | Partial | `beaglectl term list/read/send/key/wait/kill`; `beaglectl mcp` exposes `terminal_*`, `run_command`, `operation_*` | Split, close and rename verbs; an installable skill file; one env-var contract (fix `BEAGLE_TERMINAL_SOCKET/AUTH` vs `BEAGLE_SOCKET/KEY`) |
+| G9 | Objects an agent can read (15) | Partial | Widgets render objects; `beaglectl widget <id>` calls `widget.get` | MCP tool and `beaglectl objects --json` returning an execution's typed objects |
+| G2 | OSC 7501 / 99 self-report (7, 8) | Partial | OSC 9, 9;4, 777, 1337 BeagleState/BeagleStatus | Add 7501 and 99; self-report outranks heuristics |
+| G1 | Detect bare `claude`/`codex` in a PTY pane (4, 7) | Missing | `/claude`, `/pilot`, `/acp` chats report state | Process-name plus screen heuristics feeding the activity vocabulary |
+| G12 | One-command agent setup (2) | Partial | `beaglectl hooks print claude\|codex\|gemini` | `hooks install` that writes it, with dry run and backup |
+| G3 | One agent list across desktops and hosts (7, 14) | Missing | Dock and state ring per desktop | Cross-host list with counts and last status line |
+| G10 | Go-to overlay with state filters and search (6, 9) | Missing | none | Overlay of desktops, tabs, terminals; filters needs-input / working / idle / exited; full-text search |
+| G11 | Split panes (4) | Audit | No split code found by name | Confirm the layout model; add split, move, resize if absent |
+| G4 | Sound and jump-to-latest-blocked (8) | Partial | `attention.svelte.ts` escalates to tab and OS | Sound option; jump shortcut; toast click focuses the terminal |
+| G6 | Child agent reports to its parent (12) | Missing | `terminal_wait` lets a parent poll | Push a child's finish or question into the parent's input |
+| G13 | Agent per git worktree (13) | Partial | Worktree support in git functions and capabilities | Spawn an agent in a new worktree; show the branch per terminal |
+| G8 | Cross-machine agent addressing (14) | Missing | Hosts open as separate desktops | Address a terminal on another host from the CLI and MCP; launch argument that opens a host |
+| G7 | Survive client close and daemon restart (3, 16) | Shipped | Journals; recovered chats with Resume | E2E for the demo beat; auto-update still stops the local daemon by design (decision pending) |
+
+Shortest path to a full recording: G5 and G9 (shots 11, 12, 15), then G10 and G3 (shots 6, 7, 9), then G1 and G2.
 
 Also from the write-up:
-- Positioning: match the glance-and-route basics, then win on objects instead of text, Windows and PowerShell first, and one stack with agnt and LCI. Read the open protocols (OSC 7501/9/99/777, ACP) so agents that report to herdr or cmux light up here with no work.
-- Windows rival to beat: Microsoft's Intelligent Terminal (ACP agent pane, failed-command hand-off, confirmation before running agent-proposed commands). Failed-command hand-off to an agent and confirmation cards are not features here; add them to the audit list.
-- Platforms: the write-up's closing line promises macOS and Linux clients. BeagleTerm is Windows 11 only today; do not claim otherwise in any demo copy.
-- Licence: the write-up asks whether the product is free and open source. No licence is chosen (the README says so). That is a decision for you, and it shapes the comparison table.
-
-### Recreation script
-The write-up's ten-shot script (about 3:15) is usable once G1-G5 and G9 exist. Shots 1, 2, 7 and 10 need no new features; shot 8 needs G8. Record against a throwaway repo with a planted fake secret and one outdated dependency so shot 6 always has something to find. Name the CLI `beaglectl` in all narration and captions, not the write-up's placeholder `beagle`.
+- Positioning: match the glance-and-route basics, then win on objects instead of text, Windows and PowerShell first, and one stack with agnt and LCI. Read the open protocols (OSC 7501/9/99/777, ACP).
+- Windows rival to beat: Microsoft's Intelligent Terminal (ACP agent pane, failed-command hand-off, confirmation before agent-proposed commands). Add the last two to the audit list.
+- bterm.dev has command blocks (copy, rerun, share) worth matching and no Windows client.
+- Platforms: BeagleTerm is Windows 11 only today; demo copy must say so.
+- Licence: none chosen (README). Decision for you.
+- Recording notes: name the CLI `beaglectl`; Authenticode is absent so SmartScreen warns (trim that frame); after a daemon restart chats return read-only until Resume.
 
 ### Order
-G5 and G9 first (the CLI, MCP server and object read; the same change as section 2), then G2 and G1, then G3 and G4, then G7 and G8, then G6.
+G5 and G9, then G10 and G3, then G2 and G1, then G12, G4, G7, G8, then G11, G13, G6.
 
 ## Open questions
-1. Which video is the reference? The write-up links PlN86TvzGy4; you gave 9_FzA-J9S2E. A transcript or step list for 9_FzA-J9S2E would settle it.
-2. Licence for the public repo.
-3. Whether a Windows update should keep the local daemon (and so running local agents) alive.
+1. Licence for the public repo.
+2. Whether a Windows update should keep the local daemon (and so running local agents) alive.
+3. Full 14-chapter tutorial pacing, or a tighter 5-minute cut built around shot 15.
