@@ -280,8 +280,12 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
         var obj = objects[0];
         Assert.True(obj.TryGetProperty("kind", out var kindEl),
             "ps.object data must have 'kind' field");
-        // ObjectKind is serialized as an integer enum value
-        Assert.Equal((int)ObjectKind.Process, kindEl.GetInt32());
+        // The wire form is a name today; accept the numeric form too so the test pins the
+        // kind, not the serializer's choice.
+        var actual = kindEl.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? (ObjectKind)kindEl.GetInt32()
+            : Enum.Parse<ObjectKind>(kindEl.GetString()!, ignoreCase: true);
+        Assert.Equal(ObjectKind.Process, actual);
     }
 
     // ── Cross-transport parity ────────────────────────────────────────────────
