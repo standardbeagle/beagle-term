@@ -136,15 +136,20 @@ func needID(sub string, remaining []string) string {
 
 // termInput types data into a terminal. The wire carries base64, so control bytes survive JSON.
 func termInput(c *Client, id, data, force string) {
-	params := map[string]any{"processId": id, "data": base64.StdEncoding.EncodeToString([]byte(data))}
-	if force != "" {
-		params["force"] = force
-	}
-	result, err := c.Call("process.input", params)
+	result, err := sendInput(c, id, data, force)
 	if err != nil {
 		refusedOrFatal(err, "term send "+id, force)
 	}
 	outputJSON(json.RawMessage(result), false)
+}
+
+// sendInput is termInput without the exit: the MCP server shares it.
+func sendInput(c *Client, id, data, force string) (json.RawMessage, error) {
+	params := map[string]any{"processId": id, "data": base64.StdEncoding.EncodeToString([]byte(data))}
+	if force != "" {
+		params["force"] = force
+	}
+	return c.Call("process.input", params)
 }
 
 // refusedOrFatal reports a refusal by the daemon's ownership guard with the way past it, or any other

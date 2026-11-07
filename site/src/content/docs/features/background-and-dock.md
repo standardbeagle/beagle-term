@@ -64,6 +64,16 @@ beaglectl term kill <id>
 
 `term wait` exits 0 when the state is reached, 124 on timeout, and 125 if the terminal does not exist or ended first. `--after-change` ignores the state the terminal is in when you start waiting, so `send` followed by `wait --until idle` does not return before the program begins working. If another client is attached to the terminal, `send`, `key` and `kill` refuse and print the holder; repeat with `--force <clientId>` to override.
 
+## Giving an agent these tools (MCP)
+
+`beaglectl mcp` is a Model Context Protocol server on standard input and output. Register it with any MCP client:
+
+```bash
+claude mcp add beagleterm -- beaglectl mcp
+```
+
+It offers `terminal_list`, `terminal_read`, `terminal_send`, `terminal_key`, `terminal_wait`, `terminal_kill`, `run_command`, `operation_get`, `operation_wait` and `operation_cancel`. They are the `term` and `op` commands above, over the same daemon calls, and each takes an optional `host`. A refusal because another client holds the terminal comes back as a tool error that names the holder, so the agent can tell you before it passes `force`.
+
 `beaglectl` is built from `tools/beaglectl`. The Windows package carries `beaglectl.exe` beside `BeagleTerm.exe`, and every WSL and SSH host receives a Linux build with the session server. Terminals that BeagleTerm starts have that directory at the end of `PATH`, so `beaglectl` works in them with no install step. To use it from a shell that BeagleTerm did not start, add the app directory (`%USERPROFILE%\.local\opt\beagle-term` after `tman install-win`) to your `PATH`.
 
 Builds run from a source checkout, rather than a release package, put no `beaglectl` beside the daemon. Build it with `go build` in `tools/beaglectl`.

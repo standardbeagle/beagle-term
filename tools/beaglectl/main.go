@@ -44,6 +44,8 @@ func main() {
 		cmdOp(args)
 	case "term":
 		cmdTerm(args)
+	case "mcp":
+		cmdMCP(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -84,6 +86,8 @@ Usage:
                                 (0 reached, 124 timed out, 125 no such terminal)
   beaglectl term kill <id> [--force <clientId>]   End a terminal
   (term commands take --host like "op")
+  beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
+                                (claude mcp add beagleterm -- beaglectl mcp)
   beaglectl version                 Print version
   beaglectl help                   Show this help
 
