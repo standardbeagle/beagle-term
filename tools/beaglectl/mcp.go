@@ -266,6 +266,10 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
+	return append(terminalMCPTools(), browserMCPTools()...)
+}
+
+func terminalMCPTools() []mcpTool {
 	idProp := map[string]map[string]any{"id": str("processId from terminal_list")}
 	forceProp := str("Another client's id, only to override a refusal that named it.")
 	return []mcpTool{

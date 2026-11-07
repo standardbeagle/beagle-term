@@ -44,6 +44,8 @@ func main() {
 		cmdOp(args)
 	case "term":
 		cmdTerm(args)
+	case "browser":
+		cmdBrowser(args)
 	case "mcp":
 		cmdMCP(args)
 	case "version":
@@ -72,6 +74,8 @@ Usage:
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  beaglectl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
+                                (beaglectl browser help lists the verbs; add --panel <id> to pick one)
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
   beaglectl op get <id>             Read one operation: state, exit code, output tail
