@@ -15,6 +15,8 @@ installed on the host.
 | `OSC 9 ; text` | Notification (iTerm2/ConEmu style; Claude Code and Codex already emit it) |
 | `OSC 9 ; 4 ; st ; pct` | Progress bar. `st`: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused. `pct` 0-100 |
 | `OSC 777 ; notify ; title ; body` | Notification (urxvt/kitty style) |
+| `OSC 99 ; i=ID:p=title\|body ; text` | Notification in the kitty protocol. `p` defaults to `title`; `e=1` means the text is base64. A title and a body arrive as two sequences. Other parts (icons, buttons, queries) are ignored |
+| `OSC 7501 ; state=S:app=NAME` | Agent self-report (herdr). `S` is `blocked` (needs you), `working`, `idle` or `done`. An unknown state is ignored |
 | `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state. Wins over screen-reading until the user types or the program prints fresh output |
 | `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card. Empty clears it |
 

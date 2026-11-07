@@ -29,6 +29,53 @@ public class OscSignalsTests
         Assert.Equal("needs; your input", n.Body);
     }
 
+    [Fact]
+    public void Osc99_TitleIsTheDefault_AndBodyIsMarked()
+    {
+        var title = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;i=1:d=0;Build"));
+        Assert.Equal("Build", title.Title);
+        Assert.Equal("", title.Body);
+        var body = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;i=1:p=body;all green"));
+        Assert.Equal("", body.Title);
+        Assert.Equal("all green", body.Body);
+    }
+
+    [Fact]
+    public void Osc99_Base64PayloadIsDecoded_AndBadBase64OrOtherPartsAreIgnored()
+    {
+        var n = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;e=1;" + Convert.ToBase64String("héllo"u8.ToArray())));
+        Assert.Equal("héllo", n.Title);
+        Assert.Null(OscSignals.Parse("99;e=1;!!notbase64!!"));
+        Assert.Null(OscSignals.Parse("99;p=icon;x"));
+        Assert.Null(OscSignals.Parse("99;i=1;"));
+    }
+
+    [Fact]
+    public void Osc99_StripsControlCharacters()
+    {
+        var n = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;;a\u0007b\u001bc"));
+        Assert.Equal("abc", n.Title);
+    }
+
+    [Theory]
+    [InlineData("7501;state=blocked:app=claude", "needs-input", "claude needs your input")]
+    [InlineData("7501;app=codex:state=working", "working", "codex")]
+    [InlineData("7501;state=idle", "idle", null)]
+    [InlineData("7501;state=done:app=pi", "idle", "pi")]
+    public void Osc7501_IsAnAgentSelfReport(string payload, string state, string? evidence)
+    {
+        var s = Assert.IsType<OscSignals.State>(OscSignals.Parse(payload));
+        Assert.Equal(state, s.Value);
+        Assert.Equal(evidence, s.Evidence);
+    }
+
+    [Theory]
+    [InlineData("7501;state=bogus")]
+    [InlineData("7501;app=claude")]
+    [InlineData("7501;")]
+    public void Osc7501_UnknownOrMissingState_SaysNothing(string payload) =>
+        Assert.Null(OscSignals.Parse(payload));
+
     [Theory]
     [InlineData("9;4;1;42", "normal", 42)]
     [InlineData("9;4;2;90", "error", 90)]
