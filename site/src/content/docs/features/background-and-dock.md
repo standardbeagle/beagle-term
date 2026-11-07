@@ -49,6 +49,21 @@ beaglectl op cancel <id>
 
 `op wait` exits with the operation's own exit code, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
 
+## Driving terminals from a script or an agent
+
+`beaglectl term` works on the terminals the daemon owns, so it needs no open window and takes `--host` like `op`:
+
+```bash
+beaglectl term list --needs-input          # which terminals are blocked on you (JSON)
+beaglectl term read <id>                   # the visible screen as plain text
+beaglectl term send <id> "yes" --enter     # type into it
+beaglectl term key <id> ctrl-c             # press keys: enter, esc, tab, arrows, ctrl-<letter>
+beaglectl term wait <id> --until idle --after-change --timeout 600
+beaglectl term kill <id>
+```
+
+`term wait` exits 0 when the state is reached, 124 on timeout, and 125 if the terminal does not exist or ended first. `--after-change` ignores the state the terminal is in when you start waiting, so `send` followed by `wait --until idle` does not return before the program begins working. If another client is attached to the terminal, `send`, `key` and `kill` refuse and print the holder; repeat with `--force <clientId>` to override.
+
 `beaglectl` is built from `tools/beaglectl`. The Windows package carries `beaglectl.exe` beside `BeagleTerm.exe`, and every WSL and SSH host receives a Linux build with the session server. Terminals that BeagleTerm starts have that directory at the end of `PATH`, so `beaglectl` works in them with no install step. To use it from a shell that BeagleTerm did not start, add the app directory (`%USERPROFILE%\.local\opt\beagle-term` after `tman install-win`) to your `PATH`.
 
 Builds run from a source checkout, rather than a release package, put no `beaglectl` beside the daemon. Build it with `go build` in `tools/beaglectl`.

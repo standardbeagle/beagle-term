@@ -76,7 +76,7 @@ func cmdOp(args []string) {
 			if holder := holderOf(err); holder != "" {
 				// The daemon refuses to let one client stop work another is attached to, unless the
 				// caller names that holder. Say who it is so the override is a decision, not a guess.
-				fmt.Fprintf(os.Stderr, "beaglectl: %v\nbterm: held by client %s; to stop it anyway: beaglectl op %s %s --force %s\n",
+				fmt.Fprintf(os.Stderr, "beaglectl: %v\nbeaglectl: held by client %s; to stop it anyway: beaglectl op %s %s --force %s\n",
 					err, holder, sub, remaining[0], holder)
 				os.Exit(1)
 			}
