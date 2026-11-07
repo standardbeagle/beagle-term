@@ -44,9 +44,10 @@ internal sealed class BrowserMessageHandler : IMessageHandler
                 ["origin"] = origin,
             });
         }
-        catch (BeagleTerm.Terminal.ControlCommandException ex)
+        catch (BeagleTerm.Terminal.ControlCommandException)
         {
-            _sender.ReplyError("browser:proxy", ids, ex.Message);
+            // The hub refuses only what a panel cannot show (not http/https) or a shutdown in progress.
+            _sender.ReplyError("browser:proxy", ids, "Only http and https addresses can be shown in a browser panel");
         }
         catch (Exception)
         {
