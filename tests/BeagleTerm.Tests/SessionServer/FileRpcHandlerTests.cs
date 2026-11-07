@@ -205,6 +205,57 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
     }
 
+    [Fact]
+    public async Task FileServe_Range_ReturnsTheSlice_AndTheWholeLength()
+    {
+        var path = Path.Combine(_root, "slice.bin");
+        var bytes = Enumerable.Range(0, 1000).Select(i => (byte)(i % 251)).ToArray();
+        await File.WriteAllBytesAsync(path, bytes);
+
+        var r = await ResultAsync("file.serve", new { path, offset = 100L, length = 50L });
+
+        Assert.Equal(bytes[100..150], Convert.FromBase64String(r.GetProperty("content").GetString()!));
+        Assert.Equal(50, r.GetProperty("size").GetInt64());
+        Assert.Equal(100, r.GetProperty("offset").GetInt64());
+        Assert.Equal(1000, r.GetProperty("totalSize").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileServe_Range_PastTheEndIsShortened_NotAnError()
+    {
+        var path = Path.Combine(_root, "tail.bin");
+        await File.WriteAllBytesAsync(path, new byte[100]);
+
+        var r = await ResultAsync("file.serve", new { path, offset = 90L, length = 1000L });
+
+        Assert.Equal(10, r.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileServe_Range_StartingAtOrPastTheEnd_IsNotSatisfiable()
+    {
+        var path = Path.Combine(_root, "end.bin");
+        await File.WriteAllBytesAsync(path, new byte[100]);
+
+        var response = await DispatchAsync("file.serve", new { path, offset = 100L, length = 10L });
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(FileRpcHandler.RangeNotSatisfiableMessage, response.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task FileServe_Range_IsNotBoundByTheWholeFileCap_ButEachSliceIs()
+    {
+        var path = Path.Combine(_root, "huge.bin");
+        using (var file = File.Create(path)) file.SetLength(FileRpcHandler.MaxFileBytes * 2);
+
+        var r = await ResultAsync("file.serve",
+            new { path, offset = FileRpcHandler.MaxFileBytes + 5, length = FileRpcHandler.MaxFileBytes });
+
+        Assert.Equal(FileRpcHandler.MaxRangeBytes, r.GetProperty("size").GetInt64());
+        Assert.Equal(FileRpcHandler.MaxFileBytes * 2, r.GetProperty("totalSize").GetInt64());
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(99)]

@@ -43,6 +43,16 @@ public interface ISessionFiles
     Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default);
 
+    /// <summary>
+    /// One slice of a file for a media viewer: up to <paramref name="length"/> bytes from
+    /// <paramref name="offset"/> (the host caps a slice), with the file's whole length so the caller
+    /// can answer a <c>Range</c> request. Not bound by the whole-file cap of
+    /// <see cref="ServeFileAsync"/>. A session that cannot do it answers an error.
+    /// </summary>
+    Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
+        string path, long offset, long length, CancellationToken ct = default)
+        => Task.FromResult<(byte[]?, string?, long, string?)>((null, null, 0, "Range requests are not supported"));
+
     Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
         string path, string? cwd, byte[] content, CancellationToken ct = default);
 }

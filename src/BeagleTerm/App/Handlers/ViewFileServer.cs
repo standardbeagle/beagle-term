@@ -36,7 +36,10 @@ internal sealed class ViewFileServer
         }
 
         var query = context.Request.QueryString;
-        var served = await ResolveAsync(query["path"], query["session"], sessionContextManager, cancellationToken);
+        var rangeHeader = context.Request.Headers["Range"];
+        var served = rangeHeader is null
+            ? await ResolveAsync(query["path"], query["session"], sessionContextManager, cancellationToken)
+            : await ResolveRangeAsync(query["path"], query["session"], rangeHeader, sessionContextManager, cancellationToken);
         await WriteResponseAsync(context, served, cancellationToken);
         return true;
     }
@@ -86,14 +89,85 @@ internal sealed class ViewFileServer
         }
     }
 
+    /// <summary>
+    /// The most one response carries. A media element asks for <c>bytes=N-</c> and plays what comes
+    /// back, then asks again from where it ended, so a short answer is correct and keeps each hop
+    /// (and the daemon's memory charge) small.
+    /// </summary>
+    internal const long RangeChunkBytes = 4L * 1024 * 1024;
+
+    /// <summary>
+    /// A <c>Range</c> request, answered with 206 and the slice. This is what lets a video be seeked and
+    /// a file larger than the whole-file cap be played: only the requested bytes cross the bridge.
+    /// An unusable header (a suffix range, several ranges, garbage) is a 416 — never the whole file.
+    /// </summary>
+    internal async Task<ServedContent> ResolveRangeAsync(
+        string? filePath, string? sessionId, string rangeHeader,
+        SessionContextManager sessionContextManager, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(filePath))
+            return ServedContent.Error(400, "Missing 'path' query parameter");
+        if (string.IsNullOrEmpty(sessionId))
+            return ServedContent.Error(400, "Missing 'session' query parameter");
+        if (ViewMessageHandler.PathContainsTraversal(filePath))
+            return ServedContent.Error(400, "Path contains invalid traversal sequence");
+        if (!TryParseRange(rangeHeader, out var start, out var end))
+            return ServedContent.Error(416, "Unsupported range");
+
+        try
+        {
+            if (sessionContextManager.TryGetContext(sessionId) is not BridgeSessionContext sessionContext)
+                return ServedContent.Error(404, "Session not found");
+
+            var length = end is { } e ? Math.Min(e - start + 1, RangeChunkBytes) : RangeChunkBytes;
+            var (content, mimeType, total, error) =
+                await sessionContext.Files.ServeRangeAsync(filePath, start, length, cancellationToken);
+            if (error != null)
+                return ServedContent.Error(404, error);
+
+            var last = start + content!.Length - 1;
+            return new ServedContent(206, content, mimeType!, $"bytes {start}-{last}/{total}");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ViewFileServer] ResolveRangeAsync failed: {ex}");
+            return ServedContent.Error(500, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// <c>bytes=START-END</c> or <c>bytes=START-</c>. Suffix ranges (<c>bytes=-N</c>) and range lists
+    /// are not supported: a player that needs the tail asks for it by offset once it knows the size.
+    /// </summary>
+    internal static bool TryParseRange(string header, out long start, out long? end)
+    {
+        start = 0; end = null;
+        const string unit = "bytes=";
+        if (!header.StartsWith(unit, StringComparison.OrdinalIgnoreCase)) return false;
+        var spec = header[unit.Length..].Trim();
+        if (spec.Contains(',')) return false;
+        var dash = spec.IndexOf('-');
+        if (dash <= 0) return false; // no start (a suffix range) or no dash
+        if (!long.TryParse(spec[..dash], out start) || start < 0) return false;
+        var tail = spec[(dash + 1)..];
+        if (tail.Length == 0) return true;
+        if (!long.TryParse(tail, out var e) || e < start) return false;
+        end = e;
+        return true;
+    }
+
     private static async Task WriteResponseAsync(
         HttpListenerContext context, ServedContent served, CancellationToken cancellationToken)
     {
         context.Response.StatusCode = served.Status;
         context.Response.ContentType = served.ContentType;
         context.Response.ContentLength64 = served.Content.Length;
-        if (served.Status == 200)
+        if (served.Status is 200 or 206)
         {
+            context.Response.Headers.Add("Accept-Ranges", "bytes");
+            if (served.ContentRange is { } contentRange)
+                context.Response.Headers.Add("Content-Range", contentRange);
             // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
             // must not be able to read these bytes even if it somehow reaches the endpoint.
             context.Response.Headers.Add("Cache-Control", "no-store");
@@ -131,7 +205,7 @@ internal sealed class ViewFileServer
 }
 
 /// <summary>A resolved response body: status, bytes and content type, independent of transport.</summary>
-internal readonly record struct ServedContent(int Status, byte[] Content, string ContentType)
+internal readonly record struct ServedContent(int Status, byte[] Content, string ContentType, string? ContentRange = null)
 {
     public static ServedContent Ok(byte[] content, string contentType) => new(200, content, contentType);
 

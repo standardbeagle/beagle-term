@@ -29,6 +29,40 @@ internal sealed class BridgeFileContext : ISessionFiles
         _jsonOptions = jsonOptions;
     }
 
+    public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
+        string path, long offset, long length, CancellationToken ct = default)
+    {
+        try
+        {
+            var bridge = await _getBridge(ct);
+            var response = await bridge.SendRequestAsync("file.serve", new { path, offset, length }, ct);
+
+            if (response.IsError)
+                return (null, null, 0, response.Error!.Message);
+
+            if (response.Result is { } result)
+            {
+                var base64 = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
+                var mimeType = result.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null;
+                // A daemon that predates ranges ignores offset/length and sends the whole file,
+                // with no totalSize: treating that as a slice would corrupt the stream.
+                if (!result.TryGetProperty("totalSize", out var tEl) || !tEl.TryGetInt64(out var total))
+                    return (null, null, 0, "The host does not support range requests");
+                if (base64 is null)
+                    return (null, null, 0, "Empty content from remote");
+
+                return (Convert.FromBase64String(base64), mimeType ?? "application/octet-stream", total, null);
+            }
+
+            return (null, null, 0, "Empty response from remote");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception)
+        {
+            return (null, null, 0, "Could not read the file");
+        }
+    }
+
     public async Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default)
     {
