@@ -111,13 +111,22 @@ public sealed class AppHost : IDisposable
 
         // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
         // second `BeagleTerm.exe --exit` / `--close-all`. All four funnel into RequestCommand.
-        _router.RegisterAppHandlers(RequestCommand);
+        _router.RegisterAppHandlers(RequestCommand, PickPathsAsync);
         _control = new AppControl.Listener(RequestCommand);
         if (OperatingSystem.IsWindows())
         {
             _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
             _ = Task.Run(WindowsShell.PublishJumpList);
         }
+    }
+
+    /// <summary>The window's native picker. Photino runs the dialog on the UI thread and awaits the choice.</summary>
+    private async Task<string[]> PickPathsAsync(bool folders)
+    {
+        var chosen = folders
+            ? await _window.ShowOpenFolderAsync("Choose folders to upload", null, multiSelect: true)
+            : await _window.ShowOpenFileAsync("Choose files to upload", null, multiSelect: true);
+        return chosen ?? [];
     }
 
     private AppControl.Listener? _control;

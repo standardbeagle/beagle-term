@@ -11,6 +11,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { parentDirectory } from '$lib/utils/host-path';
   import { buildActionCommand, findSessionProcess, processIdOf, resolveActionValue } from '$lib/utils/object-actions';
   import DropZone from './DropZone.svelte';
@@ -277,25 +278,58 @@
       return;
     }
 
+    startUpload(
+      result.files.map((f) => f.path),
+      result.files.map((f) => f.name + (f.isDirectory ? '/' : '')),
+      smId
+    );
+  }
+
+  /**
+   * Sends local paths to the directory this listing shows, and says how it ended under the heading
+   * that started it. Shared by the drop and the Upload buttons: they differ only in how the paths
+   * were chosen.
+   */
+  function startUpload(localPaths: string[], names: string[], smId: string | undefined) {
     const target = listedDirectory;
-    // Captured at the drop: a refusal arrives later and belongs in this tab, not the one in front.
+    // Captured at the start: a refusal arrives later and belongs in this tab, not the one in front.
     const origin = desktopStore.captureExecutionTarget() ?? undefined;
     void transferStore.run('transfer:uploadTree', {
-      localPaths: result.files.map((f) => f.path),
+      localPaths,
       targetDir: target,
       sessionManagerId: smId
     }).then((outcome) => {
-      // Said under the same heading as the "Uploading…" line below; a refused drop used to
+      // Said under the same heading as the "Uploading…" line below; a refused upload used to
       // leave that line as the last word.
       if (outcome.ok) return;
       if (outcome.error === 'Cancelled') desktopStore.addSystemInfo('(file drop)', `Upload to ${target} cancelled`, origin);
       else desktopStore.addSystemError('(file drop)', `Upload to ${target} failed: ${outcome.error}`, origin);
     });
-    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${listedDirectory}: ${names}`
+      `Uploading ${localPaths.length} item${localPaths.length > 1 ? 's' : ''} to ${target}: ${names.join(', ')}`
     );
+  }
+
+  /** The Upload buttons: the native picker instead of a drop. */
+  async function pickAndUpload(kind: PickKind) {
+    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError);
+      return;
+    }
+    if (!listedDirectory) {
+      desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
+      return;
+    }
+    const picked = await pickLocalPaths(kind);
+    if (!picked.ok) {
+      desktopStore.addSystemError('(file drop)', picked.error);
+      return;
+    }
+    if (picked.paths.length === 0) return;
+    startUpload(picked.paths, picked.paths.map((p) => p.split(/[\\/]/).pop() || p), smId);
   }
 
   const columns = $derived(objects[0]?.columns ?? []);
@@ -868,6 +902,14 @@
     {#if showDropZone}
       <DropZone label={dropLabel} />
     {/if}
+    {#if isFileListing && isRemoteSession()}
+      <div class="transfer-actions">
+        <button type="button" class="transfer-action" onclick={() => pickAndUpload('files')}
+          title="Upload files from this computer to the directory shown">⬆ Upload files</button>
+        <button type="button" class="transfer-action" onclick={() => pickAndUpload('folders')}
+          title="Upload folders from this computer to the directory shown">⬆ Upload folder</button>
+      </div>
+    {/if}
     {#if hasProcesses}
       <div class="live-controls">
         <button
@@ -980,6 +1022,24 @@
 {/if}
 
 <style>
+  .transfer-actions {
+    display: flex;
+    gap: 6px;
+    padding: 4px 6px;
+  }
+  .transfer-action {
+    background: transparent;
+    color: var(--text-secondary, inherit);
+    border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 0.8em;
+    cursor: pointer;
+  }
+  .transfer-action:hover {
+    background: var(--bg-hover, rgba(128, 128, 128, 0.15));
+  }
+
   .object-table-wrapper {
     display: flex;
     flex-direction: column;
