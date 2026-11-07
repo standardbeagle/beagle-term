@@ -7,203 +7,98 @@ sidebar_position: 1
 
 # Terminal Modes
 
-BeagleTerm supports two terminal modes, each optimized for different use cases.
+A BeagleTerm session runs commands in one of two ways: in the session's PowerShell runspace
+(rich output), or in a pseudo-terminal (PTY) for programs that need a terminal.
 
-## Rich Mode (Default)
+## Rich output
 
-In Rich Mode, PowerShell output is rendered as structured widgets instead of raw text.
+Commands that run in the session's runspace return PowerShell objects. The daemon converts
+them (`src/BeagleTerm.Services/Converters/`) and the window renders them instead of printing
+columns of text.
 
-### Features
+- File listings, processes, services, network entries, code search results and database
+  query results render as tables (`ObjectTable.svelte`).
+- Git objects (`git status`, the DAG, blame, bisect, conflicts) also open a panel beside the
+  terminal. See [Widgets](/features/widgets) and [Git Integration](/features/git-integration).
 
-- **Object Rendering**: PowerShell objects are automatically formatted as rich UI components
-- **Interactive Widgets**: Clickable widgets with buttons, inputs, and visualizations
-- **Syntax Highlighting**: Colors for different output types
-- **Type-Aware Display**: Different display formats for different data types
+What the object table does today:
 
-### Example Output
+- Expand a directory row in place.
+- Run a row action (for example Stop-Process on a process row, CD or Copy Path on a file
+  row). Actions run on the session that produced the row.
+- Watch a process list update live.
+- Drop files onto a listing to upload them.
 
-```powershell
-# Traditional terminal shows:
-PS> Get-Process | Select-Object -First 3
+The object table has **no column sorting and no filtering**. The grid widgets
+(`fileGrid`, `processGrid`, ...) do sort by column header; see [Widgets](/features/widgets).
 
-Handles  NPM(K)    PM(K)      WS(K)     CPU(s)     Id  SI ProcessName
--------  ------    -----      -----     ------     --  -- -----------
-    234      12    45232      18240       0.45    123   1 powershell
-    156       8    28976      12488       0.23    456   2 code
-     89       4    12340       5678       0.12    789   3 explorer
+## PTY
+
+Programs that need a terminal (`htop`, `vim`, `lazygit`, and so on) run in a PTY and render
+in an xterm.js terminal. The PTY is created by the session server and survives the window
+closing; reattaching paints the server's current screen rather than replaying output.
+
+### Launching
+
+```
+/x htop            run one command in a PTY
+/x                 open a shell in a PTY
+/tile htop         open a command in its own desktop tab (survives reload)
 ```
 
-```powershell
-# BeagleTerm Rich Mode shows:
-# Interactive process cards with memory/CPU graphs
-# Sortable tables with inline filtering
-# Quick actions (End Process, Suspend, Resume)
-```
+A PTY block starts inline and can be expanded to full screen with the button on the block.
 
-### When to Use Rich Mode
+### Which commands use a PTY
 
-- Interactive PowerShell sessions
-- Development workflows with frequent object inspection
-- Git operations (status, log, blame)
-- Monitoring server readiness
-- Reviewing test results
+You normally do not need `/x`. The session server decides per command
+(`CommandAliasResolver.ResolveForPty`, `src/BeagleTerm.Core/PowerShell/`):
 
-## PTY Mode
+- Pipelines and multi-statement input stay in the runspace.
+- PowerShell syntax and keywords stay in the runspace.
+- A command that resolves (through aliases and thin wrapper functions) to a native
+  application or external script runs in a PTY, unless it is a non-interactive shell
+  invocation.
+- A command `Get-Command` cannot find is sent to a PTY, where the host shell resolves it
+  from its own PATH.
+- Cmdlets and functions stay in the runspace.
 
-In PTY Mode, BeagleTerm provides full TUI applications.
+The frontend asks the server; it does not keep its own list of TUI programs.
 
- terminal emulation for### Features
+### Session commands
 
-- **Full Terminal Emulation**: xterm.js-based terminal
-- **ANSI Code Support**: Colors, cursor movement, screen clearing
-- **Alternate Screen Buffer**: Seamless TUI app switching
-- **Mouse Support**: Clickable elements in TUI apps
-
-### Launching PTY Mode
-
-```powershell
-# Launch a single command in PTY mode
-/x htop
-/x vim
-/x lazygit
-/x ranger
-
-# Start an interactive PTY session
-/pty
-```
-
-### Auto-Detection
-
-BeagleTerm automatically detects TUI applications:
-
-1. **Command Analysis**: Examines the command for known TUI patterns
-2. **Environment Detection**: Checks for TERM environment variable
-3. **Runtime Detection**: Monitors for alternate screen buffer changes
-
-### PTY Session Commands
+These are the slash commands that exist for PTY sessions (`BUILTIN_SLASH_COMMANDS` in
+`src/BeagleTerm.Frontend/src/lib/utils/ai-commands.ts`, handled in `Terminal.svelte`):
 
 | Command | Description |
 |---------|-------------|
-| `/x <command>` | Run command in PTY mode |
-| `/pty` | Start persistent PTY session |
-| `/bg` | Move current PTY to background |
-| `/fg` | Bring background PTY to foreground |
-| `/exit` | Close PTY session |
+| `/x [command]` | Run a command, or a shell, in a PTY |
+| `/tile [command]` | Open a command in its own desktop tab |
+| `/sessions`, `/ls` | List PTY sessions |
+| `/attach <id>` | Reattach to a session |
+| `/detach` | Detach the current session |
+| `/fg [id]` | Bring a backgrounded PTY tile forward and make it the foreground process; with no argument, the first backgrounded tile |
+| `/bg` | Prints "PTY sessions are now inline. Use the collapse button to minimize a block." It does not background anything |
+| `/kill <id>` | Kill a session |
+| `/rename <name>` | Rename the current session |
 
-### TUI App Compatibility
-
-| Application | Status | Notes |
-|-------------|--------|-------|
-| htop | Full | All features work |
-| vim | Full | Full keybinding support |
-| neovim | Full | LSP integration supported |
-| lazygit | Full | Git integration works |
-| ranger | Full | Mouse selection works |
-| tmux | Full | Session management works |
-| gitui | Full | Keyboard navigation works |
-
-## Mode Switching
-
-### From Rich to PTY
-
-```powershell
-# Launch a specific command in PTY mode
-/x npm run dev
-
-# Start interactive PTY session
-/pty
-```
-
-### From PTY to Rich
-
-```powershell
-# Type exit in PTY session
-exit
-
-# Or use the keyboard shortcut
-Ctrl+D (if shell supports EOF)
-```
-
-### Mode Indicator
-
-The status bar shows the current mode:
-
-- **Rich**: Standard terminal icon
-- **PTY**: Terminal with cursor indicator
-
-## Technical Details
-
-### Rich Mode Architecture
-
-```
-┌─────────────────────────────────────┐
-│   PowerShell Host (.NET Backend)    │
-│  - Pipeline Execution              │
-│  - Object Serialization            │
-│  - Type Analysis                   │
-├─────────────────────────────────────┤
-│        JSON-RPC over WebSocket       │
-├─────────────────────────────────────┤
-│      Svelte Frontend Widgets         │
-│  - ObjectTree                      │
-│  - DataTable                       │
-│  - ProgressBar                     │
-│  - Interactive Components          │
-└─────────────────────────────────────┘
-```
-
-### PTY Mode Architecture
-
-```
-┌─────────────────────────────────────┐
-│       PTY Session Manager            │
-│  - PTY Creation (Porta.Pty)         │
-│  - ANSI Code Parsing                 │
-│  - Alternate Screen Detection        │
-├─────────────────────────────────────┤
-│         xterm.js Frontend            │
-│  - Terminal Emulation               │
-│  - Mouse Input                       │
-│  - Selection Handling               │
-├─────────────────────────────────────┤
-│      Native PTY Bridge               │
-│  - Cross-platform PTY               │
-│  - Signal Handling                   │
-│  - Window Resize                     │
-└─────────────────────────────────────┘
-```
+There are no `/pty` or `/exit` commands. A PTY ends when its process exits.
 
 ## Troubleshooting
 
-### TUI App Doesn't Work
+### A TUI program does not start correctly
 
-```powershell
-# Check PTY is working
-/x echo "test"
-
-# Verify TERM variable
+```
+/x echo test
 /x printenv TERM
+```
 
-# Set explicit TERM
+If a program needs a specific terminal type, set it for that command:
+
+```
 /x env TERM=xterm-256color htop
 ```
 
-### Mouse Not Working in TUI
+### Slow PTY startup
 
-```powershell
-# Ensure xterm-mouse-mode is enabled
-/xhtop
-
-# Check if app supports mouse
-/xinfocmp $TERM
-```
-
-### Slow PTY Startup
-
-```powershell
-# Use lightweight shell
-/x sh -c "command"
-
-# Check for initialization scripts
-/x env
-```
+The first connect to a remote host can include deploying and starting the session server.
+Later connects reuse it.

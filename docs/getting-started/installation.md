@@ -6,14 +6,25 @@ sidebar_position: 1
 
 # Installation
 
-BeagleTerm is built from source. There are no MSI, DMG or AppImage packages. The only supported
-installer is the Windows script described below.
+BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, or built from source.
+There are no MSI, DMG or AppImage packages. macOS and Linux are source-only.
+
+## Install from a release (Windows)
+
+A tag-driven pipeline (`.github/workflows/release.yml`, `scripts/release-windows.ps1`) publishes
+signed Velopack releases, including `BeagleTerm-win-Setup.exe`, to
+[standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases).
+**As of 2026-11-07 no release has been published**, so there is nothing to download yet; build
+from source until one appears. Once there is one, `Setup.exe` installs per user into
+`%LOCALAPPDATA%\BeagleTerm` without admin rights and the app updates itself. See
+[Auto-update](/auto-update). The installer is not Authenticode-signed, so SmartScreen warns on
+first install. A release install and a `tman install-win` install are separate installations.
 
 ## Supported platforms
 
 | Role | Supported | Notes |
 | --- | --- | --- |
-| Desktop app (client) | Windows 11 x64 | Installed with `tman install-win`. |
+| Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (none published yet) or `tman install-win`. |
 | Desktop app (client) | macOS, Linux | Run from source only. No installer or acceptance testing. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
 
@@ -87,7 +98,7 @@ tman run --name frontend --replace --alias frontend   # http://127.0.0.1:5273
 ### Running tests
 
 ```bash
-tman gate      # per-change gate: backend unit tests, ~2 minutes
+tman gate      # per-change gate: ~4000 tests; ~55-65 s test phase plus the build
 tman vitest    # frontend unit tests
 tman check     # svelte-check
 tman e2e       # full browser E2E suite (needs the dev servers and Docker fixtures)

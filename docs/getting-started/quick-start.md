@@ -63,10 +63,9 @@ For TUI applications, switch to raw PTY mode:
 
 # Launch vim
 /x vim
-
-# Return to rich mode
-/exit
 ```
+
+A PTY block ends when its program exits. There is no `/exit` command.
 
 ## Using AI Features
 
@@ -108,11 +107,8 @@ Stop-Job -Name "random"
 
 ## Widget Interaction
 
-Some commands display interactive widgets:
-
-- **ServerReadyWidget**: Click "Connect" to connect to dev server
-- **StdinPromptWidget**: Enter input and click "Submit"
-- **ProgressWidget**: Monitor long-running operations
+Object output renders as tables, and `git status` and related commands open a git panel
+beside the terminal. See [Widgets](/features/widgets) for what exists and what each one does.
 
 ## Next Steps
 
