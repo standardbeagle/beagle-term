@@ -219,7 +219,7 @@ public sealed class MessageRouter : IDisposable
 
             new JobMessageHandler(_dispatcher.Sender, runtimeResolver),
 
-            new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager, _services.MediaServer),
 
             new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 

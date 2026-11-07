@@ -12,6 +12,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly SessionContextManager _sessionContextManager;
     private readonly Func<string?, ISessionContext> _contextResolver;
+    private readonly MediaServer? _media;
 
     /// <summary>
     /// Maximum text file size to read (10 MB).
@@ -20,10 +21,12 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
     public ViewMessageHandler(
         MessageSender sender,
-        SessionContextManager sessionContextManager)
+        SessionContextManager sessionContextManager,
+        MediaServer? media = null)
     {
         _sender = sender;
         _sessionContextManager = sessionContextManager;
+        _media = media;
         _contextResolver = GetContext;
     }
 
@@ -32,11 +35,13 @@ internal sealed class ViewMessageHandler : IMessageHandler
     /// </summary>
     internal ViewMessageHandler(
         MessageSender sender,
-        Func<string?, ISessionContext> contextResolver)
+        Func<string?, ISessionContext> contextResolver,
+        MediaServer? media = null)
     {
         _sender = sender;
         _sessionContextManager = null!;
         _contextResolver = contextResolver;
+        _media = media;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -76,11 +81,18 @@ internal sealed class ViewMessageHandler : IMessageHandler
             var mimeType = MimeTypes.GetMimeType(path);
             var viewerType = GetViewerType(mimeType);
 
+            // Video and audio load from the loopback media server, which can answer Range requests
+            // (seeking, files past the whole-file cap); everything else keeps the page's own route.
+            var mediaUrl = viewerType == "media" && !string.IsNullOrEmpty(sessionId)
+                ? _media?.UrlFor(path, sessionId)
+                : null;
+
             _sender.ReplyAs("view:info", ids, Fields(
                 ("path", path),
                 ("mimeType", mimeType),
                 ("size", size),
                 ("viewerType", viewerType),
+                ("mediaUrl", mediaUrl),
                 ("exists", true)));
         }
         catch (Exception ex)

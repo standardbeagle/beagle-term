@@ -151,6 +151,33 @@ public class ViewMessageHandlerTests
     }
 
     [Fact]
+    public async Task ViewOpen_Media_CarriesAMediaUrl_AndOtherKindsDoNot()
+    {
+        using var media = new MediaServer(new ViewFileServer(), null!);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new ViewMessageHandler(_sender, _ => new LocalFileSessionContext(), media)
+            .Register((type, h) => routes[type] = h);
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var video = Path.Combine(dir, "clip.mkv");
+            var text = Path.Combine(dir, "note.txt");
+            File.WriteAllBytes(video, [1]);
+            File.WriteAllText(text, "x");
+            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = video, sessionId = "s1" })).RootElement);
+            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = text, sessionId = "s1" })).RootElement);
+
+            var msgs = GetMessages();
+            Assert.Equal("media", msgs[0].Payload.GetProperty("viewerType").GetString());
+            Assert.StartsWith("http://127.0.0.1:", msgs[0].Payload.GetProperty("mediaUrl").GetString());
+            Assert.Equal("text", msgs[1].Payload.GetProperty("viewerType").GetString());
+            Assert.Equal(JsonValueKind.Null, msgs[1].Payload.GetProperty("mediaUrl").ValueKind);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task ViewOpen_ExistingFile_ReturnsInfo()
     {
         // Use a file we know exists

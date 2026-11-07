@@ -35,13 +35,24 @@ internal sealed class ViewFileServer
             return true;
         }
 
+        await ServeRequestAsync(context, sessionContextManager, cancellationToken);
+        return true;
+    }
+
+    /// <summary>
+    /// Answers one already-admitted request (path and origin checked by the caller): a whole file, or
+    /// the slice a <c>Range</c> header names. Shared by the dev server's /session-file route and the
+    /// loopback <see cref="MediaServer"/> the packaged app uses, so both serve identically.
+    /// </summary>
+    internal async Task ServeRequestAsync(
+        HttpListenerContext context, SessionContextManager sessionContextManager, CancellationToken cancellationToken)
+    {
         var query = context.Request.QueryString;
         var rangeHeader = context.Request.Headers["Range"];
         var served = rangeHeader is null
             ? await ResolveAsync(query["path"], query["session"], sessionContextManager, cancellationToken)
             : await ResolveRangeAsync(query["path"], query["session"], rangeHeader, sessionContextManager, cancellationToken);
         await WriteResponseAsync(context, served, cancellationToken);
-        return true;
     }
 
     /// <summary>
