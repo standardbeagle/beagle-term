@@ -1,4 +1,4 @@
-// bterm is a CLI tool for interacting with a running BeagleTerm instance
+// beaglectl is a CLI tool for interacting with a running BeagleTerm instance
 // via its Unix domain socket control interface.
 package main
 
@@ -35,7 +35,7 @@ func main() {
 		cmdSend(args)
 	case "wait":
 		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
-		fatal("wait was replaced by: bterm op wait <operation-id> (see bterm help)")
+		fatal("wait was replaced by: beaglectl op wait <operation-id> (see beaglectl help)")
 	case "hooks":
 		cmdHooks(args)
 	case "activity":
@@ -47,35 +47,35 @@ func main() {
 	case "help", "--help", "-h":
 		printUsage()
 	default:
-		fmt.Fprintf(os.Stderr, "bterm: unknown command %q\n", cmd)
+		fmt.Fprintf(os.Stderr, "beaglectl: unknown command %q\n", cmd)
 		printUsage()
 		os.Exit(1)
 	}
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stderr, `bterm — BeagleTerm CLI tool v%s
+	fmt.Fprintf(os.Stderr, `beaglectl — BeagleTerm CLI tool v%s
 
 Usage:
-  bterm exec <command>          Execute a PowerShell command, get JSON output
-  bterm var <name>              Read a PowerShell variable value
-  bterm list [sessions|bg|jobs] List active resources
-  bterm status                  Terminal status (cwd, git, running state)
-  bterm widget <id>             Get widget data by ID
-  bterm send <type> <json>      Send an arbitrary message
-  bterm op start [--host <uri>] [--cwd <dir>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  beaglectl exec <command>          Execute a PowerShell command, get JSON output
+  beaglectl var <name>              Read a PowerShell variable value
+  beaglectl list [sessions|bg|jobs] List active resources
+  beaglectl status                  Terminal status (cwd, git, running state)
+  beaglectl widget <id>             Get widget data by ID
+  beaglectl send <type> <json>      Send an arbitrary message
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code)
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
-  bterm activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
-  bterm activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
-  bterm hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
-  bterm op list [--running]     List operations the session server knows (works with the GUI closed)
-  bterm op get <id>             Read one operation: state, exit code, output tail
-  bterm op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
+  beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
+  beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
+  beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
+  beaglectl op get <id>             Read one operation: state, exit code, output tail
+  beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
                                 (124 still running, 125 unknown, 130 cancelled)
-  bterm op cancel <id> [--force <clientId>]   Stop it; naming the holder to override one
-  bterm version                 Print version
-  bterm help                    Show this help
+  beaglectl op cancel <id> [--force <clientId>]   Stop it; naming the holder to override one
+  beaglectl version                 Print version
+  beaglectl help                    Show this help
 
 Flags:
   --pretty    Pretty-print JSON output
@@ -84,7 +84,7 @@ Flags:
 Environment:
   BEAGLE_CONTROL_SOCKET  Unix socket path (auto-discovered)
   BEAGLE_CONTROL_KEY     Authentication key (auto-discovered)
-  BEAGLE_DAEMON_SOCKET   Session-server socket for "bterm op" (auto-discovered)
+  BEAGLE_DAEMON_SOCKET   Session-server socket for "beaglectl op" (auto-discovered)
   BEAGLE_DAEMON_KEY      Its key, when the daemon wants one
   BEAGLETERM_INSTANCE    Which instance's daemon to find (default: the installed app's)
 `, version)
@@ -117,13 +117,13 @@ func outputJSON(v any, pretty bool) {
 		data, err = json.Marshal(v)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "bterm: json encode error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "beaglectl: json encode error: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Println(string(data))
 }
 
 func fatal(msg string) {
-	fmt.Fprintf(os.Stderr, "bterm: %s\n", msg)
+	fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
 	os.Exit(1)
 }

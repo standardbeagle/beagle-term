@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// cmdHooks implements `bterm hooks print <claude|codex|gemini>`.
+// cmdHooks implements `beaglectl hooks print <claude|codex|gemini>`.
 //
 // It PRINTS config and never writes it: the config lives in the user's own CLI settings, which this
 // tool has no business editing. Every hook below reports in-band — an OSC sequence written to the
@@ -13,7 +13,7 @@ import (
 // docs/guides/ai-cli-hooks.md for the sequences and why.
 func cmdHooks(args []string) {
 	if len(args) < 2 || args[0] != "print" {
-		fatal("Usage: bterm hooks print <claude|codex|gemini>")
+		fatal("Usage: beaglectl hooks print <claude|codex|gemini>")
 	}
 	text, ok := hookConfig(strings.ToLower(args[1]))
 	if !ok {
@@ -28,7 +28,7 @@ func hookConfig(cli string) (string, bool) {
 		return `# Claude Code — merge into ~/.claude/settings.json (or .claude/settings.json in a project).
 # UserPromptSubmit -> working, Notification -> needs-input (with Claude's message), Stop -> idle.
 # Needs a controlling terminal (/dev/tty): macOS, Linux, WSL, SSH. For Claude on native Windows use
-# 'bterm activity report --state ...' instead (it reads BEAGLE_PROCESS_ID).
+# 'beaglectl activity report --state ...' instead (it reads BEAGLE_PROCESS_ID).
 {
   "hooks": {
     "UserPromptSubmit": [

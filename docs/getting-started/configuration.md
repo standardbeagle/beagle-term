@@ -29,9 +29,9 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 |----------|-------------|
 | `BEAGLETERM_INSTANCE` | Runs an isolated instance with its own database, sockets and remote install directory. |
 | `BEAGLE_UPDATE`, `BEAGLE_UPDATE_CHANNEL`, `BEAGLE_UPDATE_URL` | Update behaviour; see [Auto-update](../auto-update.md). |
-| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `bterm`; exported by the app into local terminals). |
+| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `beaglectl`; exported by the app into local terminals). |
 | `BEAGLE_CONTROL_KEY` | Authentication key for the control socket. |
-| `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `bterm op`). |
+| `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `beaglectl op`). |
 | `BEAGLE_DAEMON_KEY` | Authentication key for the daemon, if it needs one. |
 | `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |

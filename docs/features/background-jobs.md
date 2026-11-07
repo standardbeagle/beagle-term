@@ -8,7 +8,7 @@ sidebar_position: 7
 # Background Jobs & PTY Sessions
 
 The Background Tasks sidebar (`BackgroundSidebar.svelte`) lists work that is running
-outside the command you are looking at. For the dock of live terminal cards and the `bterm
+outside the command you are looking at. For the dock of live terminal cards and the `beaglectl
 op` CLI, see the reference site's "Background tasks and the dock" page.
 
 ## Sidebar

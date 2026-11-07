@@ -59,7 +59,7 @@ website/build/
 website/node_modules/
 
 # Misc build tools
-tools/bterm/bterm
+tools/beaglectl/beaglectl
 
 # MSBuild temp (Git Bash TEMP=/tmp workaround)
 .msbuild-temp/

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// cmdActivity implements `bterm activity list|report`.
+// cmdActivity implements `beaglectl activity list|report`.
 //
 //	list   [--needs-input] [--host URI]   every live process on the daemon with what it is doing
 //	report [--state S] [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]
@@ -18,7 +18,7 @@ import (
 // id in BEAGLE_PROCESS_ID, so a hook needs no arguments beyond the state.
 func cmdActivity(args []string) {
 	if len(args) == 0 {
-		fatal("activity requires a subcommand\nUsage: bterm activity list [--needs-input] [--host URI] | report --state needs-input|working|idle [--evidence TEXT] [--process ID]")
+		fatal("activity requires a subcommand\nUsage: beaglectl activity list [--needs-input] [--host URI] | report --state needs-input|working|idle [--evidence TEXT] [--process ID]")
 	}
 	sub, rest := args[0], args[1:]
 	host, rest := takeHostFlag(rest)

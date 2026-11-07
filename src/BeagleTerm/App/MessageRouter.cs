@@ -79,7 +79,7 @@ public sealed class MessageRouter : IDisposable
     /// <summary>
     /// Starts the control socket and advertises it ONLY if it actually came up.
     ///
-    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the bterm CLI
+    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the beaglectl CLI
     /// finds us. Publishing them unconditionally — as this did while StartAsync was fired
     /// fire-and-forget — meant a failed bind handed every terminal a socket path that never
     /// accepts, with the start exception lost on an unobserved task.
@@ -94,7 +94,7 @@ public sealed class MessageRouter : IDisposable
             {
                 DiagnosticLog.Log(
                     "[MessageRouter] Control socket did not start — not advertising " +
-                    "BEAGLE_CONTROL_SOCKET; the bterm CLI will be unavailable this session");
+                    "BEAGLE_CONTROL_SOCKET; the beaglectl CLI will be unavailable this session");
                 return;
             }
 

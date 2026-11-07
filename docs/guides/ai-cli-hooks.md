@@ -34,7 +34,7 @@ notifications keeps only the newest 8 and delivers them once.
 
 ## Ready-made hooks
 
-`bterm hooks print <claude|codex|gemini>` prints the config for that CLI. It never writes it; paste it
+`beaglectl hooks print <claude|codex|gemini>` prints the config for that CLI. It never writes it; paste it
 into your own settings.
 
 | CLI | Mapping |
@@ -43,7 +43,7 @@ into your own settings.
 | Codex | `notify` program: turn complete -> idle + a notification |
 | Gemini CLI | notification hook -> needs-input, after-agent hook -> idle (event names vary by release; check your version) |
 
-On native Windows there is no `/dev/tty`; use `bterm activity report --state working|needs-input|idle
+On native Windows there is no `/dev/tty`; use `beaglectl activity report --state working|needs-input|idle
 [--status text] [--progress N] [--notify body] [--notify-title title]` instead. It reads `BEAGLE_PROCESS_ID` from the
 terminal's environment.
 

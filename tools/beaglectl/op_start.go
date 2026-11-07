@@ -9,12 +9,12 @@ import (
 	"strings"
 )
 
-// cliSessionKey names the one session manager every `bterm op start` shares. A manager owns a
+// cliSessionKey names the one session manager every `beaglectl op start` shares. A manager owns a
 // PowerShell runspace, so a fresh key per call would leak one per command; a stable key reconnects
 // to the same one.
-const cliSessionKey = "bterm-cli"
+const cliSessionKey = "beaglectl-cli"
 
-// startOptions is what precedes the `--` in `bterm op start`.
+// startOptions is what precedes the `--` in `beaglectl op start`.
 type startOptions struct {
 	cwd        string
 	wait       bool
@@ -53,7 +53,7 @@ func parseStartArgs(args []string) (startOptions, error) {
 			return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", a)
 		}
 	}
-	return opts, fmt.Errorf("op start: put the command after --, e.g. bterm op start -- make test")
+	return opts, fmt.Errorf("op start: put the command after --, e.g. beaglectl op start -- make test")
 }
 
 // cmdOpStart starts a command in the daemon and prints its operation. The daemon keeps it running

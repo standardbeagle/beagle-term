@@ -38,15 +38,15 @@ The daemon also reads the screen for the permission prompts of Claude Code, Code
 
 ## Work that outlives the window
 
-The `bterm` command-line tool talks to the daemon directly:
+The `beaglectl` command-line tool talks to the daemon directly:
 
 ```bash
-bterm op start --host wsl://Ubuntu --cwd ~/src -- make test
-bterm op list --running
-bterm op wait <id> --timeout 600
-bterm op cancel <id>
+beaglectl op start --host wsl://Ubuntu --cwd ~/src -- make test
+beaglectl op list --running
+beaglectl op wait <id> --timeout 600
+beaglectl op cancel <id>
 ```
 
 `op wait` exits with the operation's own exit code, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
 
-`bterm` is built from `tools/bterm`. The Windows installer is not confirmed to ship it, so build it from source if `bterm` is not on your path.
+`beaglectl` is built from `tools/beaglectl`. The Windows installer is not confirmed to ship it, so build it from source if `beaglectl` is not on your path.

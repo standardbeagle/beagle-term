@@ -14,7 +14,7 @@ import {
 } from '../fixtures';
 
 /**
- * `bterm op` — operate work through the session-server daemon with the GUI out of the picture.
+ * `beaglectl op` — operate work through the session-server daemon with the GUI out of the picture.
  *
  * The CLI is the thing under test, so it is built from source and run as a child process against the
  * E2E instance's own daemon (`BEAGLETERM_INSTANCE=e2e`), never the installed app's. The page exists
@@ -23,12 +23,12 @@ import {
  */
 
 const instance = process.env.BEAGLETERM_INSTANCE ?? 'e2e';
-const cliDir = resolve(__dirname, '../../../tools/bterm');
-let bterm = '';
+const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+let beaglectl = '';
 let goMissing = false;
 
 function run(args: string[], timeoutMs = 90_000) {
-  const r = spawnSync(bterm, args, {
+  const r = spawnSync(beaglectl, args, {
     encoding: 'utf8',
     timeout: timeoutMs,
     // UID is half of the daemon's runtime-directory name (beagle-term-<uid>-<instance>); the e2e
@@ -43,16 +43,16 @@ const exitWith = (code: number) => ['pwsh', '-NoProfile', '-Command', `exit ${co
 
 test.describe.configure({ mode: 'serial' });
 
-test.describe('bterm op: local daemon', () => {
+test.describe('beaglectl op: local daemon', () => {
   test.beforeAll(async ({ localPage }) => {
     void localPage; // the fixture brings the e2e instance's local daemon up
-    const dir = mkdtempSync(join(tmpdir(), 'bterm-e2e-'));
-    bterm = join(dir, isWindows ? 'bterm.exe' : 'bterm');
+    const dir = mkdtempSync(join(tmpdir(), 'beaglectl-e2e-'));
+    beaglectl = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
     try {
-      execFileSync('go', ['build', '-o', bterm, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+      execFileSync('go', ['build', '-o', beaglectl, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     } catch (e) {
       goMissing = true;
-      throw new Error(`could not build tools/bterm (is Go installed?): ${(e as Error).message}`);
+      throw new Error(`could not build tools/beaglectl (is Go installed?): ${(e as Error).message}`);
     }
   });
 
@@ -109,7 +109,7 @@ test.describe('bterm op: local daemon', () => {
   });
 
   test('--cwd starts the command where asked', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bterm-cwd-'));
+    const dir = mkdtempSync(join(tmpdir(), 'beaglectl-cwd-'));
     const r = run(['op', 'start', '--wait', '--timeout', '60', '--cwd', dir, '--', 'pwsh', '-NoProfile', '-Command',
       '(Get-Location).Path']);
 
@@ -118,7 +118,7 @@ test.describe('bterm op: local daemon', () => {
   });
 });
 
-test.describe('bterm op: WSL host through the --attach relay', () => {
+test.describe('beaglectl op: WSL host through the --attach relay', () => {
   let distro: string | null = null;
   let ctx: BrowserContext;
   let page: Page;
@@ -144,7 +144,7 @@ test.describe('bterm op: WSL host through the --attach relay', () => {
   test('a command run on the host reports its exit code and output', async () => {
     test.skip(!distro, 'WSL with a deployed session server is not available');
     test.setTimeout(180_000);
-    expect(bterm, 'the CLI is built by the local suite above').not.toBe('');
+    expect(beaglectl, 'the CLI is built by the local suite above').not.toBe('');
 
     const r = run(['op', 'start', '--host', `wsl://${distro}`, '--wait', '--timeout', '90', '--',
       'sh', '-c', 'echo from-the-host; exit 4']);
