@@ -1,0 +1,51 @@
+# BeagleTerm
+
+A Windows desktop terminal whose sessions live on a server process, not in the window. Close the window and your shells, running commands, and agent chats are still there when you open it again. The same applies to WSL and SSH hosts, where BeagleTerm deploys its own session server for you.
+
+![BeagleTerm icon](assets/icon/beagle-term.svg)
+
+## What you get
+
+- **Persistent sessions.** A session server owns every terminal, agent chat, desktop layout, and command history. The window is a client that attaches and detaches. Closing a tab detaches it; the work keeps running and the tab returns from the Detached list.
+- **Remoting to WSL and SSH hosts.** `/wsl` and `/workspace user@host` open sessions served by a daemon on that machine. BeagleTerm uploads the daemon the first time and redeploys it when the app changes. Remote hosts must be Linux x64.
+- **Dropping files and folders onto a host.** Drop them on a directory listing or the terminal, or use `/upload` and `/sync up`. There is no mounted file share, and directories cannot be downloaded yet.
+- **Automatic port forwarding for SSH workspaces.** The daemon notices a new listening TCP port, and the Ports drawer offers Forward, Always, Ignore, or Never.
+- **Live output.** Commands that return objects render as interactive tables, git panels, and progress cards instead of text.
+- **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.
+- **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `bterm op start` runs a command that outlives the GUI.
+- **Coding agents.** `/claude`, `/pilot` (GitHub Copilot), and `/acp` (opencode, gemini, goose) run as daemon-owned chats that survive a reload and show up in the dock when they need input.
+
+## Status
+
+- **Client platform:** Windows 11 x64 only. macOS and Linux build from source but are untested.
+- **Remote hosts:** Linux x64 only.
+- **Releases:** the app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so Windows SmartScreen warns on first install.
+
+## Build and run from source
+
+Requirements: .NET 10 SDK, Node with pnpm, PowerShell 7, and the `tman` task runner.
+
+```powershell
+tman gate                 # build and run the test suite
+tman run --name backend  --replace --alias backend
+tman run --name frontend --replace --alias frontend
+tman publish-win          # produces publish/win-x64
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the documentation site under [`site/`](site/) for the full guide, including how BeagleTerm compares with other terminals, multiplexers, shells, and agent CLIs.
+
+## Documentation site
+
+```powershell
+cd site
+npm install
+npm run dev
+```
+
+## Security
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+No license has been chosen yet. Until one is added, all rights are reserved.

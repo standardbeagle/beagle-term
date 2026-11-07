@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!--
+    BeagleTerm application icon — full-detail variant (48px and up).
+
+    Concept: a terminal tile with a beagle's ears hanging behind it. The ears carry the
+    identity: a dark rounded square with a prompt is every terminal ever shipped and would be
+    invisible in a taskbar full of them. Long floppy ears are the one beagle feature that
+    survives being reduced to a silhouette.
+
+    The ears deliberately hang BELOW the tile's bottom edge. An earlier version kept them
+    inside the canvas beside the tile, where they read as a brown ring around a square rather
+    than as ears — the droop past the bottom corners is what makes the shape legible.
+
+    Palette is the app's own dark theme, not invented for the icon:
+      #1e1e1e / #33333a  tile     (theme bg-primary)
+      #569cd6            prompt   (theme accent)
+      #d4d4d4            cursor   (theme text-primary)
+    Ear browns are the only addition, kept warm so they separate from the blue at small sizes.
+
+    A simplified sibling (beagle-term-small.svg) draws the 16/24/32 entries.
+  -->
+  <defs>
+    <linearGradient id="tileFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#33333a"/>
+      <stop offset="1" stop-color="#161617"/>
+    </linearGradient>
+    <linearGradient id="earFill" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#c98b48"/>
+      <stop offset="0.5" stop-color="#9a5c2c"/>
+      <stop offset="1" stop-color="#5d3315"/>
+    </linearGradient>
+    <linearGradient id="promptFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ab6e8"/>
+      <stop offset="1" stop-color="#4a8ec4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Ears sit behind the tile; only the outer sweep and the lobe below each bottom corner
+       show. Drawn once and mirrored so the pair can never drift apart. -->
+  <g>
+    <path d="M 84 50 C 52 50, 30 90, 28 142 C 26 188, 42 226, 70 228 C 92 229, 100 206, 94 180 C 86 132, 82 86, 84 50 Z" fill="url(#earFill)"/>
+    <g transform="translate(256,0) scale(-1,1)"><path d="M 84 50 C 52 50, 30 90, 28 142 C 26 188, 42 226, 70 228 C 92 229, 100 206, 94 180 C 86 132, 82 86, 84 50 Z" fill="url(#earFill)"/></g>
+  </g>
+
+  <!-- Terminal tile. The dark outer stroke is a separation halo, not decoration: without
+       it the tile and the ears merge into a single brown mass once downscaled. -->
+  <rect x="52" y="34" width="152" height="150" rx="32"
+        fill="url(#tileFill)" stroke="#0d0d0f" stroke-width="9"/>
+  <rect x="52" y="34" width="152" height="150" rx="32"
+        fill="none" stroke="#569cd6" stroke-width="3" stroke-opacity="0.4"/>
+
+  <!-- Prompt: chevron + cursor, oversized relative to the tile so it still resolves at 48px. -->
+  <path d="M 92 88 L 128 122 L 92 156"
+        fill="none" stroke="url(#promptFill)" stroke-width="19"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="138" y="140" width="48" height="16" rx="8" fill="#d4d4d4"/>
+</svg>
