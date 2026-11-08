@@ -158,19 +158,35 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         if (!_pump.HasScreen) return ActivityClassifier.Verdict.UnknownVerdict;
 
-        ActivityClassifier.Verdict match;
+        // Lock order: the pump's lock is held while it feeds the emulator, and the emulator's OSC
+        // callback (OnOsc) takes _activityLock. Reading the screen tail UNDER _activityLock here
+        // takes the two in the opposite order and deadlocks the reader against the poller, so the
+        // tail is read between two short critical sections, never inside one.
+        var ticks = last?.Ticks ?? 0;
+        string? program;
+        bool stale;
         lock (_activityLock)
         {
-            var ticks = last?.Ticks ?? 0;
-            var program = EffectiveProgram(utcNow);
-            if (ticks != _activityForTicks || program != _activityForProgram)
+            program = EffectiveProgram(utcNow);
+            stale = ticks != _activityForTicks || program != _activityForProgram;
+        }
+
+        ActivityClassifier.Verdict match;
+        if (stale)
+        {
+            var tail = _pump.TryScreenTail(ActivityClassifier.InspectedLines, 4096);
+            var computed = ActivityClassifier.MatchPrompt(program, tail);
+            lock (_activityLock)
             {
-                var tail = _pump.TryScreenTail(ActivityClassifier.InspectedLines, 4096);
-                _activityMatch = ActivityClassifier.MatchPrompt(program, tail);
+                _activityMatch = computed;
                 _activityForTicks = ticks;
                 _activityForProgram = program;
+                match = _activityMatch;
             }
-            match = _activityMatch;
+        }
+        else
+        {
+            lock (_activityLock) match = _activityMatch;
         }
 
         return ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value);
