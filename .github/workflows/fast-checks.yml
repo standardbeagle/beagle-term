@@ -74,6 +74,7 @@ jobs:
           -c Debug
           -p:SkipFrontend=true
           --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+          --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=gate-results.trx"
           --results-directory ${{ github.workspace }}/test-results
 
