@@ -284,6 +284,28 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task Download_LargeFile_ArrivesInSlices_AndIsByteIdentical()
+    {
+        var root = Directory.CreateTempSubdirectory("beagle-dl-").FullName;
+        try
+        {
+            var src = Path.Combine(root, "big.bin");
+            var dest = Path.Combine(root, "out");
+            var bytes = new byte[9 * 1024 * 1024 + 123];
+            new Random(7).NextBytes(bytes);
+            await File.WriteAllBytesAsync(src, bytes);
+
+            await Dispatch("transfer:download", new { path = src, localPath = dest });
+
+            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+            Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dest, "big.bin")));
+            Assert.True(GetMessages().Count(m => m.Type == "transfer:progress") >= 3, "progress per slice");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task WriteUniqueLocalFile_ConcurrentWritersNeverShareAName()
     {
         var dir = Directory.CreateTempSubdirectory("beagle-unique-").FullName;
@@ -714,6 +736,24 @@ public class TransferMessageHandlerTests
             string path, CancellationToken ct = default)
             => File.Exists(path) ? (await File.ReadAllBytesAsync(path, ct), "application/octet-stream", null)
                 : (null, null, "File not found");
+
+        public int RangeCalls { get; private set; }
+        public bool RangesSupported { get; init; } = true;
+
+        public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
+            string path, long offset, long length, CancellationToken ct = default)
+        {
+            if (!RangesSupported) return (null, null, 0, "Range requests are not supported");
+            if (!File.Exists(path)) return (null, null, 0, "File not found");
+            RangeCalls++;
+            await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var total = fs.Length;
+            var n = (int)Math.Max(0, Math.Min(length, total - offset));
+            var buf = new byte[n];
+            fs.Seek(offset, SeekOrigin.Begin);
+            await fs.ReadExactlyAsync(buf, ct);
+            return (buf, "application/octet-stream", total, null);
+        }
 
         public async Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
             string path, string? cwd, byte[] content, CancellationToken ct = default)

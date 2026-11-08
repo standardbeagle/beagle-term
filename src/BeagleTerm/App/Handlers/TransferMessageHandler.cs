@@ -350,6 +350,17 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
+
+        // Ranged first: a file past the whole-file cap can only arrive in slices. A host that
+        // predates ranges answers an error on the first slice and the whole-file path takes over.
+        var first = await context.Files.ServeRangeAsync(remotePath, 0, DownloadChunkBytes, ct);
+        if (first.Error is null && first.Content is not null)
+        {
+            await DownloadSlicesAsync(transferId, ids, remotePath, fileName, destDir, first.Content,
+                first.TotalSize, context, sw, retry, ct);
+            return;
+        }
+
         var (bytes, _, error) = await context.Files.ServeFileAsync(remotePath, ct);
 
         if (error is not null || bytes is null)
@@ -375,6 +386,62 @@ internal sealed class TransferMessageHandler : IMessageHandler
         {
             transferId, filesTransferred = 1, totalSize = (long)bytes.Length,
             bytesTransferred = (long)bytes.Length, duration = sw.ElapsedMilliseconds, localPath = destPath
+        });
+    }
+
+    private const int DownloadChunkBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Writes a remote file to disk slice by slice, so its size is bounded by the disk and not by
+    /// one RPC reply. Progress is real (bytes written / total). A partial file is removed on failure.
+    /// </summary>
+    private async Task DownloadSlicesAsync(string transferId, RequestIds ids, string remotePath, string fileName,
+        string destDir, byte[] firstSlice, long total, ISessionContext context, Stopwatch sw, object retry,
+        CancellationToken ct)
+    {
+        var (stream, destPath) = OpenUniqueLocalFile(Path.Combine(destDir, fileName));
+        long written = 0;
+        try
+        {
+            await using (stream)
+            {
+                var slice = firstSlice;
+                while (true)
+                {
+                    await stream.WriteAsync(slice, ct);
+                    written += slice.Length;
+                    _sender.Send("transfer:progress", new
+                    {
+                        transferId, bytesTransferred = written, totalBytes = total, fileName
+                    });
+                    if (written >= total || slice.Length == 0) break;
+                    ct.ThrowIfCancellationRequested();
+
+                    var next = await context.Files.ServeRangeAsync(remotePath, written, DownloadChunkBytes, ct);
+                    if (next.Error is not null || next.Content is null)
+                        throw new IOException(next.Error ?? "Missing file content");
+                    slice = next.Content;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            try { File.Delete(destPath); } catch { /* best effort */ }
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(destPath); } catch { /* best effort */ }
+            DiagnosticLog.Log($"[TransferMessageHandler] ranged download failed: {ex}");
+            SendError(transferId, ids, "Could not download the file", fileName, "download", retry);
+            return;
+        }
+
+        sw.Stop();
+        _sender.Send("transfer:complete", new
+        {
+            transferId, filesTransferred = 1, totalSize = written,
+            bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath
         });
     }
 
@@ -506,6 +573,23 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// </summary>
     internal static async Task<string> WriteUniqueLocalFileAsync(string path, byte[] bytes, CancellationToken ct)
     {
+        var (stream, candidate) = OpenUniqueLocalFile(path);
+        try
+        {
+            await using (stream)
+                await stream.WriteAsync(bytes, ct);
+            return candidate;
+        }
+        catch
+        {
+            try { File.Delete(candidate); } catch { /* best effort */ }
+            throw;
+        }
+    }
+
+    /// <summary>Reserves the first free name (see <see cref="WriteUniqueLocalFileAsync"/>) and returns it open.</summary>
+    private static (FileStream Stream, string Path) OpenUniqueLocalFile(string path)
+    {
         var dir = Path.GetDirectoryName(path) ?? ".";
         var name = Path.GetFileNameWithoutExtension(path);
         var ext = Path.GetExtension(path);
@@ -515,27 +599,14 @@ internal sealed class TransferMessageHandler : IMessageHandler
             var candidate = i == 0 ? path
                 : i < 1000 ? Path.Combine(dir, $"{name} ({i}){ext}")
                 : Path.Combine(dir, $"{name}-{Guid.NewGuid():N}{ext}");
-            FileStream stream;
             try
             {
-                stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    4096, FileOptions.Asynchronous);
+                return (new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    64 * 1024, FileOptions.Asynchronous), candidate);
             }
             catch (IOException) when (File.Exists(candidate))
             {
-                continue; // lost the race for this name (or it already existed) -- try the next
-            }
-
-            try
-            {
-                await using (stream)
-                    await stream.WriteAsync(bytes, ct);
-                return candidate;
-            }
-            catch
-            {
-                try { File.Delete(candidate); } catch { /* best effort */ }
-                throw;
+                // lost the race for this name (or it already existed) -- try the next
             }
         }
     }
