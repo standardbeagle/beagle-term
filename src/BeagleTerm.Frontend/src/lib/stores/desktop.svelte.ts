@@ -27,6 +27,7 @@ import { createHistoryStore } from './history-store.svelte';
 import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
 import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
+import { browserPanelStore } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
@@ -564,6 +565,7 @@ function createDesktopStore() {
       return false;
     }
     widgetPanelStore.closeDesktop(id);
+    browserPanelStore.closeDesktop(id);
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
@@ -1371,6 +1373,7 @@ function createDesktopStore() {
     unsubscribes.push(...exec.subscribeTerminalEvents());
     unsubscribes.push(...hist.subscribeHistoryEvents());
     unsubscribes.push(...unverified.subscribe());
+    unsubscribes.push(browserPanelStore.start(() => activeDesktopId));
   }
 
   function cleanup() {
@@ -1391,6 +1394,7 @@ function createDesktopStore() {
     detachedDesktops = [];
     pendingAgentRestores = new Map();
     pendingOverlayRestores = new Map();
+    browserPanelStore.reset();
     restore.reset();
     membership.reset();
     unverified.reset();

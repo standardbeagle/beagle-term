@@ -2,6 +2,8 @@
   import { onMount, tick, setContext, flushSync } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
+  import { normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -18,6 +20,7 @@
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
@@ -216,6 +219,7 @@
           '  /db <file>      Browse a SQLite database (read-only)',
           '  /ssh <host>     SSH into remote host',
           '  /docker <ctr>   Exec into Docker container',
+          '  /browser <url>  Open a web page in a panel (localhost dev servers work)',
           '  /wsl [distro]   Open WSL session',
           '  /workspace <uri> Connect to workspace',
           '  /sessions       List PTY sessions',
@@ -226,8 +230,8 @@
           '  /kill <id>      Kill a session',
           '  /rename <name>  Rename current session',
           '  /download <path> Download file from remote',
-          '  /upload <path>  Upload file to remote',
-          '  /sync up <dir>  Upload a local folder to the remote CWD',
+          '  /upload [path]  Upload a file to the remote (no path: choose files in a dialog)',
+          '  /sync up [dir]  Upload a local folder to the remote CWD (no path: choose folders)',
           '  /summarize <text> Summarize text using AI',
           '  /doctor         Run connection diagnostics',
           '  /help           Show this help',
@@ -314,6 +318,20 @@
         if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
         else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
         desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
+        return true;
+      }
+
+      case '/browser': {
+        const desktopId = desktopStore.activeDesktopId;
+        const url = normalizeBrowserAddress(rest);
+        if (!desktopId || !url) {
+          desktopStore.addSystemInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
+          return true;
+        }
+        browserPanelStore.open(desktopId, url).then(
+          (panel) => desktopStore.addSystemInfo(command, `Opened ${panel.url}`),
+          (e) => desktopStore.addSystemError(command, e instanceof Error ? e.message : 'Could not open the page')
+        );
         return true;
       }
 
@@ -440,6 +458,11 @@
       case '/download':
       case '/upload':
       case '/sync': {
+        // No path given: the native picker, uploading into the session's working directory.
+        if ((cmd === '/upload' && !rest) || (cmd === '/sync' && /^up$/i.test(rest))) {
+          void pickAndUpload(command, cmd === '/sync' ? 'folders' : 'files');
+          return true;
+        }
         // Captured at the keypress: the transfer finishes later, and its result belongs under the
         // command that started it, not in whichever tab is in front by then.
         const target = desktopStore.captureExecutionTarget();
@@ -464,6 +487,36 @@
       default:
         return false;
     }
+  }
+
+  /** `/upload` and `/sync up` with no path: choose in the native dialog, send to the session's cwd. */
+  async function pickAndUpload(command: string, kind: PickKind) {
+    const target = desktopStore.captureExecutionTarget() ?? undefined;
+    const proc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
+    const smId = proc?.sessionManagerId;
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError) {
+      desktopStore.addSystemInfo(command, eligibilityError, target);
+      return;
+    }
+    const cwd = sessionManagerStore.getCwd(smId);
+    if (!cwd) {
+      desktopStore.addSystemError(command,
+        "The session's working directory is not known yet. Use /upload <local-path> <remote-path>.", target);
+      return;
+    }
+    const picked = await pickLocalPaths(kind);
+    if (!picked.ok) {
+      desktopStore.addSystemError(command, picked.error, target);
+      return;
+    }
+    if (picked.paths.length === 0) {
+      desktopStore.addSystemInfo(command, 'Nothing chosen', target);
+      return;
+    }
+    desktopStore.addSystemInfo(command, `Uploading ${picked.paths.length} item${picked.paths.length > 1 ? 's' : ''} to ${cwd}...`, target);
+    followTransfer(command, 'Upload', 'transfer:uploadTree',
+      { localPaths: picked.paths, targetDir: cwd, sessionManagerId: smId }, target);
   }
 
   /**

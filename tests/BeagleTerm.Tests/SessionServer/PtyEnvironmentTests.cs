@@ -63,4 +63,54 @@ public sealed class PtyEnvironmentTests
         Assert.Equal("hx", env["EDITOR"]);
         Assert.Single(env.Keys, k => string.Equals(k, "EDITOR", StringComparison.OrdinalIgnoreCase));
     }
+
+    private static string ToolDirectory(bool withTool)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        if (withTool)
+            File.WriteAllText(Path.Combine(dir, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        return dir;
+    }
+
+    [Fact]
+    public void ADirectoryThatShipsBeaglectl_IsAppendedToPath_SoTheUsersToolsWin()
+    {
+        var dir = ToolDirectory(withTool: true);
+        try
+        {
+            var sep = Path.PathSeparator;
+            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}b")), dir);
+
+            Assert.Equal($"a{sep}b{sep}{dir}", env["PATH"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void BeaglectlsDirectory_IsNotAddedTwice()
+    {
+        var dir = ToolDirectory(withTool: true);
+        try
+        {
+            var sep = Path.PathSeparator;
+            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}{dir}")), dir);
+
+            Assert.Equal($"a{sep}{dir}", env["PATH"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ADirectoryWithoutBeaglectl_LeavesPathAlone()
+    {
+        var dir = ToolDirectory(withTool: false);
+        try
+        {
+            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", "a")), dir);
+
+            Assert.Equal("a", env["PATH"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

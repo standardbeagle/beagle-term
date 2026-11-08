@@ -148,8 +148,10 @@ public class SmReattachTests
                     if (e.Method == "sm.output" && p.GetRawText().Contains("later-marker")) later.TrySetResult();
                     if (e.Method == "sm.complete") complete.TrySetResult(p.GetProperty("exitCode").GetInt32());
                 };
+                // While the old client is still attached the takeover must be named (OwnershipGuard).
                 var reattached = await second.bridge.SendRequestAsync("sm.connect",
-                    new { connectionKind = "local", sessionKey = "running-reattach" });
+                    new { connectionKind = "local", sessionKey = "running-reattach",
+                          force = disconnectOld ? null : oldClient.Id });
                 Assert.False(reattached.IsError);
                 Assert.Equal(id, reattached.Result!.Value.GetProperty("sessionManagerId").GetString());
                 Assert.True(reattached.Result.Value.GetProperty("reattached").GetBoolean());
@@ -468,8 +470,10 @@ public class SmReattachTests
             // B reattaches the SAME key while A's socket is still nominally open — the exact
             // window sshd leaves open after a VPN drop.
             var (bridgeB, ctsB, handlerB) = await ConnectAsync(server);
+            // A is still attached, so B names the takeover (OwnershipGuard `force` = holder's id).
+            var holderId = server.ManagerRegistryForTest.Managers[smId].ClientId;
             var second = await bridgeB.SendRequestAsync("sm.connect",
-                new { connectionKind = "local", sessionKey });
+                new { connectionKind = "local", sessionKey, force = holderId });
             Assert.False(second.IsError, second.Error?.Message);
             Assert.True(second.Result!.Value.GetProperty("reattached").GetBoolean());
             Assert.Equal(smId, second.Result!.Value.GetProperty("sessionManagerId").GetString());
@@ -535,12 +539,13 @@ public class SmReattachTests
             var a = results[0];
             var b = results[1];
 
-            Assert.False(a.IsError, a.Error?.Message);
-            Assert.False(b.IsError, b.Error?.Message);
-
-            var idA = a.Result!.Value.GetProperty("sessionManagerId").GetString();
-            var idB = b.Result!.Value.GetProperty("sessionManagerId").GetString();
-            Assert.Equal(idA, idB);
+            // The loser of the race finds the winner attached; OwnershipGuard may refuse that
+            // takeover. What must never happen is two managers for one key.
+            var winners = new[] { a, b }.Where(r => !r.IsError).ToArray();
+            Assert.NotEmpty(winners);
+            foreach (var loser in new[] { a, b }.Where(r => r.IsError))
+                Assert.Contains("another client holds", loser.Error?.Message ?? "");
+            Assert.Single(winners.Select(r => r.Result!.Value.GetProperty("sessionManagerId").GetString()).Distinct());
 
             var sessionManagers = server.ManagerRegistryForTest.Managers;
             Assert.Single(sessionManagers);

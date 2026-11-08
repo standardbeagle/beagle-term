@@ -7,138 +7,67 @@ sidebar_position: 7
 
 # Background Jobs & PTY Sessions
 
-Manage background processes and PTY sessions from BeagleTerm.
+The Background Tasks sidebar (`BackgroundSidebar.svelte`) lists work that is running
+outside the command you are looking at. For the dock of live terminal cards and the `beaglectl
+op` CLI, see the reference site's "Background tasks and the dock" page.
 
-## Background Jobs
+## Sidebar
 
-### Starting Background Jobs
+The header shows "Background Tasks" and a count of running items. When there is at least one
+item it also has **Stop All** (shown only while something is running) and **Clear All**.
+With nothing to show it displays "No background tasks".
 
-```powershell
-# Start a background job
-Start-Job -Name "long-running" -ScriptBlock {
-    while ($true) {
-        Get-Random
-        Start-Sleep -Seconds 1
-    }
-}
+The sidebar has these sections, each a list of expandable cards:
 
-# Start with output capture
-Start-Job -Name "collector" -ScriptBlock {
-    Get-Process | Export-CliXml "processes.xml"
-}
-```
+| Section | Source | Component |
+|---------|--------|-----------|
+| Notifications | Background notifications; a Clear button and a Dismiss button per item | `BackgroundNotifications.svelte` |
+| Backgrounded Commands | A running command moved to the background | `BackgroundProcessList.svelte` |
+| PowerShell Jobs | Jobs created in the session, such as `Start-Job` | `BackgroundJobList.svelte` |
+| Sessions | PTY sessions | `BackgroundPtyList.svelte` |
+| Agent chat indicators | Open agent chats, with a button to bring one to the foreground and one to close it | `BackgroundChatIndicators.svelte` |
 
-### Managing Jobs
+### Backgrounded commands
 
-```powershell
-# List all jobs
-Get-Job
+While a command is running, a **Background** button ("Move to background") appears beside
+"Running...". Each card shows the command, its duration and its exit code. Clicking the
+header expands it. An expanded card has:
 
-# Get job output
-Receive-Job -Name "long-running"
+- a refresh button for the output,
+- **Kill** while the command runs, or **Remove** once it has finished,
+- the output, including object tables and widgets, with a notice when earlier output was
+  discarded to bound memory.
 
-# Wait for job
-Wait-Job -Name "long-running"
+The x button on the header kills a running command and removes the card.
 
-# Stop a job
-Stop-Job -Name "long-running"
+### PowerShell jobs
 
-# Remove completed jobs
-Get-Job | Where-Object {$_.State -eq "Completed"} | Remove-Job
-```
+A job started in the session (for example `Start-Job -Name collector -ScriptBlock { ... }`)
+is announced by the session and listed with its job id, duration and state. An expanded
+card has **Receive** (reads output produced since the last read), **Stop** while the job
+runs, and **Remove** once it has finished. Output is shown as lines, with errors and
+warnings listed separately.
 
-### Background Sidebar
+### PTY sessions
 
-The Background Sidebar shows all running jobs:
+Each card shows its state (running, detached or exited), a transport badge (SSH, Docker or
+WSL) when the session is remote, and can be renamed by double-clicking the name. An expanded
+card shows the command, host, PID and status and has these buttons:
 
-```
-┌─────────────────────────────────────┐
-│  Background Jobs                     │
-├─────────────────────────────────────┤
-│  ● long-running      [Stop]  [View] │
-│  ● collector         [Stop]  [View] │
-├─────────────────────────────────────┤
-│  ● PTY: htop        [Bring] [Stop] │
-│  ● PTY: vim         [Bring] [Stop] │
-└─────────────────────────────────────┘
-```
+| State | Buttons |
+|-------|---------|
+| Running | **Bring to foreground** (when not the active session), **Detach** (the process stays alive), **Close** |
+| Detached | **Reattach**, **Close** |
+| Exited | **Close** (removes the card) |
 
-## PTY Sessions
+## PTY slash commands
 
-### Creating PTY Sessions
+See [Terminal Modes](/features/terminal-modes#session-commands). In short: `/x` starts a
+PTY, `/sessions` lists them, `/attach`, `/detach`, `/fg`, `/kill` and `/rename` manage them.
+`/bg` only prints that PTY sessions are inline. There is no `/pty` or `/jobs` command.
 
-```powershell
-# Start interactive PTY session
-/pty
+## Not documented here
 
-# Launch specific command in PTY
-/x htop
-/x vim
-/x lazygit
-/x ranger
-/x mc
-/x tmux
-```
-
-### PTY Session Management
-
-| Command | Description |
-|---------|-------------|
-| `/x <command>` | Run command in PTY mode |
-| `/pty` | Start persistent PTY session |
-| `/bg` | Move current PTY to background |
-| `/fg` | Bring background PTY to foreground |
-| `/jobs` | List all background sessions |
-| `/kill <id>` | Kill a background session |
-
-### PTY Controls
-
-Within a PTY session:
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+A, D` | Detach from tmux |
-| `Ctrl+A, X` | Kill current pane |
-| `Ctrl+C` | Send interrupt signal |
-| `Ctrl+Z` | Send stop signal |
-
-## Process Monitoring
-
-```powershell
-# Monitor process CPU/Memory
-Watch-BeagleProcess -Pid 12345
-
-# List open files/handles
-Get-BeagleHandles -Pid 12345
-
-# Kill process tree
-Invoke-BeagleKillTree -Pid 12345
-```
-
-## Configuration
-
-```kdl
-jobs {
-    max-concurrent 10
-    output-buffer 65536
-    refresh-interval 1000
-
-    sidebar {
-        visible true
-        width 300
-        auto-refresh true
-    }
-}
-
-pty {
-    rows 24
-    cols 80
-    term "xterm-256color"
-    shell "pwsh"
-
-    mouse {
-        enabled true
-        timeout 100
-    }
-}
-```
+The previous version of this page described cmdlets (`Watch-BeagleProcess`,
+`Get-BeagleHandles`, `Invoke-BeagleKillTree`), tmux key bindings and a `jobs { }` /
+`pty { }` configuration block. None of them exist in the source, so they were removed.

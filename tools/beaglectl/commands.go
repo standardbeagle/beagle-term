@@ -9,7 +9,7 @@ import (
 func cmdExec(args []string) {
 	remaining, pretty, sessionID := parseFlagsAndArgs(args)
 	if len(remaining) == 0 {
-		fatal("exec requires a command argument\nUsage: bterm exec <command>")
+		fatal("exec requires a command argument\nUsage: beaglectl exec <command>")
 	}
 
 	command := strings.Join(remaining, " ")
@@ -36,7 +36,7 @@ func cmdExec(args []string) {
 func cmdVar(args []string) {
 	remaining, pretty, sessionID := parseFlagsAndArgs(args)
 	if len(remaining) == 0 {
-		fatal("var requires a variable name\nUsage: bterm var <name>")
+		fatal("var requires a variable name\nUsage: beaglectl var <name>")
 	}
 
 	name := remaining[0]
@@ -119,7 +119,7 @@ func cmdStatus(args []string) {
 func cmdWidget(args []string) {
 	remaining, pretty, sessionID := parseFlagsAndArgs(args)
 	if len(remaining) == 0 {
-		fatal("widget requires an ID argument\nUsage: bterm widget <id>")
+		fatal("widget requires an ID argument\nUsage: beaglectl widget <id>")
 	}
 
 	id := remaining[0]
@@ -146,7 +146,7 @@ func cmdWidget(args []string) {
 func cmdSend(args []string) {
 	remaining, pretty, _ := parseFlagsAndArgs(args)
 	if len(remaining) < 2 {
-		fatal("send requires type and json arguments\nUsage: bterm send <type> <json>")
+		fatal("send requires type and json arguments\nUsage: beaglectl send <type> <json>")
 	}
 
 	msgType := remaining[0]

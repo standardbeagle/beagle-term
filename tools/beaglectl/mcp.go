@@ -1,0 +1,528 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// `beaglectl mcp` is a Model Context Protocol server on stdio. An agent (Claude Code, Codex, Gemini,
+// anything that speaks MCP) gets the terminals a session-server daemon owns as tools: list them, read
+// their screens, type into them, wait for them to need input, start work that outlives the chat.
+//
+// It is the same surface as `beaglectl term` and `beaglectl op`, over the same daemon RPCs, so the
+// daemon's ownership guard applies unchanged: a terminal another client holds refuses input until the
+// caller names that holder (`force`). The server keeps no state; every tool call dials the daemon.
+
+const mcpProtocolVersion = "2025-06-18"
+
+var mcpSupportedVersions = map[string]bool{"2024-11-05": true, "2025-03-26": true, "2025-06-18": true}
+
+// dialFunc opens a daemon connection for a host ("" is this machine's daemon).
+type dialFunc func(host string) (*Client, error)
+
+type mcpServer struct {
+	dial  dialFunc
+	tools []mcpTool
+	index map[string]*mcpTool
+
+	outMu sync.Mutex
+	out   io.Writer
+	wg    sync.WaitGroup
+}
+
+type mcpTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	Annotations map[string]any `json:"annotations,omitempty"`
+	handler     func(s *mcpServer, args map[string]any) (string, error)
+}
+
+func cmdMCP(args []string) {
+	if hasFlag(args, "--help") || hasFlag(args, "-h") {
+		fmt.Fprintln(os.Stderr, "beaglectl mcp — MCP server on stdio exposing BeagleTerm's terminals as tools.\n"+
+			"Register it with an agent, e.g.:  claude mcp add beagleterm -- beaglectl mcp\n"+
+			"Tools take an optional host (wsl://… | ssh://…); BEAGLE_HOST sets the default.")
+		return
+	}
+	s := newMCPServer(func(host string) (*Client, error) {
+		if host == "" {
+			host = os.Getenv("BEAGLE_HOST")
+		}
+		return connectForOp(host)
+	}, os.Stdout)
+	s.serve(os.Stdin)
+}
+
+func newMCPServer(dial dialFunc, out io.Writer) *mcpServer {
+	s := &mcpServer{dial: dial, out: out, index: map[string]*mcpTool{}}
+	s.tools = mcpTools()
+	for i := range s.tools {
+		s.index[s.tools[i].Name] = &s.tools[i]
+	}
+	return s
+}
+
+// serve reads one JSON-RPC message per line until stdin closes, then waits for calls in flight.
+func (s *mcpServer) serve(in io.Reader) {
+	r := bufio.NewReaderSize(in, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(strings.TrimSpace(string(line))) > 0 {
+			s.handleLine(line)
+		}
+		if err != nil {
+			break
+		}
+	}
+	s.wg.Wait()
+}
+
+type rpcRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+func (s *mcpServer) handleLine(line []byte) {
+	var req rpcRequest
+	if err := json.Unmarshal(line, &req); err != nil {
+		s.writeError(nil, -32700, "parse error")
+		return
+	}
+	isNotification := len(req.ID) == 0
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		version := mcpProtocolVersion
+		if mcpSupportedVersions[p.ProtocolVersion] {
+			version = p.ProtocolVersion
+		}
+		s.writeResult(req.ID, map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "beagleterm", "version": version0()},
+			"instructions": "Terminals are identified by the processId that terminal_list returns. " +
+				"To run something and wait: run_command, then operation_wait. " +
+				"To drive an interactive program: terminal_send / terminal_key, then terminal_wait with " +
+				"after_change=true, then terminal_read. If a call is refused because another client holds the " +
+				"terminal, tell the user before retrying with force.",
+		})
+	case "ping":
+		s.writeResult(req.ID, map[string]any{})
+	case "tools/list":
+		s.writeResult(req.ID, map[string]any{"tools": s.tools})
+	case "tools/call":
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.writeResult(req.ID, s.callTool(req.Params))
+		}()
+	default:
+		if !isNotification {
+			s.writeError(req.ID, -32601, "method not found: "+req.Method)
+		}
+	}
+}
+
+func version0() string { return version }
+
+// callTool runs one tool and shapes the MCP result. A failing tool is a result with isError, not a
+// JSON-RPC error: the protocol reserves those for malformed requests, and the model needs the message.
+func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
+	var p struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return toolError("invalid tools/call params")
+	}
+	t, ok := s.index[p.Name]
+	if !ok {
+		return toolError("unknown tool " + p.Name)
+	}
+	if p.Arguments == nil {
+		p.Arguments = map[string]any{}
+	}
+	text, err := t.handler(s, p.Arguments)
+	if err != nil {
+		return toolError(describeErr(err))
+	}
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+}
+
+func toolError(msg string) map[string]any {
+	return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": msg}}}
+}
+
+// describeErr turns a daemon error into something an agent can act on.
+func describeErr(err error) string {
+	if holder := holderOf(err); holder != "" {
+		return fmt.Sprintf("%v. Another client (%s) holds this terminal. Do not override without telling the user; "+
+			"to proceed anyway repeat the call with force=%q.", err, holder, holder)
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		if rpcErr.Reason() == "not-found" {
+			return rpcErr.Message + " (it may have exited; use terminal_list to see what is running)"
+		}
+		return rpcErr.Message
+	}
+	return err.Error()
+}
+
+func (s *mcpServer) write(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	s.out.Write(append(data, '\n'))
+}
+
+func (s *mcpServer) writeResult(id json.RawMessage, result any) {
+	if len(id) == 0 {
+		return
+	}
+	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+func (s *mcpServer) writeError(id json.RawMessage, code int, msg string) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+}
+
+// withClient dials the host named in args, runs fn, and closes the connection.
+func (s *mcpServer) withClient(args map[string]any, fn func(c *Client) (string, error)) (string, error) {
+	c, err := s.dial(strArg(args, "host"))
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	return fn(c)
+}
+
+func strArg(a map[string]any, k string) string { v, _ := a[k].(string); return v }
+func boolArg(a map[string]any, k string) bool  { v, _ := a[k].(bool); return v }
+func numArg(a map[string]any, k string, def float64) float64 {
+	if v, ok := a[k].(float64); ok {
+		return v
+	}
+	return def
+}
+func strListArg(a map[string]any, k string) []string {
+	var out []string
+	if l, ok := a[k].([]any); ok {
+		for _, e := range l {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func requireStr(a map[string]any, k string) (string, error) {
+	v := strArg(a, k)
+	if v == "" {
+		return "", fmt.Errorf("%s is required", k)
+	}
+	return v, nil
+}
+
+// schema builds a JSON-schema object. props maps a name to {type, description}; required lists names.
+func schema(props map[string]map[string]any, required ...string) map[string]any {
+	p := map[string]any{"host": map[string]any{"type": "string",
+		"description": "Where the daemon runs: wsl://[Distro] or ssh://[user@]host[:port]. Omit for this machine."}}
+	for k, v := range props {
+		p[k] = v
+	}
+	s := map[string]any{"type": "object", "properties": p}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func str(desc string) map[string]any  { return map[string]any{"type": "string", "description": desc} }
+func flag(desc string) map[string]any { return map[string]any{"type": "boolean", "description": desc} }
+func num(desc string) map[string]any  { return map[string]any{"type": "number", "description": desc} }
+
+var readOnly = map[string]any{"readOnlyHint": true}
+var destructive = map[string]any{"destructiveHint": true}
+
+func mcpTools() []mcpTool {
+	return append(append(terminalMCPTools(), guiMCPTools()...), browserMCPTools()...)
+}
+
+func terminalMCPTools() []mcpTool {
+	idProp := map[string]map[string]any{"id": str("processId from terminal_list")}
+	forceProp := str("Another client's id, only to override a refusal that named it.")
+	return []mcpTool{
+		{
+			Name:        "terminal_list",
+			Description: "List the live terminals on the daemon and what each is doing: needs-input (blocked on the user), working, idle. Use needs_input to see only what is blocked.",
+			InputSchema: schema(map[string]map[string]any{"needs_input": flag("Only terminals waiting on the user.")}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("process.listActivity", map[string]any{"needsInput": boolArg(a, "needs_input")})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name:        "terminal_read",
+			Description: "Read a terminal's visible screen as plain text (what a person looking at it would see). Works for full-screen programs.",
+			InputSchema: schema(idProp, "id"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("process.preview", map[string]any{"processIds": []string{id}})
+					if err != nil {
+						return "", err
+					}
+					text, ok := screenText(r, id)
+					if !ok {
+						return "", fmt.Errorf("no screen for %s (unknown, exited, or it draws nothing)", id)
+					}
+					return text, nil
+				})
+			},
+		},
+		{
+			Name: "terminal_send",
+			Description: "Type text into a terminal. No newline is added unless enter is true. Prefer this for answering prompts " +
+				"and sending commands to a program that is already running.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": idProp["id"], "text": str("Text to type."), "enter": flag("Press Enter after the text."), "force": forceProp,
+			}, "id", "text"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				text := strArg(a, "text")
+				if boolArg(a, "enter") {
+					text += "\r"
+				}
+				if text == "" {
+					return "", errors.New("text is required")
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := sendInput(c, id, text, strArg(a, "force"))
+					if err != nil {
+						return "", err
+					}
+					return "sent " + fmt.Sprint(len(text)) + " bytes " + string(r), nil
+				})
+			},
+		},
+		{
+			Name:        "terminal_key",
+			Description: "Press named keys in a terminal: enter, esc, tab, space, backspace, delete, up, down, left, right, home, end, pgup, pgdn, ctrl-<letter> (ctrl-c interrupts).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id", "keys"}, "properties": map[string]any{
+				"host": schema(nil)["properties"].(map[string]any)["host"],
+				"id":   idProp["id"], "force": forceProp,
+				"keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys in order."},
+			}},
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				keys := strListArg(a, "keys")
+				if len(keys) == 0 {
+					return "", errors.New("keys is required")
+				}
+				var data strings.Builder
+				for _, k := range keys {
+					b, ok := keyData(k)
+					if !ok {
+						return "", fmt.Errorf("unknown key %q", k)
+					}
+					data.WriteString(b)
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					_, err := sendInput(c, id, data.String(), strArg(a, "force"))
+					if err != nil {
+						return "", err
+					}
+					return "pressed " + strings.Join(keys, " "), nil
+				})
+			},
+		},
+		{
+			Name: "terminal_wait",
+			Description: "Block until a terminal reaches a state: needs-input, working, idle, or exited. Returns the terminal's row, or " +
+				"timed_out. Set after_change=true right after sending input, so an idle terminal that has not started working yet does not satisfy 'idle'.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": idProp["id"], "until": str("needs-input | working | idle | exited"),
+				"timeout_seconds": num("Give up after this long (default 60, at most 600)."),
+				"after_change":    flag("Only count the state once the terminal has been seen in a different one."),
+			}, "id", "until"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				until, err := requireStr(a, "until")
+				if err != nil {
+					return "", err
+				}
+				timeout := numArg(a, "timeout_seconds", 60)
+				if timeout < 0 || timeout > 600 {
+					timeout = 600
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					row, code, err := termWait(c, id, until, timeout, boolArg(a, "after_change"), 500*time.Millisecond)
+					if err != nil {
+						return "", err
+					}
+					switch code {
+					case 0:
+						if row == nil {
+							return `{"state":"exited"}`, nil
+						}
+						b, _ := json.Marshal(row)
+						return string(b), nil
+					case exitTimedOut:
+						b, _ := json.Marshal(row)
+						return fmt.Sprintf(`{"timed_out":true,"after_seconds":%v,"current":%s}`, timeout, b), nil
+					}
+					return "", fmt.Errorf("wait ended with status %d", code)
+				})
+			},
+		},
+		{
+			Name:        "terminal_kill",
+			Description: "End a terminal and its process. This cannot be undone.",
+			InputSchema: schema(map[string]map[string]any{"id": idProp["id"], "force": forceProp}, "id"),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					params := map[string]any{"processId": id}
+					if f := strArg(a, "force"); f != "" {
+						params["force"] = f
+					}
+					r, err := c.Call("process.kill", params)
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "run_command",
+			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
+				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"command"}, "properties": map[string]any{
+				"host":            schema(nil)["properties"].(map[string]any)["host"],
+				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line."},
+				"cwd":             str("Working directory (absolute on the host that runs it)."),
+				"wait":            flag("Wait for it to finish."),
+				"timeout_seconds": num("With wait: give up after this long (default 120, at most 600)."),
+			}},
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				command := strListArg(a, "command")
+				if len(command) == 0 {
+					return "", errors.New("command is required")
+				}
+				cwd := strArg(a, "cwd")
+				if cwd != "" && strArg(a, "host") == "" && os.Getenv("BEAGLE_HOST") == "" {
+					abs, err := filepath.Abs(cwd)
+					if err != nil {
+						return "", err
+					}
+					cwd = abs
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					opID, procID, err := startOperation(c, cwd, command)
+					if err != nil {
+						return "", err
+					}
+					if !boolArg(a, "wait") {
+						return fmt.Sprintf(`{"operationId":%q,"processId":%q}`, opID, procID), nil
+					}
+					timeout := numArg(a, "timeout_seconds", 120)
+					if timeout < 0 || timeout > 600 {
+						timeout = 600
+					}
+					r, err := c.Call("operation.wait", map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name:        "operation_get",
+			Description: "Read an operation started by run_command: state, exit code, output tail.",
+			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command")}, "id"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return opCall(s, a, "operation.get", nil)
+			},
+		},
+		{
+			Name:        "operation_wait",
+			Description: "Block until an operation ends (or timeout_seconds passes, default 120, at most 600). The reply says done:false when it is still running.",
+			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command"), "timeout_seconds": num("Give up after this long.")}, "id"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				t := numArg(a, "timeout_seconds", 120)
+				if t < 0 || t > 600 {
+					t = 600
+				}
+				return opCall(s, a, "operation.wait", map[string]any{"timeoutMs": int(t * 1000)})
+			},
+		},
+		{
+			Name:        "operation_cancel",
+			Description: "Stop a running operation.",
+			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command"), "force": forceProp}, "id"),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				extra := map[string]any{}
+				if f := strArg(a, "force"); f != "" {
+					extra["force"] = f
+				}
+				return opCall(s, a, "operation.cancel", extra)
+			},
+		},
+	}
+}
+
+func opCall(s *mcpServer, a map[string]any, method string, extra map[string]any) (string, error) {
+	id, err := requireStr(a, "id")
+	if err != nil {
+		return "", err
+	}
+	params := map[string]any{"operationId": id}
+	for k, v := range extra {
+		params[k] = v
+	}
+	return s.withClient(a, func(c *Client) (string, error) {
+		r, err := c.Call(method, params)
+		return string(r), err
+	})
+}

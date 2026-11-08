@@ -94,4 +94,35 @@ public class MimeTypeResolverTests
         Assert.Equal("image/png", MimeTypeResolver.GetMimeType("/home/user/photos/pic.png"));
         Assert.Equal("text/html", MimeTypeResolver.GetMimeType("/var/www/index.html"));
     }
+
+    [Theory]
+    [InlineData("a.mkv", "video/x-matroska")]
+    [InlineData("a.mov", "video/quicktime")]
+    [InlineData("a.m4v", "video/mp4")]
+    [InlineData("a.m4a", "audio/mp4")]
+    [InlineData("a.flac", "audio/flac")]
+    [InlineData("a.opus", "audio/ogg")]
+    [InlineData("a.aac", "audio/aac")]
+    [InlineData("a.avif", "image/avif")]
+    public void GetMimeType_MediaThePanelCanPlay(string path, string expected)
+    {
+        Assert.Equal(expected, MimeTypeResolver.GetMimeType(path));
+    }
+
+    /// <summary>
+    /// The viewer decides what to do with a file from the app's table and then loads the bytes with
+    /// the daemon's content type. When the daemon's was missing .mkv, the viewer picked the media
+    /// player and the browser was handed octet-stream — a download instead of a video.
+    /// </summary>
+    [Theory]
+    [InlineData(".png")] [InlineData(".jpg")] [InlineData(".gif")] [InlineData(".webp")] [InlineData(".svg")]
+    [InlineData(".avif")] [InlineData(".mp4")] [InlineData(".webm")] [InlineData(".mkv")] [InlineData(".mov")]
+    [InlineData(".avi")] [InlineData(".mp3")] [InlineData(".wav")] [InlineData(".ogg")] [InlineData(".flac")]
+    [InlineData(".aac")] [InlineData(".m4a")] [InlineData(".pdf")]
+    public void DaemonAndViewerAgreeOnMedia(string ext)
+    {
+        var viewer = BeagleTerm.App.Handlers.MimeTypes.GetMimeType("f" + ext);
+        Assert.NotEqual("application/octet-stream", viewer);
+        Assert.Equal(viewer, MimeTypeResolver.GetMimeType("f" + ext));
+    }
 }

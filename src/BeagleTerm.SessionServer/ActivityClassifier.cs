@@ -74,6 +74,18 @@ internal static class ActivityClassifier
             ],
         };
 
+    /// <summary>
+    /// Agent CLIs recognised in a pane even without prompt rules: they report working and idle from how
+    /// recently they wrote, and never needs-input (a program with no rule cannot claim that). The ones with
+    /// rules above are agents too.
+    /// </summary>
+    private static readonly HashSet<string> RulelessAgents = new(StringComparer.OrdinalIgnoreCase)
+        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen" };
+
+    /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
+    internal static bool IsAgentProgram(string? name) =>
+        !string.IsNullOrEmpty(name) && (Rules.ContainsKey(name) || RulelessAgents.Contains(name));
+
     /// <summary>The names the table has rules for, for tests and diagnostics.</summary>
     internal static IEnumerable<string> KnownPrograms => Rules.Keys;
 
@@ -100,9 +112,10 @@ internal static class ActivityClassifier
     /// </summary>
     internal static Verdict MatchPrompt(string? command, string? screenTail)
     {
-        if (string.IsNullOrEmpty(screenTail) || ProgramName(command) is not { } program ||
-            !Rules.TryGetValue(program, out var rules))
+        if (string.IsNullOrEmpty(screenTail) || ProgramName(command) is not { } program)
             return Verdict.UnknownVerdict;
+        if (!Rules.TryGetValue(program, out var rules))
+            return RulelessAgents.Contains(program) ? new Verdict(Idle) : Verdict.UnknownVerdict;
 
         var lines = screenTail.Split('\n');
         var live = lines.Length > InspectedLines ? lines[^InspectedLines..] : lines;

@@ -1,0 +1,253 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// The browser panel verbs. One table drives both `beaglectl browser <verb>` and the MCP browser_*
+// tools, so the two cannot drift. A verb is a command to a panel inside the running BeagleTerm window,
+// sent over the GUI control socket (not the daemon: the panels live in the window).
+type browserVerb struct {
+	name    string
+	desc    string
+	primary string   // the field a bare CLI argument fills
+	fields  []string // fields the verb accepts, from browserFields
+	require []string
+	panel   bool // takes a panel id (otherwise it acts on the newest panel / on the window)
+	ro      bool
+}
+
+var browserFields = map[string]map[string]any{
+	"url":        str("Address to show. Only http and https."),
+	"ref":        str("Element ref from browser_snapshot (preferred over a selector)."),
+	"selector":   str("CSS selector, when there is no ref."),
+	"text":       str("Text to type, or text to wait for."),
+	"value":      str("Option value to choose."),
+	"key":        str("Key to press, e.g. Enter, Tab, Escape."),
+	"expression": str("JavaScript expression to evaluate in the page; the result is returned as JSON."),
+	"to":         str("Scroll target: top or bottom."),
+	"level":      str("Only console entries of this level (log, info, warn, error)."),
+	"submit":     flag("Press Enter after typing."),
+	"append":     flag("Add to the field's content instead of replacing it."),
+	"clear":      flag("Empty the buffer after reading it."),
+	"x":          num("Horizontal scroll distance in pixels."),
+	"y":          num("Vertical scroll distance in pixels."),
+	"limit":      num("Most recent entries to return (default 100)."),
+	"timeoutMs":  num("How long to wait, in milliseconds."),
+}
+
+var browserVerbs = []browserVerb{
+	{name: "open", desc: "Open a web page in a browser panel on the active desktop. Returns the panel id. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url"}, require: []string{"url"}},
+	{name: "list", desc: "List the open browser panels with their address and title.", ro: true},
+	{name: "navigate", desc: "Load another address in a panel.", primary: "url", fields: []string{"url"}, require: []string{"url"}, panel: true},
+	{name: "close", desc: "Close a browser panel.", panel: true},
+	{name: "snapshot", desc: "Read the page as a compact outline of interactive elements, each with a ref you can pass to click, type or select. Call it again after the page changes.", panel: true, ro: true},
+	{name: "click", desc: "Click an element.", primary: "ref", fields: []string{"ref", "selector"}, panel: true},
+	{name: "type", desc: "Type into an input, textarea or contenteditable element.", primary: "text", fields: []string{"ref", "selector", "text", "submit", "append"}, require: []string{"text"}, panel: true},
+	{name: "select", desc: "Choose an option in a <select>.", primary: "value", fields: []string{"ref", "selector", "value"}, require: []string{"value"}, panel: true},
+	{name: "press", desc: "Press a key in the focused element.", primary: "key", fields: []string{"key"}, require: []string{"key"}, panel: true},
+	{name: "eval", desc: "Evaluate a JavaScript expression in the page and return its value.", primary: "expression", fields: []string{"expression"}, require: []string{"expression"}, panel: true},
+	{name: "text", desc: "Visible text of the page, or of one element.", fields: []string{"ref", "selector"}, panel: true, ro: true},
+	{name: "html", desc: "HTML of the page, or of one element.", fields: []string{"ref", "selector"}, panel: true, ro: true},
+	{name: "scroll", desc: "Scroll the page, or bring an element into view.", fields: []string{"ref", "selector", "to", "x", "y"}, panel: true},
+	{name: "console", desc: "Console output and uncaught errors the page has produced since it loaded.", fields: []string{"level", "limit", "clear"}, panel: true, ro: true},
+	{name: "network", desc: "Network requests the page has made (fetch and XHR), with status and timing.", fields: []string{"limit", "clear"}, panel: true, ro: true},
+	{name: "wait_for", desc: "Wait until a selector exists or text appears on the page.", fields: []string{"selector", "text", "timeoutMs"}, panel: true, ro: true},
+	{name: "back", desc: "Go back in the panel's history.", panel: true},
+	{name: "forward", desc: "Go forward in the panel's history.", panel: true},
+	{name: "reload", desc: "Reload the page.", panel: true},
+	{name: "info", desc: "Address, title, load state, viewport and scroll position of the page.", panel: true, ro: true},
+}
+
+func findBrowserVerb(name string) *browserVerb {
+	name = strings.ReplaceAll(name, "-", "_")
+	for i := range browserVerbs {
+		if browserVerbs[i].name == name {
+			return &browserVerbs[i]
+		}
+	}
+	return nil
+}
+
+// browserCall sends one verb to the window and returns the page's JSON answer.
+func browserCall(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
+	client, err := ConnectAndAuth()
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	params := map[string]any{"cmd": verb, "args": args}
+	if panelID != "" {
+		params["panelId"] = panelID
+	}
+	if t, ok := args["timeoutMs"].(float64); ok && t > 0 {
+		params["timeoutMs"] = int(t) + 5000
+	}
+	return client.Call("browser", params)
+}
+
+func browserSchema(v browserVerb) map[string]any {
+	props := map[string]any{}
+	for _, f := range v.fields {
+		props[f] = browserFields[f]
+	}
+	if v.panel {
+		props["panel"] = str("Panel id from browser_list or browser_open. Omit for the newest panel.")
+	}
+	s := map[string]any{"type": "object", "properties": props}
+	if len(v.require) > 0 {
+		s["required"] = v.require
+	}
+	return s
+}
+
+func browserMCPTools() []mcpTool {
+	var tools []mcpTool
+	for _, v := range browserVerbs {
+		v := v
+		t := mcpTool{
+			Name:        "browser_" + v.name,
+			Description: v.desc,
+			InputSchema: browserSchema(v),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				args := map[string]any{}
+				for _, f := range v.fields {
+					if val, ok := a[f]; ok {
+						args[f] = val
+					}
+				}
+				for _, r := range v.require {
+					if _, ok := args[r]; !ok {
+						return "", fmt.Errorf("%s is required", r)
+					}
+				}
+				if v.name == "click" || v.name == "scroll" {
+					// click needs a target; scroll may use to/x/y instead.
+					if v.name == "click" && strArg(args, "ref") == "" && strArg(args, "selector") == "" {
+						return "", fmt.Errorf("ref or selector is required")
+					}
+				}
+				r, err := browserCall(v.name, strArg(a, "panel"), args)
+				return string(r), err
+			},
+		}
+		if v.ro {
+			t.Annotations = readOnly
+		}
+		if v.name == "close" {
+			t.Annotations = destructive
+		}
+		tools = append(tools, t)
+	}
+	return tools
+}
+
+// cmdBrowser implements `beaglectl browser <verb> [value] [--field value …] [--panel id] [--pretty]`.
+//
+//	beaglectl browser open http://localhost:5173
+//	beaglectl browser snapshot
+//	beaglectl browser click e7
+//	beaglectl browser type "hello" --ref e3 --submit
+//	beaglectl browser console --level error --limit 20
+func cmdBrowser(args []string) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		names := make([]string, len(browserVerbs))
+		for i, v := range browserVerbs {
+			names[i] = v.name
+		}
+		fatal("browser requires a verb\nUsage: beaglectl browser <" + strings.Join(names, "|") + "> [value] [--field value] [--panel id]")
+	}
+	v := findBrowserVerb(args[0])
+	if v == nil {
+		fatal(fmt.Sprintf("unknown browser verb %q (see beaglectl browser help)", args[0]))
+	}
+	rest, pretty, _ := parseFlagsAndArgs(args[1:])
+	panelID := ""
+	fields := map[string]bool{}
+	for _, f := range v.fields {
+		fields[f] = true
+	}
+	out := map[string]any{}
+	var positional []string
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if !strings.HasPrefix(a, "--") {
+			positional = append(positional, a)
+			continue
+		}
+		name := strings.TrimPrefix(a, "--")
+		if name == "json" {
+			continue
+		}
+		if name == "panel" {
+			if i+1 >= len(rest) {
+				fatal("--panel needs a panel id")
+			}
+			i++
+			panelID = rest[i]
+			continue
+		}
+		if name == "timeout" { // seconds, to match the other beaglectl commands
+			name = "timeoutMs"
+			if i+1 >= len(rest) {
+				fatal("--timeout needs seconds")
+			}
+			i++
+			secs, err := strconv.ParseFloat(rest[i], 64)
+			if err != nil {
+				fatal("--timeout needs seconds")
+			}
+			out["timeoutMs"] = secs * 1000
+			continue
+		}
+		if !fields[name] {
+			fatal(fmt.Sprintf("browser %s does not take --%s", v.name, name))
+		}
+		if browserFields[name]["type"] == "boolean" {
+			out[name] = true
+			continue
+		}
+		if i+1 >= len(rest) {
+			fatal(fmt.Sprintf("--%s needs a value", name))
+		}
+		i++
+		if browserFields[name]["type"] == "number" {
+			n, err := strconv.ParseFloat(rest[i], 64)
+			if err != nil {
+				fatal(fmt.Sprintf("--%s needs a number", name))
+			}
+			out[name] = n
+		} else {
+			out[name] = rest[i]
+		}
+	}
+	if len(positional) > 0 {
+		if v.primary == "" {
+			fatal(fmt.Sprintf("browser %s takes no argument", v.name))
+		}
+		out[v.primary] = strings.Join(positional, " ")
+		// A bare id for click/type targets is a ref; a CSS selector is recognisable by its punctuation.
+		if v.primary == "ref" && strings.ContainsAny(positional[0], ".#[ >:") {
+			out["selector"] = out["ref"]
+			delete(out, "ref")
+		}
+	}
+	for _, r := range v.require {
+		if _, ok := out[r]; !ok {
+			fatal(fmt.Sprintf("browser %s needs %s", v.name, r))
+		}
+	}
+	if v.name == "click" && out["ref"] == nil && out["selector"] == nil {
+		fatal("browser click needs a ref or --selector")
+	}
+	reply, err := browserCall(v.name, panelID, out)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", err)
+		os.Exit(1)
+	}
+	outputJSON(json.RawMessage(reply), pretty)
+}

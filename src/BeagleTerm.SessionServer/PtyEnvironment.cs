@@ -25,7 +25,8 @@ internal static class PtyEnvironment
     /// </param>
     public static Dictionary<string, string> Build(int cols, int rows,
         IReadOnlyDictionary<string, string?>? overlay = null,
-        System.Collections.IDictionary? parent = null)
+        System.Collections.IDictionary? parent = null,
+        string? toolDir = null)
     {
         var env = new Dictionary<string, string>();
         foreach (System.Collections.DictionaryEntry entry in parent ?? Environment.GetEnvironmentVariables())
@@ -83,6 +84,36 @@ internal static class PtyEnvironment
         if (!env.ContainsKey("LANG"))
             env["LANG"] = "en_US.UTF-8";
 
+        AppendToolDirectory(env, toolDir ?? AppContext.BaseDirectory);
+
         return env;
+    }
+
+    /// <summary>
+    /// Puts the directory this daemon runs from on the END of PATH when it carries the
+    /// <c>beaglectl</c> command-line tool, so a terminal on any host can run it with no install step.
+    /// The Windows app ships it beside <c>BeagleTerm.exe</c> (where the local daemon runs from) and
+    /// every host payload ships it beside the server, so the daemon's own directory is the one place
+    /// that is right for local, WSL and SSH alike. Appended, never prepended: the user's own tools
+    /// win, and a directory holding the whole server is not something to put ahead of them.
+    /// </summary>
+    internal static void AppendToolDirectory(Dictionary<string, string> env, string directory)
+    {
+        var tool = OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl";
+        if (string.IsNullOrEmpty(directory) || !File.Exists(Path.Combine(directory, tool))) return;
+
+        var separator = Path.PathSeparator;
+        var trimmed = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        // Windows names are case-insensitive: extend the inherited "Path" rather than adding a twin.
+        var key = OperatingSystem.IsWindows()
+            ? env.Keys.FirstOrDefault(k => string.Equals(k, "PATH", StringComparison.OrdinalIgnoreCase)) ?? "PATH"
+            : "PATH";
+        env.TryGetValue(key, out var existing);
+        var entries = (existing ?? "").Split(separator, StringSplitOptions.RemoveEmptyEntries);
+        if (entries.Any(e => string.Equals(e.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                trimmed, comparison)))
+            return;
+        env[key] = string.IsNullOrEmpty(existing) ? directory : existing.TrimEnd(separator) + separator + directory;
     }
 }

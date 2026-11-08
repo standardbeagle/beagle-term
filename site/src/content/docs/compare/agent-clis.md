@@ -17,7 +17,7 @@ Claude Code, Codex CLI, and Gemini CLI are agents. BeagleTerm is the place they 
 - **Survival.** The chat is owned by the session server. Reloading the window does not stop the agent, and a daemon restart leaves a transcript you can resume.
 - **Attention.** A permission prompt in any of the three CLIs, even in a docked terminal, becomes `needs-input` in the dock.
 - **Remote execution.** `/claude` in an SSH tab runs the CLI on that host, next to the code.
-- **Hooks.** `bterm hooks print` produces configuration that reports state to the dock.
+- **Hooks.** `beaglectl hooks print` produces configuration that reports state to the dock, and `beaglectl hooks install` merges it into the CLI's settings.
 
 ## What it does not add
 

@@ -1,0 +1,103 @@
+# Plan: competitive gaps (bterm.dev, Rex, herdr) and transfer rework
+
+Date: 2026-11-07
+Basis: web research on 2026-11-07 of bterm.dev (docs, CLI, MCP, changelog), Rex by Superlogical (docs), and herdr (README and docs). All three are agent-oriented terminal workspaces. The herdr video (https://www.youtube.com/watch?v=9_FzA-J9S2E, title "you need to use Herdr RIGHT NOW!!") could not be read: no transcript was retrievable. Everything about herdr below comes from its README and docs, not the video.
+
+This is a plan, not a record of shipped work. Each item names what the research found and what must still be checked in our code. Items marked **audit** are claims about BeagleTerm that have not been verified.
+
+## Decisions already made
+
+- Our command-line tool is renamed from `bterm`, because bterm.dev ships an unrelated product with the same command and the name also collides inside our own docs (`bterm` the CLI versus BeagleTerm the app). New name: **`beaglectl`**. Environment variables keep the `BEAGLE_` prefix. The rename ships in the same change that packages the CLI, so the old name never reaches users.
+- Folder sync uses delta transfer (only changed data crosses the link), and file copies compress when it saves noticeable time.
+
+## What the others have that we lack
+
+| Capability | bterm.dev | Rex | herdr | BeagleTerm today |
+|---|---|---|---|---|
+| MCP server so agents drive terminals | Yes, hosted and local stdio, 12 tools | Not found (agents use its CLI and a skill) | Socket API and CLI | No MCP server. A control socket and a CLI exist. |
+| Scriptable CLI with `--json`, `send`, `output`/`capture`, `events`, `wait` | Yes | Yes | Yes | Partial: `exec`, `list`, `status`, `op *`, `activity *` |
+| One-command agent setup (hooks and skill installed for you) | Claude Code hooks configured automatically | `rex skill setup` | Detects agents | `hooks print` prints config and never writes it |
+| Program status reported over the terminal | Hooks | OSC 7501 draft protocol | Detected | OSC 9, 9;4, 777, 1337 BeagleState/BeagleStatus, plus prompt detection |
+| Agents spawn panes, prompt each other, wait until another is blocked | MCP `create_session`, `split_pane`, `send_input`, `run_command` | CLI and Lua | CLI and socket | Not available |
+| Shell integration (prompt marks, jump between prompts) | Command blocks | Prompt-to-prompt jumping | n/a | OSC 133 not interpreted |
+| Splits, zoom, floating panes, tab reorder, key sequences, command palette | n/a | Yes | Yes (workspaces, tabs, panes, goto picker) | **Audit** |
+| Command blocks: copy command with output, rerun, share | Yes | Blocks | n/a | **Audit** (executions are blocks, but copy, rerun and share are unverified) |
+| Several machines in one window with a combined agent list | Devices | Remote hosts | Yes | Hosts are separate desktops. No combined agent view. |
+| Scripting language | n/a | Lua 5.1 | Plugins | None |
+| Web and mobile clients, no-VPN access | Yes (WebRTC, relay) | Mac, iOS, web, Tailscale | Terminal only | None. Windows 11 only. |
+| Theme import (Ghostty, iTerm) | n/a | Yes | n/a | **Audit** |
+| Machine-readable docs (`llms.txt`) | n/a | Yes | n/a | No |
+
+## Where BeagleTerm is ahead
+
+Automatic port forwarding for SSH hosts, drag-and-drop upload, server-side screen reattach, transcripts with resume after a daemon restart, live object widgets and git panels, bash plus PowerShell on every host, and a signed auto-update. Rex and bterm.dev documents no port forwarding or file transfer.
+
+## Work, in order
+
+### 1. Name and packaging (small)
+Rename `tools/bterm` to `tools/beaglectl`; ship `beaglectl.exe` in the Windows package (Go build step, copy next to the app, PATH for spawned terminals, `verify-package.ps1` check, `setup-go` in the release workflow); cross-compile Linux builds into the session-server payloads so it exists on hosts. Update docs and the environment pages.
+
+### 2. Agent control surface (large, the main competitive gap)
+- Bring the CLI to parity with `send`, `output`/`capture`, `events` (NDJSON), `wait`, pane operations and `--json` everywhere, with stable exit codes. Operations that already exist on the daemon (`operation.*`, `process.*`) are reused; the CLI never reimplements them.
+- Add an MCP server (stdio first, `beaglectl mcp`) exposing: list sessions and processes, run a command and capture output and exit code, send input, read output, wait for a state, kill. Reads and executions are separate scopes. Check ordering keys and the capability boundary for any new RPC.
+- `beaglectl hooks install claude|codex|gemini` writes the hook configuration (with a dry run and a backup), instead of only printing it.
+
+### 3. Transfer rework (the instruction of 2026-11-07)
+Current state: WSL uses `rsync -a` or `cp -a`; SSH streams a gzip tar into `tar xzf -`; single-file `/upload` writes through `file.write` with no compression and a 50 MiB cap; there is no download of directories.
+- **Folder sync is a delta sync.** Compare a manifest (path, size, mtime, and a hash where needed) with the host and send only what changed, with deletion as an explicit option. On WSL keep `rsync`. For SSH, use `rsync` on the host when it exists through the SSH exec channel, and fall back to the manifest delta over the tar stream when it does not. Windows has no rsync client, so a rolling-checksum delta for large changed files is optional and measured before it is built.
+- **Compression only when it pays.** Skip already-compressed types (zip, gz, zst, jpg, png, mp4, pdf and similar); compress otherwise when the payload is large enough that the measured time saving exceeds the CPU cost; prefer zstd where both ends have it, else gzip. Apply the same rule to single files and to `/download`.
+- **Remove the cap by streaming** single files through the same path instead of `file.write`.
+- **Directory download** (`/sync down`) using the same engine in reverse.
+- Tests: unchanged files transfer zero bytes; an interrupted sync resumes; incompressible files are not compressed; symlink and path-traversal protections from the current implementation are kept.
+
+### 4. Workspace features (audit first)
+Audit splits, zoom, floating panes, key sequences, command palette and the command-block actions in the frontend; list what is missing; then build the smallest set that makes the herdr-style workflow work: a sidebar of every agent across every host with working / blocked / done / idle, a goto picker that filters by state, and "wait until blocked" for agents. Much of the state already exists (`resolveActivityState`, the dock); the missing piece is one cross-host list.
+
+### 5. Shell integration
+Interpret OSC 133 in the server emulator and the frontend so prompts and command boundaries are known for PTY sessions; use it for prompt-to-prompt jumping and for exit status on PTY blocks. Emulator work lives in `third_party/XTerm.NET` and must be re-synced with the fork.
+
+### 6. Smaller items
+`llms.txt` and `.md` page output for the docs site; Ghostty and iTerm theme import (audit the current theme model first); OSC 52 clipboard set; agent-auth fixes from the 2026-11-07 SSH review (surface the server's allowed methods; keep agent keys when a passphrase-protected key is named; wire certificates).
+
+## Out of scope for now
+Web and mobile clients and peer-to-peer relay access (bterm.dev, Rex) are separate products of their own; a built-in Tailscale-style listener is the nearest cheap equivalent and is not planned.
+
+## Gaps from the herdr-demo recreation write-up (revised 2026-11-07)
+
+Source: `Downloads/Recreating the herdr demo with Beagle Term — plus agentic terminal comparison.md`, rewritten against this repo at commit `4200157`. The reference video is confirmed as NetworkChuck's "you need to use Herdr RIGHT NOW!!" (`9_FzA-J9S2E`, 20:31). Its competitor facts (stars, funding, other products' architecture) are third-party and unchecked here.
+
+The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. Seven shots can be recorded today; the rest wait on the gaps below. IDs G1-G9 are unchanged; G10-G13 are new from the video.
+
+| ID | Gap (shots) | Status | What exists | Work left |
+|---|---|---|---|---|
+| G5 | Agent-callable pane control (11, 12) | Partial | `beaglectl term list/read/send/key/wait/kill`; `beaglectl mcp` exposes `terminal_*`, `run_command`, `operation_*` | Split, close and rename verbs; an installable skill file; one env-var contract (fix `BEAGLE_TERMINAL_SOCKET/AUTH` vs `BEAGLE_SOCKET/KEY`) |
+| G9 | Objects an agent can read (15) | Partial | Widgets render objects; `beaglectl widget <id>` calls `widget.get` | MCP tool and `beaglectl objects --json` returning an execution's typed objects |
+| G2 | OSC 7501 / 99 self-report (7, 8) | Partial | OSC 9, 9;4, 777, 1337 BeagleState/BeagleStatus | Add 7501 and 99; self-report outranks heuristics |
+| G1 | Detect bare `claude`/`codex` in a PTY pane (4, 7) | Missing | `/claude`, `/pilot`, `/acp` chats report state | Process-name plus screen heuristics feeding the activity vocabulary |
+| G12 | One-command agent setup (2) | Partial | `beaglectl hooks print claude\|codex\|gemini` | `hooks install` that writes it, with dry run and backup |
+| G3 | One agent list across desktops and hosts (7, 14) | Missing | Dock and state ring per desktop | Cross-host list with counts and last status line |
+| G10 | Go-to overlay with state filters and search (6, 9) | Missing | none | Overlay of desktops, tabs, terminals; filters needs-input / working / idle / exited; full-text search |
+| G11 | Split panes (4) | Audit | No split code found by name | Confirm the layout model; add split, move, resize if absent |
+| G4 | Sound and jump-to-latest-blocked (8) | Partial | `attention.svelte.ts` escalates to tab and OS | Sound option; jump shortcut; toast click focuses the terminal |
+| G6 | Child agent reports to its parent (12) | Missing | `terminal_wait` lets a parent poll | Push a child's finish or question into the parent's input |
+| G13 | Agent per git worktree (13) | Partial | Worktree support in git functions and capabilities | Spawn an agent in a new worktree; show the branch per terminal |
+| G8 | Cross-machine agent addressing (14) | Missing | Hosts open as separate desktops | Address a terminal on another host from the CLI and MCP; launch argument that opens a host |
+| G7 | Survive client close and daemon restart (3, 16) | Shipped | Journals; recovered chats with Resume | E2E for the demo beat; auto-update still stops the local daemon by design (decision pending) |
+
+Shortest path to a full recording: G5 and G9 (shots 11, 12, 15), then G10 and G3 (shots 6, 7, 9), then G1 and G2.
+
+Also from the write-up:
+- Positioning: match the glance-and-route basics, then win on objects instead of text, Windows and PowerShell first, and one stack with agnt and LCI. Read the open protocols (OSC 7501/9/99/777, ACP).
+- Windows rival to beat: Microsoft's Intelligent Terminal (ACP agent pane, failed-command hand-off, confirmation before agent-proposed commands). Add the last two to the audit list.
+- bterm.dev has command blocks (copy, rerun, share) worth matching and no Windows client.
+- Platforms: BeagleTerm is Windows 11 only today; demo copy must say so.
+- Licence: none chosen (README). Decision for you.
+- Recording notes: name the CLI `beaglectl`; Authenticode is absent so SmartScreen warns (trim that frame); after a daemon restart chats return read-only until Resume.
+
+### Order
+G5 and G9, then G10 and G3, then G2 and G1, then G12, G4, G7, G8, then G11, G13, G6.
+
+## Open questions
+1. Licence for the public repo.
+2. Whether a Windows update should keep the local daemon (and so running local agents) alive.
+3. Full 14-chapter tutorial pacing, or a tighter 5-minute cut built around shot 15.

@@ -243,14 +243,21 @@ public class CommandExitCodeTests
         public Stream ReaderStream => Reader;
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
-        public int ExitCode => 0;
+        // Like a real connection, the code is set BEFORE the exit is signalled, and the read loop
+        // may take it from here when it wins the race with the ProcessExited event. Both paths
+        // must therefore agree; what must never appear is an invented 0.
+        private int _exitCode;
+        public int ExitCode => Volatile.Read(ref _exitCode);
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
-        // true => the read loop's "synthesize exit 0" branch is available; the real code must still win.
         public bool WaitForExit(int ms) => true;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose() => Reader.SignalEof();
-        public void FireExited(int code) => ProcessExited?.Invoke(this, MakeExitArgs(code));
+        public void FireExited(int code)
+        {
+            Volatile.Write(ref _exitCode, code);
+            ProcessExited?.Invoke(this, MakeExitArgs(code));
+        }
     }
 
     /// <summary>Porta.Pty.PtyExitedEventArgs has only a non-public ctor; build one via reflection.</summary>

@@ -139,51 +139,6 @@ git reflog
 # - SHA copying
 ```
 
-## Configuration
-
-```kdl
-git {
-    widgets {
-        status "GitStatusWidget"
-        blame "GitBlameWidget"
-        dag "GitDagWidget"
-        bisect "GitBisectWidget"
-    }
-    display {
-        show-avatars true
-        show-timestamps true
-        compact-status false
-    }
-    commands {
-        status "Invoke-BeagleGitStatus"
-        blame "Invoke-BeagleGitBlame"
-        dag "Invoke-BeagleGitDag"
-    }
-}
-```
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| `g s` | Show git status |
-| `g b` | Show branch manager |
-| `g l` | Show git log |
-| `g d` | Show git diff |
-| `g B` | Start git bisect |
-
-## Aliases
-
-BeagleTerm provides convenient aliases:
-
-```powershell
-# Add to your PowerShell profile
-Set-Alias gs Invoke-BeagleGitStatus
-Set-Alias gb Invoke-BeagleGitBranch
-Set-Alias gl Invoke-BeagleGitLog
-Set-Alias gd Invoke-BeagleGitDiff
-```
-
 ## Technical Implementation
 
 ```

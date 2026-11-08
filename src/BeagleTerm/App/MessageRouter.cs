@@ -28,6 +28,7 @@ public sealed class MessageRouter : IDisposable
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
     private readonly ControlSocketHandler _controlSocketHandler;
+    private readonly Browser.BrowserHub _browserHub;
     private readonly SessionManager _sessionManager;
     private readonly ConcurrentDictionary<string, string> _backgroundedExecutions = new();
     private readonly SessionTransportRegistry _sessionTransportRegistry;
@@ -58,9 +59,11 @@ public sealed class MessageRouter : IDisposable
         _eventBridge = new EventBridge(_dispatcher.Sender, _services, _sessionTransportRegistry);
         _eventBridge.WireAll();
 
+        _browserHub = new Browser.BrowserHub(_dispatcher.Sender);
         _controlSocketHandler = new ControlSocketHandler(
             _services,
-            _dispatcher.Sender);
+            _dispatcher.Sender,
+            _browserHub);
 
         WireControlSocket();
         _ = StartControlSocketAsync();
@@ -79,7 +82,7 @@ public sealed class MessageRouter : IDisposable
     /// <summary>
     /// Starts the control socket and advertises it ONLY if it actually came up.
     ///
-    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the bterm CLI
+    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the beaglectl CLI
     /// finds us. Publishing them unconditionally — as this did while StartAsync was fired
     /// fire-and-forget — meant a failed bind handed every terminal a socket path that never
     /// accepts, with the start exception lost on an unobserved task.
@@ -94,7 +97,7 @@ public sealed class MessageRouter : IDisposable
             {
                 DiagnosticLog.Log(
                     "[MessageRouter] Control socket did not start — not advertising " +
-                    "BEAGLE_CONTROL_SOCKET; the bterm CLI will be unavailable this session");
+                    "BEAGLE_CONTROL_SOCKET; the beaglectl CLI will be unavailable this session");
                 return;
             }
 
@@ -179,6 +182,8 @@ public sealed class MessageRouter : IDisposable
                     id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
 
+            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
+
             new PtyMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 _ptyCoordinator.BackgroundedPtySessions),
@@ -214,7 +219,7 @@ public sealed class MessageRouter : IDisposable
 
             new JobMessageHandler(_dispatcher.Sender, runtimeResolver),
 
-            new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager, _services.MediaServer),
 
             new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -345,8 +350,9 @@ public sealed class MessageRouter : IDisposable
     /// also stops the local daemon. Registered by the host, which owns the window — the router
     /// cannot close what it does not hold.
     /// </summary>
-    internal void RegisterAppHandlers(Action<AppCommand> onCommand)
+    internal void RegisterAppHandlers(Action<AppCommand> onCommand, Func<bool, Task<string[]>>? pickPaths = null)
     {
+        new DialogMessageHandler(_dispatcher.Sender, pickPaths).Register(_dispatcher.RegisterHandler);
         _dispatcher.RegisterHandler("app:exit", _ => { onCommand(AppCommand.Exit); return Task.CompletedTask; });
         _dispatcher.RegisterHandler("app:closeAll", _ => { onCommand(AppCommand.CloseAll); return Task.CompletedTask; });
     }
@@ -363,6 +369,7 @@ public sealed class MessageRouter : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
         _dispatcher?.Dispose();

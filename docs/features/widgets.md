@@ -7,255 +7,102 @@ sidebar_position: 4
 
 # Widget System
 
-BeagleTerm renders PowerShell output as interactive widgets instead of plain text.
+BeagleTerm renders structured PowerShell output as tables, and renders a smaller set of
+payloads as widgets. This page lists the widgets that have a renderer today and how each
+one is reached.
 
-## Overview
+## How output becomes a widget
 
-The widget system transforms structured PowerShell output into rich UI components:
+1. A PowerShell object reaches the backend. A converter in
+   `src/BeagleTerm.Services/Converters/` (`GitObjectConverter`, `FileSystemObjectConverter`,
+   `ProcessObjectConverter`, ...) assigns it an `ObjectKind` and a widget kind string, which
+   the frontend receives as `ObjectData.widget`.
+2. An object that carries a `__BeagleWidget` property (the bundled PowerShell scripts under
+   `src/BeagleTerm.Core/PowerShell/Scripts/` set it) is tagged with that kind by
+   `PluginWidgetConverter`.
+3. In the main output stream an object is shown by `ObjectTable.svelte`. Git objects also
+   spawn a **widget panel** (see below).
+4. `WidgetRenderer.svelte` maps a widget kind to a component. It is mounted by
+   `WidgetPanel.svelte` and by `BackgroundProcessList.svelte` (for `{type: 'widget'}`
+   outputs of a backgrounded command). Nothing in the frontend source currently constructs
+   a `{type: 'widget'}` output, so the plain widgets below are renderable but are not
+   produced by the main output path.
 
-```
-Raw PowerShell Output          BeagleTerm Widget
-─────────────────────         ─────────────────
-Server started on             ┌─────────────────────┐
-port 3000                     │  Server Ready       │
-                            │  ─────────────────   │
-                            │  ● Running           │
-                            │  Port: 3000          │
-                            │  URL: http://local...│
-                            │  [Connect]  [Restart]│
-                            └─────────────────────┘
-```
+A kind with no loader renders as `Widget: <kind>` followed by the raw JSON. The TypeScript
+`WidgetKind` union in `types/terminal.ts` also lists `httpRequest`, `sqlResult`,
+`noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`
+and `metrics`. These have no loader and are not shipped widgets.
 
-## Built-in Widgets
+## Plain widgets
 
-### ServerReadyWidget
+A plain widget receives only `data` and cannot acquire a repository binding. Loaders are in
+`plainWidgetLoaders` in `WidgetRenderer.svelte`.
 
-Displays dev server status with connection actions.
+| Kind | Component | What it shows |
+|------|-----------|---------------|
+| `serverReady` | `ServerReadyWidget` | "Server Ready", the URL as a button that opens it in a new window, the port, and an optional framework badge |
+| `testResult` | `TestResultWidget` | "Tests Passed" / "Tests Failed", a pass/fail/skip bar, counts, optional duration and file |
+| `compilationError` | `CompilationErrorWidget` | One error: code, message, and `file:line:column` |
+| `buildResult` | `BuildResultWidget` | Success or failure banner with optional tool name and duration |
+| `stdinPrompt` | `StdinPromptWidget` | The prompt text, a text field and a Send button that sends `pty:input` for the process |
+| `progress` | `ProgressWidget` | Label, percent, bar, optional ETA and a current/total detail line |
+| `serviceStatus` | `ServiceStatusWidget` | Service name, status dot, optional port, health and uptime |
+| `apiResponse` | `ApiResponseWidget` | An HTTP response with collapsible request headers, request body and response headers |
+| `dbResultGrid` | `DbResultGridWidget` | A query result grid with a collapsible query |
+| `fileGrid` | `FileGridWidget` | File and directory rows (listings, disk usage, file search) |
+| `processGrid` | `ProcessGridWidget` | Process rows |
+| `serviceGrid` | `ServiceGridWidget` | Service rows |
+| `networkGrid` | `NetworkGridWidget` | Connections, listeners, interfaces, ping, trace and port-test rows |
+| `codeGrid` | `CodeGridWidget` | Code symbols, functions, types, search results and complexity reports |
+| `transferProgress` | `TransferProgressWidget` | A file transfer: bar, speed and ETA, a Cancel button while active and Retry after an error; reads state from the transfer store by `transferId` |
 
-```powershell
-Invoke-BeagleWaitForServer -Url "http://localhost:3000"
-```
+The six grid widgets (`dbResultGrid`, `fileGrid`, `processGrid`, `serviceGrid`,
+`networkGrid`, `codeGrid`) sort by clicking a column header and page 50 rows at a time.
+The converters assign `fileGrid`, `processGrid`, `serviceGrid`, `networkGrid`, `codeGrid`,
+`dbResultGrid` and `apiResponse`; the bundled PowerShell scripts set the same names through
+`__BeagleWidget`.
 
-**Features:**
-- Live status indicator
-- Connect button to open URL
-- Restart button
-- Auto-refresh option
+`serverReady`, `testResult`, `compilationError` and `buildResult` also exist as typed
+notification payloads (`src/BeagleTerm/Notifications/NotificationTypes.cs`).
 
-### TestResultWidget
+## Session-bound git panels
 
-Shows test results with pass/fail counts and navigation.
+These need a repository binding and render only as a panel. Without one, `WidgetRenderer`
+shows "`<kind>` needs a repository -- open it as a panel."
 
-```powershell
-Invoke-BeagleTestRunner -Command "npm test"
-```
+| Kind | Component |
+|------|-----------|
+| `gitStatus` | `GitStatusWidget` |
+| `gitDag` | `GitDagWidget` |
+| `gitBlame` | `GitBlameWidget` |
+| `gitBisect` | `GitBisectWidget` |
+| `gitConflict` | `GitConflictWidget` |
 
-**Features:**
-- Pass/fail/skip counts
-- Test suite breakdown
-- Click to view details
-- Export results
+Their behaviour is described in [Git Integration](/features/git-integration).
 
-### BuildResultWidget
+A panel is identified by (session manager id, repository path, kind). Both come from the
+object that spawned it, so `git status`, `cd ../web`, `git status` produces two panels.
+Running the command again in the same working tree refreshes the existing panel.
 
-Displays build status and duration.
+- **Disconnect** freezes a panel: it stops querying, keeps its last data on screen marked
+  stale, and **Reconnect** resumes against the same binding. **Close** removes it.
+- **Persistence.** Only `gitStatus`, `gitBisect` and `gitConflict` are saved with the
+  desktop layout and restored after a reload. A restored panel starts empty and refills
+  itself (`git:statusRefresh`, `git:bisect:status`, `git:mergeState`). `gitDag` and
+  `gitBlame` are not restored, because their contents come from a command with arguments
+  the binding does not store.
 
-```powershell
-Invoke-BeagleBuildRunner -Command "dotnet build"
-```
+Source: `src/BeagleTerm.Frontend/src/lib/stores/widget-panels.svelte.ts`.
 
-**Features:**
-- Success/failure status
-- Build duration
-- Output file links
-- Error details on failure
+## Plugin widgets
 
-### CompilationErrorWidget
-
-Shows compiler errors with source navigation.
-
-```powershell
-Invoke-BeagleBuildRunner -Command "go build"
-```
-
-**Features:**
-- Error/warning counts
-- File and line number links
-- Error message expansion
-- Quick fix suggestions
-
-### ProgressWidget
-
-Renders progress bars for long operations.
-
-```powershell
-Invoke-BeagleProgress -Activity "Installing packages" -Status "Running"
-```
-
-**Features:**
-- Multiple progress styles
-- Status messages
-- Time estimates
-- Cancel button
-
-### StdinPromptWidget
-
-Interactive stdin input for CLI tools.
-
-```powershell
-Invoke-BeagleInteractiveCommand -Command "npm init"
-```
-
-**Features:**
-- Text input field
-- Submit/cancel buttons
-- Password masking option
-- Default value support
-
-### ServiceStatusWidget
-
-Displays service status with actions.
-
-```powershell
-Get-Service | Format-BeagleServiceStatus
-```
-
-**Features:**
-- Status indicators (running/stopped)
-- Start/Stop/Restart actions
-- Service details panel
-- Dependencies visualization
-
-### GitStatusWidget
-
-Rich git status display (see [Git Integration](/features/git-integration))
-
-### GitDagWidget
-
-Interactive commit graph (see [Git Integration](/features/git-integration))
-
-### GitBlameWidget
-
-Line-by-line blame viewer (see [Git Integration](/features/git-integration))
-
-### GitBisectWidget
-
-Interactive bisect session (see [Git Integration](/features/git-integration))
-
-## Widget Display
-
-### Output Type Mapping
-
-BeagleTerm automatically maps PowerShell types to widgets:
-
-| PowerShell Type | Widget |
-|-----------------|--------|
-| `ServerReady` | `ServerReadyWidget` |
-| `TestResult` | `TestResultWidget` |
-| `BuildResult` | `BuildResultWidget` |
-| `CompilationError` | `CompilationErrorWidget` |
-| `ProgressRecord` | `ProgressWidget` |
-| `StdinRequest` | `StdinPromptWidget` |
-| `ServiceController[]` | `ServiceStatusWidget` |
-| `PSGitStatus` | `GitStatusWidget` |
-| `PSGitCommit[]` | `GitDagWidget` |
-| `PSGitBlameLine[]` | `GitBlameWidget` |
-| Default | `ObjectTableWidget` |
-
-### Forcing Widget Display
-
-```powershell
-# Force specific widget
-Get-Process | Format-BeagleWidget -Widget "ObjectTableWidget"
-
-# List available widgets
-Get-BeagleWidgetList
-```
-
-## Creating Custom Widgets
-
-See the [Plugin Development](/plugins/manifest) guide for creating custom widgets.
-
-## Widget Configuration
-
-```kdl
-widgets {
-    default "ObjectTableWidget"
-    max-height 500
-    auto-refresh true
-    refresh-interval 5000
-
-    options {
-        show-headers true
-        sortable true
-        filterable true
-        exportable true
-    }
-
-    theme {
-        compact false
-        animations true
-    }
-}
-```
-
-## Widget Lifecycle
-
-```
-┌─────────────────────────────────────────────────────┐
-│ Widget Lifecycle                                     │
-├─────────────────────────────────────────────────────┤
-│  1. PowerShell outputs object                       │
-│           ↓                                         │
-│  2. Backend detects output type                    │
-│           ↓                                         │
-│  3. Select appropriate widget renderer             │
-│           ↓                                         │
-│  4. Serialize widget state to JSON                 │
-│           ↓                                         │
-│  5. Frontend renders widget                         │
-│           ↓                                         │
-│  6. Widget receives user interactions               │
-│           ↓                                         │
-│  7. Events sent back to backend                     │
-│           ↓                                         │
-│  8. Widget updates or closes                       │
-└─────────────────────────────────────────────────────┘
-```
-
-## Widget Events
-
-Widgets emit and receive events:
-
-```typescript
-// Widget sends event
-widget.send('action', { type: 'connect', url: 'http://localhost:3000' });
-
-// Frontend receives and processes
-Events.On('beagle:widget:action', (data) => {
-  if (data.type === 'connect') {
-    openBrowser(data.url);
-  }
-});
-```
+A kind that is not built in is looked up in the plugin registry
+(`pluginRegistry.getWidget(kind)`) and rendered through `PluginWidgetWrapper`. See the
+[Plugin Development](/plugins/manifest) guide.
 
 ## Troubleshooting
 
-### Widget Not Rendering
-
-```powershell
-# Check output type is registered
-Get-BeagleOutputTypeRegistry
-
-# Verify widget is loaded
-Get-BeagleLoadedWidgets
-
-# Force re-render
-Clear-WidgetCache
-```
-
-### Widget Not Responding
-
-- Check browser console for errors
-- Verify WebSocket connection is active
-- Restart widget: `/widget-restart`
+- If a widget shows `Widget: <kind>` with JSON, no loader or plugin is registered for that
+  kind.
+- If a panel shows stale data, it is disconnected; use Reconnect.
+- A render failure shows "Widget render error (<kind>)" with a Retry button.

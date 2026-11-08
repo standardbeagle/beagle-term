@@ -72,6 +72,7 @@ jobs:
           -c Debug
           -p:SkipFrontend=true
           --filter "Category!=Live"
+          --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=test-results.trx"
           --results-directory ${{ github.workspace }}/test-results
 

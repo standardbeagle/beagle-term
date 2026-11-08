@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Exit statuses for `bterm op wait`/`cancel`, chosen so a script can branch on them without parsing JSON.
+// Exit statuses for `beaglectl op wait`/`cancel`, chosen so a script can branch on them without parsing JSON.
 const (
 	exitTimedOut  = 124 // still running when --timeout passed (the same code timeout(1) uses)
 	exitCancelled = 130 // ended because it was cancelled
@@ -24,11 +24,11 @@ type operation struct {
 	Tail        *string `json:"tail"`
 }
 
-// cmdOp implements `bterm op list|get|wait|cancel`. These talk to the session-server daemon, not the
+// cmdOp implements `beaglectl op list|get|wait|cancel`. These talk to the session-server daemon, not the
 // GUI, so they work with the window closed and for work another client started.
 func cmdOp(args []string) {
 	if len(args) == 0 {
-		fatal("op requires a subcommand\nUsage: bterm op start|list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
+		fatal("op requires a subcommand\nUsage: beaglectl op start|list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
 	}
 	sub, rest := args[0], args[1:]
 	host, rest := takeHostFlag(rest)
@@ -70,13 +70,13 @@ func cmdOp(args []string) {
 		if err != nil {
 			var rpcErr *RPCError
 			if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
-				fmt.Fprintf(os.Stderr, "bterm: %s\n", rpcErr.Message)
+				fmt.Fprintf(os.Stderr, "beaglectl: %s\n", rpcErr.Message)
 				os.Exit(exitNotFound)
 			}
 			if holder := holderOf(err); holder != "" {
 				// The daemon refuses to let one client stop work another is attached to, unless the
 				// caller names that holder. Say who it is so the override is a decision, not a guess.
-				fmt.Fprintf(os.Stderr, "bterm: %v\nbterm: held by client %s; to stop it anyway: bterm op %s %s --force %s\n",
+				fmt.Fprintf(os.Stderr, "beaglectl: %v\nbeaglectl: held by client %s; to stop it anyway: beaglectl op %s %s --force %s\n",
 					err, holder, sub, remaining[0], holder)
 				os.Exit(1)
 			}

@@ -15,6 +15,8 @@ installed on the host.
 | `OSC 9 ; text` | Notification (iTerm2/ConEmu style; Claude Code and Codex already emit it) |
 | `OSC 9 ; 4 ; st ; pct` | Progress bar. `st`: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused. `pct` 0-100 |
 | `OSC 777 ; notify ; title ; body` | Notification (urxvt/kitty style) |
+| `OSC 99 ; i=ID:p=title\|body ; text` | Notification in the kitty protocol. `p` defaults to `title`; `e=1` means the text is base64. A title and a body arrive as two sequences. Other parts (icons, buttons, queries) are ignored |
+| `OSC 7501 ; state=S:app=NAME` | Agent self-report (herdr). `S` is `blocked` (needs you), `working`, `idle` or `done`. An unknown state is ignored |
 | `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state. Wins over screen-reading until the user types or the program prints fresh output |
 | `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card. Empty clears it |
 
@@ -34,8 +36,9 @@ notifications keeps only the newest 8 and delivers them once.
 
 ## Ready-made hooks
 
-`bterm hooks print <claude|codex|gemini>` prints the config for that CLI. It never writes it; paste it
-into your own settings.
+`beaglectl hooks print <claude|codex|gemini>` prints the config for that CLI.
+
+`beaglectl hooks install <claude|codex|gemini>` merges it into that CLI's settings file (`~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.codex/config.toml`). It keeps your existing settings and hooks, skips an event that already reports to BeagleTerm, and saves the previous file as `<name>.beagle-bak-<time>` before writing. `--dry-run` shows the result without writing, and `--project` targets the current directory's `.claude/settings.json` or `.gemini/settings.json`. It refuses a settings file that is not plain JSON, and a Codex config that already sets `notify`, and tells you to merge by hand with `hooks print`.
 
 | CLI | Mapping |
 |---|---|
@@ -43,7 +46,7 @@ into your own settings.
 | Codex | `notify` program: turn complete -> idle + a notification |
 | Gemini CLI | notification hook -> needs-input, after-agent hook -> idle (event names vary by release; check your version) |
 
-On native Windows there is no `/dev/tty`; use `bterm activity report --state working|needs-input|idle
+On native Windows there is no `/dev/tty`; use `beaglectl activity report --state working|needs-input|idle
 [--status text] [--progress N] [--notify body] [--notify-title title]` instead. It reads `BEAGLE_PROCESS_ID` from the
 terminal's environment.
 

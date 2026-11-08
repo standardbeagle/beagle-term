@@ -63,6 +63,30 @@ function Get-PayloadHash {
     return $hash.Trim()
 }
 
+# Builds the beaglectl command-line tool (tools/beaglectl, Go) for one target. Static
+# (CGO off) so the Linux build runs on any host the session server is deployed to, with no libc
+# or runtime to match. The version is stamped from -Version, like the .NET assemblies.
+function Build-Beaglectl {
+    param([Parameter(Mandatory)][string]$Goos, [Parameter(Mandatory)][string]$Output)
+
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        throw "Go is required to build beaglectl (tools/beaglectl), and 'go' is not on PATH. Refusing to ship a package without it."
+    }
+    $ldflags = '-s -w'
+    if ($Version) { $ldflags += " -X main.version=$Version" }
+    $oldGoos, $oldGoarch, $oldCgo = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+    try {
+        $env:GOOS = $Goos; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
+        Push-Location (Join-Path $repo 'tools\beaglectl')
+        try {
+            & go build -trimpath -ldflags $ldflags -o $Output .
+            if ($LASTEXITCODE -ne 0) { throw "go build failed for beaglectl ($Goos, exit $LASTEXITCODE)" }
+        } finally { Pop-Location }
+    } finally {
+        $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $oldGoos, $oldGoarch, $oldCgo
+    }
+}
+
 $rid        = 'win-x64'
 $publishDir = Join-Path $repo "publish\$rid"
 $project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
@@ -138,6 +162,12 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
         }
     }
 
+    # beaglectl rides in every host payload, so a terminal on a WSL/SSH host can run it: the
+    # daemon puts its own directory on the PATH of the terminals it spawns (PtyEnvironment).
+    # Built BEFORE the hash below, which covers every file in the directory.
+    Write-Host "==> Building beaglectl (linux) into session-server/$variant" -ForegroundColor Cyan
+    Build-Beaglectl -Goos 'linux' -Output (Join-Path $dst 'beaglectl')
+
     # tar.gz + .hash alongside the directory
     $tar  = "$dst.tar.gz"
     $hash = "$dst.hash"
@@ -186,6 +216,12 @@ foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
 }
 Remove-Item -Recurse -Force $serverStage
 Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
+
+# --- beaglectl, beside the app ------------------------------------------------------
+# The local daemon runs from this directory and puts it on the PATH of every terminal it spawns
+# (PtyEnvironment.AppendToolDirectory), so the tool is found with no PATH edit and no install step.
+Write-Host "==> Building beaglectl (windows)" -ForegroundColor Cyan
+Build-Beaglectl -Goos 'windows' -Output (Join-Path $publishDir 'beaglectl.exe')
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one

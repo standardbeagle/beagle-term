@@ -14,13 +14,16 @@ internal sealed class ControlSocketHandler
 {
     private readonly ServiceContainer _services;
     private readonly Handlers.MessageSender _sender;
+    private readonly Browser.BrowserHub? _browser;
 
     public ControlSocketHandler(
         ServiceContainer services,
-        Handlers.MessageSender sender)
+        Handlers.MessageSender sender,
+        Browser.BrowserHub? browser = null)
     {
         _services = services;
         _sender = sender;
+        _browser = browser;
     }
 
     /// <summary>
@@ -37,6 +40,20 @@ internal sealed class ControlSocketHandler
 
     public void Wire()
     {
+        if (_browser is { } hub)
+        {
+            _services.ControlSocket.BrowserHandler = (p, ct) =>
+            {
+                var cmd = p.GetProperty("cmd").GetString()!;
+                var panelId = p.TryGetProperty("panelId", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null;
+                JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind != JsonValueKind.Null ? a.Clone() : null;
+                TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.TryGetInt32(out var ms) && ms > 0
+                    ? TimeSpan.FromMilliseconds(ms) : null;
+                return hub.CallAsync(cmd, panelId, args, timeout, ct).ContinueWith(
+                    task => (object?)task.GetAwaiter().GetResult(), TaskScheduler.Default);
+            };
+        }
+
         _services.ControlSocket.ExecHandler = async (command, sessionId) =>
         {
             var context = _services.SessionContextManager.GetContextForSession(sessionId);

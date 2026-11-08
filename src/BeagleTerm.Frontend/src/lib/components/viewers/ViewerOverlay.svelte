@@ -58,6 +58,7 @@
     path: string;
     exists?: boolean;
     viewerType?: string;
+    mediaUrl?: string | null;
     mimeType?: string;
     size?: number;
     error?: string;
@@ -107,7 +108,9 @@
 
         let url = '';
         if (viewer === 'iframe') {
-          url = buildSessionFileUrl(path, owner);
+          // Video and audio come from the backend's media server when it offers one: it answers
+          // Range requests, so a video seeks and a file past the whole-file cap plays.
+          url = typeof payload.mediaUrl === 'string' && payload.mediaUrl ? payload.mediaUrl : buildSessionFileUrl(path, owner);
           iframeUrl = url;
         }
 

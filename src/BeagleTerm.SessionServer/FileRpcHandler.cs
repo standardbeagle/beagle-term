@@ -469,6 +469,16 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             }
 
             var info = new FileInfo(resolved);
+
+            // A ranged serve is how a viewer streams a file bigger than the whole-file cap: media
+            // elements ask for the bytes they are about to play, never the entire file.
+            if (GetLongParam(request, "length") is { } rangeLength)
+            {
+                await ServeRangeAsync(client, request, resolved, info.Length, GetLongParam(request, "offset") ?? 0,
+                    rangeLength, cancellationToken);
+                return;
+            }
+
             if (info.Length > MaxFileBytes)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -508,6 +518,63 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.serve", ex,
                 cancellationToken);
         }
+    }
+
+    /// <summary>Most bytes one ranged <c>file.serve</c> returns. The caller asks again for the rest.</summary>
+    internal const long MaxRangeBytes = 8L * 1024 * 1024;
+
+    /// <summary>Public (allowlisted) message for a range that starts at or past the end of the file.</summary>
+    internal const string RangeNotSatisfiableMessage = "Range not satisfiable";
+
+    /// <summary>
+    /// <c>file.serve</c> with <c>offset</c> and <c>length</c>: one slice of a file, at most
+    /// <see cref="MaxRangeBytes"/>, with no limit on the file's own size. The reply carries the slice
+    /// (<c>content</c>, <c>size</c> = its length), where it starts (<c>offset</c>) and the file's
+    /// whole length (<c>totalSize</c>) so the caller can build a <c>Content-Range</c>. Only the slice
+    /// is charged to the budget.
+    /// </summary>
+    private async Task ServeRangeAsync(ServerClient client, JsonRpcRequest request, string resolved,
+        long total, long offset, long length, CancellationToken cancellationToken)
+    {
+        if (offset < 0 || length <= 0 || (offset >= total && total > 0) || (total == 0 && offset > 0))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                RangeNotSatisfiableMessage, cancellationToken);
+            return;
+        }
+
+        var count = Math.Min(Math.Min(length, MaxRangeBytes), total - offset);
+        using var lease = await _budget.AcquireAsync(ServeCostFactor * count, BudgetWait, cancellationToken);
+        if (lease is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage, cancellationToken);
+            return;
+        }
+
+        var buffer = new byte[count];
+        await using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite, 64 * 1024, useAsync: true))
+        {
+            stream.Seek(offset, SeekOrigin.Begin);
+            var read = 0;
+            while (read < buffer.Length)
+            {
+                var n = await stream.ReadAsync(buffer.AsMemory(read), cancellationToken);
+                if (n == 0) break; // the file shrank under us: return what is there
+                read += n;
+            }
+            if (read < buffer.Length) Array.Resize(ref buffer, read);
+        }
+
+        await client.WriteResponseAsync(request.Id,
+            new
+            {
+                content = Convert.ToBase64String(buffer),
+                mimeType = MimeTypeResolver.GetMimeType(resolved),
+                size = (long)buffer.Length,
+                offset,
+                totalSize = total,
+            }, cancellationToken);
     }
 
     /// <summary>

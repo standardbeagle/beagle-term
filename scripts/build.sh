@@ -11,6 +11,30 @@ RIDS=(linux-x64 win-x64 osx-x64 osx-arm64)
 # Session server only targets Unix platforms (runs inside WSL/SSH remotes)
 SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 
+# Builds the beaglectl command-line tool (tools/beaglectl, Go) for a .NET RID into $2. Static
+# (CGO off), so the Linux build runs on any host the payload is deployed to. The daemon puts its
+# own directory on the PATH of the terminals it spawns (PtyEnvironment), so the tool needs no
+# install step wherever it sits beside the server or the app. BEAGLE_VERSION stamps `beaglectl version`.
+build_beaglectl() {
+    local rid="$1" out="$2" goos goarch
+    case "$rid" in
+        linux-x64)  goos=linux;   goarch=amd64 ;;
+        win-x64)    goos=windows; goarch=amd64 ;;
+        osx-x64)    goos=darwin;  goarch=amd64 ;;
+        osx-arm64)  goos=darwin;  goarch=arm64 ;;
+        *) echo "ERROR: no beaglectl target for RID $rid" >&2; exit 1 ;;
+    esac
+    local ldflags="-s -w"
+    [ -n "${BEAGLE_VERSION:-}" ] && ldflags="$ldflags -X main.version=$BEAGLE_VERSION"
+    echo "==> Building beaglectl ($goos/$goarch) -> $out"
+    (cd "$REPO_ROOT/tools/beaglectl" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$out" .)
+}
+
+if ! command -v go >/dev/null 2>&1; then
+    echo "ERROR: go not found — beaglectl (tools/beaglectl) is part of every package, and shipping one without it fails verification." >&2
+    exit 1
+fi
+
 # Content hash of a deployed payload, written to the .hash sidecar that stale-server
 # detection compares against.
 #
@@ -128,6 +152,12 @@ for rid in "${RIDS[@]}"; do
         done
     )
     rm -rf "$local_srv_stage"
+
+    # The command-line tool, beside the app (where the local daemon runs from).
+    case "$rid" in
+        win-*) build_beaglectl "$rid" "$outdir/beaglectl.exe" ;;
+        *)     build_beaglectl "$rid" "$outdir/beaglectl" ;;
+    esac
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -198,6 +228,11 @@ for server_rid in "${SERVER_RIDS[@]}"; do
             fi
         done
     fi
+
+    # beaglectl rides in both payload variants, BEFORE they are embedded and hashed (the hash
+    # covers every file), so a terminal on the host finds it.
+    build_beaglectl "$server_rid" "$server_outdir/beaglectl"
+    cp -f "$server_outdir/beaglectl" "$server_fd_outdir/beaglectl"
 
     # Embed both variants in each main app publish dir
     for rid in "${RIDS[@]}"; do

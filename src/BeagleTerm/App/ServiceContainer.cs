@@ -52,6 +52,7 @@ internal sealed class ServiceContainer : IDisposable
         SessionContextManager = new SessionContextManager(sessionManager, Bridges, _localBridgeManager);
         ConnectionProfileService = new ConnectionProfileService(SessionStore);
         ViewFileServer = new();
+        MediaServer = new MediaServer(ViewFileServer, SessionContextManager);
         LayoutService = new LayoutService(SessionStore);
     }
 
@@ -66,6 +67,7 @@ internal sealed class ServiceContainer : IDisposable
     public SessionContextManager SessionContextManager { get; }
     public ConnectionProfileService ConnectionProfileService { get; }
     public ViewFileServer ViewFileServer { get; }
+    public MediaServer MediaServer { get; }
     public LayoutService LayoutService { get; }
     public LocalSessionBridgeManager LocalBridgeManager => _localBridgeManager;
 
@@ -120,6 +122,7 @@ internal sealed class ServiceContainer : IDisposable
         CopilotService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         NotificationService.Dispose();
+        MediaServer.Dispose();
         SessionContextManager.Dispose();
         _localBridgeManager.Dispose();
         // An injected store belongs to the caller — disposing it would close a connection the

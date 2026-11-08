@@ -1,0 +1,108 @@
+/**
+ * The window's end of the browser-panel bridge (see `src/BeagleTerm/App/Browser/bridge.js`).
+ *
+ * Commands go to the page as `{ __bt: 1, id, cmd, args }` and are answered with `{ __bt: 1, id, ok,
+ * result | error }`. A reply settles the call whose id it carries and no other; unsolicited events
+ * (`ready`, `url`, `navigate`) carry no id and go to the event handler. Nothing here touches the DOM —
+ * the panel supplies `post` (the iframe's `contentWindow.postMessage`) and feeds `handleMessage`
+ * only messages whose `source` is its own iframe.
+ */
+
+export interface BridgeEvent {
+  event: 'ready' | 'url' | 'navigate' | string;
+  url?: string;
+  title?: string;
+}
+
+export interface BridgeClient {
+  call(cmd: string, args: Record<string, unknown> | undefined, timeoutMs?: number): Promise<unknown>;
+  /** Returns true when the message belonged to the bridge protocol. */
+  handleMessage(data: unknown): boolean;
+  /** Fails every call still waiting (the page navigated away or the panel closed). */
+  dispose(reason: string): void;
+}
+
+export const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
+
+export function createBridgeClient(
+  post: (message: Record<string, unknown>) => void,
+  onEvent: (event: BridgeEvent) => void
+): BridgeClient {
+  let nextId = 1;
+  const pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  return {
+    call(cmd, args, timeoutMs = DEFAULT_BRIDGE_TIMEOUT_MS) {
+      const id = nextId++;
+      return new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`The page did not answer "${cmd}" within ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        try {
+          post({ __bt: 1, id, cmd, args: args ?? {} });
+        } catch (e) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      });
+    },
+
+    handleMessage(data) {
+      if (!data || typeof data !== 'object') return false;
+      const m = data as Record<string, unknown>;
+      if (m.__bt !== 1) return false;
+      if (typeof m.id === 'number') {
+        const entry = pending.get(m.id);
+        if (!entry) return true; // late reply to a call that already timed out
+        pending.delete(m.id);
+        clearTimeout(entry.timer);
+        if (m.ok === true) entry.resolve(m.result);
+        else entry.reject(new Error(typeof m.error === 'string' && m.error ? m.error : 'The page reported an error'));
+        return true;
+      }
+      if (typeof m.event === 'string') {
+        onEvent({
+          event: m.event,
+          url: typeof m.url === 'string' ? m.url : undefined,
+          title: typeof m.title === 'string' ? m.title : undefined
+        });
+      }
+      return true;
+    },
+
+    dispose(reason) {
+      for (const [id, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+        pending.delete(id);
+      }
+    }
+  };
+}
+
+/**
+ * Maps an address the page reports (its URL on the loopback proxy) back to the real address the
+ * user asked for. Leaves anything that is not on the proxy untouched.
+ */
+export function toTargetUrl(shown: string, proxyBase: string, targetOrigin: string): string {
+  if (shown === proxyBase || shown.startsWith(proxyBase + '/') || shown.startsWith(proxyBase + '?')) {
+    return targetOrigin + shown.slice(proxyBase.length);
+  }
+  return shown;
+}
+
+/**
+ * What a person typed in an address field, as an address: anything with a scheme is left alone, a bare
+ * `localhost:5173` or `example.com/docs` gets `http://`. Empty input is null.
+ */
+export function normalizeBrowserAddress(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`;
+}

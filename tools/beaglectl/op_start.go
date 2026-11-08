@@ -9,12 +9,12 @@ import (
 	"strings"
 )
 
-// cliSessionKey names the one session manager every `bterm op start` shares. A manager owns a
+// cliSessionKey names the one session manager every `beaglectl op start` shares. A manager owns a
 // PowerShell runspace, so a fresh key per call would leak one per command; a stable key reconnects
 // to the same one.
-const cliSessionKey = "bterm-cli"
+const cliSessionKey = "beaglectl-cli"
 
-// startOptions is what precedes the `--` in `bterm op start`.
+// startOptions is what precedes the `--` in `beaglectl op start`.
 type startOptions struct {
 	cwd        string
 	wait       bool
@@ -53,7 +53,47 @@ func parseStartArgs(args []string) (startOptions, error) {
 			return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", a)
 		}
 	}
-	return opts, fmt.Errorf("op start: put the command after --, e.g. bterm op start -- make test")
+	return opts, fmt.Errorf("op start: put the command after --, e.g. beaglectl op start -- make test")
+}
+
+// startOperation runs command in the daemon and returns its operation and process ids. cwd must already
+// be absolute for the daemon's host. Shared by the CLI and the MCP server, so it never exits.
+func startOperation(client *Client, cwd string, command []string) (opID, processID string, err error) {
+	if len(command) == 0 {
+		return "", "", fmt.Errorf("nothing to run")
+	}
+	conn, err := client.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
+	if err != nil {
+		return "", "", err
+	}
+	var connected struct {
+		SessionManagerID string `json:"sessionManagerId"`
+	}
+	if err := json.Unmarshal(conn, &connected); err != nil || connected.SessionManagerID == "" {
+		return "", "", fmt.Errorf("the daemon did not return a session manager")
+	}
+
+	params := map[string]any{
+		"sessionManagerId": connected.SessionManagerID,
+		"command":          command[0],
+		"args":             command[1:],
+		"cols":             120,
+		"rows":             40,
+	}
+	if cwd != "" {
+		params["cwd"] = cwd
+	}
+	spawned, err := client.Call("process.spawn", params)
+	if err != nil {
+		return "", "", err
+	}
+	var sp struct {
+		ProcessID string `json:"processId"`
+	}
+	if err := json.Unmarshal(spawned, &sp); err != nil || sp.ProcessID == "" {
+		return "", "", fmt.Errorf("the daemon did not return a process id")
+	}
+	return "op-" + sp.ProcessID, sp.ProcessID, nil
 }
 
 // cmdOpStart starts a command in the daemon and prints its operation. The daemon keeps it running
@@ -80,41 +120,13 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	conn, err := client.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
+	opID, processID, err := startOperation(client, cwd, opts.command)
 	if err != nil {
 		fatal(err.Error())
 	}
-	var connected struct {
-		SessionManagerID string `json:"sessionManagerId"`
-	}
-	if err := json.Unmarshal(conn, &connected); err != nil || connected.SessionManagerID == "" {
-		fatal("the daemon did not return a session manager")
-	}
-
-	params := map[string]any{
-		"sessionManagerId": connected.SessionManagerID,
-		"command":          opts.command[0],
-		"args":             opts.command[1:],
-		"cols":             120,
-		"rows":             40,
-	}
-	if cwd != "" {
-		params["cwd"] = cwd
-	}
-	spawned, err := client.Call("process.spawn", params)
-	if err != nil {
-		fatal(err.Error())
-	}
-	var sp struct {
-		ProcessID string `json:"processId"`
-	}
-	if err := json.Unmarshal(spawned, &sp); err != nil || sp.ProcessID == "" {
-		fatal("the daemon did not return a process id")
-	}
-	opID := "op-" + sp.ProcessID
 
 	if !opts.wait {
-		outputJSON(json.RawMessage(fmt.Sprintf(`{"operationId":%q,"processId":%q}`, opID, sp.ProcessID)), pretty)
+		outputJSON(json.RawMessage(fmt.Sprintf(`{"operationId":%q,"processId":%q}`, opID, processID)), pretty)
 		return
 	}
 

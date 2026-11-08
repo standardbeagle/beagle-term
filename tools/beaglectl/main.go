@@ -1,0 +1,148 @@
+// beaglectl is a CLI tool for interacting with a running BeagleTerm instance
+// via its Unix domain socket control interface.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+var version = "0.1.0"
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	switch cmd {
+	case "exec":
+		cmdExec(args)
+	case "var":
+		cmdVar(args)
+	case "list":
+		cmdList(args)
+	case "status":
+		cmdStatus(args)
+	case "widget":
+		cmdWidget(args)
+	case "send":
+		cmdSend(args)
+	case "wait":
+		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
+		fatal("wait was replaced by: beaglectl op wait <operation-id> (see beaglectl help)")
+	case "hooks":
+		cmdHooks(args)
+	case "activity":
+		cmdActivity(args)
+	case "op":
+		cmdOp(args)
+	case "term":
+		cmdTerm(args)
+	case "browser":
+		cmdBrowser(args)
+	case "mcp":
+		cmdMCP(args)
+	case "version":
+		fmt.Println(version)
+	case "help", "--help", "-h":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "beaglectl: unknown command %q\n", cmd)
+		printUsage()
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `beaglectl — BeagleTerm CLI tool v%s
+
+Usage:
+  beaglectl exec <command>          Execute a PowerShell command, get JSON output
+  beaglectl var <name>              Read a PowerShell variable value
+  beaglectl list [sessions|bg|jobs] List active resources
+  beaglectl status                  Terminal status (cwd, git, running state)
+  beaglectl widget <id>             Get widget data by ID
+  beaglectl send <type> <json>      Send an arbitrary message
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+                                it keeps running after this process exits ("--wait" mirrors its exit code)
+  (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
+  beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
+  beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  beaglectl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
+                                (beaglectl browser help lists the verbs; add --panel <id> to pick one)
+  beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
+  beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
+  beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
+  beaglectl op get <id>             Read one operation: state, exit code, output tail
+  beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
+                                (124 still running, 125 unknown, 130 cancelled)
+  beaglectl op cancel <id> [--force <clientId>]   Stop it; naming the holder to override one
+  beaglectl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
+  beaglectl term read <id> [--json]         The visible screen as plain text
+  beaglectl term send <id> <text> [--enter] Type text into a terminal
+  beaglectl term key <id> <key>...          Press keys: enter esc tab up down ctrl-c ...
+  beaglectl term wait <id> --until <needs-input|working|idle|exited> [--timeout <s>] [--after-change]
+                                (0 reached, 124 timed out, 125 no such terminal)
+  beaglectl term kill <id> [--force <clientId>]   End a terminal
+  (term commands take --host like "op")
+  beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
+                                (claude mcp add beagleterm -- beaglectl mcp)
+  beaglectl version                 Print version
+  beaglectl help                   Show this help
+
+Flags:
+  --pretty    Pretty-print JSON output
+  --session   Specify session ID
+
+Environment:
+  BEAGLE_CONTROL_SOCKET  Unix socket path (auto-discovered)
+  BEAGLE_CONTROL_KEY     Authentication key (auto-discovered)
+  BEAGLE_DAEMON_SOCKET   Session-server socket for "beaglectl op" (auto-discovered)
+  BEAGLE_DAEMON_KEY      Its key, when the daemon wants one
+  BEAGLETERM_INSTANCE    Which instance's daemon to find (default: the installed app's)
+`, version)
+}
+
+// parseFlagsAndArgs extracts --pretty and --session flags from args.
+func parseFlagsAndArgs(args []string) (remaining []string, pretty bool, sessionID string) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--pretty":
+			pretty = true
+		case args[i] == "--session" && i+1 < len(args):
+			i++
+			sessionID = args[i]
+		case strings.HasPrefix(args[i], "--session="):
+			sessionID = strings.TrimPrefix(args[i], "--session=")
+		default:
+			remaining = append(remaining, args[i])
+		}
+	}
+	return
+}
+
+func outputJSON(v any, pretty bool) {
+	var data []byte
+	var err error
+	if pretty {
+		data, err = json.MarshalIndent(v, "", "  ")
+	} else {
+		data, err = json.Marshal(v)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "beaglectl: json encode error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println(string(data))
+}
+
+func fatal(msg string) {
+	fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
+	os.Exit(1)
+}

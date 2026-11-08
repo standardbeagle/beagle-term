@@ -901,7 +901,7 @@ internal sealed class SessionManagerInstance : IDisposable
             var processId = Guid.NewGuid().ToString("N");
             var env = BuildProcessEnvironment(cols, rows);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
-            // (bterm activity report). Set after the session's overlay so a user variable cannot shadow it.
+            // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
             env[ProcessIdEnvVar] = processId;
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH

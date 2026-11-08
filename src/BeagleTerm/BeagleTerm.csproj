@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Injected into every page the browser-panel proxy serves (App/Browser/BrowserProxy). -->
+    <EmbeddedResource Include="App\Browser\bridge.js" LogicalName="bridge.js" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\BeagleTerm.Capabilities\BeagleTerm.Capabilities.csproj" />
     <ProjectReference Include="..\BeagleTerm.Core\BeagleTerm.Core.csproj" />
     <ProjectReference Include="..\BeagleTerm.Services\BeagleTerm.Services.csproj" />

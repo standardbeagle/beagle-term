@@ -16,6 +16,8 @@ public static class MimeTypeResolver
         [".svg"] = "image/svg+xml",
         [".webp"] = "image/webp",
         [".ico"] = "image/x-icon",
+        [".avif"] = "image/avif",
+        [".apng"] = "image/apng",
 
         // Documents
         [".pdf"] = "application/pdf",
@@ -31,11 +33,22 @@ public static class MimeTypeResolver
         [".mp4"] = "video/mp4",
         [".webm"] = "video/webm",
         [".avi"] = "video/x-msvideo",
+        [".mkv"] = "video/x-matroska",
+        [".mov"] = "video/quicktime",
+        [".m4v"] = "video/mp4",
+        [".ogv"] = "video/ogg",
+        [".wmv"] = "video/x-ms-wmv",
 
         // Audio
         [".mp3"] = "audio/mpeg",
         [".wav"] = "audio/wav",
         [".ogg"] = "audio/ogg",
+        [".flac"] = "audio/flac",
+        [".aac"] = "audio/aac",
+        [".m4a"] = "audio/mp4",
+        [".opus"] = "audio/ogg",
+        [".weba"] = "audio/webm",
+        [".wma"] = "audio/x-ms-wma",
 
         // Archives
         [".zip"] = "application/zip",
