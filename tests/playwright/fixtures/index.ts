@@ -1172,7 +1172,11 @@ export async function assertTextOutput(page: Page, pattern: string | RegExp): Pr
  * hidden helper textarea that xterm.js uses for keyboard input.
  */
 export async function focusXterm(page: Page): Promise<void> {
-  await xtermContainer(page).click();
+  // Click near the top-left, where the rows are. An inline PTY shrinks to its content inside a
+  // clipped wrapper while `.xterm` keeps its full height, so the element's CENTRE can sit outside
+  // the visible area and the click lands on `.output-container` ("intercepts pointer events").
+  // Passes locally only because a fast pwsh prompt arrives after the click, not before the shrink.
+  await xtermContainer(page).click({ position: { x: 20, y: 6 } });
   await page.waitForTimeout(500);
   await page.evaluate(() =>
     (document.querySelector('.xterm-helper-textarea') as HTMLElement)?.focus()
