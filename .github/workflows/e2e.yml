@@ -16,9 +16,96 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
+  # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
+  # full suite. It is the only E2E that runs on a pull request. macOS is advisory until it has
+  # a green history (continue-on-error), so a first-run macOS-only failure reports without
+  # blocking the Windows result.
+  smoke:
+    name: smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.advisory }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            advisory: false
+          - os: macos-latest
+            advisory: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: |
+            src/BeagleTerm.Frontend/pnpm-lock.yaml
+            tests/playwright/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+
+      - name: Install Playwright dependencies
+        run: |
+          pnpm --dir tests/playwright install --frozen-lockfile
+          pnpm --dir tests/playwright exec playwright install chromium
+
+      - name: Set PowerShell SDK home
+        shell: pwsh
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      - name: Run smoke specs (local commands only)
+        shell: pwsh
+        env:
+          CI: "true"
+        run: |
+          $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
+          $specs = 'smoke','execute','pty','history','completion','cancel','keyboard',
+                   'command-chaining','bash-transpile','multi-desktop','desktop-isolation' |
+                   ForEach-Object { "tests/$_.spec.ts" }
+          $failed = 0
+          for ($i = 0; $i -lt $specs.Count; $i += 4) {
+              $batch = $specs[$i..([Math]::Min($i + 3, $specs.Count - 1))]
+              if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
+              pnpm --dir tests/playwright exec playwright test @batch
+              if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -gt 0) { Write-Host "[smoke] $failed batch(es) failed"; exit 1 }
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-report-${{ matrix.os }}
+          path: tests/playwright/playwright-report
+
+  # The full suite is NOT a pull-request check: it needs WSL and Docker fixtures a hosted runner
+  # lacks and takes over an hour. Run it from the Actions tab, or locally with `tman e2e`.
   playwright:
+    if: github.event_name == 'workflow_dispatch'
+    needs: smoke
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
 
     steps:
       - uses: actions/checkout@v4
