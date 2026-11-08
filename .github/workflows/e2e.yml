@@ -96,7 +96,7 @@ jobs:
               $batch = $specs[$i..([Math]::Min($i + 3, $specs.Count - 1))]
               if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
               # '/x pwsh' spawns a child pwsh PTY that times out on hosted runners on both OSes; run via tman e2e.
-              pnpm --dir tests/playwright exec playwright test @batch --grep-invert '/x pwsh then exit'
+              pnpm --dir tests/playwright exec playwright test @batch --grep-invert '/x pwsh'
               if ($LASTEXITCODE -ne 0) { $failed++ }
           }
           if ($failed -gt 0) { Write-Host "[smoke] $failed batch(es) failed"; exit 1 }
