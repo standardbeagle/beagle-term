@@ -52,8 +52,7 @@ Collapsed rail: unchanged (ring only).
 
 ### 4. GUI behaviour
 
-- `process-activity` store keeps `status/progress/preview`. `process:notify` → `attentionStore.request(...,
-  {durable:false})` on the owning desktop (tab flash + OS notification when not looking) — the same rules
+- `process-activity` store keeps `status/progress/preview`. `process:notify` → `attentionStore.request(..., {durable:false})` on the owning desktop (tab flash + OS notification when not looking) — the same rules
   as every other attention source, so nothing flashes a tab the user is watching.
 - `needs-input` keeps its durable behaviour; `notify` is one-shot.
 

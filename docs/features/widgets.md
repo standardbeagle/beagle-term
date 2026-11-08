@@ -105,4 +105,4 @@ A kind that is not built in is looked up in the plugin registry
 - If a widget shows `Widget: <kind>` with JSON, no loader or plugin is registered for that
   kind.
 - If a panel shows stale data, it is disconnected; use Reconnect.
-- A render failure shows "Widget render error (<kind>)" with a Retry button.
+- A render failure shows "Widget render error (`<kind>`)" with a Retry button.
