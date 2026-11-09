@@ -1,0 +1,131 @@
+/**
+ * The go-to overlay's data: one row per terminal across every desktop, with the state a person
+ * decides on ("does this need me?"), a state filter and a text filter.
+ *
+ * Pure on purpose. The overlay supplies what the stores know through small lookups, so this is
+ * testable without a component tree and the cross-host agent list (G3) reuses it unchanged.
+ */
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { ProcessActivity } from '$lib/stores/process-activity.svelte';
+import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
+
+export type GotoState = 'needs-input' | 'working' | 'idle' | 'disconnected' | 'exited';
+
+/** Display and sort order: what needs you first, what is finished last. */
+export const GOTO_STATE_ORDER: readonly GotoState[] = [
+  'needs-input',
+  'working',
+  'idle',
+  'disconnected',
+  'exited'
+];
+
+export const GOTO_STATE_LABEL: Record<GotoState, string> = {
+  'needs-input': 'Needs input',
+  working: 'Working',
+  idle: 'Idle',
+  disconnected: 'Disconnected',
+  exited: 'Exited'
+};
+
+export interface GotoEntry {
+  desktopId: string;
+  desktopName: string;
+  processId: string;
+  name: string;
+  command: string;
+  /** The host a remote terminal runs on; absent for a local one. */
+  host?: string;
+  state: GotoState;
+  /** The program's own one-line status, else the screen line that justified the state. */
+  detail?: string;
+  isForeground: boolean;
+  isActiveDesktop: boolean;
+}
+
+export interface GotoLookups {
+  /** The daemon's latest word on a process (keyed as `daemonProcessId ?? id`). */
+  activity: (key: string) => ProcessActivity | undefined;
+  /** An interruption recorded against a process, if any. */
+  interruption: (processId: string) => InterruptionReason | undefined;
+  /** The remote host name for a process, or undefined when it is local. */
+  host: (process: DesktopProcess) => string | undefined;
+}
+
+/** What a terminal is doing, in the user's terms. Mirrors `DockCard`'s reading of the same facts. */
+export function gotoStateOf(
+  process: DesktopProcess,
+  activity: ProcessActivity | undefined,
+  interruption: InterruptionReason | undefined
+): GotoState {
+  if (process.state === 'exited') return 'exited';
+  if (interruption === 'daemon-restarted') return 'disconnected';
+  if (interruption === 'held-elsewhere' || interruption === 'unverified') return 'needs-input';
+  if (activity?.state === 'needs-input') return 'needs-input';
+  if (activity?.state === 'working') return 'working';
+  return 'idle';
+}
+
+export function buildGotoEntries(
+  desktops: readonly Desktop[],
+  activeDesktopId: string | null,
+  lookups: GotoLookups
+): GotoEntry[] {
+  const rows: Array<GotoEntry & { order: number }> = [];
+  let order = 0;
+  for (const d of desktops) {
+    for (const p of d.processes) {
+      const activity = lookups.activity(p.daemonProcessId ?? p.id);
+      const state = gotoStateOf(p, activity, lookups.interruption(p.id));
+      rows.push({
+        desktopId: d.id,
+        desktopName: d.name,
+        processId: p.id,
+        name: p.name,
+        command: p.command,
+        host: lookups.host(p),
+        state,
+        detail: activity?.status || activity?.evidence || undefined,
+        isForeground: d.foregroundProcessId === p.id,
+        isActiveDesktop: d.id === activeDesktopId,
+        order: order++
+      });
+    }
+  }
+  const rank = (s: GotoState) => GOTO_STATE_ORDER.indexOf(s);
+  rows.sort((a, b) => rank(a.state) - rank(b.state) || a.order - b.order);
+  return rows.map(({ order: _order, ...entry }) => entry);
+}
+
+/** How many rows are in each state, for the filter chips. Every state is present, zero included. */
+export function countByState(entries: readonly GotoEntry[]): Record<GotoState, number> {
+  const counts: Record<GotoState, number> = {
+    'needs-input': 0,
+    working: 0,
+    idle: 0,
+    disconnected: 0,
+    exited: 0
+  };
+  for (const e of entries) counts[e.state]++;
+  return counts;
+}
+
+/**
+ * Keep rows in `states` (empty means every state) whose text contains every whitespace-separated
+ * word of `query`, case-insensitively, in the desktop name, terminal name, command, host or detail.
+ */
+export function filterGotoEntries(
+  entries: readonly GotoEntry[],
+  query: string,
+  states: ReadonlySet<GotoState> = new Set()
+): GotoEntry[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.filter((e) => {
+    if (states.size > 0 && !states.has(e.state)) return false;
+    if (words.length === 0) return true;
+    const haystack = [e.desktopName, e.name, e.command, e.host ?? '', e.detail ?? '']
+      .join('\n')
+      .toLowerCase();
+    return words.every((w) => haystack.includes(w));
+  });
+}

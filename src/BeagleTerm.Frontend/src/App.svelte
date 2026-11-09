@@ -16,6 +16,7 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
+  import GotoOverlay from '$lib/components/GotoOverlay.svelte';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -142,6 +143,7 @@
     sendMessage('app:closeAll', {});
   }
   let showProcessPicker = $state(false);
+  let showGoto = $state(false);
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
   let showSettings = $state(false);
@@ -288,6 +290,7 @@
       case 'process:picker': showProcessPicker = true; break;
       case 'process:new': showConnectionPopup = true; break;
       case 'desktop:overview': showDesktopOverview = true; break;
+      case 'goto:open': showGoto = true; break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
@@ -806,6 +809,14 @@
       onSelectConnection={handleSelectConnection}
       onRunCommand={handleRunCommand}
       onClose={() => { showConnectionPopup = false; }}
+    />
+  {/if}
+  {#if showGoto}
+    <GotoOverlay
+      desktops={desktopStore.desktops}
+      activeDesktopId={desktopStore.activeDesktopId}
+      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showGoto = false; }}
+      onClose={() => { showGoto = false; }}
     />
   {/if}
   {#if showDesktopOverview}

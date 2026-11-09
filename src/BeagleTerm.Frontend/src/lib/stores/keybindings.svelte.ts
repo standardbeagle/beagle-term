@@ -43,6 +43,7 @@ export type KeybindingAction =
   | 'process:picker'
   // Tier 3: Ctrl+Alt — Advanced
   | 'desktop:overview'
+  | 'goto:open'
   | 'desktop:kill-all'
   // Sidebar
   | 'sidebar:toggle-collapse'
@@ -127,6 +128,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
 
   // Tier 3: Ctrl+Alt
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
 
   // Tier 4: no modifier
