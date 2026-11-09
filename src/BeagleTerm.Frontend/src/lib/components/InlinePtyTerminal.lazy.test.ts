@@ -40,6 +40,9 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     }
     loadAddon(addon: { terminal?: FakeTerminal }) { addon.terminal = this; }
     attachCustomKeyEventHandler() {}
+    parser = { registerOscHandler() { return { dispose() {} }; } };
+    registerMarker() { return undefined; }
+    scrollToLine() {}
     open(container: HTMLElement) {
       this.element = document.createElement('div');
       this.element.className = 'xterm';
