@@ -65,6 +65,14 @@ public enum OscCommand
     /// Format: OSC 52 ; c ; data ST
     /// </summary>
     Clipboard = 52,
+
+    /// <summary>
+    /// Shell integration (OSC 133): <c>A</c> marks the start of a prompt. Only that mark is kept,
+    /// on the line it arrived on, so a snapshot can reproduce it. Command-end status (<c>D</c>)
+    /// and the other letters are accepted and ignored.
+    /// Format: OSC 133 ; A ST
+    /// </summary>
+    ShellIntegration = 133,
     
     /// <summary>
     /// Reset color palette (OSC 104).

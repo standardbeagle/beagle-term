@@ -13,6 +13,7 @@ public class BufferLine : IEnumerable<BufferCell>
     private int _length;
     private bool _isWrapped;
     private LineAttribute _lineAttribute;
+    private bool _isPromptStart;
 
     public int Length => _length;
 
@@ -20,6 +21,17 @@ public class BufferLine : IEnumerable<BufferCell>
     {
         get => _isWrapped;
         set => _isWrapped = value;
+    }
+
+    /// <summary>
+    /// True when a shell announced a prompt starting on this line (OSC 133;A). Travels with the line
+    /// as it scrolls, is reproduced by <c>TerminalSerializer</c>, and is lost when a resize reflows
+    /// the line (reflow builds new lines).
+    /// </summary>
+    public bool IsPromptStart
+    {
+        get => _isPromptStart;
+        set => _isPromptStart = value;
     }
 
     /// <summary>
@@ -142,6 +154,7 @@ public class BufferLine : IEnumerable<BufferCell>
         Array.Fill(_cells, fillCell, 0, _length);
         _isWrapped = isWrapped;
         _lineAttribute = LineAttribute.Normal;
+        _isPromptStart = false;
         Cache = null;
     }
 

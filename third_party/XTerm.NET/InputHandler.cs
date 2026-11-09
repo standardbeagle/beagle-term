@@ -732,6 +732,16 @@ public class InputHandler
                     HandleColorQuery(((int)command).ToString(), arg);
                     break;
 
+                case OscCommand.ShellIntegration:
+                    if (arg.Length > 0 && arg[0] == 'A')
+                    {
+                        var buf = _terminal.Buffer;
+                        var row = buf.YBase + buf.Y;
+                        if (row >= 0 && row < buf.Lines.Length && buf.Lines[row] is { } promptLine)
+                            promptLine.IsPromptStart = true;
+                    }
+                    break;
+
                 case OscCommand.Clipboard:
                     HandleClipboard(arg);
                     break;
