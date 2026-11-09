@@ -341,6 +341,8 @@ func windowCommandPayload(sub string, args []string) (map[string]any, error) {
 			return nil, errors.New("term rename needs <id> and a name")
 		}
 		return map[string]any{"cmd": "rename", "process": args[0], "name": strings.Join(args[1:], " ")}, nil
+	case "report":
+		return map[string]any{"cmd": "report"}, nil
 	case "split":
 		p := map[string]any{"cmd": "split"}
 		if off {
@@ -372,3 +374,7 @@ func cmdTermWindow(sub string, args []string) {
 	}
 	fmt.Println("ok")
 }
+
+// cmdReport implements `beaglectl report`: open the problem-report form in the running window. The
+// form is local-first (nothing is sent), so the CLI only brings it up for the person to read and save.
+func cmdReport() { cmdTermWindow("report", nil) }

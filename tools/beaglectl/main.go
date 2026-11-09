@@ -31,6 +31,8 @@ func main() {
 		cmdStatus(args)
 	case "widget":
 		cmdWidget(args)
+	case "report":
+		cmdReport()
 	case "send":
 		cmdSend(args)
 	case "wait":
@@ -70,6 +72,7 @@ Usage:
   beaglectl list [sessions|bg|jobs] List active resources
   beaglectl status                  Terminal status (cwd, git, running state)
   beaglectl widget <id>             Get widget data by ID
+  beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
   beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code)

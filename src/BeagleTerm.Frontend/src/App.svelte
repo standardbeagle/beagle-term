@@ -535,7 +535,8 @@
           activeDesktopId: () => desktopStore.activeDesktopId,
           renameProcess: desktopStore.renameProcess,
           splitWith: desktopStore.splitWith,
-          closeSplit: desktopStore.closeSplit
+          closeSplit: desktopStore.closeSplit,
+          openReport: () => reportDialog.show()
         });
         if (why) console.warn('[window:command]', why);
         flushSync();

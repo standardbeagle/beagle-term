@@ -3,6 +3,7 @@
   import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
   import { THEMES } from '$lib/theme/theme.svelte';
+  import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
   import {
     MONO_FONTS, UI_FONTS, isFontAvailable,
@@ -115,6 +116,14 @@
 
       <div class="content-body">
         {#if active === 'general'}
+          <section class="field">
+            <div class="field-label">Problem report</div>
+            <div class="field-desc">
+              Build a report of what went wrong, with your user name, paths and tokens hidden by
+              default. Nothing is sent; you can read it and save it as a file.
+            </div>
+            <button type="button" class="report-btn" onclick={() => { onClose(); reportDialog.show(); }}>Report a problem…</button>
+          </section>
           <section class="field">
             <div class="field-label">Command input position</div>
             <div class="field-desc">Place the input field at the top or the bottom of the terminal.</div>

@@ -36,7 +36,7 @@ export default defineConfig({
           label: 'Compare',
           items: ['compare/overview', 'compare/terminals', 'compare/multiplexers', 'compare/shells', 'compare/agent-clis'],
         },
-        { label: 'Reference', items: ['reference/auto-update', 'reference/environment', 'reference/limitations'] },
+        { label: 'Reference', items: ['reference/auto-update', 'reference/environment', 'reference/problem-report', 'reference/limitations'] },
       ],
     }),
   ],

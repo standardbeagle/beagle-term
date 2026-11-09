@@ -15,6 +15,7 @@ function deps(over: Partial<WindowCommandDeps> = {}): WindowCommandDeps {
     renameProcess: vi.fn(),
     splitWith: vi.fn(),
     closeSplit: vi.fn(),
+    openReport: vi.fn(),
     ...over
   };
 }
@@ -39,6 +40,11 @@ describe('window commands', () => {
     expect(d.splitWith).toHaveBeenCalledWith('d1', 'b');
     expect(applyWindowCommand({ cmd: 'split', process: 'c', desktop: 'd1' }, d)).toMatch(/on that desktop/);
     expect(applyWindowCommand({ cmd: 'split' }, d)).toMatch(/needs a terminal/);
+  });
+  it('opens the problem report', () => {
+    const d = deps();
+    expect(applyWindowCommand({ cmd: 'report' }, d)).toBeUndefined();
+    expect(d.openReport).toHaveBeenCalled();
   });
   it('closes the split with off', () => {
     const d = deps();

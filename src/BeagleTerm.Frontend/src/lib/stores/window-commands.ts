@@ -7,6 +7,7 @@ import type { Desktop } from '$lib/types/desktop';
 
 export type WindowCommand =
   | { cmd: 'rename'; process: string; name: string }
+  | { cmd: 'report' }
   | { cmd: 'split'; process?: string; desktop?: string; off?: boolean };
 
 export interface WindowCommandDeps {
@@ -15,6 +16,7 @@ export interface WindowCommandDeps {
   renameProcess: (desktopId: string, processId: string, name: string) => void;
   splitWith: (desktopId: string, processId: string) => void;
   closeSplit: (desktopId: string) => void;
+  openReport: () => void;
 }
 
 /** A process is addressed by the daemon's id (what `term list` prints) or the desktop's own id. */
@@ -31,6 +33,10 @@ export function locateProcess(
 
 /** Returns a reason when the command could not be applied, else undefined. */
 export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): string | undefined {
+  if (c.cmd === 'report') {
+    deps.openReport();
+    return undefined;
+  }
   if (c.cmd === 'rename') {
     const name = (c.name ?? '').trim();
     if (!name) return 'rename needs a non-empty name';
