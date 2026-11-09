@@ -6,7 +6,7 @@ import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52 } from './osc52';
-import { osc133Kind, pickPromptLine } from './shell-marks';
+import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -85,10 +85,25 @@ export function createPtyInstance(
   // on its line; Ctrl+Shift+Up/Down scroll to the previous/next one. Markers dispose themselves
   // when their line scrolls out of the buffer, so the list is filtered by `isDisposed` on use.
   const promptMarkers: Array<{ line: number; isDisposed: boolean }> = [];
+  let lastPrompt: { line: number; isDisposed: boolean } | undefined;
   terminal.parser.registerOscHandler(133, (data) => {
-    if (osc133Kind(data) === 'A') {
+    const kind = osc133Kind(data);
+    if (kind === 'A') {
       const marker = terminal.registerMarker(0);
       if (marker) promptMarkers.push(marker);
+      lastPrompt = marker;
+    } else if (kind === 'D' && lastPrompt && !lastPrompt.isDisposed) {
+      // The command that started at the last prompt has finished: dot its prompt line green for
+      // success, red for any other status (a status the shell did not give leaves no dot).
+      const code = osc133ExitCode(data);
+      if (code !== undefined) {
+        const dot = terminal.registerDecoration({ marker: lastPrompt as NonNullable<ReturnType<typeof terminal.registerMarker>>, x: 0, width: 1 });
+        dot?.onRender((el) => {
+          el.classList.add('cmd-status', code === 0 ? 'cmd-ok' : 'cmd-fail');
+          el.title = code === 0 ? 'Succeeded' : `Exit status ${code}`;
+        });
+      }
+      lastPrompt = undefined;
     }
     return true;
   });

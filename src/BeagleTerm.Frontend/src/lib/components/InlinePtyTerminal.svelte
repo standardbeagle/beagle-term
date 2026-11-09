@@ -833,6 +833,18 @@
     overflow: visible;
   }
 
+  /* OSC 133;D exit-status dot: a thin bar down the left edge of the finished command's prompt line. */
+  .pty-container :global(.cmd-status) {
+    border-left: 3px solid transparent;
+    pointer-events: auto;
+  }
+  .pty-container :global(.cmd-ok) {
+    border-left-color: #3fb950;
+  }
+  .pty-container :global(.cmd-fail) {
+    border-left-color: #f85149;
+  }
+
   .inline-pty:not(.exited) .pty-container :global(.xterm) {
     position: absolute;
     inset: 0;

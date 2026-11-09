@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { osc133Kind, pickPromptLine } from './shell-marks';
+import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 
 describe('shell marks', () => {
   it('reads the OSC 133 kind, ignoring options after it', () => {
@@ -19,5 +19,19 @@ describe('shell marks', () => {
     expect(pickPromptLine([5, 20], 5, 'up')).toBeUndefined();
     expect(pickPromptLine([5, 20], 20, 'down')).toBeUndefined();
     expect(pickPromptLine([], 0, 'down')).toBeUndefined();
+  });
+});
+
+describe('osc133ExitCode', () => {
+  it('reads the status of a finished command', () => {
+    expect(osc133ExitCode('D;0')).toBe(0);
+    expect(osc133ExitCode('D;127')).toBe(127);
+    expect(osc133ExitCode('D;2;aid=1')).toBe(2);
+  });
+  it('gives nothing for D without a status or for other kinds and junk', () => {
+    expect(osc133ExitCode('D')).toBeUndefined();
+    expect(osc133ExitCode('A;0')).toBeUndefined();
+    expect(osc133ExitCode('D;x')).toBeUndefined();
+    expect(osc133ExitCode('D;-1')).toBeUndefined();
   });
 });

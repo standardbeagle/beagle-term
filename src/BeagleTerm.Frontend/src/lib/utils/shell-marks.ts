@@ -11,6 +11,16 @@ export function osc133Kind(data: string): string | undefined {
 }
 
 /**
+ * The exit status in an `OSC 133 ; D ; <code>` payload. `D` with no code means "finished, status
+ * unknown" and gives undefined, as does anything that is not a non-negative integer.
+ */
+export function osc133ExitCode(data: string): number | undefined {
+  const [kind, code] = data.split(';');
+  if (kind !== 'D' || code === undefined || !/^\d{1,3}$/.test(code)) return undefined;
+  return Number(code);
+}
+
+/**
  * The line to scroll to when jumping from the viewport's top line: the nearest prompt strictly
  * above it (`up`) or strictly below it (`down`). Undefined when there is none in that direction.
  */
