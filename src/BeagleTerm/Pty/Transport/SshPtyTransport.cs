@@ -588,17 +588,29 @@ internal static class SshSettingsBuilder
         {
             if (!File.Exists(path)) continue;
 
+            PrivateKeyCredential key;
             if (encryptedKeys.Contains(path))
             {
                 var passphrase = await prompter.PromptAsync($"Passphrase for {path}:", ct)
                     .ConfigureAwait(false);
-                credentials.Add(new PrivateKeyCredential(path, passphrase));
+                key = new PrivateKeyCredential(path, passphrase);
             }
             else
             {
-                credentials.Add(new PrivateKeyCredential(path));
+                key = new PrivateKeyCredential(path);
             }
+
+            // A certificate beside the key (`id-cert.pub`, OpenSSH's naming) is offered first, as
+            // OpenSSH does; the bare key stays as the fallback for a server that ignores the CA.
+            if (CertificatePathFor(path) is { } certPath && File.Exists(certPath))
+                credentials.Add(new CertificateCredential(certPath, key));
+            credentials.Add(key);
         }
+
+        // Naming a passphrase-protected key must not hide the agent's keys: the explicit list
+        // replaces the library's defaults, which included the agent.
+        if (authMethod != SshAuthMethod.Password)
+            credentials.Add(new SshAgentCredentials());
 
         if (authMethod == SshAuthMethod.Password)
         {
@@ -629,6 +641,10 @@ internal static class SshSettingsBuilder
         ApplyIsolatedKnownHosts(settings);
         return settings;
     }
+
+    /// <summary>OpenSSH's certificate name for an identity file: <c>id_ed25519</c> -> <c>id_ed25519-cert.pub</c>.</summary>
+    internal static string? CertificatePathFor(string identityPath)
+        => string.IsNullOrWhiteSpace(identityPath) ? null : identityPath + "-cert.pub";
 
     private static SshConfigSettings BuildCore(SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,

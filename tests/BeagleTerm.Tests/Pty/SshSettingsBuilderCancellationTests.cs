@@ -5,6 +5,16 @@ namespace BeagleTerm.Tests.Pty;
 
 public sealed class SshSettingsBuilderCancellationTests
 {
+    [Theory]
+    [InlineData("/home/u/.ssh/id_ed25519", "/home/u/.ssh/id_ed25519-cert.pub")]
+    [InlineData("C:\\Users\\u\\.ssh\\id_rsa", "C:\\Users\\u\\.ssh\\id_rsa-cert.pub")]
+    public void CertificatePathFor_UsesOpenSshNaming(string identity, string expected)
+        => Assert.Equal(expected, SshSettingsBuilder.CertificatePathFor(identity));
+
+    [Fact]
+    public void CertificatePathFor_BlankIdentity_IsNull()
+        => Assert.Null(SshSettingsBuilder.CertificatePathFor(" "));
+
     [Fact]
     public void StageTimeoutClassification_RequiresLinkedStageToken()
     {
