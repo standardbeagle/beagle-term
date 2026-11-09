@@ -81,7 +81,11 @@ function programIndex(parts: readonly string[]): number {
   let i = 0;
   if (programName(parts[0] ?? '') === 'env') {
     i = 1;
-    while (i < parts.length && (/^-\S*$/.test(parts[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i]))) i++;
+    while (i < parts.length) {
+      if (/^(-u|-C|-S|--unset|--chdir|--split-string)$/.test(parts[i])) i += 2; // option plus its value
+      else if (/^-\S*$/.test(parts[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
+      else break;
+    }
   } else {
     while (i < parts.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
   }

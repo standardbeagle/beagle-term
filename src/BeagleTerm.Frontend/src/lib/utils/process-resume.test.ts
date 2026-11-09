@@ -62,6 +62,12 @@ describe('restartInvocation', () => {
       .toEqual(['A=1', 'claude', '--resume', 'abc']);
   });
 
+  it('skips env options that take a value', () => {
+    expect(restartInvocation('env -u FOO A=1 claude', '/p', DEFAULT_RESUME_RULES).args)
+      .toEqual(['-u', 'FOO', 'A=1', 'claude', '--continue']);
+    expect(restartInvocation('env -i opencode', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-i', 'opencode', '--continue']);
+  });
+
   it('ships rules for claude and opencode', () => {
     expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode']);
   });
