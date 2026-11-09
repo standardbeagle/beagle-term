@@ -157,7 +157,11 @@ public static class Program
                 WindowsShell.SetProcessAppId();
 
             var devUrl = GetStringArg(args, "--dev-url");
-            using var host = new AppHost(devUrl);
+            var openArg = GetStringArg(args, "--open");
+            var openUri = LaunchUrl.ValidOpenUri(openArg);
+            if (openArg != null && openUri == null)
+                DiagnosticLog.Log($"--open ignored: not a wsl://, ssh:// or workspace:// host ({openArg})");
+            using var host = new AppHost(devUrl, openUri);
             host.Run();
 
             // Best-effort cleanup with a hard timeout — don't let

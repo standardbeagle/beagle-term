@@ -81,7 +81,7 @@ The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. 
 | G4 | Sound and jump-to-latest-blocked (8) | Partial | Settings > "Sound when something needs you" (off by default) chimes when a terminal or agent starts waiting out of sight; `Ctrl+Alt+J` jumps to the next terminal that needs input, cycling | Toast click does not focus the terminal; the OS notification click is the host's |
 | G6 | Child agent reports to its parent (12) | Missing | `terminal_wait` lets a parent poll | Push a child's finish or question into the parent's input |
 | G13 | Agent per git worktree (13) | Partial | Worktree support in git functions and capabilities | Spawn an agent in a new worktree; show the branch per terminal |
-| G8 | Cross-machine agent addressing (14) | Missing | Hosts open as separate desktops | Address a terminal on another host from the CLI and MCP; launch argument that opens a host |
+| G8 | Cross-machine agent addressing (14) | Shipped | Every `beaglectl term` and `op` verb and the MCP tools take `host` (`wsl://`, `ssh://`); `BeagleTerm.exe --open <wsl://\|ssh://\|workspace:// host>` starts the window with a terminal on that host | The flag is for a fresh start; it does not hand a host to an already-running window |
 | G7 | Survive client close and daemon restart (3, 16) | Shipped | Journals; recovered chats with Resume | E2E for the demo beat; auto-update stops the local daemon by design (decided 2026-11-08) |
 
 Shortest path to a full recording: G5 and G9 (shots 11, 12, 15), then G10 and G3 (shots 6, 7, 9), then G1 and G2.

@@ -14,7 +14,7 @@ public sealed class AppHost : IDisposable
     private readonly SessionManager _sessionManager;
     private bool _disposed;
 
-    public AppHost(string? devUrl = null)
+    public AppHost(string? devUrl = null, string? openUri = null)
     {
         _sessionManager = new SessionManager();
 
@@ -53,7 +53,7 @@ public sealed class AppHost : IDisposable
 
         if (!string.IsNullOrEmpty(devUrl))
         {
-            _window.Load(new Uri(devUrl));
+            _window.Load(LaunchUrl.WithOpen(new Uri(devUrl), openUri));
         }
         else
         {
@@ -96,7 +96,7 @@ public sealed class AppHost : IDisposable
                 // http(s) as a FILE PATH, logged "File beagle://app/index.html could not be found",
                 // never set a start URL, and WaitForClose then threw "Startup Parameters Are Not
                 // Valid" — every packaged build since the scheme was introduced failed to open.
-                _window.Load(resources.IndexUrl);
+                _window.Load(LaunchUrl.WithOpen(resources.IndexUrl, openUri));
             }
             else
             {
