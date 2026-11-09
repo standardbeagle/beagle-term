@@ -6,6 +6,7 @@ import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52 } from './osc52';
+import { osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -80,9 +81,31 @@ export function createPtyInstance(
     return true;
   });
 
-  if (keyEventHandler) {
-    terminal.attachCustomKeyEventHandler(keyEventHandler);
-  }
+  // OSC 133 prompt marks, from shells with integration enabled. Each prompt start leaves a marker
+  // on its line; Ctrl+Shift+Up/Down scroll to the previous/next one. Markers dispose themselves
+  // when their line scrolls out of the buffer, so the list is filtered by `isDisposed` on use.
+  const promptMarkers: Array<{ line: number; isDisposed: boolean }> = [];
+  terminal.parser.registerOscHandler(133, (data) => {
+    if (osc133Kind(data) === 'A') {
+      const marker = terminal.registerMarker(0);
+      if (marker) promptMarkers.push(marker);
+    }
+    return true;
+  });
+  const jumpPrompt = (dir: 'up' | 'down'): void => {
+    const live = promptMarkers.filter((m) => !m.isDisposed).map((m) => m.line);
+    const target = pickPromptLine(live, terminal.buffer.active.viewportY, dir);
+    if (target !== undefined) terminal.scrollToLine(target);
+  };
+
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && !event.altKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      jumpPrompt(event.key === 'ArrowUp' ? 'up' : 'down');
+      return false;
+    }
+    return keyEventHandler ? keyEventHandler(event) : true;
+  });
 
   terminal.open(container);
   const disposeTestExposure = exposeTerminalForTests(terminal);
