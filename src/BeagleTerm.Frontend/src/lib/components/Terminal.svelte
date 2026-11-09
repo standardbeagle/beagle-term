@@ -30,6 +30,7 @@
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
+  import { reportDialog } from '$lib/stores/report-dialog.svelte';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -402,6 +403,11 @@
           doctorHost = host;
         }
         desktopStore.addSystemInfo(command, `Running diagnostics for ${doctorHost}...`);
+        return true;
+      }
+
+      case '/report': {
+        reportDialog.show();
         return true;
       }
 
