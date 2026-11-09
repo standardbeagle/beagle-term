@@ -15,7 +15,8 @@ symptom to look for.
 | OSC 52 **set** (clipboard) | `HandleClipboard` | Base64-decoded, then discarded (`TODO`) | A remote program copying to the clipboard has no effect from this emulator. |
 | OSC 52 **query** (`?`) | `HandleClipboard` | Always replies empty | Deliberate: reading the clipboard from a remote program is a leak. Do not "fix" it. |
 | OSC 1 (icon name) | `HandleOsc` | Ignored | None in practice. |
-| OSC 9, 777, 133, 1337 and any other OSC | `HandleOsc` | `Debug.WriteLine` only | Not interpreted. The raw payload is still delivered by `Terminal.OscReceived`, which is how a host reacts to notifications, progress or prompt marks. |
+| OSC 9, 777, 1337 and any other OSC | `HandleOsc` | `Debug.WriteLine` only | Not interpreted. The raw payload is still delivered by `Terminal.OscReceived`, which is how a host reacts to notifications, progress or prompt marks. |
+| OSC 133 (shell integration) | `HandleOsc` → `ShellIntegration` | Only `A` (prompt start) is kept: `BufferLine.IsPromptStart`, re-emitted by `TerminalSerializer`. `B`, `C` and `D;<code>` are ignored | Command-end status is not recorded anywhere. A resize that reflows a line drops its mark. |
 | DCS (device control strings) | `EscapeSequenceParser` | **Not parsed.** The event is `[Obsolete]`, kept for source compatibility | Sixel, DECRQSS and tmux passthrough do nothing. |
 
 ## Implemented, for contrast
