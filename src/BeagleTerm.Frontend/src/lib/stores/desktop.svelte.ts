@@ -37,7 +37,7 @@ import { createProcessRuntime } from './process-runtime';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
-import { restartInvocation } from '$lib/utils/process-resume';
+import { planRestart } from '$lib/utils/process-resume';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
@@ -289,12 +289,17 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
       : undefined;
     if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
-    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey });
+    // Where the terminal starts: the session's directory at spawn, kept from the FIRST spawn so a
+    // restart's own spawn (which rebinds) never overwrites it with the fresh session's home.
+    // A rebind of a tile that already had a process and no recorded directory is a restart: the
+    // session's cwd now is the fresh session's home, so nothing is recorded rather than that.
+    const startCwd = proc.startCwd ?? (!proc.daemonProcessId && smId ? sessionManagerStore.getCwd(smId) || undefined : undefined);
+    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { startCwd } : {}) });
     // A detached desktop's record is the backend's; the page's memory of it follows so a later
     // lookup (another spawn, a reattach) sees the linkage.
     if (owner.detached) membership.updateDetached(owner.desktopId, processId, bind);
     else updateProcess(owner.desktopId, processId, bind);
-    send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey });
+    send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { cwd: startCwd } : {}) });
   }
 
   /**
@@ -972,7 +977,9 @@ function createDesktopStore() {
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
       const cwd = sessionId ? restore.recordedPty(sessionId)?.cwd : undefined;
-      const run = restartInvocation(commandLine, cwd, settingsStore.effectiveResumeRules);
+      const plan = planRestart(commandLine, cwd, settingsStore.effectiveResumeRules);
+      if (!plan.ok) { exec.addSystemError(commandLine || '(shell)', plan.message); return; }
+      const run = plan.run;
       exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
         command: run.command, args: run.args, sessionManagerId,
         ...(run.cwd ? { cwd: run.cwd } : {})

@@ -46,6 +46,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
@@ -102,6 +103,8 @@ function restoreDesktopWithPtyTile(linkage: {
   sessionKey?: string;
   command?: string;
   args?: string[];
+  /** The directory the tile was started in, as persisted on the row. */
+  cwd?: string | null;
 } = {}) {
   emit('desktop:restored', {
     desktops: [{
@@ -110,6 +113,7 @@ function restoreDesktopWithPtyTile(linkage: {
       processes: [{
         id: 'tile', name: 'htop', type: 'pty', command: 'htop',
         state: 'running', isForeground: true,
+        cwd: '/work/proj',
         ...linkage
       }],
       attachments: []
@@ -243,7 +247,9 @@ describe('desktop-level PTY restore', () => {
     desktopStore.recordInlinePtySession(spawned!.id, 'p-htop-2');
     expect(sent('desktop:recordAttachment')).toHaveLength(0);
     expect(sent('desktop:updateProcess')).toContainEqual({
-      processId: 'tile', daemonProcessId: 'p-htop-2', daemonInstanceId: 'daemon-B', sessionKey: 'tile'
+      processId: 'tile', daemonProcessId: 'p-htop-2', daemonInstanceId: 'daemon-B', sessionKey: 'tile',
+      // The ORIGINAL start directory is carried through the rebind, never the fresh session's.
+      cwd: '/work/proj'
     });
   });
 
@@ -285,6 +291,47 @@ describe('desktop-level PTY restore', () => {
 
     const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
     expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', args: ['-d', '5'] });
+  });
+
+  it('restarts a tile in the directory it was started in, with the resume rule applied', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-claude', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'env', args: ['A=1', 'claude', '--dangerously-skip-permissions'], cwd: '/home/a/proj'
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+
+    interruptions.entryFor('p-claude')?.restart?.('p-claude');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({
+      type: 'pty', command: 'env', cwd: '/home/a/proj',
+      args: ['A=1', 'claude', '--continue', '--dangerously-skip-permissions']
+    });
+  });
+
+  it('refuses to restart a tile whose start directory was never recorded', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-claude', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'claude', args: [], cwd: null
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+
+    interruptions.entryFor('p-claude')?.restart?.('p-claude');
+
+    const all = desktopStore.executionsForDesktop('d1');
+    expect(all.some((e) => e.outputs.some((o: any) => o.type === 'pty' && !e.lostSessionId))).toBe(false);
+    expect(JSON.stringify(all)).toContain('Not restarted');
+    expect(mockSpawnProcess).not.toHaveBeenCalled();
   });
 
   it('a restarted tile that reconnects keeps ONE terminal', async () => {
@@ -533,9 +580,9 @@ describe('recording a desktop-level PTY', () => {
     emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
 
     expect(sent('desktop:updateProcess')).toContainEqual({
-      processId: 'tile', daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile'
+      processId: 'tile', daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile', cwd: '/work/proj'
     });
-    expect(tile()).toMatchObject({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A' });
+    expect(tile()).toMatchObject({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', startCwd: '/work/proj' });
     // The tile's own terminal is the tile's PTY — not a second, inline attachment row.
     expect(sent('desktop:recordAttachment')).toHaveLength(0);
   });

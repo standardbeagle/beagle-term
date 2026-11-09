@@ -42,7 +42,7 @@ import type {
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
-import { mergeRules, restartInvocation, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, planRestart, planTileRestart, type ResumeRule } from '$lib/utils/process-resume';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -183,8 +183,10 @@ export interface RestoreDeps {
     createDesktopPtyTerminal(
       processId: string,
       tile: TileCommandSource,
-      opts: { sessionManagerId: string; attachSessionId?: string }
+      opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
     ): string | null;
+    /** Says why a restart was refused, in the pane the user is looking at. */
+    addSystemError(command: string, message: string): void;
     createLostSessionExecution(
       processId: string,
       command: string,
@@ -414,6 +416,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // Its presence (even `[]`) is also what marks a tile created by this build: a legacy
               // pre-linkage row has null args, and nothing to spawn or verify.
               ...(isPty && Array.isArray(p.args) ? { args: p.args as string[] } : {}),
+              // Where the tile was started (persisted as the row's cwd), for a restart to spawn in.
+              ...(isPty && typeof p.cwd === 'string' && p.cwd ? { startCwd: p.cwd as string } : {}),
               // The session-manager key the process connects under, when it is not the process's
               // own id: a PTY tile's spawn key, or the adopted manager of an attached PowerShell
               // tab (`adoptAttachedSession`) — without it a reload reconnects that tab under its
@@ -1736,7 +1740,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
           const rec = mine.find((r) => r.sessionId === sessionId);
           // In the directory it was started in, resumed the way its program resumes (claude
           // --continue): a bare re-run in the fresh session's `~` was a different project.
-          const run = restartInvocation(rec?.command ?? '', rec?.cwd, deps.resumeRules?.() ?? mergeRules(undefined));
+          const plan = planRestart(rec?.command ?? '', rec?.cwd, deps.resumeRules?.() ?? mergeRules(undefined));
+          if (!plan.ok) { exec.addSystemError(rec?.command || '(shell)', plan.message); return; }
+          const run = plan.run;
           exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
             command: run.command,
             args: run.args,
@@ -2089,9 +2095,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // tile with only one of them ever recorded.
           restart: () => {
             if (restarted) return;
+            // In the directory the tile was started in, resumed the way its program resumes. With
+            // no directory recorded it is refused: run in the fresh session's home it would be a
+            // different project, and a claude tile would silently start an empty conversation.
+            const plan = planTileRestart(p.command, p.args, p.startCwd, deps.resumeRules?.() ?? mergeRules(undefined));
+            if (!plan.ok) { exec.addSystemError(command || '(shell)', plan.message); return; }
             restarted = true;
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
-            exec.createDesktopPtyTerminal(processId, tileCommand, { sessionManagerId });
+            exec.createDesktopPtyTerminal(
+              processId,
+              { command: plan.run.command, args: plan.run.args },
+              { sessionManagerId, ...(plan.run.cwd ? { cwd: plan.run.cwd } : {}) });
             flushSync();
           }
         });

@@ -16,6 +16,8 @@
  * never on the full line, so `claude --model opus` and `/usr/bin/claude` are the same program.
  */
 
+import { tileArgv } from './desktop-pty-tile';
+
 export interface ResumeRule {
   /** Stable key. A user rule with a built-in's id overrides it. */
   id: string;
@@ -98,6 +100,15 @@ export function restartInvocation(
   rules: readonly ResumeRule[]
 ): RestartInvocation {
   const parts = splitCommandLine(commandLine);
+  return restartParts(parts, cwd, rules, commandLine);
+}
+
+function restartParts(
+  parts: string[],
+  cwd: string | null | undefined,
+  rules: readonly ResumeRule[],
+  commandLine: string = parts.join(' ')
+): RestartInvocation {
   const spawnCwd = cwd && cwd.length > 0 ? cwd : undefined;
   const plain: RestartInvocation = {
     label: commandLine || '(shell)', command: parts[0], args: parts.slice(1), cwd: spawnCwd, ruleId: undefined
@@ -119,4 +130,36 @@ export function restartInvocation(
   return {
     label: argv.join(' '), command: argv[0], args: argv.slice(1), cwd: spawnCwd, ruleId: rule.id
   };
+}
+
+/**
+ * Why a restart was not started. A restart that cannot be run in the directory the process was
+ * started in is refused rather than run somewhere else: a program that keys its state off its
+ * working directory (claude, git, make) comes back as a different project, and nothing says so.
+ */
+export const RESTART_NEEDS_CWD =
+  'Not restarted: the directory this terminal was started in is not recorded, and restarting it elsewhere would run it in a different project. Start it again from the directory you want.';
+
+export type RestartPlan = { ok: true; run: RestartInvocation } | { ok: false; message: string };
+
+/** {@link restartInvocation} for a command line, refusing when the start directory is unknown. */
+export function planRestart(commandLine: string, cwd: string | null | undefined, rules: readonly ResumeRule[]): RestartPlan {
+  if (!cwd) return { ok: false, message: RESTART_NEEDS_CWD };
+  return { ok: true, run: restartInvocation(commandLine, cwd, rules) };
+}
+
+/** The same for a tile, whose argv is recorded as a list (a quoted argument must not be re-split). */
+export function planTileRestart(
+  command: string | null | undefined,
+  args: readonly string[] | null | undefined,
+  cwd: string | null | undefined,
+  rules: readonly ResumeRule[]
+): RestartPlan {
+  if (!cwd) return { ok: false, message: RESTART_NEEDS_CWD };
+  // tileArgv: recorded args verbatim, or the legacy `/x ...` line split once.
+  const tile = tileArgv({ command, args });
+  const argv = [...(tile.command ? [tile.command] : []), ...tile.args];
+  if (argv.length === 0) return { ok: true, run: { label: '(shell)', command: undefined, args: [], cwd, ruleId: undefined } };
+  const run = restartParts(argv, cwd, rules);
+  return { ok: true, run };
 }

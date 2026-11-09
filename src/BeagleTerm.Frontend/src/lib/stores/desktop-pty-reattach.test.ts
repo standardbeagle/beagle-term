@@ -423,7 +423,7 @@ describe('inline PTY reattach on restore', () => {
   it('offers a restart that spawns the lost command again in the same pane', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
     restoreWslDesktopWithPtys([
-      { sessionId: 'p-top', command: '/x htop -d 5', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+      { sessionId: 'p-top', command: '/x htop -d 5', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A', payload: { cwd: '/home/u/w' } }
     ]);
     await Promise.resolve();
     await Promise.resolve();
@@ -443,6 +443,25 @@ describe('inline PTY reattach on restore', () => {
       type: 'pty', command: 'htop', args: ['-d', '5'], sessionManagerId: 'sm-wsl'
     });
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  it('refuses to restart a terminal whose start directory was never recorded', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-top', command: '/x claude', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+
+    interruptions.entryFor('p-top')?.restart?.('p-top');
+
+    const execs = desktopStore.executionsForDesktop('d1');
+    expect(execs.some((e) => !e.lostSessionId && e.outputs.some((o: any) => o.type === 'pty'))).toBe(false);
+    expect(JSON.stringify(execs)).toContain('Not restarted');
   });
 
   // The report behind this: after a daemon upgrade, Restart brought `claude` back in `~` — the fresh

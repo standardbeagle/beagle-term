@@ -708,13 +708,14 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null {
     const argv = tileArgv(tile);
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
       command: argv.command,
       args: argv.args,
       sessionManagerId: opts.sessionManagerId,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
     });
   }

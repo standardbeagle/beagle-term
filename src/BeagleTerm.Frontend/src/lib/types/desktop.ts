@@ -36,6 +36,12 @@ export interface DesktopProcess {
    * (with the two fields below) so a reload can ask the daemon whether the PTY still lives.
    */
   daemonProcessId?: string;
+  /**
+   * Desktop-level PTY only: the directory the terminal was started in, recorded when its process
+   * is bound and persisted as the process row's `cwd`. A restart spawns there; with none recorded
+   * the restart is refused (see `planTileRestart`).
+   */
+  startCwd?: string;
   /** The daemon instance that owned `daemonProcessId` when it was recorded (restart vs exit). */
   daemonInstanceId?: string;
   /**

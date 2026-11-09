@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_RESUME_RULES, mergeRules, programName, restartInvocation } from './process-resume';
+import {
+  DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, mergeRules, planRestart, planTileRestart, programName, restartInvocation
+} from './process-resume';
 
 const rules = mergeRules(undefined);
 
@@ -70,5 +72,33 @@ describe('restartInvocation', () => {
 
   it('ships rules for claude and opencode', () => {
     expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode']);
+  });
+});
+
+describe('restart refuses to run anywhere but where the process started', () => {
+  it('refuses a command line with no recorded directory, and says why', () => {
+    for (const cwd of [undefined, null, '']) {
+      expect(planRestart('claude', cwd, DEFAULT_RESUME_RULES)).toEqual({ ok: false, message: RESTART_NEEDS_CWD });
+    }
+  });
+
+  it('plans a command line with a directory exactly as restartInvocation does', () => {
+    const plan = planRestart('claude', '/p', DEFAULT_RESUME_RULES);
+    expect(plan).toEqual({ ok: true, run: restartInvocation('claude', '/p', DEFAULT_RESUME_RULES) });
+  });
+
+  it('plans a tile from its argv, keeps a quoted argument whole, and applies the resume rule', () => {
+    const plan = planTileRestart('env', ['A=1', 'claude', '--append-system-prompt', 'a b'], '/home/a/proj', DEFAULT_RESUME_RULES);
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.run.args).toEqual(['A=1', 'claude', '--continue', '--append-system-prompt', 'a b']);
+      expect(plan.run.cwd).toBe('/home/a/proj');
+    }
+  });
+
+  it('refuses a tile with no directory, and plans a bare shell tile with one', () => {
+    expect(planTileRestart('claude', [], undefined, DEFAULT_RESUME_RULES).ok).toBe(false);
+    const shell = planTileRestart('', [], '/p', DEFAULT_RESUME_RULES);
+    expect(shell.ok && shell.run.command).toBeUndefined();
   });
 });
