@@ -30,7 +30,7 @@ func TestLinkLineOnlySpeaksForInterruptingStatesAndIsSanitized(t *testing.T) {
 		t.Fatal("working must stay quiet")
 	}
 	line := linkLine("needs-input", "Allow?\r\n\x1b[31mrm -rf\x07 ok", "0123456789abcdef")
-	if line != "[beagleterm child 01234567 needs input] Allow? [31mrm -rf ok" {
+	if line != "# [beagleterm child 01234567 needs input] Allow? [31mrm -rf ok" {
 		t.Fatalf("got %q", line)
 	}
 	long := linkLine("idle", strings.Repeat("é", 500), "c")

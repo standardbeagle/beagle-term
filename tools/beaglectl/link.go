@@ -36,7 +36,10 @@ func linkLine(state, evidence, child string) string {
 	default:
 		return ""
 	}
-	line := "[beagleterm child " + shortID(child) + " " + what + "]"
+	// The leading "# " makes the line a comment to a shell (bash, zsh, PowerShell), because the
+	// parent may be a shell prompt and the evidence is child-controlled: without it `;`, `$(...)`
+	// or backticks in the evidence would be executed by the parent.
+	line := "# [beagleterm child " + shortID(child) + " " + what + "]"
 	if ev := cleanLine(evidence); ev != "" {
 		line += " " + ev
 	}
