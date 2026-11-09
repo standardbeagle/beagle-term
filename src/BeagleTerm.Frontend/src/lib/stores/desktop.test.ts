@@ -1161,3 +1161,34 @@ describe('updating one execution leaves the others as they were', () => {
     expect(second.renderState).toBeUndefined();
   });
 });
+
+describe('foregrounding the split partner', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    try { localStorage.clear(); } catch { /* best effort */ }
+  });
+
+  it('hands the pane over instead of collapsing the split, whichever route foregrounds it', () => {
+    const emit = (type: string, payload: unknown) => handlers.get(type)?.forEach((h) => h(payload));
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 0 }))
+      }]
+    });
+    desktopStore.splitWith('d1', 'd1-p1');
+    expect(desktopStore.splitPairFor('d1')).not.toBeNull();
+
+    // A toast click goes through setForeground (as do tabs and shortcuts), not focusSplitPane.
+    desktopStore.foregroundProcess('d1', 'd1-p1');
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
+
+    const pair = desktopStore.splitPairFor('d1');
+    expect(pair).not.toBeNull();
+    expect([pair!.main, pair!.split].sort()).toEqual(['d1-p0', 'd1-p1']);
+  });
+});

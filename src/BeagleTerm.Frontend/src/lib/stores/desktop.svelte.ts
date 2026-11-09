@@ -268,13 +268,7 @@ function createDesktopStore() {
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
-    const split = effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, splitPartnerOf(d));
-    if (split === processId) {
-      const previous = d.foregroundProcessId;
-      updateDesktop(desktopId, (x) => ({ ...x, splitProcessId: previous }));
-      writeSplitPref(desktopId, previous, processId, splitRatio(desktopId));
-    }
-    setForeground(desktopId, processId);
+    setForeground(desktopId, processId); // swaps the partner when processId is the split side
   }
 
   function closeSplit(desktopId: string) {
@@ -416,6 +410,16 @@ function createDesktopStore() {
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */
   function setForeground(desktopId: string, processId: string | null) {
+    // Foregrounding the split partner by ANY route (tab click, shortcut, toast) hands the pane over
+    // instead of collapsing the split: the foreground can never be its own partner, so without the
+    // swap the split vanished and Terminal.svelte remounted every live block.
+    const d = desktops.find((x) => x.id === desktopId);
+    if (d && processId && d.foregroundProcessId && d.foregroundProcessId !== processId
+        && effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, splitPartnerOf(d)) === processId) {
+      const previous = d.foregroundProcessId;
+      updateDesktop(desktopId, (x) => ({ ...x, splitProcessId: previous }));
+      writeSplitPref(desktopId, previous, processId, splitRatio(desktopId));
+    }
     updateDesktop(desktopId, (d) => ({ ...d, foregroundProcessId: processId }));
     if (processId) send('desktop:setForeground', { desktopId, processId });
   }
