@@ -24,6 +24,9 @@ export function locateProcess(
   desktops: readonly Desktop[],
   id: string
 ): { desktopId: string; processId: string } | undefined {
+  // An empty id must match nothing: `daemonProcessId === undefined` is true for every process that
+  // has no daemon id, so a command naming no terminal would act on the first such one.
+  if (!id) return undefined;
   for (const d of desktops) {
     const p = d.processes.find((x) => x.id === id || x.daemonProcessId === id);
     if (p) return { desktopId: d.id, processId: p.id };

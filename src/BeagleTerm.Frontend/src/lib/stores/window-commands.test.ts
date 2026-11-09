@@ -26,6 +26,8 @@ describe('window commands', () => {
     expect(locateProcess(d, 'proc-a')).toEqual({ desktopId: 'd1', processId: 'a' });
     expect(locateProcess(d, 'c')).toEqual({ desktopId: 'd2', processId: 'c' });
     expect(locateProcess(d, 'zzz')).toBeUndefined();
+    expect(locateProcess(d, undefined as unknown as string)).toBeUndefined();
+    expect(locateProcess(d, '')).toBeUndefined();
   });
   it('renames by daemon id and rejects empty names and unknown terminals', () => {
     const d = deps();
