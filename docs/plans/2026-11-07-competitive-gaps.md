@@ -75,7 +75,7 @@ The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. 
 | G2 | OSC 7501 / 99 self-report (7, 8) | Partial | OSC 9, 9;4, 777, 1337 BeagleState/BeagleStatus | Add 7501 and 99; self-report outranks heuristics |
 | G1 | Detect bare `claude`/`codex` in a PTY pane (4, 7) | Missing | `/claude`, `/pilot`, `/acp` chats report state | Process-name plus screen heuristics feeding the activity vocabulary |
 | G12 | One-command agent setup (2) | Shipped | `beaglectl hooks install claude\|codex\|gemini` with dry run and backup | None |
-| G3 | One agent list across desktops and hosts (7, 14) | Missing | Dock and state ring per desktop | Cross-host list with counts and last status line |
+| G3 | One agent list across desktops and hosts (7, 14) | Shipped 2026-11-09 | Status-bar counts ("N need you", "M working") over every desktop, remote ones included; the tooltip carries each waiting terminal's own words; a click opens the go-to overlay filtered to that state | Covers hosts that are open as desktops; a host that is not open is not listed |
 | G10 | Go-to overlay with state filters and search (6, 9) | Shipped 2026-11-09 | `Ctrl+Alt+G` opens `GotoOverlay`: every terminal on every desktop, state chips with counts (`Alt+1-5`), word search over desktop, name, command, host and status | Search does not read screen contents |
 | G11 | Split panes (4) | Audit | No split code found by name | Confirm the layout model; add split, move, resize if absent |
 | G4 | Sound and jump-to-latest-blocked (8) | Partial | `attention.svelte.ts` escalates to tab and OS | Sound option; jump shortcut; toast click focuses the terminal |

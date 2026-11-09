@@ -4,7 +4,7 @@
    * point is the glance-and-route loop — see which agents need you, jump to one — so the rows are
    * ordered by state (needing you first) and each carries the program's own status line.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { Desktop } from '$lib/types/desktop';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -23,12 +23,15 @@
     activeDesktopId: string | null;
     onGoto: (desktopId: string, processId: string) => void;
     onClose: () => void;
+    /** States to start filtered to; empty or absent shows every terminal. */
+    initialStates?: GotoState[];
   }
 
-  let { desktops, activeDesktopId, onGoto, onClose }: Props = $props();
+  let { desktops, activeDesktopId, onGoto, onClose, initialStates = [] }: Props = $props();
 
   let query = $state('');
-  let states = $state<Set<GotoState>>(new Set());
+  // Read once: the filter is the user's from then on, whatever the parent passes later.
+  let states = $state<Set<GotoState>>(new Set(untrack(() => initialStates)));
   let selected = $state(0);
   let inputRef: HTMLInputElement;
   let listRef: HTMLDivElement;

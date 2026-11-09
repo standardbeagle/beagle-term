@@ -17,6 +17,8 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
+  import AgentSummary from '$lib/components/AgentSummary.svelte';
+  import type { GotoState } from '$lib/utils/goto-entries';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -144,6 +146,8 @@
   }
   let showProcessPicker = $state(false);
   let showGoto = $state(false);
+  let gotoStates = $state<GotoState[]>([]);
+  function openGoto(states: GotoState[]) { gotoStates = states; showGoto = true; }
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
   let showSettings = $state(false);
@@ -290,7 +294,7 @@
       case 'process:picker': showProcessPicker = true; break;
       case 'process:new': showConnectionPopup = true; break;
       case 'desktop:overview': showDesktopOverview = true; break;
-      case 'goto:open': showGoto = true; break;
+      case 'goto:open': openGoto([]); break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
@@ -668,6 +672,7 @@
     onOpenProcessPicker={() => { showProcessPicker = true; }}
   >
     {#snippet rightSlot()}
+      <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <UpdateButton />
       {#if notificationStore.unreadCount > 0}
         <button
@@ -815,6 +820,7 @@
     <GotoOverlay
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
+      initialStates={gotoStates}
       onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showGoto = false; }}
       onClose={() => { showGoto = false; }}
     />
