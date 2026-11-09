@@ -22,7 +22,7 @@ play from a local media endpoint that supports seeking, so you can jump to any p
 file without downloading all of it first. To change a text file instead, use `/edit path/to/file`, which opens it in the editor.
 
 You can also open a file from a directory listing: run `ls` (or `Get-ChildItem`) and use the
-**View** action on a row.
+View or Edit action on a file row.
 
 ## Download a file
 
