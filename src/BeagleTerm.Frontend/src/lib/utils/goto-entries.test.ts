@@ -4,6 +4,7 @@ import {
   buildGotoEntries,
   countByState,
   filterGotoEntries,
+  branchForCwd,
   gotoStateOf,
   nextNeedingInput,
   type GotoLookups
@@ -136,5 +137,26 @@ describe('nextNeedingInput', () => {
     const only = buildGotoEntries([desktop('d1', [proc('a'), proc('x')])], null, lookups);
     expect(nextNeedingInput(only, 'a')).toBeUndefined();
     expect(nextNeedingInput(buildGotoEntries([desktop('d1', [proc('x')])], null, lookups), null)).toBeUndefined();
+  });
+});
+
+describe('branchForCwd', () => {
+  const tasks = [
+    { worktreePath: '/w/app-a', branch: 'task/a' },
+    { worktreePath: 'C:\\w\\app-b', branch: 'task/b' },
+    { worktreePath: '/w/app-a/nested', branch: 'task/nested' }
+  ];
+  it('matches the worktree itself and anything under it, across separators', () => {
+    expect(branchForCwd(tasks, '/w/app-a')).toBe('task/a');
+    expect(branchForCwd(tasks, '/w/app-a/src/lib/')).toBe('task/a');
+    expect(branchForCwd(tasks, 'C:\\w\\app-b\\src')).toBe('task/b');
+  });
+  it('prefers the deepest worktree and ignores sibling-prefix names', () => {
+    expect(branchForCwd(tasks, '/w/app-a/nested/x')).toBe('task/nested');
+    expect(branchForCwd(tasks, '/w/app-ab')).toBeUndefined();
+  });
+  it('is undefined with no cwd or no match', () => {
+    expect(branchForCwd(tasks, undefined)).toBeUndefined();
+    expect(branchForCwd([], '/w/app-a')).toBeUndefined();
   });
 });

@@ -6,11 +6,13 @@
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 import { getConnectionKind, getHostname } from '$lib/utils/source';
-import type { GotoLookups } from '$lib/utils/goto-entries';
+import { taskStore } from '$lib/stores/tasks.svelte';
+import { branchForCwd, type GotoLookups } from '$lib/utils/goto-entries';
 
 export const gotoLookups: GotoLookups = {
   activity: (key) => processActivity.get(key),
   interruption: (id) => interruptions.forOwner(id),
   host: (p) =>
-    getConnectionKind(p.sessionManagerId) !== 'local' ? getHostname(p.sessionManagerId) || undefined : undefined
+    getConnectionKind(p.sessionManagerId) !== 'local' ? getHostname(p.sessionManagerId) || undefined : undefined,
+  branch: (p, desktopId) => branchForCwd(taskStore.tasksFor(desktopId), p.startCwd ?? p.source?.cwd)
 };

@@ -36,6 +36,8 @@ export interface GotoEntry {
   command: string;
   /** The host a remote terminal runs on; absent for a local one. */
   host?: string;
+  /** The task branch the terminal's directory sits in, when it is inside a task worktree. */
+  branch?: string;
   state: GotoState;
   /** The program's own one-line status, else the screen line that justified the state. */
   detail?: string;
@@ -50,6 +52,32 @@ export interface GotoLookups {
   interruption: (processId: string) => InterruptionReason | undefined;
   /** The remote host name for a process, or undefined when it is local. */
   host: (process: DesktopProcess) => string | undefined;
+  /** The task branch for a process on a desktop, when its directory is inside a task worktree. */
+  branch?: (process: DesktopProcess, desktopId: string) => string | undefined;
+}
+
+function normPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+/**
+ * The branch of the task whose worktree contains `cwd`: the deepest worktree wins, so a task
+ * nested under another's directory is not mislabelled. Undefined when `cwd` is in no worktree.
+ */
+export function branchForCwd(
+  tasks: readonly { worktreePath: string; branch: string }[],
+  cwd: string | undefined
+): string | undefined {
+  if (!cwd) return undefined;
+  const dir = normPath(cwd);
+  let best: { len: number; branch: string } | undefined;
+  for (const t of tasks) {
+    const root = normPath(t.worktreePath);
+    if (dir === root || dir.startsWith(root + '/')) {
+      if (!best || root.length > best.len) best = { len: root.length, branch: t.branch };
+    }
+  }
+  return best?.branch;
 }
 
 /** What a terminal is doing, in the user's terms. Mirrors `DockCard`'s reading of the same facts. */
@@ -84,6 +112,7 @@ export function buildGotoEntries(
         name: p.name,
         command: p.command,
         host: lookups.host(p),
+        branch: lookups.branch?.(p, d.id),
         state,
         detail: activity?.status || activity?.evidence || undefined,
         isForeground: d.foregroundProcessId === p.id,
@@ -144,7 +173,7 @@ export function filterGotoEntries(
   return entries.filter((e) => {
     if (states.size > 0 && !states.has(e.state)) return false;
     if (words.length === 0) return true;
-    const haystack = [e.desktopName, e.name, e.command, e.host ?? '', e.detail ?? '']
+    const haystack = [e.desktopName, e.name, e.command, e.host ?? '', e.branch ?? '', e.detail ?? '']
       .join('\n')
       .toLowerCase();
     return words.every((w) => haystack.includes(w));

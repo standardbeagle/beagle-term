@@ -135,7 +135,7 @@
         >
           <span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>
           <span class="name">{e.name}</span>
-          <span class="where">{e.desktopName}{e.host ? ` · ${e.host}` : ''}</span>
+          <span class="where">{e.desktopName}{e.host ? ` · ${e.host}` : ''}{e.branch ? ` · ${e.branch}` : ''}</span>
           {#if e.detail}<span class="detail">{e.detail}</span>{/if}
         </button>
       {:else}
