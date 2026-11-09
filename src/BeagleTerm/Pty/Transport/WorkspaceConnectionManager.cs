@@ -133,8 +133,9 @@ public sealed class ConnectionFailedException : Exception
         string? detail = null,
         Exception? inner = null,
         string? stage = null,
-        string? host = null)
-        : this(UserMessage(reason, stage, host), reason, detail, inner, stage)
+        string? host = null,
+        string? hint = null)
+        : this(UserMessage(reason, stage, host, hint), reason, detail, inner, stage)
     {
     }
 
@@ -179,7 +180,7 @@ public sealed class ConnectionFailedException : Exception
     /// pieces of context the client itself supplied (it asked to connect to that host), nothing
     /// from the transport's internals is interpolated.
     /// </summary>
-    public static string UserMessage(ConnectionFailureReason reason, string? stage = null, string? host = null)
+    public static string UserMessage(ConnectionFailureReason reason, string? stage = null, string? host = null, string? hint = null)
     {
         var phrase = reason switch
         {
@@ -198,6 +199,7 @@ public sealed class ConnectionFailedException : Exception
             _ => "the connection failed",
         };
 
+        if (!string.IsNullOrEmpty(hint)) phrase += " (" + hint + ")";
         return Compose(phrase, stage, host);
     }
 
