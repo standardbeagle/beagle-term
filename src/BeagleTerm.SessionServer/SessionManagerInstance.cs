@@ -882,7 +882,8 @@ internal sealed class SessionManagerInstance : IDisposable
         Action<string, string, int>? onExited,
         CancellationToken cancellationToken = default,
         bool usePty = true,
-        string? cwdOverride = null)
+        string? cwdOverride = null,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -902,6 +903,8 @@ internal sealed class SessionManagerInstance : IDisposable
             var env = BuildProcessEnvironment(cols, rows);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
+            if (extraEnv is not null)
+                foreach (var (k, v) in extraEnv) env[k] = v;
             env[ProcessIdEnvVar] = processId;
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH

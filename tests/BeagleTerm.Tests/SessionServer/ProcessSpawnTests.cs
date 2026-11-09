@@ -254,6 +254,33 @@ public class ProcessSpawnTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task Spawn_Env_PassesBeagleVariablesAndRefusesOthers()
+    {
+        SkipIfNoUnixShell();
+        var smId = await CreateSessionManagerAsync();
+
+        var ok = await _bridge.SendRequestAsync("process.spawn", new Dictionary<string, object>
+        {
+            ["sessionManagerId"] = smId, ["command"] = "printenv", ["cols"] = 80, ["rows"] = 24,
+            ["env"] = new Dictionary<string, string> { ["BEAGLE_REPORT_TO"] = "parent-xyz" }
+        });
+        Assert.False(ok.IsError, $"process.spawn failed: {ok.Error?.Message}");
+        var processId = ok.Result!.Value.GetProperty("processId").GetString()!;
+        await _events.WaitForOutputAsync(processId, "BEAGLE_REPORT_TO=parent-xyz", ExitBudget);
+        await _events.WaitForExitAsync(processId, ExitBudget);
+
+        foreach (var name in new[] { "LD_PRELOAD", "PATH", "BEAGLE_PROCESS_ID" })
+        {
+            var bad = await _bridge.SendRequestAsync("process.spawn", new Dictionary<string, object>
+            {
+                ["sessionManagerId"] = smId, ["command"] = "printenv", ["cols"] = 80, ["rows"] = 24,
+                ["env"] = new Dictionary<string, string> { [name] = "x" }
+            });
+            Assert.True(bad.IsError, $"{name} must be refused");
+        }
+    }
+
+    [SkippableFact]
     public async Task ProcessList_ReturnsAllProcessesWithState()
     {
         SkipIfNoUnixShell();

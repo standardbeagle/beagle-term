@@ -165,10 +165,31 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             cwd = requestedCwd;
         }
 
+        // Optional extra environment, BEAGLE_-prefixed names only: it exists so a spawner can link a child
+        // to itself (BEAGLE_REPORT_TO), not to reshape the child's environment.
+        Dictionary<string, string>? extraEnv = null;
+        if (request.GetParam("env") is { ValueKind: JsonValueKind.Object } envEl)
+        {
+            extraEnv = new Dictionary<string, string>();
+            foreach (var prop in envEl.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String || prop.Value.GetString() is not { Length: <= 512 } val
+                    || !prop.Name.StartsWith("BEAGLE_", StringComparison.Ordinal) || prop.Name.Length > 64
+                    || prop.Name == SessionManagerInstance.ProcessIdEnvVar || val.Contains('\0'))
+                {
+                    if (!request.IsNotification)
+                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                            "env accepts only BEAGLE_* string values", new { reason = "bad-env" }, cancellationToken);
+                    return;
+                }
+                extraEnv[prop.Name] = val;
+            }
+        }
+
         try
         {
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
-                OnProcessExited, cancellationToken, usePty, cwd);
+                OnProcessExited, cancellationToken, usePty, cwd, extraEnv);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);

@@ -72,8 +72,18 @@ func cmdActivity(args []string) {
 		if notifyTitle != "" || notifyBody != "" {
 			params["notify"] = map[string]any{"title": notifyTitle, "body": notifyBody}
 		}
+		parent := os.Getenv(reportToEnv)
 		runActivityCall(host, func(c *Client) (json.RawMessage, error) {
-			return c.Call("process.reportActivity", params)
+			res, err := c.Call("process.reportActivity", params)
+			if err == nil && parent != "" && parent != process {
+				if line := linkLine(state, flagValue(remaining, "--evidence"), process); line != "" {
+					if lerr := tellParent(c, parent, line); lerr != nil {
+						// The hook's own report landed; a parent that is gone must not fail it.
+						fmt.Fprintf(os.Stderr, "beaglectl: could not tell the parent terminal: %v\n", lerr)
+					}
+				}
+			}
+			return res, err
 		}, pretty)
 
 	default:

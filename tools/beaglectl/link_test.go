@@ -1,0 +1,79 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestReportEnvResolvesSelfAndIgnoresEmpty(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "parent1")
+	if got := reportEnv("self")[reportToEnv]; got != "parent1" {
+		t.Fatalf("self -> %q", got)
+	}
+	if got := reportEnv("abc")[reportToEnv]; got != "abc" {
+		t.Fatalf("explicit -> %q", got)
+	}
+	if reportEnv("") != nil {
+		t.Fatal("empty must link nothing")
+	}
+	t.Setenv("BEAGLE_PROCESS_ID", "")
+	if reportEnv("self") != nil {
+		t.Fatal("self without a process id must link nothing")
+	}
+}
+
+func TestLinkLineOnlySpeaksForInterruptingStatesAndIsSanitized(t *testing.T) {
+	if linkLine("working", "x", "c") != "" {
+		t.Fatal("working must stay quiet")
+	}
+	line := linkLine("needs-input", "Allow?\r\n\x1b[31mrm -rf\x07 ok", "0123456789abcdef")
+	if line != "[beagleterm child 01234567 needs input] Allow? [31mrm -rf ok" {
+		t.Fatalf("got %q", line)
+	}
+	long := linkLine("idle", strings.Repeat("é", 500), "c")
+	if n := len([]rune(long)); n != maxLinkLine {
+		t.Fatalf("not capped: %d", n)
+	}
+	if strings.ContainsAny(long, "\r\n") {
+		t.Fatal("control characters survived")
+	}
+}
+
+func TestTellParentRetriesWithForceOnlyAfterARefusal(t *testing.T) {
+	var mu sync.Mutex
+	var forces []string
+	sock := serve(t, func(req map[string]any) []string {
+		p := req["params"].(map[string]any)
+		f, _ := p["force"].(string)
+		mu.Lock()
+		forces = append(forces, f)
+		mu.Unlock()
+		if f == "" {
+			b, _ := json.Marshal(req["id"])
+			return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32001,"message":"Refused: another client holds this session","data":{"holderClientId":"c-9"}}}`}
+		}
+		raw, _ := base64.StdEncoding.DecodeString(p["data"].(string))
+		if string(raw) != "hi\r" {
+			t.Errorf("data %q", raw)
+		}
+		return reply(req, `{}`)
+	})
+	c, _ := Connect(sock)
+	defer c.Close()
+	if err := tellParent(c, "parent", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if len(forces) != 2 || forces[0] != "" || forces[1] != "c-9" {
+		t.Fatalf("forces %v", forces)
+	}
+}
+
+func TestParseStartArgsReadsReportTo(t *testing.T) {
+	o, err := parseStartArgs([]string{"--report-to", "self", "--", "claude"})
+	if err != nil || o.reportTo != "self" {
+		t.Fatalf("%v %+v", err, o)
+	}
+}

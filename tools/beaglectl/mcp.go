@@ -458,7 +458,7 @@ func terminalMCPTools() []mcpTool {
 					cwd = abs
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					opID, procID, err := startOperation(c, cwd, command)
+					opID, procID, err := startOperation(c, cwd, command, nil)
 					if err != nil {
 						return "", err
 					}

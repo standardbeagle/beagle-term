@@ -19,6 +19,7 @@ type startOptions struct {
 	cwd        string
 	wait       bool
 	timeoutSec float64 // -1 when not given
+	reportTo   string  // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
 	command    []string
 }
 
@@ -35,6 +36,11 @@ func parseStartArgs(args []string) (startOptions, error) {
 				return opts, fmt.Errorf("op start: nothing to run after --")
 			}
 			return opts, nil
+		case a == "--report-to" && i+1 < len(args):
+			i++
+			opts.reportTo = args[i]
+		case strings.HasPrefix(a, "--report-to="):
+			opts.reportTo = strings.TrimPrefix(a, "--report-to=")
 		case a == "--wait":
 			opts.wait = true
 		case a == "--cwd" && i+1 < len(args):
@@ -58,7 +64,7 @@ func parseStartArgs(args []string) (startOptions, error) {
 
 // startOperation runs command in the daemon and returns its operation and process ids. cwd must already
 // be absolute for the daemon's host. Shared by the CLI and the MCP server, so it never exits.
-func startOperation(client *Client, cwd string, command []string) (opID, processID string, err error) {
+func startOperation(client *Client, cwd string, command []string, env map[string]string) (opID, processID string, err error) {
 	if len(command) == 0 {
 		return "", "", fmt.Errorf("nothing to run")
 	}
@@ -82,6 +88,9 @@ func startOperation(client *Client, cwd string, command []string) (opID, process
 	}
 	if cwd != "" {
 		params["cwd"] = cwd
+	}
+	if len(env) > 0 {
+		params["env"] = env
 	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
@@ -120,7 +129,7 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	opID, processID, err := startOperation(client, cwd, opts.command)
+	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo))
 	if err != nil {
 		fatal(err.Error())
 	}
