@@ -70,7 +70,7 @@ The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. 
 
 | ID | Gap (shots) | Status | What exists | Work left |
 |---|---|---|---|---|
-| G5 | Agent-callable pane control (11, 12) | Partial | `beaglectl term list/read/send/key/wait/kill`; `beaglectl mcp` exposes `terminal_*`, `run_command`, `operation_*` | Split, close and rename verbs; an installable skill file; one env-var contract (fix `BEAGLE_TERMINAL_SOCKET/AUTH` vs `BEAGLE_SOCKET/KEY`) |
+| G5 | Agent-callable pane control (11, 12) | Partial | `beaglectl term list/read/send/key/wait/kill`; `beaglectl mcp` exposes `terminal_*`, `run_command`, `operation_*`; `beaglectl skill install` writes the Claude Code skill (`.claude/skills/beaglectl/SKILL.md`, dry run and backup); env-var contract resolved | Split and rename verbs: split waits on G11 (no split UI exists), rename has no daemon-side name to set |
 | G9 | Objects an agent can read (15) | Shipped | MCP `powershell_exec` returns the typed objects a command produced as JSON; `beaglectl widget <id>` calls `widget.get` | None |
 | G2 | OSC 7501 / 99 self-report (7, 8) | Shipped | `OscSignals` parses OSC 99 notifications and OSC 7501 state; `ManagedProcess` applies them | None |
 | G1 | Detect bare `claude`/`codex` in a PTY pane (4, 7) | Shipped | Walks a shell pane's process tree to find a bare agent CLI (`cf34111`) | None |

@@ -38,6 +38,8 @@ func main() {
 		fatal("wait was replaced by: beaglectl op wait <operation-id> (see beaglectl help)")
 	case "hooks":
 		cmdHooks(args)
+	case "skill":
+		cmdSkill(args)
 	case "activity":
 		cmdActivity(args)
 	case "op":
@@ -78,6 +80,7 @@ Usage:
                                 (beaglectl browser help lists the verbs; add --panel <id> to pick one)
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
+  beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)
   beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
   beaglectl op get <id>             Read one operation: state, exit code, output tail
   beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
