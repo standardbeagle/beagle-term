@@ -20,7 +20,10 @@ public static class LaunchUrl
         var at = trimmed.IndexOf("://", StringComparison.Ordinal);
         if (at <= 0 || at + 3 >= trimmed.Length) return null;
         var scheme = trimmed[..at];
-        return Schemes.Contains(scheme, StringComparer.OrdinalIgnoreCase) ? trimmed : null;
+        if (!Schemes.Contains(scheme, StringComparer.OrdinalIgnoreCase)) return null;
+        // The session connect refuses ssh:// (raw PTY only, no session server); the host form that
+        // has one is workspace://. Rewrite so the documented `--open ssh://user@host` opens a tab.
+        return scheme.Equals("ssh", StringComparison.OrdinalIgnoreCase) ? "workspace" + trimmed[at..] : trimmed;
     }
 
     /// <summary>The page URL with the host to open; the page's own query, if any, is kept.</summary>
