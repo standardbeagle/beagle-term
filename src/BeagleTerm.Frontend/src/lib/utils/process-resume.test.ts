@@ -47,6 +47,21 @@ describe('restartInvocation', () => {
     expect(restartInvocation('claude', '/p', merged).args).toEqual([]);
   });
 
+  it('finds claude behind an env prefix and keeps the environment and flags', () => {
+    const line = '/x env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 claude --dangerously-skip-permissions';
+    const r = restartInvocation(line, '/home/a/proj', DEFAULT_RESUME_RULES);
+    expect(r.command).toBe('env');
+    expect(r.args).toEqual(['CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1', 'claude', '--continue', '--dangerously-skip-permissions']);
+    expect(r.cwd).toBe('/home/a/proj');
+    expect(r.ruleId).toBe('claude');
+  });
+
+  it('finds claude behind bare NAME=value assignments, and leaves a chosen --resume alone', () => {
+    expect(restartInvocation('A=1 claude', '/p', DEFAULT_RESUME_RULES).args).toEqual(['claude', '--continue']);
+    expect(restartInvocation('env A=1 claude --resume abc', '/p', DEFAULT_RESUME_RULES).args)
+      .toEqual(['A=1', 'claude', '--resume', 'abc']);
+  });
+
   it('ships rules for claude and opencode', () => {
     expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode']);
   });

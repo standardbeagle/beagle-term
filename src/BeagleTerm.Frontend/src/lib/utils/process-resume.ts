@@ -71,6 +71,23 @@ export function splitCommandLine(commandLine: string): string[] {
   return line.length > 0 ? line.split(/\s+/) : [];
 }
 
+/**
+ * Where the program starts in a line that may be prefixed by `env` and `NAME=value` assignments
+ * (`env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 claude --dangerously-skip-permissions`). The
+ * prefix is kept verbatim on a restart, so the environment the user chose comes back with it; only
+ * the program after it is matched against a resume rule.
+ */
+function programIndex(parts: readonly string[]): number {
+  let i = 0;
+  if (programName(parts[0] ?? '') === 'env') {
+    i = 1;
+    while (i < parts.length && (/^-\S*$/.test(parts[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i]))) i++;
+  } else {
+    while (i < parts.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
+  }
+  return Math.min(i, Math.max(parts.length - 1, 0));
+}
+
 export function restartInvocation(
   commandLine: string,
   cwd: string | null | undefined,
@@ -83,15 +100,18 @@ export function restartInvocation(
   };
   if (parts.length === 0) return plain;
 
-  const name = programName(parts[0]);
+  const at = programIndex(parts);
+  const prefix = parts.slice(0, at);
+  const program = parts[at];
+  const name = programName(program);
   const rule = rules.find((r) => r.enabled !== false && r.resume.trim().length > 0 && globMatches(r.match, name));
   if (!rule) return plain;
 
-  const original = parts.slice(1);
+  const original = parts.slice(at + 1);
   if (rule.unlessArgs?.some((a) => original.includes(a))) return { ...plain, ruleId: rule.id };
 
-  const argv = rule.resume.trim().split(/\s+/).flatMap((tok) =>
-    tok === '{command}' ? [parts[0]] : tok === '{args}' ? original : [tok]);
+  const argv = [...prefix, ...rule.resume.trim().split(/\s+/).flatMap((tok) =>
+    tok === '{command}' ? [program] : tok === '{args}' ? original : [tok])];
   return {
     label: argv.join(' '), command: argv[0], args: argv.slice(1), cwd: spawnCwd, ruleId: rule.id
   };
