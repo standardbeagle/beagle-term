@@ -64,7 +64,7 @@ Server-side OSC 133;A: the vendored emulator records a prompt start on its line 
 Live verification 2026-11-09 (backend-e2e + Vite + Chromium): `window-commands.spec.ts` runs the real `beaglectl` (`report`, `term rename`, `term split`, `term split --off`) against the control socket and the page reacts (2/2); `theme-import.spec.ts` imports a Ghostty file through Settings, checks `--term-bg`, removes it (1/1); `shell-integration.spec.ts` in a real bash PTY: OSC 52 sets the clipboard and a query leaves it alone, Ctrl+Shift+Up/Down jump between OSC 133 prompts (2/2). The docs site builds (21 pages, Node 22 via `npx node@22`) and emits `llms.txt` and `llms-full.txt`.
 
 **Blocked or deferred, with reasons**
-- Exit status on PTY blocks (OSC 133;D): not wired. The emulator keeps only `133;A`; `D;<code>` is parsed and dropped, and nothing yet puts the code on a block. Server-side `133;A` itself is done (below).
+- Docs screenshots for `reference/problem-report`: they need the installed app (`tman publish-win` then `tman install-win`) and Node 22 for the site; nothing in the product depends on them.
 - Everything shipped has now been exercised in a live window or a real build (see below); the only open item is the docs screenshots, which need the installed app.
 
 `llms.txt` and `.md` page output for the docs site; Ghostty and iTerm theme import (audit the current theme model first); OSC 52 clipboard set; agent-auth fixes from the 2026-11-07 SSH review (surface the server's allowed methods; keep agent keys when a passphrase-protected key is named; wire certificates).
