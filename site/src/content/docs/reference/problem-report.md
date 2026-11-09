@@ -7,6 +7,8 @@ Use the problem report when something breaks and you want to describe it to some
 diagnostics from the window, hides personal details by default, and shows you the whole report before
 anything is saved.
 
+![The Report a problem form: kind, title, description, and the checkboxes for what to include.](../../../assets/problem-report-dialog.png)
+
 ## Open it
 
 - In Settings, General, choose **Report a problem…**.
