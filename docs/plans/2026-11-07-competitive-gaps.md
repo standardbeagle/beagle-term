@@ -71,7 +71,7 @@ The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. 
 | ID | Gap (shots) | Status | What exists | Work left |
 |---|---|---|---|---|
 | G5 | Agent-callable pane control (11, 12) | Partial | `beaglectl term list/read/send/key/wait/kill`; `beaglectl mcp` exposes `terminal_*`, `run_command`, `operation_*` | Split, close and rename verbs; an installable skill file; one env-var contract (fix `BEAGLE_TERMINAL_SOCKET/AUTH` vs `BEAGLE_SOCKET/KEY`) |
-| G9 | Objects an agent can read (15) | Shipped | `beaglectl widget <id>`; MCP tool and `beaglectl objects --json` | None |
+| G9 | Objects an agent can read (15) | Shipped | MCP `powershell_exec` returns the typed objects a command produced as JSON; `beaglectl widget <id>` calls `widget.get` | None |
 | G2 | OSC 7501 / 99 self-report (7, 8) | Partial | OSC 9, 9;4, 777, 1337 BeagleState/BeagleStatus | Add 7501 and 99; self-report outranks heuristics |
 | G1 | Detect bare `claude`/`codex` in a PTY pane (4, 7) | Missing | `/claude`, `/pilot`, `/acp` chats report state | Process-name plus screen heuristics feeding the activity vocabulary |
 | G12 | One-command agent setup (2) | Shipped | `beaglectl hooks install claude\|codex\|gemini` with dry run and backup | None |
