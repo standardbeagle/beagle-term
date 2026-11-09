@@ -28,10 +28,17 @@ describe('osc133ExitCode', () => {
     expect(osc133ExitCode('D;127')).toBe(127);
     expect(osc133ExitCode('D;2;aid=1')).toBe(2);
   });
+  it('accepts the statuses the emulator accepts: above 255, negative, NTSTATUS-sized', () => {
+    expect(osc133ExitCode('D;300')).toBe(300);
+    expect(osc133ExitCode('D;-1')).toBe(-1);
+    expect(osc133ExitCode('D;3221225786')).toBe(3221225786);
+  });
   it('gives nothing for D without a status or for other kinds and junk', () => {
     expect(osc133ExitCode('D')).toBeUndefined();
     expect(osc133ExitCode('A;0')).toBeUndefined();
     expect(osc133ExitCode('D;x')).toBeUndefined();
-    expect(osc133ExitCode('D;-1')).toBeUndefined();
+    expect(osc133ExitCode('D; 1')).toBeUndefined();
+    expect(osc133ExitCode('D;+1')).toBeUndefined();
+    expect(osc133ExitCode('D;99999999999')).toBeUndefined();
   });
 });

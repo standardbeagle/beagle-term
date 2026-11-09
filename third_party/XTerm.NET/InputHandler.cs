@@ -1,4 +1,5 @@
 using NeoSmart.Unicode;
+using System.Globalization;
 using System.Text;
 using Wcwidth;
 using XTerm.Buffer;
@@ -15,7 +16,6 @@ namespace XTerm;
 public class InputHandler
 {
     private readonly Terminal _terminal;
-    private BufferLine? _lastPromptLine;
     private Buffer.TerminalBuffer _buffer;
     private AttributeData _curAttr;
 
@@ -742,19 +742,35 @@ public class InputHandler
                         {
                             promptLine.IsPromptStart = true;
                             promptLine.ExitStatus = null;
-                            _lastPromptLine = promptLine;
+                            promptLine.AwaitingStatus = true;
                         }
                     }
                     else if (arg.Length > 0 && arg[0] == 'D')
                     {
-                        // D;<code>: the command that began at the last prompt finished. The line may
-                        // have been recycled since (scrolled out of the buffer), which only matters
-                        // if it was reused as a prompt again, and A resets it.
+                        // D;<code>: the command that began at the newest awaiting prompt finished.
+                        // The prompt is found by the mark on the line, not by a held reference, so a
+                        // resize reflow (which builds new lines) cannot orphan it; a prompt that
+                        // scrolled out of the buffer simply has no line left to receive the status.
                         var statusParts = arg.Split(';');
-                        if (_lastPromptLine is { IsPromptStart: true } started
-                            && statusParts.Length > 1 && int.TryParse(statusParts[1], out var code) && code >= 0 && code <= 255)
-                            started.ExitStatus = code;
-                        _lastPromptLine = null;
+                        int? code = null;
+                        if (statusParts.Length > 1
+                            && !statusParts[1].StartsWith('+') // the frontend takes digits with an optional '-', no '+'
+                            && long.TryParse(statusParts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsed)
+                            && parsed >= int.MinValue && parsed <= uint.MaxValue)
+                            code = unchecked((int)parsed); // Windows NTSTATUS-style codes (0xC000013A) wrap negative; non-zero is all that matters
+                        var lines = _terminal.Buffer.Lines;
+                        var found = false;
+                        for (var i = lines.Length - 1; i >= 0; i--)
+                        {
+                            if (lines[i] is not { AwaitingStatus: true } l)
+                                continue;
+                            l.AwaitingStatus = false;
+                            if (!found)
+                            {
+                                found = true;
+                                l.ExitStatus = code;
+                            }
+                        }
                     }
                     break;
 
@@ -1067,13 +1083,13 @@ public class InputHandler
                 EraseInLine(parameters); // Current line from cursor
                 for (int i = _buffer.Y + 1; i < _terminal.Rows; i++)
                 {
-                    _buffer.Lines[_buffer.YBase + i]?.Fill(emptyCell);
+                    EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
                 }
                 break;
             case 1: // Erase above
                 for (int i = 0; i < _buffer.Y; i++)
                 {
-                    _buffer.Lines[_buffer.YBase + i]?.Fill(emptyCell);
+                    EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
                 }
                 EraseInLine(parameters); // Current line to cursor
                 break;
@@ -1081,10 +1097,19 @@ public class InputHandler
             case 3: // Erase scrollback (extension)
                 for (int i = 0; i < _terminal.Rows; i++)
                 {
-                    _buffer.Lines[_buffer.YBase + i]?.Fill(emptyCell);
+                    EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
                 }
                 break;
         }
+    }
+
+    /// <summary>Blanks a whole line and forgets its OSC 133 prompt marks: an erased prompt is no prompt.</summary>
+    private static void EraseWholeLine(BufferLine? line, BufferCell emptyCell)
+    {
+        if (line is null)
+            return;
+        line.Fill(emptyCell);
+        line.ClearPromptMarks();
     }
 
     private void EraseInLine(Params parameters)

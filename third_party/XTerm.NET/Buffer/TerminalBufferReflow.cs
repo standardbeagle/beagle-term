@@ -30,6 +30,10 @@ internal static class TerminalBufferReflow
         public readonly List<BufferCell> Cells = new List<BufferCell>();
         /// <summary>Offset of the cursor within <see cref="Cells"/>, or -1 when not on this line.</summary>
         public int CursorOffset = -1;
+        /// <summary>Prompt marks (OSC 133) of the logical line's first physical row.</summary>
+        public bool IsPromptStart;
+        public int? ExitStatus;
+        public bool AwaitingStatus;
     }
 
     /// <summary>
@@ -71,7 +75,12 @@ internal static class TerminalBufferReflow
             // A line that is not a continuation starts a new logical line.
             if (current is null || !line.IsWrapped)
             {
-                current = new LogicalLine();
+                current = new LogicalLine
+                {
+                    IsPromptStart = line.IsPromptStart,
+                    ExitStatus = line.ExitStatus,
+                    AwaitingStatus = line.AwaitingStatus,
+                };
                 logical.Add(current);
             }
 
@@ -97,6 +106,17 @@ internal static class TerminalBufferReflow
         return logical;
     }
 
+    /// <summary>
+    /// A prompt mark belongs to the logical line the shell wrote, so it moves to the first row it
+    /// is re-split into. Reflow builds new lines; without this a resize erased every mark.
+    /// </summary>
+    private static void CarryPromptMarks(LogicalLine from, BufferLine to)
+    {
+        to.IsPromptStart = from.IsPromptStart;
+        to.ExitStatus = from.ExitStatus;
+        to.AwaitingStatus = from.AwaitingStatus;
+    }
+
     private static List<BufferLine> SplitLogicalLines(
         List<LogicalLine> logical, int newCols, out int newCursorRow, out int newCursorCol)
     {
@@ -115,7 +135,9 @@ internal static class TerminalBufferReflow
             // blank row is part of the layout.
             if (cells.Count == 0)
             {
-                result.Add(new BufferLine(newCols, fill));
+                var blank = new BufferLine(newCols, fill);
+                CarryPromptMarks(logicalLine, blank);
+                result.Add(blank);
                 if (logicalLine.CursorOffset >= 0)
                 {
                     newCursorRow = startRow;
@@ -131,6 +153,8 @@ internal static class TerminalBufferReflow
                 // Every chunk after the first is a continuation, which is what lets a later
                 // reflow rejoin them.
                 line.IsWrapped = offset > 0;
+                if (offset == 0)
+                    CarryPromptMarks(logicalLine, line);
 
                 var count = Math.Min(newCols, cells.Count - offset);
                 for (var i = 0; i < count; i++)

@@ -25,8 +25,8 @@ public class BufferLine : IEnumerable<BufferCell>
 
     /// <summary>
     /// True when a shell announced a prompt starting on this line (OSC 133;A). Travels with the line
-    /// as it scrolls, is reproduced by <c>TerminalSerializer</c>, and is lost when a resize reflows
-    /// the line (reflow builds new lines).
+    /// as it scrolls, is reproduced by <c>TerminalSerializer</c>, and is carried across a resize
+    /// reflow onto the first row of the re-split line.
     /// </summary>
     public bool IsPromptStart
     {
@@ -40,6 +40,21 @@ public class BufferLine : IEnumerable<BufferCell>
     /// prompt line, not on the line the status arrived on; reproduced by <c>TerminalSerializer</c>.
     /// </summary>
     public int? ExitStatus { get; set; }
+
+    /// <summary>
+    /// True from OSC 133;A until the matching 133;D: the command that began at this prompt line is
+    /// still running. It is a property of the LINE (not a reference the input handler holds) so it
+    /// survives a reflow, which builds new lines.
+    /// </summary>
+    public bool AwaitingStatus { get; set; }
+
+    /// <summary>Forgets any prompt mark: the line was erased, so nothing on it is a prompt.</summary>
+    internal void ClearPromptMarks()
+    {
+        _isPromptStart = false;
+        ExitStatus = null;
+        AwaitingStatus = false;
+    }
 
     /// <summary>
     /// Gets or sets the DEC line attribute (double-width/double-height).
@@ -161,8 +176,7 @@ public class BufferLine : IEnumerable<BufferCell>
         Array.Fill(_cells, fillCell, 0, _length);
         _isWrapped = isWrapped;
         _lineAttribute = LineAttribute.Normal;
-        _isPromptStart = false;
-        ExitStatus = null;
+        ClearPromptMarks();
         Cache = null;
     }
 

@@ -159,8 +159,13 @@ public static class TerminalSerializer
             if (line.IsPromptStart)
             {
                 sb.Append(Esc).Append("]133;A\a");
+                // A finished command ends with D (with its code when the shell gave one); a bare D for
+                // one that gave none keeps the receiver from stamping a later command's status on it.
+                // A command still running is left open for the live D.
                 if (line.ExitStatus is { } status)
                     sb.Append(Esc).Append("]133;D;").Append(status).Append('\a');
+                else if (!line.AwaitingStatus)
+                    sb.Append(Esc).Append("]133;D\a");
             }
 
             // A line whose SUCCESSOR is a continuation must be emitted at full width. Trimming

@@ -78,4 +78,75 @@ public class TerminalPromptMarkTests
         Assert.Equal(0, copy.Buffer.Lines[copy.Buffer.YBase + 0]!.ExitStatus);
         Assert.Equal(2, copy.Buffer.Lines[copy.Buffer.YBase + 1]!.ExitStatus);
     }
+
+    private static (int prompts, int statuses) CountMarks(XTermTerminal t)
+    {
+        int prompts = 0, statuses = 0;
+        for (var i = 0; i < t.Buffer.Lines.Length; i++)
+        {
+            var l = t.Buffer.Lines[i];
+            if (l is null) continue;
+            if (l.IsPromptStart) prompts++;
+            if (l.ExitStatus is not null) statuses++;
+        }
+        return (prompts, statuses);
+    }
+
+    [Fact]
+    public void Resize_KeepsPromptMarksAndExitStatuses()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ ok\r\n{Esc}]133;D;0{Bel}{Esc}]133;A{Bel}$ bad\r\n{Esc}]133;D;2{Bel}");
+        Assert.Equal((2, 2), CountMarks(t));
+
+        t.Resize(10, 4);
+        Assert.Equal((2, 2), CountMarks(t));
+        t.Resize(30, 4);
+        Assert.Equal((2, 2), CountMarks(t));
+    }
+
+    [Fact]
+    public void Resize_WhileACommandRuns_StillReceivesItsStatus()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ sleep");
+        t.Resize(8, 4);
+        new TerminalByteFeed(t).Write(Encoding.UTF8.GetBytes($"\r\n{Esc}]133;D;5{Bel}"));
+        Assert.Equal((1, 1), CountMarks(t));
+    }
+
+    [Theory]
+    [InlineData("300", 300)]
+    [InlineData("-1", -1)]
+    [InlineData("3221225786", unchecked((int)3221225786))]
+    public void ExitStatus_AcceptsAnyIntegerTheFrontendAccepts(string code, int expected)
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ x\r\n{Esc}]133;D;{code}{Bel}");
+        Assert.Equal(expected, t.Buffer.Lines[t.Buffer.YBase]!.ExitStatus);
+    }
+
+    [Theory]
+    [InlineData(" 1")]
+    [InlineData("+1")]
+    [InlineData("99999999999")]
+    public void ExitStatus_RejectsWhatTheFrontendRejects(string code)
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ x\r\n{Esc}]133;D;{code}{Bel}");
+        Assert.Null(t.Buffer.Lines[t.Buffer.YBase]!.ExitStatus);
+    }
+
+    [Fact]
+    public void ClearScreen_ForgetsThePromptMarksOfTheRowsItBlanked()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ clear\r\n{Esc}[2J{Esc}[H{Esc}]133;D;0{Bel}");
+        Assert.Equal((0, 0), CountMarks(t));
+    }
+
+    [Fact]
+    public void Snapshot_ClosesAFinishedCommandThatGaveNoStatus_SoALaterOneIsNotStampedOnIt()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ a\r\n{Esc}]133;D{Bel}{Esc}]133;A{Bel}$ b");
+        var copy = Feed(TerminalSerializer.Serialize(t));
+        new TerminalByteFeed(copy).Write(Encoding.UTF8.GetBytes($"\r\n{Esc}]133;D;3{Bel}"));
+        Assert.Null(copy.Buffer.Lines[copy.Buffer.YBase + 0]!.ExitStatus);
+        Assert.Equal(3, copy.Buffer.Lines[copy.Buffer.YBase + 1]!.ExitStatus);
+    }
 }
