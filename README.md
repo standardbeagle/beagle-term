@@ -48,4 +48,4 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-No license has been chosen yet. Until one is added, all rights are reserved.
+BeagleTerm is licensed under the [Apache License 2.0](LICENSE). The vendored terminal emulator in `third_party/XTerm.NET` is MIT-licensed and keeps its own [license](third_party/XTerm.NET/LICENSE).
