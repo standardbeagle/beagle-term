@@ -82,7 +82,7 @@ The write-up maps the video's 15 chapters to a 17-shot, 13-15 minute recording. 
 | G6 | Child agent reports to its parent (12) | Missing | `terminal_wait` lets a parent poll | Push a child's finish or question into the parent's input |
 | G13 | Agent per git worktree (13) | Partial | Worktree support in git functions and capabilities | Spawn an agent in a new worktree; show the branch per terminal |
 | G8 | Cross-machine agent addressing (14) | Missing | Hosts open as separate desktops | Address a terminal on another host from the CLI and MCP; launch argument that opens a host |
-| G7 | Survive client close and daemon restart (3, 16) | Shipped | Journals; recovered chats with Resume | E2E for the demo beat; auto-update still stops the local daemon by design (decision pending) |
+| G7 | Survive client close and daemon restart (3, 16) | Shipped | Journals; recovered chats with Resume | E2E for the demo beat; auto-update stops the local daemon by design (decided 2026-11-08) |
 
 Shortest path to a full recording: G5 and G9 (shots 11, 12, 15), then G10 and G3 (shots 6, 7, 9), then G1 and G2.
 
@@ -98,6 +98,6 @@ Also from the write-up:
 G5 and G9, then G10 and G3, then G2 and G1, then G12, G4, G7, G8, then G11, G13, G6.
 
 ## Open questions
-1. Licence for the public repo.
-2. Whether a Windows update should keep the local daemon (and so running local agents) alive.
+1. ~~Licence for the public repo.~~ Decided 2026-11-08: Apache-2.0.
+2. ~~Whether a Windows update should keep the local daemon alive.~~ Decided 2026-11-08: an update stops the local daemon. Local agents end with it; remote hosts are unaffected.
 3. Full 14-chapter tutorial pacing, or a tighter 5-minute cut built around shot 15.
