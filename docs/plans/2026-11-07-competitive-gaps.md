@@ -61,10 +61,12 @@ Interpret OSC 133 in the server emulator and the frontend so prompts and command
 
 Server-side OSC 133;A: the vendored emulator records a prompt start on its line (`BufferLine.IsPromptStart`) and `TerminalSerializer` re-emits it, so a reattach snapshot carries the marks the frontend jump uses (3 tests in `TerminalPromptMarkTests`; gate 4635 passed, 0 failed). A resize reflows lines into new ones and drops the marks. `Spawn_Env_*` ran on Linux (WSL, exported copy of HEAD, private NuGet cache): 1 passed, 0 skipped.
 
+Live verification 2026-11-09 (backend-e2e + Vite + Chromium): `window-commands.spec.ts` runs the real `beaglectl` (`report`, `term rename`, `term split`, `term split --off`) against the control socket and the page reacts (2/2); `theme-import.spec.ts` imports a Ghostty file through Settings, checks `--term-bg`, removes it (1/1); `shell-integration.spec.ts` in a real bash PTY: OSC 52 sets the clipboard and a query leaves it alone, Ctrl+Shift+Up/Down jump between OSC 133 prompts (2/2). The docs site builds (21 pages, Node 22 via `npx node@22`) and emits `llms.txt` and `llms-full.txt`.
+
 **Blocked or deferred, with reasons**
 - Exit status on PTY blocks (OSC 133;D): not wired. The emulator keeps only `133;A`; `D;<code>` is parsed and dropped, and nothing yet puts the code on a block. Server-side `133;A` itself is done (below).
 - SSH server's allowed methods on an auth failure: blocked on Tmds.Ssh 0.19, whose exceptions carry no method list; the only route is a probe connect that offers `none`, which is a new connection per failure and was judged not worth it without a library change.
-- Live-window checks (G5 verbs, theme import, OSC 133 jump) and the first docs-site build (`llms.txt`): need an installed build (`tman publish-win` + `tman install-win`) and Node 22+; unit-tested only.
+- Everything shipped has now been exercised in a live window or a real build (see below); the only open items are exit status on blocks and the SSH allowed-methods list.
 
 `llms.txt` and `.md` page output for the docs site; Ghostty and iTerm theme import (audit the current theme model first); OSC 52 clipboard set; agent-auth fixes from the 2026-11-07 SSH review (surface the server's allowed methods; keep agent keys when a passphrase-protected key is named; wire certificates).
 
