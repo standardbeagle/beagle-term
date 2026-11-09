@@ -15,6 +15,7 @@ namespace XTerm;
 public class InputHandler
 {
     private readonly Terminal _terminal;
+    private BufferLine? _lastPromptLine;
     private Buffer.TerminalBuffer _buffer;
     private AttributeData _curAttr;
 
@@ -738,7 +739,22 @@ public class InputHandler
                         var buf = _terminal.Buffer;
                         var row = buf.YBase + buf.Y;
                         if (row >= 0 && row < buf.Lines.Length && buf.Lines[row] is { } promptLine)
+                        {
                             promptLine.IsPromptStart = true;
+                            promptLine.ExitStatus = null;
+                            _lastPromptLine = promptLine;
+                        }
+                    }
+                    else if (arg.Length > 0 && arg[0] == 'D')
+                    {
+                        // D;<code>: the command that began at the last prompt finished. The line may
+                        // have been recycled since (scrolled out of the buffer), which only matters
+                        // if it was reused as a prompt again, and A resets it.
+                        var statusParts = arg.Split(';');
+                        if (_lastPromptLine is { IsPromptStart: true } started
+                            && statusParts.Length > 1 && int.TryParse(statusParts[1], out var code) && code >= 0 && code <= 255)
+                            started.ExitStatus = code;
+                        _lastPromptLine = null;
                     }
                     break;
 

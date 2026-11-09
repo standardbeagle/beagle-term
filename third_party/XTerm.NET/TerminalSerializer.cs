@@ -157,7 +157,11 @@ public static class TerminalSerializer
             // OSC 133;A: the shell's prompt starts on this line. Emitted ahead of the cells, so the
             // receiving terminal marks the same row.
             if (line.IsPromptStart)
+            {
                 sb.Append(Esc).Append("]133;A\a");
+                if (line.ExitStatus is { } status)
+                    sb.Append(Esc).Append("]133;D;").Append(status).Append('\a');
+            }
 
             // A line whose SUCCESSOR is a continuation must be emitted at full width. Trimming
             // its trailing blanks would delete characters that are part of the logical line —

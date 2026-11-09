@@ -35,6 +35,13 @@ public class BufferLine : IEnumerable<BufferCell>
     }
 
     /// <summary>
+    /// The exit status the shell reported (OSC 133;D;&lt;code&gt;) for the command that started at
+    /// this prompt line, or null while it is running or when no status was given. Set on the
+    /// prompt line, not on the line the status arrived on; reproduced by <c>TerminalSerializer</c>.
+    /// </summary>
+    public int? ExitStatus { get; set; }
+
+    /// <summary>
     /// Gets or sets the DEC line attribute (double-width/double-height).
     /// Set via ESC # sequences: ESC # 3 (top), ESC # 4 (bottom), ESC # 5 (normal), ESC # 6 (double-width).
     /// </summary>
@@ -155,6 +162,7 @@ public class BufferLine : IEnumerable<BufferCell>
         _isWrapped = isWrapped;
         _lineAttribute = LineAttribute.Normal;
         _isPromptStart = false;
+        ExitStatus = null;
         Cache = null;
     }
 

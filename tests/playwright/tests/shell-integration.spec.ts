@@ -61,3 +61,14 @@ test('Ctrl+Shift+Up/Down jump between OSC 133 prompt marks', async ({ localPage:
   await page.keyboard.press('Control+Shift+ArrowDown');
   expect(await viewportY(page)).toBe(up1);
 });
+
+test('OSC 133;D marks a finished command green or red on its prompt line', async ({ localPage: page }) => {
+  await openBash(page);
+  await page.keyboard.type(`printf '\\033]133;A\\007ok-line\\n\\033]133;D;0\\007\\033]133;A\\007bad-line\\n\\033]133;D;3\\007'; echo DONE-STATUS`);
+  await page.keyboard.press('Enter');
+  await expect(xtermContainer(page)).toContainText('DONE-STATUS', { timeout: 20_000 });
+  await expect(page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-ok')).toHaveCount(1);
+  const fail = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-fail');
+  await expect(fail).toHaveCount(1);
+  await expect(fail).toHaveAttribute('title', 'Exit status 3');
+});

@@ -53,4 +53,29 @@ public class TerminalPromptMarkTests
         Assert.False(copy.Buffer.Lines[copy.Buffer.YBase + 1]!.IsPromptStart);
         Assert.True(copy.Buffer.Lines[copy.Buffer.YBase + 2]!.IsPromptStart);
     }
+
+    [Fact]
+    public void ExitStatus_LandsOnThePromptLineOfTheCommandThatFinished()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ false\r\n{Esc}]133;D;1{Bel}{Esc}]133;A{Bel}$ ");
+        var lines = t.Buffer.Lines;
+        Assert.Equal(1, lines[t.Buffer.YBase + 0]!.ExitStatus);
+        Assert.Null(lines[t.Buffer.YBase + 1]!.ExitStatus);
+    }
+
+    [Fact]
+    public void ExitStatus_IgnoresJunkAndAStatusWithNoPrompt()
+    {
+        var t = Feed($"{Esc}]133;D;0{Bel}{Esc}]133;A{Bel}$ x\r\n{Esc}]133;D;abc{Bel}");
+        Assert.Null(t.Buffer.Lines[t.Buffer.YBase + 0]!.ExitStatus);
+    }
+
+    [Fact]
+    public void Snapshot_ReproducesTheExitStatusOnItsPromptLine()
+    {
+        var t = Feed($"{Esc}]133;A{Bel}$ ok\r\n{Esc}]133;D;0{Bel}{Esc}]133;A{Bel}$ bad\r\n{Esc}]133;D;2{Bel}");
+        var copy = Feed(TerminalSerializer.Serialize(t));
+        Assert.Equal(0, copy.Buffer.Lines[copy.Buffer.YBase + 0]!.ExitStatus);
+        Assert.Equal(2, copy.Buffer.Lines[copy.Buffer.YBase + 1]!.ExitStatus);
+    }
 }
