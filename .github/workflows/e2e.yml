@@ -26,9 +26,7 @@ on:
 jobs:
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
-  # full suite. It is the only E2E that runs on a pull request. macOS is advisory until it has
-  # a green history (continue-on-error), so a first-run macOS-only failure reports without
-  # blocking the Windows result.
+  # full suite. It is the only E2E that runs on a pull request. Both legs block.
   smoke:
     name: smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -41,7 +39,7 @@ jobs:
           - os: windows-latest
             advisory: false
           - os: macos-latest
-            advisory: true
+            advisory: false
 
     steps:
       - uses: actions/checkout@v4
