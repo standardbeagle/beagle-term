@@ -14,7 +14,7 @@ internal static partial class SshAuthOutcome
     private static readonly HashSet<string> KnownMethods =
         ["password", "publickey", "keyboard-interactive", "gssapi-with-mic", "hostbased", "none"];
 
-    [GeneratedRegex(@"These methods (failed|were rejected): ([^.]+)\.", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"These methods (failed|were rejected): ([^.\r\n]+)(?:\.|$)", RegexOptions.CultureInvariant)]
     private static partial Regex Listed();
 
     /// <summary>"tried: password; not offered by the server: publickey", or null when the text has no such lists.</summary>

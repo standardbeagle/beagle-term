@@ -20,6 +20,14 @@ public class SshAuthOutcomeTests
     }
 
     [Fact]
+    public void AListWithNoClosingPeriodIsStillRead()
+    {
+        // The final list of a message may end the text without a period.
+        var ex = new Exception("Authentication failed. These methods failed: password. These methods were rejected: publickey");
+        Assert.Equal("tried: password; not offered by the server: publickey", SshAuthOutcome.Describe(ex));
+    }
+
+    [Fact]
     public void NoListsMeansNoHint() => Assert.Null(SshAuthOutcome.Describe(new Exception("timed out")));
 
     [Fact]
