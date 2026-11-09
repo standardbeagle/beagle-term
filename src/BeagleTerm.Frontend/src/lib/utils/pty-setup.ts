@@ -5,6 +5,7 @@ import type { Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
+import { parseOsc52 } from './osc52';
 import { typographyStore } from '$lib/theme/typography.svelte';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -71,6 +72,13 @@ export function createPtyInstance(
 
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
+
+  // OSC 52 set: a program (often over SSH) copying to the clipboard. Set only; see osc52.ts.
+  terminal.parser.registerOscHandler(52, (data) => {
+    const text = parseOsc52(data);
+    if (text !== undefined) void navigator.clipboard?.writeText(text).catch(() => {});
+    return true;
+  });
 
   if (keyEventHandler) {
     terminal.attachCustomKeyEventHandler(keyEventHandler);
