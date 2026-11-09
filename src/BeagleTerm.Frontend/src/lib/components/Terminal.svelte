@@ -879,17 +879,31 @@ import type { Execution } from '$lib/types';
 
   // A split shows two processes side by side; the clicked one becomes the foreground (and so the
   // target of the command input). Empty when the desktop is not split.
-  const splitActive = $derived(renderedExecutions.some((r) => r.pane === 'split'));
+  const splitPair = $derived(desktopId ? desktopStore.splitPairFor(desktopId) : null);
+  const splitActive = $derived(splitPair !== null);
   const mainList = $derived(renderedExecutions.filter((r) => r.pane === 'main'));
   const splitList = $derived(renderedExecutions.filter((r) => r.pane === 'split'));
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
   // Panes are positional: the process earlier in the desktop's order is on the left.
-  const mainPaneProcessId = $derived(mainList[0]?.processId ?? null);
-  const splitPaneProcessId = $derived(splitList[0]?.processId ?? null);
+  const mainPaneProcessId = $derived(splitPair?.main ?? null);
+  const splitPaneProcessId = $derived(splitPair?.split ?? null);
+  const splitRatio = $derived(desktopId ? desktopStore.splitRatio(desktopId) : 0.5);
+  let panesEl: HTMLDivElement | undefined = $state();
   let mainPaneEl: HTMLDivElement | undefined = $state();
   let splitPaneEl: HTMLDivElement | undefined = $state();
+
+  function startSplitDrag(event: PointerEvent) {
+    if (!desktopId || !panesEl) return;
+    event.preventDefault();
+    const id = desktopId;
+    const box = panesEl.getBoundingClientRect();
+    const move = (e: PointerEvent) => desktopStore.setSplitRatio(id, (e.clientX - box.left) / box.width);
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
 
   function focusPane(processId: string | null) {
     if (desktopId && processId && processId !== foregroundId) desktopStore.focusSplitPane(desktopId, processId);
@@ -1319,15 +1333,25 @@ import type { Execution } from '$lib/types';
       </div>
     {/snippet}
     {#if splitActive}
-      <div class="panes" data-testid="split-panes">
+      <div class="panes" data-testid="split-panes" bind:this={panesEl}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
-          bind:this={mainPaneEl} onpointerdown={() => focusPane(mainPaneProcessId)}>
+          style:flex="{splitRatio} 1 0" bind:this={mainPaneEl} onpointerdown={() => focusPane(mainPaneProcessId)}>
           {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
         </div>
+        <!-- A focusable separator is the ARIA window-splitter pattern. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+        <div class="split-handle" data-testid="split-handle" role="separator" aria-orientation="vertical"
+          tabindex="0" aria-valuenow={Math.round(splitRatio * 100)}
+          onpointerdown={startSplitDrag}
+          onkeydown={(e) => {
+            if (!desktopId) return;
+            if (e.key === 'ArrowLeft') { e.preventDefault(); desktopStore.setSplitRatio(desktopId, splitRatio - 0.05); }
+            if (e.key === 'ArrowRight') { e.preventDefault(); desktopStore.setSplitRatio(desktopId, splitRatio + 0.05); }
+          }}></div>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
-          bind:this={splitPaneEl} onpointerdown={() => focusPane(splitPaneProcessId)}>
+          style:flex="{1 - splitRatio} 1 0" bind:this={splitPaneEl} onpointerdown={() => focusPane(splitPaneProcessId)}>
           {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
         </div>
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
@@ -1412,6 +1436,8 @@ import type { Execution } from '$lib/types';
 
   .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
   .panes { flex: 1; display: flex; gap: var(--spacing-sm); min-height: 0; }
+  .split-handle { flex: 0 0 6px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0.5; }
+  .split-handle:hover, .split-handle:focus-visible { opacity: 1; }
   .pane { flex: 1 1 0; min-width: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
   .pane.focused { border-color: var(--accent-color, var(--border-color)); }
   .output-container {

@@ -13,13 +13,16 @@ test.beforeEach(async ({ localPage }) => {
 });
 
 async function addSecondProcess(page: import('@playwright/test').Page) {
+  // The app state outlives a test, so count what is there rather than assume one terminal.
+  // The taskbar is hidden while there is a single terminal, so 0 tabs means 1 terminal.
+  const before = Math.max(1, await page.locator('.process-tab').count());
   // Shift+Alt+N opens the new-process popup; `local` in its autocomplete adds a local terminal.
   await page.keyboard.press('Shift+Alt+N');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');
   await auto.press('Enter');
-  await expect(page.locator('.process-tab')).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.locator('.process-tab')).toHaveCount(before + 1, { timeout: 30_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 
@@ -44,4 +47,26 @@ test('a split shows both terminals, and a click moves the input between them', a
 
   await page.keyboard.press('Control+Alt+s');
   await expect(panes).toHaveCount(0, { timeout: 5_000 });
+});
+
+test('the divider resizes the panes, and the split and its width survive a reload', async ({ localPage: page }) => {
+  await runCommand(page, 'echo LEFT_MARK');
+  await addSecondProcess(page);
+  await runCommand(page, 'echo RIGHT_MARK');
+  await page.keyboard.press('Control+Alt+s');
+  await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
+
+  const handle = page.getByTestId('split-handle');
+  const widthOf = async (id: string) => (await page.getByTestId(id).boundingBox())!.width;
+  const before = await widthOf('pane-main');
+  await handle.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => widthOf('pane-main')).toBeGreaterThan(before + 20);
+
+  await page.reload();
+  await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 30_000 });
+  // The reload opens a fresh terminal beside the restored one; the first stays in its pane.
+  await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
+  expect(await widthOf('pane-main')).toBeGreaterThan(before + 20);
 });

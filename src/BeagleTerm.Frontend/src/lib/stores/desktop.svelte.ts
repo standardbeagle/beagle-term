@@ -41,7 +41,7 @@ import { planRestart } from '$lib/utils/process-resume';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
-import { effectiveSplit, renderableExecutions } from './desktop-executions';
+import { effectiveSplit, paneOf, renderableExecutions } from './desktop-executions';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -196,17 +196,69 @@ function createDesktopStore() {
       d.processes.map((p) => p.id),
       d.foregroundProcessId ?? null,
       (id) => processStates.get(id)?.executions,
-      d.splitProcessId ?? null
+      splitPartnerOf(d)
     );
   }
 
-  /** Show `processId` beside the foreground process. Frontend-only: a reload comes back unsplit. */
+  // A split is a view preference, so it lives in this browser profile rather than in the layout the
+  // backend owns: { partner, ratio } per desktop. Process ids are layout-persisted, so a stored
+  // partner is still meaningful after a reload; one that no longer exists simply is not a split.
+  const SPLIT_KEY = 'beagle.split.';
+  let splitRatios = $state<Record<string, number>>({});
+  function readSplitPref(desktopId: string): { partner: string | null; anchor: string | null; ratio: number } {
+    try {
+      const raw = localStorage.getItem(SPLIT_KEY + desktopId);
+      if (raw) {
+        const v = JSON.parse(raw) as { partner?: unknown; anchor?: unknown; ratio?: unknown };
+        return {
+          partner: typeof v.partner === 'string' ? v.partner : null,
+          anchor: typeof v.anchor === 'string' ? v.anchor : null,
+          ratio: typeof v.ratio === 'number' ? v.ratio : 0.5
+        };
+      }
+    } catch { /* storage unavailable or damaged: an unsplit desktop */ }
+    return { partner: null, anchor: null, ratio: 0.5 };
+  }
+  function writeSplitPref(desktopId: string, partner: string | null, anchor: string | null, ratio: number) {
+    try { localStorage.setItem(SPLIT_KEY + desktopId, JSON.stringify({ partner, anchor, ratio })); } catch { /* best effort */ }
+  }
+  /** The partner to use for a desktop: what this session set, else what the last session left. */
+  function splitPartnerOf(d: Desktop): string | null {
+    if (d.splitProcessId !== undefined) return d.splitProcessId;
+    // After a reload the foreground may be either member of the stored pair; the partner is the other.
+    const pref = readSplitPref(d.id);
+    return d.foregroundProcessId && d.foregroundProcessId === pref.partner ? pref.anchor : pref.partner;
+  }
+  /** The two processes a desktop shows side by side (left first), or null when it is not split. */
+  function splitPairFor(desktopId: string): { main: string; split: string } | null {
+    const d = desktops.find((x) => x.id === desktopId);
+    if (!d || !d.foregroundProcessId) return null;
+    const ids = d.processes.map((p) => p.id);
+    const partner = effectiveSplit(ids, d.foregroundProcessId, splitPartnerOf(d));
+    if (!partner) return null;
+    const mainId = paneOf(ids, d.foregroundProcessId, partner, d.foregroundProcessId) === 'main' ? d.foregroundProcessId : partner;
+    return { main: mainId, split: mainId === partner ? d.foregroundProcessId : partner };
+  }
+
+  /** Width share of the left pane, 0.2..0.8. */
+  function splitRatio(desktopId: string): number {
+    return splitRatios[desktopId] ?? readSplitPref(desktopId).ratio;
+  }
+  function setSplitRatio(desktopId: string, ratio: number) {
+    const clamped = Math.min(0.8, Math.max(0.2, ratio));
+    splitRatios = { ...splitRatios, [desktopId]: clamped };
+    const d = desktops.find((x) => x.id === desktopId);
+    writeSplitPref(desktopId, d ? splitPartnerOf(d) : null, d?.foregroundProcessId ?? null, clamped);
+  }
+
+  /** Show `processId` beside the foreground process. */
   function splitWith(desktopId: string, processId: string) {
     updateDesktop(desktopId, (d) =>
       d.processes.some((p) => p.id === processId) && d.foregroundProcessId !== processId
         ? { ...d, splitProcessId: processId }
         : d
     );
+    writeSplitPref(desktopId, processId, desktops.find((x) => x.id === desktopId)?.foregroundProcessId ?? null, splitRatio(desktopId));
   }
 
   /**
@@ -216,23 +268,25 @@ function createDesktopStore() {
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
-    const split = effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, d.splitProcessId);
+    const split = effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, splitPartnerOf(d));
     if (split === processId) {
       const previous = d.foregroundProcessId;
       updateDesktop(desktopId, (x) => ({ ...x, splitProcessId: previous }));
+      writeSplitPref(desktopId, previous, processId, splitRatio(desktopId));
     }
     setForeground(desktopId, processId);
   }
 
   function closeSplit(desktopId: string) {
-    updateDesktop(desktopId, (d) => (d.splitProcessId ? { ...d, splitProcessId: null } : d));
+    updateDesktop(desktopId, (d) => ({ ...d, splitProcessId: null }));
+    writeSplitPref(desktopId, null, null, splitRatio(desktopId));
   }
 
   /** Open or close the split on the active desktop; with none open, pair the foreground with the next process. */
   function toggleSplit(desktopId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d) return;
-    if (effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, d.splitProcessId)) {
+    if (effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, splitPartnerOf(d))) {
       closeSplit(desktopId);
       return;
     }
@@ -1480,6 +1534,9 @@ function createDesktopStore() {
     splitWith,
     focusSplitPane,
     closeSplit,
+    splitPairFor,
+    splitRatio,
+    setSplitRatio,
     toggleSplit,
     get isExecuting() { return isExecuting; },
     get activeExecutionIds() { return activeExecutionIds; },
