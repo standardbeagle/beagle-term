@@ -3,6 +3,7 @@
   import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
   import { THEMES } from '$lib/theme/theme.svelte';
+  import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
   import {
     MONO_FONTS, UI_FONTS, isFontAvailable,
     FONT_SIZE_MIN, FONT_SIZE_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX
@@ -26,6 +27,30 @@
 
   // Probed once per open rather than per render: document.fonts.check is cheap but not free, and
   // the installed font set does not change while a settings pane is on screen.
+  // THEMES is a plain array that import/remove mutate, so the list the pane renders is a copy that
+  // is refreshed after each change.
+  let themeList = $state([...THEMES]);
+  let importError = $state('');
+  async function importThemeFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const result = importThemeText(await file.text(), file.name.replace(/\.[^.]*$/, ''));
+    if ('error' in result) {
+      importError = result.error;
+      return;
+    }
+    importError = '';
+    themeList = [...THEMES];
+    settingsStore.setAppearanceMode(result.theme.id);
+  }
+  function removeTheme(id: string) {
+    if (settingsStore.appearanceMode === id) settingsStore.setAppearanceMode('system');
+    removeCustomTheme(id);
+    themeList = [...THEMES];
+  }
+
   const monoFonts = MONO_FONTS.map((f) => ({ ...f, available: isFontAvailable(f.probe) }));
   const uiFonts = UI_FONTS.map((f) => ({ ...f, available: isFontAvailable(f.probe) }));
 
@@ -158,7 +183,7 @@
                 class:selected={settingsStore.appearanceMode === 'system'}
                 onclick={() => settingsStore.setAppearanceMode('system')}
               >System</button>
-              {#each THEMES as theme (theme.id)}
+              {#each themeList as theme (theme.id)}
                 <button
                   type="button"
                   class:selected={settingsStore.appearanceMode === theme.id}
@@ -166,6 +191,19 @@
                 >{theme.label}</button>
               {/each}
             </div>
+            <div class="field-desc">
+              Import a terminal colour scheme from a Ghostty theme file or an iTerm2
+              <code>.itermcolors</code> file. Only the terminal colours come across; the rest of the
+              window keeps its dark or light look.
+            </div>
+            <input type="file" aria-label="Import colour scheme" onchange={importThemeFile} />
+            {#if importError}<div class="field-desc" role="alert">{importError}</div>{/if}
+            {#each themeList.filter((t) => t.id.startsWith('custom-')) as t (t.id)}
+              <div class="field-desc">
+                {t.label}
+                <button type="button" onclick={() => removeTheme(t.id)} aria-label={`Remove ${t.label}`}>Remove</button>
+              </div>
+            {/each}
           </section>
 
           <section class="field">

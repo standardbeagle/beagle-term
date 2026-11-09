@@ -1,5 +1,6 @@
 import type { Terminal, ITheme } from '@xterm/xterm';
 import { THEME_SLOTS, type TokenMap } from './slots';
+import './custom-themes'; // registers imported themes before settings restore the chosen one
 import { THEMES, themeById, themeByAppearance, type Theme } from './registry';
 import { forEachLiveTerminal, onTerminalRegistered, registerLiveTerminal } from './live-terminals';
 

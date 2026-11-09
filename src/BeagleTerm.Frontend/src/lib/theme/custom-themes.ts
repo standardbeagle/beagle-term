@@ -1,0 +1,67 @@
+/**
+ * Themes the user imported (Ghostty / iTerm2). They live in this browser profile's localStorage and
+ * are registered into `THEMES` at module load, before settings restore the chosen appearance, so a
+ * stored choice of an imported theme resolves instead of being ignored as unknown.
+ */
+import { THEMES, type Theme } from './registry';
+import { darkTheme } from './themes/dark';
+import { lightTheme } from './themes/light';
+import { THEME_SLOTS } from './slots';
+import { isUsablePalette, paletteToTheme, parseThemeText } from './theme-import';
+
+const KEY = 'beagle.themes.custom';
+
+function isTheme(t: unknown): t is Theme {
+  if (!t || typeof t !== 'object') return false;
+  const x = t as Theme;
+  return (
+    typeof x.id === 'string' && x.id.startsWith('custom-') && typeof x.label === 'string' &&
+    (x.appearance === 'dark' || x.appearance === 'light') &&
+    !!x.tokens && THEME_SLOTS.every((s) => typeof x.tokens[s] === 'string')
+  );
+}
+
+function stored(): Theme[] {
+  try {
+    const parsed = JSON.parse(globalThis.localStorage?.getItem(KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter(isTheme) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persist(): void {
+  try {
+    globalThis.localStorage?.setItem(KEY, JSON.stringify(THEMES.filter((t) => t.id.startsWith('custom-'))));
+  } catch {
+    /* storage unavailable: the theme still works for this session */
+  }
+}
+
+function register(theme: Theme): void {
+  const at = THEMES.findIndex((t) => t.id === theme.id);
+  if (at >= 0) THEMES[at] = theme;
+  else THEMES.push(theme);
+}
+
+for (const t of stored()) register(t);
+
+/** Import scheme text under `label`. Returns the registered theme, or a reason it could not be read. */
+export function importThemeText(text: string, label: string): { theme: Theme } | { error: string } {
+  const name = label.trim();
+  if (!name) return { error: 'Give the theme a name.' };
+  const palette = parseThemeText(text);
+  if (!isUsablePalette(palette)) {
+    return { error: 'No colour scheme found. Expected a Ghostty theme file or an iTerm2 .itermcolors file.' };
+  }
+  const theme = paletteToTheme(palette, name, { dark: darkTheme, light: lightTheme });
+  register(theme);
+  persist();
+  return { theme };
+}
+
+export function removeCustomTheme(id: string): void {
+  const at = THEMES.findIndex((t) => t.id === id && id.startsWith('custom-'));
+  if (at >= 0) THEMES.splice(at, 1);
+  persist();
+}
