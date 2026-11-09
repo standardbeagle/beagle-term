@@ -20,6 +20,8 @@ import (
 //	key  <id> <key…>                           press keys: enter esc tab up down ctrl-c …
 //	wait <id> --until <state> [--timeout S]    block until needs-input | working | idle | exited
 //	kill <id> [--force <clientId>]             end it
+//	rename <id> <name…>                        name the tab (the window's own label; needs the GUI running)
+//	split [<id>] [--off]                       show <id> beside the foreground terminal (--off closes the split; needs the GUI)
 //
 // Ids are the processId values `term list` prints. Output is JSON unless a command says otherwise, and
 // the exit status carries the outcome (see the exit* constants), so a script need not parse anything.
@@ -28,6 +30,10 @@ func cmdTerm(args []string) {
 		fatal("term requires a subcommand\nUsage: beaglectl term list|read|send|key|wait|kill [<id>] [--host URI]")
 	}
 	sub, rest := args[0], args[1:]
+	if sub == "rename" || sub == "split" {
+		cmdTermWindow(sub, rest)
+		return
+	}
 	host, rest := takeHostFlag(rest)
 	remaining, pretty, _ := parseFlagsAndArgs(rest)
 	asJSON := hasFlag(remaining, "--json")
@@ -321,4 +327,48 @@ func dropFlag(args []string, flag string) []string {
 		}
 	}
 	return rest
+}
+
+// windowCommandPayload builds the `window:command` message the window applies. Names and the split
+// are the window's own state, not the daemon's, so these two verbs go to the GUI control socket
+// instead of a session server.
+func windowCommandPayload(sub string, args []string) (map[string]any, error) {
+	off := hasFlag(args, "--off")
+	args = dropFlag(args, "--off")
+	switch sub {
+	case "rename":
+		if len(args) < 2 {
+			return nil, errors.New("term rename needs <id> and a name")
+		}
+		return map[string]any{"cmd": "rename", "process": args[0], "name": strings.Join(args[1:], " ")}, nil
+	case "split":
+		p := map[string]any{"cmd": "split"}
+		if off {
+			p["off"] = true
+		}
+		if len(args) > 0 {
+			p["process"] = args[0]
+		}
+		if !off && len(args) == 0 {
+			return nil, errors.New("term split needs <id> (or --off to close the split)")
+		}
+		return p, nil
+	}
+	return nil, errors.New("unknown window verb " + sub)
+}
+
+func cmdTermWindow(sub string, args []string) {
+	payload, err := windowCommandPayload(sub, args)
+	if err != nil {
+		fatal(err.Error())
+	}
+	client, err := ConnectAndAuth()
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer client.Close()
+	if _, err := client.Call("send", map[string]any{"type": "window:command", "data": payload}); err != nil {
+		fatal(err.Error())
+	}
+	fmt.Println("ok")
 }

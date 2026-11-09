@@ -93,6 +93,8 @@ Usage:
   beaglectl term wait <id> --until <needs-input|working|idle|exited> [--timeout <s>] [--after-change]
                                 (0 reached, 124 timed out, 125 no such terminal)
   beaglectl term kill <id> [--force <clientId>]   End a terminal
+  beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
+  beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
   (term commands take --host like "op")
   beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
                                 (claude mcp add beagleterm -- beaglectl mcp)

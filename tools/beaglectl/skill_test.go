@@ -73,7 +73,7 @@ func TestInstallSkillBacksUpADifferentFileAndLeavesAnIdenticalOneAlone(t *testin
 
 // The skill is the instructions an agent follows, so every verb it teaches must be one the CLI has.
 func TestSkillMentionsOnlyVerbsTheUsageText(t *testing.T) {
-	for _, verb := range []string{"term list", "term read", "term send", "term key", "term wait", "term kill", "op start", "op wait", "activity report", "hooks install"} {
+	for _, verb := range []string{"term list", "term read", "term send", "term key", "term wait", "term kill", "term rename", "term split", "op start", "op wait", "activity report", "hooks install"} {
 		if !strings.Contains(skillText, "beaglectl "+verb) {
 			t.Errorf("skill does not teach %q", verb)
 		}

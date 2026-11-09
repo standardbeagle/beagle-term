@@ -150,3 +150,24 @@ func TestTermWaitExitedAndMissing(t *testing.T) {
 		t.Fatalf("bad state: code=%d err=%v", code, err)
 	}
 }
+
+func TestWindowCommandPayload(t *testing.T) {
+	p, err := windowCommandPayload("rename", []string{"proc-1", "build", "box"})
+	if err != nil || p["cmd"] != "rename" || p["process"] != "proc-1" || p["name"] != "build box" {
+		t.Fatalf("rename payload = %v, %v", p, err)
+	}
+	if _, err := windowCommandPayload("rename", []string{"proc-1"}); err == nil {
+		t.Fatal("rename without a name must fail")
+	}
+	p, err = windowCommandPayload("split", []string{"proc-2"})
+	if err != nil || p["cmd"] != "split" || p["process"] != "proc-2" || p["off"] != nil {
+		t.Fatalf("split payload = %v, %v", p, err)
+	}
+	p, err = windowCommandPayload("split", []string{"--off"})
+	if err != nil || p["off"] != true {
+		t.Fatalf("split --off payload = %v, %v", p, err)
+	}
+	if _, err := windowCommandPayload("split", nil); err == nil {
+		t.Fatal("split with no id and no --off must fail")
+	}
+}

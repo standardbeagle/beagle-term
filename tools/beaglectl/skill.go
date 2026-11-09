@@ -95,6 +95,8 @@ State is one of needs-input, working, idle, exited. Ids are the processId values
     beaglectl term key <id> esc                  # keys: enter esc tab up down ctrl-c ...
     beaglectl term wait <id> --until idle --timeout 120
     beaglectl term kill <id>
+    beaglectl term rename <id> "build"          # the tab's label; needs the window running
+    beaglectl term split <id>                   # show it beside the foreground terminal (--off closes)
 
 To answer an interactive program: send or key, then ` + "`term wait --after-change`" + `, then read. If a call is
 refused because another client holds the terminal, say so rather than forcing it.

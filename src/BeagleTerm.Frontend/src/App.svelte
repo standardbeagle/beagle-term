@@ -57,6 +57,7 @@
   import { fileTreeStore } from '$lib/stores/filetree.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { on, send as sendMessage } from '$lib/stores/messages';
+  import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
   import type {
@@ -528,6 +529,17 @@
       // These handlers run from the WebSocket, outside any Svelte event: each $state write is
       // followed by a bare flushSync() so it paints now rather than on the next unrelated event
       // (flush-sync rule — mutate first, then flush, so the write also happens under vitest).
+      on<WindowCommand>('window:command', (payload) => {
+        const why = applyWindowCommand(payload, {
+          desktops: () => desktopStore.desktops,
+          activeDesktopId: () => desktopStore.activeDesktopId,
+          renameProcess: desktopStore.renameProcess,
+          splitWith: desktopStore.splitWith,
+          closeSplit: desktopStore.closeSplit
+        });
+        if (why) console.warn('[window:command]', why);
+        flushSync();
+      }),
       on<JobDiscoveredPayload>('job:discovered', () => {
         hasJobs = true;
         if (!showSidebar) showSidebar = true;

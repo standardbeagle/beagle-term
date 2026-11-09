@@ -1,0 +1,48 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import { applyWindowCommand, locateProcess, type WindowCommandDeps } from './window-commands';
+
+const proc = (id: string, daemonProcessId?: string): DesktopProcess =>
+  ({ id, daemonProcessId, type: 'pty', name: id, command: id, state: 'running', startedAt: '' }) as DesktopProcess;
+const desk = (id: string, processes: DesktopProcess[]): Desktop =>
+  ({ id, name: id, processes, foregroundProcessId: null, outputStream: [], createdAt: '' }) as Desktop;
+
+function deps(over: Partial<WindowCommandDeps> = {}): WindowCommandDeps {
+  const desktops = [desk('d1', [proc('a', 'proc-a'), proc('b')]), desk('d2', [proc('c')])];
+  return {
+    desktops: () => desktops,
+    activeDesktopId: () => 'd1',
+    renameProcess: vi.fn(),
+    splitWith: vi.fn(),
+    closeSplit: vi.fn(),
+    ...over
+  };
+}
+
+describe('window commands', () => {
+  it('finds a process by desktop id or daemon id', () => {
+    const d = deps().desktops();
+    expect(locateProcess(d, 'proc-a')).toEqual({ desktopId: 'd1', processId: 'a' });
+    expect(locateProcess(d, 'c')).toEqual({ desktopId: 'd2', processId: 'c' });
+    expect(locateProcess(d, 'zzz')).toBeUndefined();
+  });
+  it('renames by daemon id and rejects empty names and unknown terminals', () => {
+    const d = deps();
+    expect(applyWindowCommand({ cmd: 'rename', process: 'proc-a', name: ' build ' }, d)).toBeUndefined();
+    expect(d.renameProcess).toHaveBeenCalledWith('d1', 'a', 'build');
+    expect(applyWindowCommand({ cmd: 'rename', process: 'a', name: '  ' }, d)).toMatch(/name/);
+    expect(applyWindowCommand({ cmd: 'rename', process: 'nope', name: 'x' }, d)).toMatch(/no terminal/);
+  });
+  it('splits beside a terminal on the active desktop, and refuses one from another desktop', () => {
+    const d = deps();
+    expect(applyWindowCommand({ cmd: 'split', process: 'b' }, d)).toBeUndefined();
+    expect(d.splitWith).toHaveBeenCalledWith('d1', 'b');
+    expect(applyWindowCommand({ cmd: 'split', process: 'c', desktop: 'd1' }, d)).toMatch(/on that desktop/);
+    expect(applyWindowCommand({ cmd: 'split' }, d)).toMatch(/needs a terminal/);
+  });
+  it('closes the split with off', () => {
+    const d = deps();
+    expect(applyWindowCommand({ cmd: 'split', off: true }, d)).toBeUndefined();
+    expect(d.closeSplit).toHaveBeenCalledWith('d1');
+  });
+});

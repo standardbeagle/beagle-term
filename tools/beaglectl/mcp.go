@@ -434,6 +434,46 @@ func terminalMCPTools() []mcpTool {
 			},
 		},
 		{
+			Name:        "terminal_rename",
+			Description: "Rename a terminal's tab in the running BeagleTerm window. Needs the window open: names belong to the window, not the daemon.",
+			InputSchema: schema(map[string]map[string]any{"id": idProp["id"], "name": str("The new tab name.")}, "id", "name"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				name, err := requireStr(a, "name")
+				if err != nil {
+					return "", err
+				}
+				p, err := windowCommandPayload("rename", []string{id, name})
+				if err != nil {
+					return "", err
+				}
+				return guiCall("send", map[string]any{"type": "window:command", "data": p})
+			},
+		},
+		{
+			Name:        "terminal_split",
+			Description: "Show a terminal beside the foreground one in the running BeagleTerm window, or close the split with off=true. Needs the window open.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"id": idProp["id"], "off": map[string]any{"type": "boolean", "description": "Close the split instead."}}},
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				args := []string{}
+				if off, _ := a["off"].(bool); off {
+					args = append(args, "--off")
+				}
+				if id := strArg(a, "id"); id != "" {
+					args = append(args, id)
+				}
+				p, err := windowCommandPayload("split", args)
+				if err != nil {
+					return "", err
+				}
+				return guiCall("send", map[string]any{"type": "window:command", "data": p})
+			},
+		},
+		{
 			Name: "run_command",
 			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
 				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail.",

@@ -1,0 +1,56 @@
+/**
+ * Commands `beaglectl window …` sends to the running window over the control socket
+ * (`window:command`). The names and the split are GUI state, not the daemon's, so they have to be
+ * applied here. Pure over small deps so the routing is testable without the stores.
+ */
+import type { Desktop } from '$lib/types/desktop';
+
+export type WindowCommand =
+  | { cmd: 'rename'; process: string; name: string }
+  | { cmd: 'split'; process?: string; desktop?: string; off?: boolean };
+
+export interface WindowCommandDeps {
+  desktops: () => readonly Desktop[];
+  activeDesktopId: () => string | null;
+  renameProcess: (desktopId: string, processId: string, name: string) => void;
+  splitWith: (desktopId: string, processId: string) => void;
+  closeSplit: (desktopId: string) => void;
+}
+
+/** A process is addressed by the daemon's id (what `term list` prints) or the desktop's own id. */
+export function locateProcess(
+  desktops: readonly Desktop[],
+  id: string
+): { desktopId: string; processId: string } | undefined {
+  for (const d of desktops) {
+    const p = d.processes.find((x) => x.id === id || x.daemonProcessId === id);
+    if (p) return { desktopId: d.id, processId: p.id };
+  }
+  return undefined;
+}
+
+/** Returns a reason when the command could not be applied, else undefined. */
+export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): string | undefined {
+  if (c.cmd === 'rename') {
+    const name = (c.name ?? '').trim();
+    if (!name) return 'rename needs a non-empty name';
+    const at = locateProcess(deps.desktops(), c.process);
+    if (!at) return `no terminal ${c.process}`;
+    deps.renameProcess(at.desktopId, at.processId, name);
+    return undefined;
+  }
+  if (c.cmd === 'split') {
+    const desktopId = c.desktop ?? (c.process ? locateProcess(deps.desktops(), c.process)?.desktopId : undefined) ?? deps.activeDesktopId();
+    if (!desktopId) return 'no desktop to split';
+    if (c.off) {
+      deps.closeSplit(desktopId);
+      return undefined;
+    }
+    if (!c.process) return 'split needs a terminal to show beside the foreground one';
+    const at = locateProcess(deps.desktops(), c.process);
+    if (!at || at.desktopId !== desktopId) return `no terminal ${c.process} on that desktop`;
+    deps.splitWith(desktopId, at.processId);
+    return undefined;
+  }
+  return `unknown window command`;
+}
