@@ -438,6 +438,19 @@ function createDesktopStore() {
     return findProcessBySessionId(sourceId)?.desktopId ?? (owner && !owner.detached ? owner.desktopId : undefined);
   }
 
+  /**
+   * Bring forward whatever raised a notification: its desktop, and its terminal when the source is
+   * one (an id from the PTY space). False when no desktop claims the source.
+   */
+  function focusNotificationSource(sourceId: string): boolean {
+    const proc = findProcessBySessionId(sourceId);
+    const desktopId = proc?.desktopId ?? findDesktopForNotificationSource(sourceId);
+    if (!desktopId) return false;
+    core.setActiveDesktop(desktopId);
+    if (proc) setForeground(desktopId, proc.processId);
+    return true;
+  }
+
   // --- Build shared context for sub-stores ---
 
   const ctx: DesktopContext = {
@@ -1596,7 +1609,8 @@ function createDesktopStore() {
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,
-    findDesktopForNotificationSource
+    findDesktopForNotificationSource,
+    focusNotificationSource
   };
 }
 

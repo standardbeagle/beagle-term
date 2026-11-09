@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import type { FrontendNotification } from '$lib/types';
 
@@ -37,6 +38,8 @@
       const url = notification.payload.url;
       if (url) window.open(url, '_blank');
     }
+    // A toast about a terminal takes you to that terminal.
+    desktopStore.focusNotificationSource(notification.sourceId);
     notificationStore.dismissToast(notification.id);
   }
 </script>
