@@ -6,9 +6,7 @@
    */
   import { onMount, untrack } from 'svelte';
   import type { Desktop } from '$lib/types/desktop';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { getConnectionKind, getHostname } from '$lib/utils/source';
+  import { gotoLookups } from '$lib/utils/goto-lookups';
   import {
     GOTO_STATE_LABEL,
     GOTO_STATE_ORDER,
@@ -37,12 +35,7 @@
   let listRef: HTMLDivElement;
 
   const entries = $derived(
-    buildGotoEntries(desktops, activeDesktopId, {
-      activity: (key) => processActivity.get(key),
-      interruption: (id) => interruptions.forOwner(id),
-      host: (p) =>
-        getConnectionKind(p.sessionManagerId) !== 'local' ? getHostname(p.sessionManagerId) || undefined : undefined
-    })
+    buildGotoEntries(desktops, activeDesktopId, gotoLookups)
   );
   const counts = $derived(countByState(entries));
   const visible = $derived(filterGotoEntries(entries, query, states));

@@ -6,9 +6,7 @@
    * every terminal is idle, so it only takes space when there is something to look at.
    */
   import type { Desktop } from '$lib/types/desktop';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { getConnectionKind, getHostname } from '$lib/utils/source';
+  import { gotoLookups } from '$lib/utils/goto-lookups';
   import { buildGotoEntries, countByState, type GotoState } from '$lib/utils/goto-entries';
 
   interface Props {
@@ -20,12 +18,7 @@
   let { desktops, activeDesktopId, onOpen }: Props = $props();
 
   const entries = $derived(
-    buildGotoEntries(desktops, activeDesktopId, {
-      activity: (key) => processActivity.get(key),
-      interruption: (id) => interruptions.forOwner(id),
-      host: (p) =>
-        getConnectionKind(p.sessionManagerId) !== 'local' ? getHostname(p.sessionManagerId) || undefined : undefined
-    })
+    buildGotoEntries(desktops, activeDesktopId, gotoLookups)
   );
   const counts = $derived(countByState(entries));
   const waitingTitle = $derived(

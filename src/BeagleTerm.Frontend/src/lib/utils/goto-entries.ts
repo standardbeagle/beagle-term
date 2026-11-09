@@ -97,6 +97,27 @@ export function buildGotoEntries(
   return rows.map(({ order: _order, ...entry }) => entry);
 }
 
+/**
+ * The next terminal that needs input, cycling: the first one after `currentProcessId` in list
+ * order, wrapping round, so repeated presses visit each waiting terminal in turn. When the current
+ * terminal is the only one waiting there is nowhere else to go, and the answer is undefined.
+ */
+export function nextNeedingInput(
+  entries: readonly GotoEntry[],
+  currentProcessId: string | null
+): GotoEntry | undefined {
+  const waiting = entries.filter((e) => e.state === 'needs-input' && e.processId !== currentProcessId);
+  if (waiting.length === 0) return undefined;
+  const all = entries.filter((e) => e.state === 'needs-input');
+  const at = all.findIndex((e) => e.processId === currentProcessId);
+  if (at === -1) return waiting[0];
+  for (let i = 1; i <= all.length; i++) {
+    const candidate = all[(at + i) % all.length];
+    if (candidate.processId !== currentProcessId) return candidate;
+  }
+  return undefined;
+}
+
 /** How many rows are in each state, for the filter chips. Every state is present, zero included. */
 export function countByState(entries: readonly GotoEntry[]): Record<GotoState, number> {
   const counts: Record<GotoState, number> = {

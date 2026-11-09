@@ -64,6 +64,9 @@ const KEY_TERM_LINE_HEIGHT = 'settings.font.terminalLineHeight';
  */
 const KEY_DEBUG_DIAGNOSTICS = 'settings.debug.diagnostics';
 
+/** Play a short chime when a terminal or agent starts waiting on you while you are not looking. */
+const KEY_ATTENTION_SOUND = 'settings.attention.sound';
+
 const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
@@ -73,7 +76,7 @@ const KEY_RESUME_RULES = 'settings.resume.rules';
 
 const ALL_KEYS = [
   KEY_RESUME_RULES,
-  KEY_DEBUG_DIAGNOSTICS,
+  KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT
@@ -82,6 +85,7 @@ const ALL_KEYS = [
 function createSettingsStore() {
   let inputPosition = $state<InputPosition>('bottom');
   let debugDiagnostics = $state(false);
+  let attentionSound = $state(false);
   /**
    * Appearance and typography are STORED here and APPLIED by themeStore/typographyStore.
    * One owner of the `ui:pref:*` channel, one owner of the DOM side — so a settings screen can
@@ -118,6 +122,9 @@ function createSettingsStore() {
         break;
       case KEY_DEBUG_DIAGNOSTICS:
         debugDiagnostics = value === '1';
+        break;
+      case KEY_ATTENTION_SOUND:
+        attentionSound = value === '1';
         break;
       case KEY_INPUT_POSITION:
         if (value === 'top' || value === 'bottom') inputPosition = value;
@@ -160,6 +167,7 @@ function createSettingsStore() {
   return {
     get inputPosition() { return inputPosition; },
     get debugDiagnostics() { return debugDiagnostics; },
+    get attentionSound() { return attentionSound; },
     get appearanceMode() { return appearanceMode; },
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
@@ -215,6 +223,11 @@ function createSettingsStore() {
     setDebugDiagnostics(value: boolean) {
       debugDiagnostics = value;
       persist(KEY_DEBUG_DIAGNOSTICS, value ? '1' : '0');
+    },
+
+    setAttentionSound(value: boolean) {
+      attentionSound = value;
+      persist(KEY_ATTENTION_SOUND, value ? '1' : '0');
     },
 
     setInputPosition(value: InputPosition) {

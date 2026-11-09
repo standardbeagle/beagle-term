@@ -18,7 +18,8 @@
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
   import AgentSummary from '$lib/components/AgentSummary.svelte';
-  import type { GotoState } from '$lib/utils/goto-entries';
+  import { buildGotoEntries, nextNeedingInput, type GotoState } from '$lib/utils/goto-entries';
+  import { gotoLookups } from '$lib/utils/goto-lookups';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -148,6 +149,18 @@
   let showGoto = $state(false);
   let gotoStates = $state<GotoState[]>([]);
   function openGoto(states: GotoState[]) { gotoStates = states; showGoto = true; }
+  /** Straight to the next terminal that needs input, with no overlay; says so when nothing does. */
+  function jumpToBlocked() {
+    const desktop = desktopStore.activeDesktop;
+    const entries = buildGotoEntries(desktopStore.desktops, desktopStore.activeDesktopId, gotoLookups);
+    const target = nextNeedingInput(entries, desktop?.foregroundProcessId ?? null);
+    if (!target) {
+      notificationStore.showToast('Nothing else needs you', 'No other terminal is waiting for input.', 'info');
+      return;
+    }
+    desktopStore.setActiveDesktop(target.desktopId);
+    desktopStore.foregroundProcess(target.desktopId, target.processId);
+  }
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
   let showSettings = $state(false);
@@ -295,6 +308,7 @@
       case 'process:new': showConnectionPopup = true; break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
+      case 'goto:blocked': jumpToBlocked(); break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;

@@ -5,6 +5,11 @@ vi.mock('$lib/stores/messages', () => ({
   send: (type: string, payload: unknown) => { sent.push({ type, payload }); }
 }));
 
+const prefs = { attentionSound: false };
+vi.mock('$lib/stores/settings.svelte', () => ({ settingsStore: prefs }));
+const chimes = vi.fn();
+vi.mock('$lib/utils/attention-sound', () => ({ playAttentionChime: () => chimes() }));
+
 const { attentionStore } = await import('./attention.svelte');
 
 function requests() {
@@ -20,6 +25,25 @@ describe('attention store', () => {
   beforeEach(() => {
     attentionStore.reset();
     sent.length = 0;
+    chimes.mockClear();
+    prefs.attentionSound = false;
+  });
+
+  it('chimes when something starts waiting out of sight, only if the setting is on', () => {
+    attentionStore.noteActiveDesktop('d1');
+    attentionStore.request('d2', 'a', 'Allow?');
+    expect(chimes).not.toHaveBeenCalled();
+
+    prefs.attentionSound = true;
+    attentionStore.request('d2', 'b', 'Allow?');
+    expect(chimes).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays silent for a desktop the user is looking at', () => {
+    prefs.attentionSound = true;
+    attentionStore.noteActiveDesktop('d1');
+    attentionStore.request('d1', 'a', 'Allow?');
+    expect(chimes).not.toHaveBeenCalled();
   });
 
   it('lights the desktop that is waiting, and only that one', () => {

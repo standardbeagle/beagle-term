@@ -5,6 +5,7 @@ import {
   countByState,
   filterGotoEntries,
   gotoStateOf,
+  nextNeedingInput,
   type GotoLookups
 } from './goto-entries';
 
@@ -105,5 +106,35 @@ describe('filterGotoEntries and countByState', () => {
   it('combines the state filter with the text filter', () => {
     expect(filterGotoEntries(rows, 'web', new Set(['needs-input']))).toEqual([]);
     expect(filterGotoEntries(rows, 'web', new Set(['idle'])).map((r) => r.processId)).toEqual(['web']);
+  });
+});
+
+describe('nextNeedingInput', () => {
+  const lookups: GotoLookups = {
+    activity: (k) => (['a', 'b', 'c'].includes(k) ? { state: 'needs-input' } : undefined),
+    interruption: () => undefined,
+    host: () => undefined
+  };
+  const rows = buildGotoEntries(
+    [desktop('d1', [proc('a'), proc('x'), proc('b')]), desktop('d2', [proc('c')])],
+    null,
+    lookups
+  );
+
+  it('starts at the first waiting terminal when the current one is not waiting', () => {
+    expect(nextNeedingInput(rows, 'x')!.processId).toBe('a');
+    expect(nextNeedingInput(rows, null)!.processId).toBe('a');
+  });
+
+  it('visits each waiting terminal in turn and wraps round', () => {
+    expect(nextNeedingInput(rows, 'a')!.processId).toBe('b');
+    expect(nextNeedingInput(rows, 'b')!.processId).toBe('c');
+    expect(nextNeedingInput(rows, 'c')!.processId).toBe('a');
+  });
+
+  it('has nowhere to go when nothing else is waiting', () => {
+    const only = buildGotoEntries([desktop('d1', [proc('a'), proc('x')])], null, lookups);
+    expect(nextNeedingInput(only, 'a')).toBeUndefined();
+    expect(nextNeedingInput(buildGotoEntries([desktop('d1', [proc('x')])], null, lookups), null)).toBeUndefined();
   });
 });

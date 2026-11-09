@@ -28,6 +28,8 @@
  * which made one glance silence a prompt for good.
  */
 import { send } from '$lib/stores/messages';
+import { settingsStore } from '$lib/stores/settings.svelte';
+import { playAttentionChime } from '$lib/utils/attention-sound';
 
 export interface AttentionRequest {
   /** What is waiting. One entry per agent session, whatever kind of input it wants. */
@@ -108,6 +110,10 @@ function createAttentionStore() {
       body: entry.reason,
       windowFocused
     });
+
+    // Only reached when the user is not looking at this desktop (`request` and `relight` are the
+    // callers), which is exactly when a sound is useful rather than a nuisance.
+    if (settingsStore.attentionSound) playAttentionChime();
   }
 
   /** Lights every pending source on a desktop the user has just stopped looking at. */

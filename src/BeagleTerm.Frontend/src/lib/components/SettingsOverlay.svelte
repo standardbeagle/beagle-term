@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
   import { THEMES } from '$lib/theme/theme.svelte';
   import {
@@ -122,6 +123,25 @@
                 type="button"
                 class:selected={settingsStore.debugDiagnostics}
                 onclick={() => settingsStore.setDebugDiagnostics(true)}
+              >On</button>
+            </div>
+          </section>
+          <section class="field">
+            <div class="field-label">Sound when something needs you</div>
+            <div class="field-desc">
+              Play a short chime when a terminal or agent starts waiting on you while you are on
+              another tab or another window. Off unless you ask for it.
+            </div>
+            <div class="segmented">
+              <button
+                type="button"
+                class:selected={!settingsStore.attentionSound}
+                onclick={() => settingsStore.setAttentionSound(false)}
+              >Off</button>
+              <button
+                type="button"
+                class:selected={settingsStore.attentionSound}
+                onclick={() => { settingsStore.setAttentionSound(true); playAttentionChime(); }}
               >On</button>
             </div>
           </section>
