@@ -213,7 +213,8 @@ function createDesktopStore() {
         return {
           partner: typeof v.partner === 'string' ? v.partner : null,
           anchor: typeof v.anchor === 'string' ? v.anchor : null,
-          ratio: typeof v.ratio === 'number' ? v.ratio : 0.5
+          // A damaged stored value must not become a negative flex basis.
+          ratio: typeof v.ratio === 'number' && Number.isFinite(v.ratio) ? Math.min(0.8, Math.max(0.2, v.ratio)) : 0.5
         };
       }
     } catch { /* storage unavailable or damaged: an unsplit desktop */ }
@@ -244,20 +245,21 @@ function createDesktopStore() {
   function splitRatio(desktopId: string): number {
     return splitRatios[desktopId] ?? readSplitPref(desktopId).ratio;
   }
-  function setSplitRatio(desktopId: string, ratio: number) {
+  function setSplitRatio(desktopId: string, ratio: number, persist = true) {
     const clamped = Math.min(0.8, Math.max(0.2, ratio));
     splitRatios = { ...splitRatios, [desktopId]: clamped };
+    if (!persist) return; // a drag persists once, on release
     const d = desktops.find((x) => x.id === desktopId);
     writeSplitPref(desktopId, d ? splitPartnerOf(d) : null, d?.foregroundProcessId ?? null, clamped);
   }
 
   /** Show `processId` beside the foreground process. */
   function splitWith(desktopId: string, processId: string) {
-    updateDesktop(desktopId, (d) =>
-      d.processes.some((p) => p.id === processId) && d.foregroundProcessId !== processId
-        ? { ...d, splitProcessId: processId }
-        : d
-    );
+    const target = desktops.find((x) => x.id === desktopId);
+    // Refused (unknown process, or it is the foreground): change nothing, and do not overwrite a
+    // valid stored split with a pairing that never happened.
+    if (!target || !target.processes.some((p) => p.id === processId) || target.foregroundProcessId === processId) return;
+    updateDesktop(desktopId, (d) => ({ ...d, splitProcessId: processId }));
     writeSplitPref(desktopId, processId, desktops.find((x) => x.id === desktopId)?.foregroundProcessId ?? null, splitRatio(desktopId));
   }
 

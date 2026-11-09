@@ -899,10 +899,27 @@ import type { Execution } from '$lib/types';
     event.preventDefault();
     const id = desktopId;
     const box = panesEl.getBoundingClientRect();
-    const move = (e: PointerEvent) => desktopStore.setSplitRatio(id, (e.clientX - box.left) / box.width);
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    // Pointer capture keeps the gesture on the handle, so the listeners live and die with it: a
+    // cancelled gesture or a desktop switch mid-drag (which destroys the handle) cannot leave
+    // window-level listeners resizing the pane on every later mouse move.
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture?.(event.pointerId);
+    let last = -1;
+    const move = (e: PointerEvent) => {
+      last = (e.clientX - box.left) / box.width;
+      desktopStore.setSplitRatio(id, last, false);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      handle.removeEventListener('lostpointercapture', end);
+      if (last >= 0) desktopStore.setSplitRatio(id, last); // persist once, not on every move
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    handle.addEventListener('lostpointercapture', end);
   }
 
   function focusPane(processId: string | null) {
