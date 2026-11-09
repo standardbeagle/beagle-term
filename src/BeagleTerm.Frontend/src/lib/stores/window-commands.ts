@@ -41,7 +41,7 @@ export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): s
     return undefined;
   }
   if (c.cmd === 'rename') {
-    const name = (c.name ?? '').trim();
+    const name = (c.name ?? '').trim().slice(0, 80); // a tab title, not a document
     if (!name) return 'rename needs a non-empty name';
     const at = locateProcess(deps.desktops(), c.process);
     if (!at) return `no terminal ${c.process}`;
