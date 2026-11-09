@@ -88,6 +88,8 @@ export interface Desktop {
   sortOrder?: number;
   processes: DesktopProcess[];
   foregroundProcessId: string | null;
+  /** A second process shown beside the foreground one. Frontend-only; see desktopStore.splitWith. */
+  splitProcessId?: string | null;
   outputStream: OutputBlock[];
   createdAt: string;
 }

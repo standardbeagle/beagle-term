@@ -41,7 +41,7 @@ import { planRestart } from '$lib/utils/process-resume';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
-import { renderableExecutions } from './desktop-executions';
+import { effectiveSplit, renderableExecutions } from './desktop-executions';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -195,8 +195,50 @@ function createDesktopStore() {
     return renderableExecutions(
       d.processes.map((p) => p.id),
       d.foregroundProcessId ?? null,
-      (id) => processStates.get(id)?.executions
+      (id) => processStates.get(id)?.executions,
+      d.splitProcessId ?? null
     );
+  }
+
+  /** Show `processId` beside the foreground process. Frontend-only: a reload comes back unsplit. */
+  function splitWith(desktopId: string, processId: string) {
+    updateDesktop(desktopId, (d) =>
+      d.processes.some((p) => p.id === processId) && d.foregroundProcessId !== processId
+        ? { ...d, splitProcessId: processId }
+        : d
+    );
+  }
+
+  /**
+   * Focus one side of a split. The side leaving focus becomes the partner, so the split survives
+   * (the foreground can never be its own partner) and the panes stay where they are.
+   */
+  function focusSplitPane(desktopId: string, processId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
+    const split = effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, d.splitProcessId);
+    if (split === processId) {
+      const previous = d.foregroundProcessId;
+      updateDesktop(desktopId, (x) => ({ ...x, splitProcessId: previous }));
+    }
+    setForeground(desktopId, processId);
+  }
+
+  function closeSplit(desktopId: string) {
+    updateDesktop(desktopId, (d) => (d.splitProcessId ? { ...d, splitProcessId: null } : d));
+  }
+
+  /** Open or close the split on the active desktop; with none open, pair the foreground with the next process. */
+  function toggleSplit(desktopId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    if (!d) return;
+    if (effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, d.splitProcessId)) {
+      closeSplit(desktopId);
+      return;
+    }
+    const fgIndex = d.processes.findIndex((p) => p.id === d.foregroundProcessId);
+    if (fgIndex < 0 || d.processes.length < 2) return;
+    splitWith(desktopId, d.processes[(fgIndex + 1) % d.processes.length].id);
   }
 
   // --- Immutable update helpers ---
@@ -1422,6 +1464,10 @@ function createDesktopStore() {
     get executions() { return executions; },
     executionsForDesktop,
     renderableExecutionsForDesktop,
+    splitWith,
+    focusSplitPane,
+    closeSplit,
+    toggleSplit,
     get isExecuting() { return isExecuting; },
     get activeExecutionIds() { return activeExecutionIds; },
     get isSessionReady() { return isSessionReady; },

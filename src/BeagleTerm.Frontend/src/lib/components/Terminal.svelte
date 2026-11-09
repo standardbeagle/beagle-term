@@ -28,6 +28,7 @@
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
+import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
@@ -873,8 +874,26 @@
   const renderedExecutions = $derived(
     desktopId
       ? desktopStore.renderableExecutionsForDesktop(desktopId)
-      : scopedExecutions.map((execution) => ({ execution, parked: false }))
+      : scopedExecutions.map((execution) => ({ execution, parked: false, pane: 'main' as const, processId: '' }))
   );
+
+  // A split shows two processes side by side; the clicked one becomes the foreground (and so the
+  // target of the command input). Empty when the desktop is not split.
+  const splitActive = $derived(renderedExecutions.some((r) => r.pane === 'split'));
+  const mainList = $derived(renderedExecutions.filter((r) => r.pane === 'main'));
+  const splitList = $derived(renderedExecutions.filter((r) => r.pane === 'split'));
+  const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
+  const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
+  const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+  // Panes are positional: the process earlier in the desktop's order is on the left.
+  const mainPaneProcessId = $derived(mainList[0]?.processId ?? null);
+  const splitPaneProcessId = $derived(splitList[0]?.processId ?? null);
+  let mainPaneEl: HTMLDivElement | undefined = $state();
+  let splitPaneEl: HTMLDivElement | undefined = $state();
+
+  function focusPane(processId: string | null) {
+    if (desktopId && processId && processId !== foregroundId) desktopStore.focusSplitPane(desktopId, processId);
+  }
 
   /**
    * The foreground process of THIS terminal's desktop, when its pty-space session has been
@@ -1130,6 +1149,7 @@
       if (outputContainer) {
         outputContainer.scrollTop = outputContainer.scrollHeight;
       }
+      for (const el of [mainPaneEl, splitPaneEl]) if (el) el.scrollTop = el.scrollHeight;
     });
   });
 
@@ -1266,6 +1286,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="output-container"
+    class:split={splitActive}
     bind:this={outputContainer}
     onkeydown={handleBlockKeyDown}
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
@@ -1277,7 +1298,7 @@
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
-    {#each renderedExecutions as { execution, parked } (execution.id)}
+    {#snippet execSlot(execution: Execution, parked: boolean)}
       <div class="exec-slot" class:parked>
       <ExecutionBlock
         {execution}
@@ -1296,7 +1317,25 @@
         }}
       />
       </div>
-    {/each}
+    {/snippet}
+    {#if splitActive}
+      <div class="panes" data-testid="split-panes">
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
+          bind:this={mainPaneEl} onpointerdown={() => focusPane(mainPaneProcessId)}>
+          {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+        </div>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
+          bind:this={splitPaneEl} onpointerdown={() => focusPane(splitPaneProcessId)}>
+          {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+        </div>
+        {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
+      </div>
+    {:else}
+      {#each renderedExecutions as { execution, parked } (execution.id)}{@render execSlot(execution, parked)}{/each}
+    {/if}
+
 
     {#if showSpinner}
       <div class="executing">
@@ -1371,6 +1410,10 @@
   .exec-slot { display: contents; }
   .exec-slot.parked { display: none; }
 
+  .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
+  .panes { flex: 1; display: flex; gap: var(--spacing-sm); min-height: 0; }
+  .pane { flex: 1 1 0; min-width: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
+  .pane.focused { border-color: var(--accent-color, var(--border-color)); }
   .output-container {
     flex: 1;
     overflow-y: auto;

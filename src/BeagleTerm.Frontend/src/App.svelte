@@ -309,6 +309,7 @@
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': jumpToBlocked(); break;
+      case 'pane:split': if (desktopStore.activeDesktopId) desktopStore.toggleSplit(desktopStore.activeDesktopId); break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
