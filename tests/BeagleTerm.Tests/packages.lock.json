@@ -1012,6 +1012,11 @@
           "Vanara.Core": "4.2.1"
         }
       },
+      "Velopack": {
+        "type": "Transitive",
+        "resolved": "1.2.161",
+        "contentHash": "OpHNacIumnkhaaX3ZlQ/TCR4YPOJvud2/PAOoWb6o+mIrLwIVA275I5wAgt4q/1O2VrJeDwR1qFQyqzG4lUArg=="
+      },
       "Wcwidth": {
         "type": "Transitive",
         "resolved": "3.0.0",
@@ -1067,7 +1072,8 @@
           "GitHub.Copilot.SDK": "[0.1.*, )",
           "Photino.NET": "[4.*, )",
           "Porta.Pty": "[1.0.7, )",
-          "Tmds.Ssh": "[0.19.*, )"
+          "Tmds.Ssh": "[0.19.*, )",
+          "Velopack": "[1.2.161, )"
         }
       },
       "beagleterm.capabilities": {
