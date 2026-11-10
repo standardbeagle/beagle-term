@@ -1,5 +1,6 @@
 import { parse as parseYaml } from 'yaml';
 import type { DataFormat } from './tree-format';
+import { formatBytes } from '$lib/utils/format-bytes';
 
 // Startup code (viewer routing) imports detectFormat from tree-format directly; this module is
 // only reached through the lazily loaded TreeViewer, so `yaml` stays out of the main chunk.
@@ -160,8 +161,4 @@ export function countNodes(node: TreeNodeData): number {
   return count;
 }
 
-export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+export const formatSize = formatBytes;

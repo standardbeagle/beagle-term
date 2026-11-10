@@ -1,5 +1,6 @@
 import { on, send, onConnectionChange } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { formatBytes } from '$lib/utils/format-bytes';
 
 /**
  * `cancelled` is the user's own act and is applied at once: a transfer's Cancel used to send
@@ -327,15 +328,7 @@ export function calculateSpeed(samples: { time: number; bytes: number }[]): numb
   return bytesDelta / timeDelta;
 }
 
-/**
- * Format bytes into a human-readable string (B, KB, MB, GB).
- */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
+export { formatBytes };
 
 /**
  * Format speed in bytes/sec to a human-readable rate string.

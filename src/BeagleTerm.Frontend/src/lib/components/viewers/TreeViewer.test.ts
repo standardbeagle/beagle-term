@@ -245,4 +245,9 @@ describe('TreeViewer formatSize', () => {
     expect(formatSize(1048576)).toBe('1.0 MB');
     expect(formatSize(5242880)).toBe('5.0 MB');
   });
+
+  it('formats gigabytes as GB, not thousands of MB', () => {
+    expect(formatSize(1024 ** 3)).toBe('1.00 GB');
+    expect(formatSize(1.5 * 1024 ** 3)).toBe('1.50 GB');
+  });
 });

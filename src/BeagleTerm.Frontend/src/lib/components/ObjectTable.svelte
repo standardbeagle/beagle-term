@@ -5,7 +5,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { transferStore, formatBytes as transferFormatBytes, calculateSpeed, formatSpeed } from '$lib/stores/transfer.svelte';
+  import { transferStore, formatBytes, calculateSpeed, formatSpeed } from '$lib/stores/transfer.svelte';
   import type { TransferEntry } from '$lib/stores/transfer.svelte';
   import { isTransferEligible } from '$lib/utils/source';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -704,12 +704,6 @@
     return update ? Date.now() - update.lastUpdate < 2000 : false;
   }
 
-  function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  }
 </script>
 
 {#snippet objectRow(obj: ObjectData, depth: number)}
@@ -815,7 +809,7 @@
         <div class="transfer-row-fill" style="width: {percent}%"></div>
       </div>
       <span class="transfer-row-stats">
-        {transferFormatBytes(rowTransfer.bytesTransferred)} / {transferFormatBytes(rowTransfer.totalBytes)}
+        {formatBytes(rowTransfer.bytesTransferred)} / {formatBytes(rowTransfer.totalBytes)}
         {#if speed > 0} &middot; {formatSpeed(speed)}{/if}
       </span>
       <!-- A download whose host stops answering must not hold the row for good: Cancel ends it
