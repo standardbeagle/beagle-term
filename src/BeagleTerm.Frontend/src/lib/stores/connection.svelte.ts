@@ -175,8 +175,18 @@ export function remoteConnectionKey(sessionManagerId?: string | null): string | 
  */
 export const LOCAL_CONNECTION_KEY = 'local';
 
-export function processConnectionKey(proc: { sessionManagerId?: string }): string {
-  return remoteConnectionKey(proc.sessionManagerId) ?? LOCAL_CONNECTION_KEY;
+export function processConnectionKey(proc: {
+  sessionManagerId?: string;
+  source?: { kind?: string; uri?: string };
+}): string {
+  // The session manager's own key when the process has one. A process that has not connected
+  // yet (or whose connect failed) has none, and is keyed by the host it was recorded against:
+  // calling it local would hand a remote tile the local daemon's state and events.
+  const live = remoteConnectionKey(proc.sessionManagerId);
+  if (live) return live;
+  const source = proc.source;
+  if (!source || source.kind === 'local' || !source.uri) return LOCAL_CONNECTION_KEY;
+  return connectionKeyFromUri(source.uri) ?? LOCAL_CONNECTION_KEY;
 }
 
 function createConnectionStore() {

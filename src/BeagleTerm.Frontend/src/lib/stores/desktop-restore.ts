@@ -22,7 +22,7 @@ import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { restoreSettled } from '$lib/stores/restore-settled';
-import { connectionKeyFromUri, remoteConnectionKey } from '$lib/stores/connection.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
@@ -899,17 +899,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   // --- Reconnect (contract C4) ---
-
-  /** The connection key a process's sessions live on. `local` is a key like any other. */
-  function processConnectionKey(p: { sessionManagerId?: string; source?: { kind?: string; uri?: string } }): string {
-    // The session manager's own key when the process has one; the recorded source only for a
-    // process that never connected.
-    const live = remoteConnectionKey(p.sessionManagerId);
-    if (live) return live;
-    const source = p.source;
-    if (!source || source.kind === 'local' || !source.uri) return 'local';
-    return connectionKeyFromUri(source.uri) ?? 'local';
-  }
 
   /**
    * Re-establishes the sessions on a link that came back, and re-verifies what those desktops

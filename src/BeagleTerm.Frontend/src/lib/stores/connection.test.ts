@@ -69,6 +69,7 @@ import {
   connectionStore,
   connectionKeyFromUri,
   connectionKeyFromProfile,
+  processConnectionKey,
   formatFailureReason,
   describeOlderServer
 } from './connection.svelte';
@@ -95,6 +96,25 @@ describe('connectionKeyFromUri', () => {
     expect(connectionKeyFromUri(undefined)).toBeUndefined();
     expect(connectionKeyFromUri('')).toBeUndefined();
     expect(connectionKeyFromUri('local')).toBeUndefined();
+  });
+});
+
+describe('processConnectionKey', () => {
+  beforeEach(() => mockGetSessionManager.mockReset());
+
+  it("uses the session manager's key when the process has one", () => {
+    setupSessionManager('sm-1', 'workspace', 'workspace://alice@box:22');
+    expect(processConnectionKey({ sessionManagerId: 'sm-1' })).toBe('alice@box:22');
+  });
+
+  it('keys a remote process that has not connected yet by its recorded host, not as local', () => {
+    expect(processConnectionKey({ source: { kind: 'workspace', uri: 'workspace://alice@box:22' } }))
+      .toBe('alice@box:22');
+  });
+
+  it('keys a local or sourceless process as local', () => {
+    expect(processConnectionKey({})).toBe('local');
+    expect(processConnectionKey({ source: { kind: 'local', uri: 'local' } })).toBe('local');
   });
 });
 
