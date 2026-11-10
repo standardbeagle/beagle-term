@@ -37,6 +37,10 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
+    if (file.size > 256 * 1024) {
+      importError = 'That file is too large to be a colour scheme.';
+      return;
+    }
     const result = importThemeText(await file.text(), file.name.replace(/\.[^.]*$/, ''));
     if ('error' in result) {
       importError = result.error;

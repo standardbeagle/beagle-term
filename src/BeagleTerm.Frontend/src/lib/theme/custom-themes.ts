@@ -10,6 +10,8 @@ import { THEME_SLOTS } from './slots';
 import { isUsablePalette, paletteToTheme, parseThemeText } from './theme-import';
 
 const KEY = 'beagle.themes.custom';
+/** A real scheme file is a few KB; this only stops a mis-picked file being parsed whole. */
+export const MAX_THEME_CHARS = 256 * 1024;
 
 function isTheme(t: unknown): t is Theme {
   if (!t || typeof t !== 'object') return false;
@@ -50,11 +52,16 @@ for (const t of stored()) register(t);
 export function importThemeText(text: string, label: string): { theme: Theme } | { error: string } {
   const name = label.trim();
   if (!name) return { error: 'Give the theme a name.' };
+  if (text.length > MAX_THEME_CHARS) return { error: 'That file is too large to be a colour scheme.' };
   const palette = parseThemeText(text);
   if (!isUsablePalette(palette)) {
     return { error: 'No colour scheme found. Expected a Ghostty theme file or an iTerm2 .itermcolors file.' };
   }
-  const theme = paletteToTheme(palette, name, { dark: darkTheme, light: lightTheme });
+  const made = paletteToTheme(palette, name, { dark: darkTheme, light: lightTheme });
+  // Re-importing the same name updates it; a different name that slugs the same must not overwrite it.
+  let id = made.id;
+  for (let n = 2; THEMES.some((t) => t.id === id && t.label !== name); n++) id = `${made.id}-${n}`;
+  const theme = { ...made, id };
   register(theme);
   persist();
   return { theme };
