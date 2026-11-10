@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
+  import type { ClipboardPolicy } from '$lib/utils/osc52';
   import { THEMES } from '$lib/theme/theme.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
@@ -23,6 +24,7 @@
   const categories: Category[] = [
     { id: 'general', label: 'General', icon: '⚙' },
     { id: 'appearance', label: 'Appearance', icon: '◐' },
+    { id: 'privacy', label: 'Privacy', icon: '⛨' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
   ];
 
@@ -71,6 +73,30 @@
     return choices.find((c) => c.stack === stack)?.id ?? 'custom';
   }
   let active = $state('general');
+  let navEl: HTMLElement | undefined = $state();
+
+  // Up/Down (and Home/End) move between categories, as in a native settings list.
+  function onNavKey(event: KeyboardEvent) {
+    const ids = categories.map((c) => c.id);
+    const at = ids.indexOf(active);
+    const next =
+      event.key === 'ArrowDown' ? Math.min(at + 1, ids.length - 1)
+      : event.key === 'ArrowUp' ? Math.max(at - 1, 0)
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? ids.length - 1
+      : at;
+    if (next === at && !['Home', 'End'].includes(event.key)) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    active = ids[next];
+    navEl?.querySelectorAll<HTMLButtonElement>('.nav-item')[next]?.focus();
+  }
+
+  const clipboardChoices: { value: ClipboardPolicy; label: string }[] = [
+    { value: 'allow', label: 'Allow' },
+    { value: 'ask', label: 'Ask' },
+    { value: 'deny', label: 'Deny' },
+  ];
 
   onMount(() => {
     function onKey(event: KeyboardEvent) {
@@ -93,17 +119,28 @@
   }
 </script>
 
+{#snippet segmented(label: string, options: { value: string; label: string }[], current: string, choose: (v: string) => void)}
+  <div class="segmented" role="radiogroup" aria-label={label}>
+    {#each options as o (o.value)}
+      <button type="button" role="radio" aria-checked={current === o.value} class:selected={current === o.value} onclick={() => choose(o.value)}>{o.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="overlay" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="settings-card">
-    <nav class="nav">
+  <div class="settings-card" role="dialog" aria-modal="true" aria-label="Settings">
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <nav class="nav" aria-label="Settings categories" bind:this={navEl} onkeydown={onNavKey}>
       <div class="nav-title">Settings</div>
       {#each categories as cat (cat.id)}
         <button
           type="button"
           class="nav-item"
           class:active={active === cat.id}
+          aria-current={active === cat.id ? 'page' : undefined}
+          tabindex={active === cat.id ? 0 : -1}
           onclick={() => (active = cat.id)}
         >
           <span class="nav-icon">{cat.icon}</span>
@@ -131,18 +168,7 @@
           <section class="field">
             <div class="field-label">Command input position</div>
             <div class="field-desc">Place the input field at the top or the bottom of the terminal.</div>
-            <div class="segmented">
-              <button
-                type="button"
-                class:selected={settingsStore.inputPosition === 'top'}
-                onclick={() => setInputPosition('top')}
-              >Top</button>
-              <button
-                type="button"
-                class:selected={settingsStore.inputPosition === 'bottom'}
-                onclick={() => setInputPosition('bottom')}
-              >Bottom</button>
-            </div>
+            {@render segmented('Command input position', [{ value: 'top', label: 'Top' }, { value: 'bottom', label: 'Bottom' }], settingsStore.inputPosition, (v) => setInputPosition(v as InputPosition))}
           </section>
           <section class="field">
             <div class="field-label">Agent diagnostics</div>
@@ -151,18 +177,7 @@
               the agent for 42s". Useful when a turn looks stuck and you need to tell thinking
               from wedged; noise the rest of the time, so it is off unless you ask for it.
             </div>
-            <div class="segmented">
-              <button
-                type="button"
-                class:selected={!settingsStore.debugDiagnostics}
-                onclick={() => settingsStore.setDebugDiagnostics(false)}
-              >Off</button>
-              <button
-                type="button"
-                class:selected={settingsStore.debugDiagnostics}
-                onclick={() => settingsStore.setDebugDiagnostics(true)}
-              >On</button>
-            </div>
+            {@render segmented('Agent diagnostics', [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }], settingsStore.debugDiagnostics ? 'on' : 'off', (v) => settingsStore.setDebugDiagnostics(v === 'on'))}
           </section>
           <section class="field">
             <div class="field-label">Sound when something needs you</div>
@@ -170,18 +185,7 @@
               Play a short chime when a terminal or agent starts waiting on you while you are on
               another tab or another window. Off unless you ask for it.
             </div>
-            <div class="segmented">
-              <button
-                type="button"
-                class:selected={!settingsStore.attentionSound}
-                onclick={() => settingsStore.setAttentionSound(false)}
-              >Off</button>
-              <button
-                type="button"
-                class:selected={settingsStore.attentionSound}
-                onclick={() => { settingsStore.setAttentionSound(true); playAttentionChime(); }}
-              >On</button>
-            </div>
+            {@render segmented('Sound when something needs you', [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }], settingsStore.attentionSound ? 'on' : 'off', (v) => { settingsStore.setAttentionSound(v === 'on'); if (v === 'on') playAttentionChime(); })}
           </section>
         {:else if active === 'appearance'}
           <section class="field">
@@ -339,6 +343,26 @@
             <button type="button" class="reset-btn" onclick={() => settingsStore.resetAppearance()}>
               Reset appearance to defaults
             </button>
+          </section>
+        {:else if active === 'privacy'}
+          <section class="field">
+            <div class="field-label">Programs setting the clipboard</div>
+            <div class="field-desc">
+              Programs in a terminal, including ones on a remote machine, can copy text to your
+              clipboard with an escape sequence (OSC 52). This is how <code>tmux</code> and
+              <code>vim</code> copy over SSH, so it is allowed by default. <strong>Ask</strong>
+              shows you the text first.
+            </div>
+            {@render segmented('Programs setting the clipboard', clipboardChoices, settingsStore.clipboardWrite, (v) => settingsStore.setClipboardWrite(v as ClipboardPolicy))}
+          </section>
+          <section class="field">
+            <div class="field-label">Programs reading the clipboard</div>
+            <div class="field-desc">
+              The same sequence can ask for what you last copied, which could be a password. It is
+              answered only if you say so, so the default is <strong>Ask</strong>. <strong>Deny</strong>
+              answers with an empty clipboard.
+            </div>
+            {@render segmented('Programs reading the clipboard', clipboardChoices, settingsStore.clipboardRead, (v) => settingsStore.setClipboardRead(v as ClipboardPolicy))}
           </section>
         {:else if active === 'shell'}
           <section class="field">

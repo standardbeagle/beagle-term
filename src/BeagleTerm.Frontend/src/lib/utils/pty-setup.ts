@@ -5,7 +5,10 @@ import type { Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
-import { parseOsc52 } from './osc52';
+import { parseOsc52Request } from './osc52';
+import { applyOsc52 } from './clipboard-policy';
+import { settingsStore } from '$lib/stores/settings.svelte';
+import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
 
@@ -74,10 +77,20 @@ export function createPtyInstance(
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
 
-  // OSC 52 set: a program (often over SSH) copying to the clipboard. Set only; see osc52.ts.
+  // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
+  // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.
   terminal.parser.registerOscHandler(52, (data) => {
-    const text = parseOsc52(data);
-    if (text !== undefined) void navigator.clipboard?.writeText(text).catch(() => {});
+    const req = parseOsc52Request(data);
+    if (req) {
+      void applyOsc52(req, {
+        writePolicy: () => settingsStore.clipboardWrite,
+        readPolicy: () => settingsStore.clipboardRead,
+        readClipboard: () => navigator.clipboard.readText(),
+        writeClipboard: (text) => navigator.clipboard.writeText(text),
+        confirm: (c) => clipboardPrompt.ask(c),
+        reply: (reply) => terminal.input(reply, false)
+      });
+    }
     return true;
   });
 

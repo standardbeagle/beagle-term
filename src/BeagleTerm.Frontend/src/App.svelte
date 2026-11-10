@@ -35,6 +35,7 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
+  import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
@@ -894,6 +895,7 @@
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
   {/if}
+  <ClipboardPrompt />
 </div>
 
 <style>

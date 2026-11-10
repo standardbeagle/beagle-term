@@ -92,6 +92,24 @@ describe('settingsStore initial load', () => {
     expect(settingsStore.loaded).toBe(true);
   });
 
+  it('defaults the clipboard to write-allow / read-ask, loads stored policies, and ignores junk', async () => {
+    settingsStore.initialize();
+    expect([settingsStore.clipboardWrite, settingsStore.clipboardRead]).toEqual(['allow', 'ask']);
+    const stored: Record<string, string> = {
+      'settings.clipboard.write': 'deny',
+      'settings.clipboard.read': 'ALLOW' // wrong case is not a policy: keep the safe default
+    };
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: stored[key] ?? null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.clipboardWrite).toBe('deny');
+    expect(settingsStore.clipboardRead).toBe('ask');
+
+    settingsStore.setClipboardRead('allow');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.clipboard.read', value: 'allow' });
+  });
+
   it('ignores a reply that carries another request\'s id', async () => {
     settingsStore.initialize();
     emit('ui:pref:value', { key: 'settings.debug.diagnostics', value: '1', correlationId: 'other' });

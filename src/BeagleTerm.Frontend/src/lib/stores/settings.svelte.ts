@@ -5,6 +5,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
 import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
+import { isClipboardPolicy, type ClipboardPolicy } from '$lib/utils/osc52';
 import {
   DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
@@ -67,6 +68,14 @@ const KEY_DEBUG_DIAGNOSTICS = 'settings.debug.diagnostics';
 /** Play a short chime when a terminal or agent starts waiting on you while you are not looking. */
 const KEY_ATTENTION_SOUND = 'settings.attention.sound';
 
+/**
+ * What a program in a terminal may do to the clipboard through OSC 52, after Ghostty: writing
+ * defaults to allow (it is how tmux/vim copy over SSH), reading defaults to ask (it would hand
+ * your clipboard to whatever is printing to the terminal).
+ */
+const KEY_CLIPBOARD_WRITE = 'settings.clipboard.write';
+const KEY_CLIPBOARD_READ = 'settings.clipboard.read';
+
 const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
@@ -76,7 +85,7 @@ const KEY_RESUME_RULES = 'settings.resume.rules';
 
 const ALL_KEYS = [
   KEY_RESUME_RULES,
-  KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND,
+  KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT
@@ -86,6 +95,8 @@ function createSettingsStore() {
   let inputPosition = $state<InputPosition>('bottom');
   let debugDiagnostics = $state(false);
   let attentionSound = $state(false);
+  let clipboardWrite = $state<ClipboardPolicy>('allow');
+  let clipboardRead = $state<ClipboardPolicy>('ask');
   /**
    * Appearance and typography are STORED here and APPLIED by themeStore/typographyStore.
    * One owner of the `ui:pref:*` channel, one owner of the DOM side — so a settings screen can
@@ -125,6 +136,12 @@ function createSettingsStore() {
         break;
       case KEY_ATTENTION_SOUND:
         attentionSound = value === '1';
+        break;
+      case KEY_CLIPBOARD_WRITE:
+        if (isClipboardPolicy(value)) clipboardWrite = value;
+        break;
+      case KEY_CLIPBOARD_READ:
+        if (isClipboardPolicy(value)) clipboardRead = value;
         break;
       case KEY_INPUT_POSITION:
         if (value === 'top' || value === 'bottom') inputPosition = value;
@@ -168,6 +185,8 @@ function createSettingsStore() {
     get inputPosition() { return inputPosition; },
     get debugDiagnostics() { return debugDiagnostics; },
     get attentionSound() { return attentionSound; },
+    get clipboardWrite() { return clipboardWrite; },
+    get clipboardRead() { return clipboardRead; },
     get appearanceMode() { return appearanceMode; },
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
@@ -228,6 +247,15 @@ function createSettingsStore() {
     setAttentionSound(value: boolean) {
       attentionSound = value;
       persist(KEY_ATTENTION_SOUND, value ? '1' : '0');
+    },
+
+    setClipboardWrite(value: ClipboardPolicy) {
+      clipboardWrite = value;
+      persist(KEY_CLIPBOARD_WRITE, value);
+    },
+    setClipboardRead(value: ClipboardPolicy) {
+      clipboardRead = value;
+      persist(KEY_CLIPBOARD_READ, value);
     },
 
     setInputPosition(value: InputPosition) {
