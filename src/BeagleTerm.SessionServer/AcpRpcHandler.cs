@@ -129,7 +129,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.setConfigOption", HandleSetConfigOption);
         Register("acp.list", HandleList);
         Register("acp.attach", HandleAttach);
-        Register("acp.detach", HandleDetach);
+        Register("acp.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
     }
 
     /// <summary>A detached-but-running agent keeps the daemon alive — see SessionServer.CheckIdle.</summary>
@@ -567,17 +567,6 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 busy = _acp.IsTurnInFlight(sessionId),
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
             }, ct);
-    }
-
-    /// <summary>Gives up ownership without closing the agent - the explicit half of the detach.</summary>
-    private Task HandleDetach(ServerClient client, JsonRpcRequest request, CancellationToken ct)
-    {
-        var sessionId = request.GetStringParam("sessionId");
-        if (!string.IsNullOrEmpty(sessionId)) _journal.Detach(sessionId, client.Id);
-
-        return request.IsNotification
-            ? Task.CompletedTask
-            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true }, ct);
     }
 
     /// <summary>

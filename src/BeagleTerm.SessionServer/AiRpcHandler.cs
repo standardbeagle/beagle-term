@@ -45,7 +45,7 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         Register("ai.close", HandleAiClose);
         Register("ai.list", HandleAiList);
         Register("ai.attach", HandleAiAttach);
-        Register("ai.detach", HandleAiDetach);
+        Register("ai.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
     }
 
     /// <summary>
@@ -298,20 +298,6 @@ internal sealed class AiRpcHandler : RpcHandlerBase
 
         await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
         ServerLog.Log($"AI session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
-    }
-
-    /// <summary>Gives up ownership without closing the CLI.</summary>
-    private Task HandleAiDetach(ServerClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
-    {
-        var sessionId = request.GetStringParam("sessionId");
-        if (!string.IsNullOrEmpty(sessionId) && _journal.TryGet(sessionId, out var entry))
-            entry.DetachIf(client.Id);
-
-        return request.IsNotification
-            ? Task.CompletedTask
-            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true },
-                cancellationToken);
     }
 
     /// <summary>

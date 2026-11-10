@@ -882,6 +882,19 @@ internal sealed class AgentSessionEntry
 internal static class AgentSessionAttach
 {
     /// <summary>
+    /// <c>*.detach</c> for every surface: gives up ownership without closing the agent. Goes through
+    /// <see cref="AgentSessionJournal.Detach"/>, which also releases a create still reserved under
+    /// the id. Copilot's and AI's copies detached the entry alone, outside the journal's lock.
+    /// </summary>
+    public static Task DetachAsync(AgentSessionJournal journal, ServerClient client,
+        BeagleTerm.Terminal.JsonRpcRequest request, CancellationToken ct)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        if (!string.IsNullOrEmpty(sessionId)) journal.Detach(sessionId, client.Id);
+        return client.ReplyAsync(request, new { sessionId, detached = true }, ct);
+    }
+
+    /// <summary>
     /// Claims <paramref name="sessionId"/> for <paramref name="client"/> under the takeover
     /// contract, writing the refusal when a live client holds it unnamed and telling a displaced
     /// holder it was displaced. The caller answers "not found" itself (each surface words that

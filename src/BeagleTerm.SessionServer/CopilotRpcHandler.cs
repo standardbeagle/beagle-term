@@ -59,7 +59,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("copilot.authStatus", HandleAuthStatus);
         Register("copilot.list", HandleList);
         Register("copilot.attach", HandleAttach);
-        Register("copilot.detach", HandleDetach);
+        Register("copilot.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
         Register("copilot.permissionResponse", HandlePermissionResponse);
     }
 
@@ -1050,20 +1050,6 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                         : Array.Empty<object>(),
                 };
             }, cancellationToken);
-    }
-
-    /// <summary>Gives up ownership without disposing the session.</summary>
-    private Task HandleDetach(ServerClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
-    {
-        var sessionId = request.GetStringParam("sessionId");
-        if (!string.IsNullOrEmpty(sessionId) && _journal.TryGet(sessionId, out var entry))
-            entry.DetachIf(client.Id);
-
-        return request.IsNotification
-            ? Task.CompletedTask
-            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true },
-                cancellationToken);
     }
 
     /// <summary>
