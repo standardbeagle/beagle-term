@@ -60,6 +60,7 @@ website/node_modules/
 
 # Misc build tools
 tools/beaglectl/beaglectl
+*.exe
 
 # MSBuild temp (Git Bash TEMP=/tmp workaround)
 .msbuild-temp/

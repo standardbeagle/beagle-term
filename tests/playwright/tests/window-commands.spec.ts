@@ -1,20 +1,49 @@
 /**
  * The window verbs of `beaglectl`, driven for real: the CLI finds the running backend's control
- * socket, sends `window:command`, and the page reacts. Needs the built CLI at
- * tools/beaglectl/beaglectl.exe (go build -o beaglectl.exe .) and a backend that published its
- * control socket (the backend-e2e alias does).
+ * socket, sends `window:command`, and the page reacts. The CLI is built from source here
+ * (`go build`) whenever a .go file is newer than the binary — the binary is not checked in, and a
+ * stale one would test last month's CLI. Needs Go on PATH (skipped, with the reason, otherwise)
+ * and a backend that published its control socket (the backend-e2e alias does).
  */
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
-const CLI = path.resolve(__dirname, '../../../tools/beaglectl/beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
+const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
+const CLI = path.join(CLI_DIR, 'beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
 const ctl = (...args: string[]) => execFileSync(CLI, args, { encoding: 'utf8', timeout: 20_000 }).trim();
 
+/** Builds the CLI when it is missing or older than its newest source; returns why it could not. */
+function ensureCli(): string | undefined {
+  const built = fs.existsSync(CLI) ? fs.statSync(CLI).mtimeMs : 0;
+  const newest = Math.max(
+    ...fs.readdirSync(CLI_DIR)
+      .filter((f) => f.endsWith('.go') || f === 'go.mod' || f === 'go.sum')
+      .map((f) => fs.statSync(path.join(CLI_DIR, f)).mtimeMs)
+  );
+  if (built >= newest) return undefined;
+  try {
+    execFileSync('go', ['build', '-o', CLI, '.'], { cwd: CLI_DIR, stdio: 'pipe', timeout: 180_000 });
+    return undefined;
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderr?: Buffer };
+    if (e.code === 'ENOENT') return 'Go is not on PATH, so tools/beaglectl cannot be built';
+    throw new Error(`go build failed for tools/beaglectl: ${e.stderr?.toString() ?? e.message}`);
+  }
+}
+
+let cliUnavailable: string | undefined;
+test.beforeAll(() => {
+  test.setTimeout(240_000);
+  cliUnavailable = ensureCli();
+});
+
 test.beforeEach(async ({ localPage }) => {
+  test.skip(!!cliUnavailable, cliUnavailable);
   await resetAppState(localPage);
 });
 
