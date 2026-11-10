@@ -29,7 +29,8 @@ namespace BeagleTerm.Tests.App;
 /// </para>
 ///
 /// <para>
-/// Scanned roots: <c>src/BeagleTerm/App</c> and <c>src/BeagleTerm/Pty/Transport</c>. The transport
+/// Scanned roots: <c>src/BeagleTerm/App</c>, <c>src/BeagleTerm/Pty/Transport</c> and
+/// <c>src/BeagleTerm/PowerShell</c> (the bridge contexts whose results handlers forward). The transport
 /// owns a <c>MessageSender</c> (<c>CredentialPromptService</c>) and composes the
 /// <c>ConnectionFailedException</c> text that <c>ErrorSanitizer</c> allowlists as user-composed, so
 /// it is on the same side of the boundary as a handler.
@@ -75,6 +76,7 @@ public class HandlerErrorLeakInvariantTests
     [
         Path.Combine("src", "BeagleTerm", "App"),
         Path.Combine("src", "BeagleTerm", "Pty", "Transport"),
+        Path.Combine("src", "BeagleTerm", "PowerShell"),
     ];
 
     [Fact]

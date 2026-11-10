@@ -116,6 +116,55 @@ public sealed class BridgeFileContextProbeTests
         Assert.Equal("/tmp", payload.GetProperty("cwd").GetString());
     }
 
+    // A caught exception can name host paths and sockets; these results reach the frontend
+    // (view:info, view:fileContent, file:read:result), so its text must never be the error.
+    [Fact]
+    public async Task EveryOperation_ReportsACaughtExceptionWithoutItsMessage()
+    {
+        const string secret = "/home/alice/.ssh/id_ed25519";
+        var (context, bridge) = Build();
+        var gate = new TaskCompletionSource();
+        gate.SetException(new IOException($"Session bridge disconnected ({secret})"));
+        bridge.RequestGate = gate;
+        var files = context.Files;
+
+        var errors = new List<string?>
+        {
+            (await files.ServeRangeAsync("f", 0, 10)).Error,
+            (await files.ServeFileAsync("f")).Error,
+            (await files.ReadFileAsync("f", null)).Error,
+            (await files.WriteFileAsync("f", null, new FileEditWriteRequest("x"))).Error,
+            (await files.WriteFileBytesAsync("f", null, [1])).Error,
+            (await files.ProbeFileAsync("f")).Error,
+            (await files.ReadFileContentAsync("f", 10)).Error,
+        };
+
+        Assert.All(errors, error =>
+        {
+            Assert.False(string.IsNullOrEmpty(error));
+            Assert.DoesNotContain(secret, error);
+        });
+    }
+
+    [Fact]
+    public async Task ABridgeDeadline_IsAFailedResult_ButTheCallersCancelPropagates()
+    {
+        var (context, bridge) = Build();
+        var deadline = new TaskCompletionSource();
+        deadline.SetCanceled();
+        bridge.RequestGate = deadline;
+        var (_, _, error) = await context.Files.ProbeFileAsync("f");
+        Assert.False(string.IsNullOrEmpty(error));
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var cancelled = new TaskCompletionSource();
+        cancelled.SetCanceled(cts.Token);
+        bridge.RequestGate = cancelled;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => context.Files.ReadFileAsync("f", null, cts.Token));
+    }
+
     private static void Enqueue(FakeBridge bridge, object result)
     {
         var json = JsonSerializer.Serialize(result);

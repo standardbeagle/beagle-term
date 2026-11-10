@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.App;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 
@@ -21,204 +22,126 @@ internal sealed class BridgeFileContext : ISessionFiles
         _getBridge = getBridge;
     }
 
-    public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
+    /// <summary>
+    /// One request to the host. A daemon error is already allowlisted on its side
+    /// (<c>RpcErrorScrub</c>) and is passed through; a caught exception is not — it can carry
+    /// paths, host names and socket text — so it is logged and reported through
+    /// <see cref="ErrorSanitizer.ForClient"/>. Only the caller's own cancellation propagates: a
+    /// bridge deadline is a failure of this request, reported like any other.
+    /// </summary>
+    private async Task<T> CallAsync<T>(
+        string method, object args, Func<JsonElement, T> parse, Func<string, T> fail, CancellationToken ct)
+    {
+        try
+        {
+            var bridge = await _getBridge(ct);
+            var response = await bridge.SendRequestAsync(method, args, ct);
+            if (response.IsError) return fail(response.Error!.Message);
+            return response.Result is { } result ? parse(result) : fail("Empty response from remote");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[BridgeFileContext] {method} failed: {ex}");
+            return fail(ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    public Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
         string path, long offset, long length, CancellationToken ct = default)
-    {
-        try
+        => CallAsync<(byte[]?, string?, long, string?)>("file.serve", new { path, offset, length }, result =>
         {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.serve", new { path, offset, length }, ct);
+            var base64 = StringOf(result, "content");
+            // A daemon that predates ranges ignores offset/length and sends the whole file,
+            // with no totalSize: treating that as a slice would corrupt the stream.
+            if (!result.TryGetProperty("totalSize", out var tEl) || !tEl.TryGetInt64(out var total))
+                return (null, null, 0, "The host does not support range requests");
+            if (base64 is null)
+                return (null, null, 0, "Empty content from remote");
+            return (Convert.FromBase64String(base64), StringOf(result, "mimeType") ?? "application/octet-stream", total, null);
+        }, error => (null, null, 0, error), ct);
 
-            if (response.IsError)
-                return (null, null, 0, response.Error!.Message);
-
-            if (response.Result is { } result)
-            {
-                var base64 = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
-                var mimeType = result.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null;
-                // A daemon that predates ranges ignores offset/length and sends the whole file,
-                // with no totalSize: treating that as a slice would corrupt the stream.
-                if (!result.TryGetProperty("totalSize", out var tEl) || !tEl.TryGetInt64(out var total))
-                    return (null, null, 0, "The host does not support range requests");
-                if (base64 is null)
-                    return (null, null, 0, "Empty content from remote");
-
-                return (Convert.FromBase64String(base64), mimeType ?? "application/octet-stream", total, null);
-            }
-
-            return (null, null, 0, "Empty response from remote");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception)
-        {
-            return (null, null, 0, "Could not read the file");
-        }
-    }
-
-    public async Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+    public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default)
-    {
-        try
+        => CallAsync<(byte[]?, string?, string?)>("file.serve", new { path }, result =>
         {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.serve",
-                new { path }, ct);
+            var base64 = StringOf(result, "content");
+            if (base64 is null)
+                return (null, null, "Empty content from remote");
+            return (Convert.FromBase64String(base64), StringOf(result, "mimeType") ?? "application/octet-stream", null);
+        }, error => (null, null, error), ct);
 
-            if (response.IsError)
-                return (null, null, response.Error!.Message);
-
-            if (response.Result is { } result)
-            {
-                var base64 = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
-                var mimeType = result.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null;
-
-                if (base64 is null)
-                    return (null, null, "Empty content from remote");
-
-                var bytes = Convert.FromBase64String(base64);
-                return (bytes, mimeType ?? "application/octet-stream", null);
-            }
-
-            return (null, null, "Empty response from remote");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            return (null, null, ex.Message);
-        }
-    }
-
-    public async Task<FileEditRead> ReadFileAsync(
+    public Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default)
-    {
-        try
+        => CallAsync("file.read", new { path, cwd }, result =>
         {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.read",
-                new { path, cwd }, ct);
+            var error = StringOf(result, "error");
+            if (error is not null) return FileEditRead.Failed(error);
+            // This read feeds the editor, and the editor saves what it was given back over
+            // the file. A prefix — the file grew past what was read, or a pseudo-file had no
+            // end — would be saved as the whole file, so it is refused, never shown as one.
+            if (IsTrue(result, "truncated"))
+                return FileEditRead.Failed(TruncatedForEditMessage);
 
-            if (response.IsError)
-                return FileEditRead.Failed(response.Error!.Message);
-
-            if (response.Result is { } result)
+            // A daemon from before identity/versioning does not send `editable`; its reads are
+            // as editable as they always were (and it has no version, so the editor treats the
+            // buffer as baseline-less — see FileEditor).
+            // Content the editor must not edit is still returned: it is shown read-only, as a
+            // lossy preview, beside the reason.
+            var editable = !result.TryGetProperty("editable", out var edEl) || edEl.ValueKind != JsonValueKind.False;
+            return new FileEditRead(StringOf(result, "content"), IsTrue(result, "isNew"), null)
             {
-                var content = StringOf(result, "content");
-                var isNew = result.TryGetProperty("isNew", out var nEl) && nEl.ValueKind == JsonValueKind.True;
-                var error = StringOf(result, "error");
-                if (error is not null) return FileEditRead.Failed(error);
-                // This read feeds the editor, and the editor saves what it was given back over
-                // the file. A prefix — the file grew past what was read, or a pseudo-file had no
-                // end — would be saved as the whole file, so it is refused, never shown as one.
-                if (result.TryGetProperty("truncated", out var tEl) && tEl.ValueKind == JsonValueKind.True)
-                    return FileEditRead.Failed(TruncatedForEditMessage);
+                ResolvedPath = StringOf(result, "path"),
+                Version = StringOf(result, "version"),
+                TextEncoding = StringOf(result, "textEncoding"),
+                Newline = StringOf(result, "newline"),
+                MixedNewlines = IsTrue(result, "mixedNewlines"),
+                Editable = editable,
+                UnsupportedReason = StringOf(result, "unsupportedReason"),
+            };
+        }, FileEditRead.Failed, ct);
 
-                // A daemon from before identity/versioning does not send `editable`; its reads are
-                // as editable as they always were (and it has no version, so the editor treats the
-                // buffer as baseline-less — see FileEditor).
-                // Content the editor must not edit is still returned: it is shown read-only, as a
-                // lossy preview, beside the reason.
-                var editable = !result.TryGetProperty("editable", out var edEl) || edEl.ValueKind != JsonValueKind.False;
-                return new FileEditRead(content, isNew, null)
-                {
-                    ResolvedPath = StringOf(result, "path"),
-                    Version = StringOf(result, "version"),
-                    TextEncoding = StringOf(result, "textEncoding"),
-                    Newline = StringOf(result, "newline"),
-                    MixedNewlines = result.TryGetProperty("mixedNewlines", out var mEl) && mEl.ValueKind == JsonValueKind.True,
-                    Editable = editable,
-                    UnsupportedReason = StringOf(result, "unsupportedReason"),
-                };
-            }
-
-            return FileEditRead.Failed("Empty response from remote");
-        }
-        catch (Exception ex)
-        {
-            return FileEditRead.Failed(ex.Message);
-        }
-    }
-
-    public async Task<FileEditWrite> WriteFileAsync(
+    public Task<FileEditWrite> WriteFileAsync(
         string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default)
-    {
-        try
+        => CallAsync("file.write", new
         {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.write",
-                new
-                {
-                    path, cwd, content = request.Content, encoding = "utf8",
-                    expectedVersion = request.ExpectedVersion,
-                    textEncoding = request.TextEncoding,
-                    newline = request.Newline,
-                }, ct);
-
-            if (response.IsError)
-                return FileEditWrite.Failed(response.Error!.Message);
-
-            if (response.Result is { } result)
+            path, cwd, content = request.Content, encoding = "utf8",
+            expectedVersion = request.ExpectedVersion,
+            textEncoding = request.TextEncoding,
+            newline = request.Newline,
+        }, result =>
+        {
+            var resolvedPath = StringOf(result, "path");
+            if (result.TryGetProperty("conflict", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
             {
-                var resolvedPath = StringOf(result, "path");
-                if (result.TryGetProperty("conflict", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
+                return new FileEditWrite(false, resolvedPath, null)
                 {
-                    return new FileEditWrite(false, resolvedPath, null)
-                    {
-                        Conflict = new FileWriteConflict(
-                            StringOf(cEl, "reason") ?? BeagleTerm.Capabilities.FileConflictReasons.Modified,
-                            StringOf(cEl, "currentVersion")),
-                    };
-                }
-                var success = result.TryGetProperty("success", out var sEl) && sEl.ValueKind == JsonValueKind.True;
-                return new FileEditWrite(success, resolvedPath, StringOf(result, "error"))
-                {
-                    Version = StringOf(result, "version"),
+                    Conflict = new FileWriteConflict(
+                        StringOf(cEl, "reason") ?? BeagleTerm.Capabilities.FileConflictReasons.Modified,
+                        StringOf(cEl, "currentVersion")),
                 };
             }
-
-            return FileEditWrite.Failed("Empty response from remote");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            return FileEditWrite.Failed(ex.Message);
-        }
-    }
+            return new FileEditWrite(IsTrue(result, "success"), resolvedPath, StringOf(result, "error"))
+            {
+                Version = StringOf(result, "version"),
+            };
+        }, FileEditWrite.Failed, ct);
 
     private static string? StringOf(JsonElement element, string name)
         => element.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
+    private static bool IsTrue(JsonElement element, string name)
+        => element.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.True;
+
+    private static long Int64Of(JsonElement element, string name)
+        => element.TryGetProperty(name, out var el) && el.TryGetInt64(out var value) ? value : 0L;
+
     public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
         string path, string? cwd, byte[] content, CancellationToken ct = default)
-        => WriteFileEncodedAsync(path, cwd, Convert.ToBase64String(content), "base64", ct);
-
-    private async Task<(bool Success, string? Path, string? Error)> WriteFileEncodedAsync(
-        string path, string? cwd, string content, string encoding, CancellationToken ct)
-    {
-        try
-        {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.write",
-                new { path, cwd, content, encoding }, ct);
-
-            if (response.IsError)
-                return (false, null, response.Error!.Message);
-
-            if (response.Result is { } result)
-            {
-                var success = result.TryGetProperty("success", out var sEl) && sEl.ValueKind == JsonValueKind.True;
-                var resolvedPath = result.TryGetProperty("path", out var pEl) ? pEl.GetString() : null;
-                var error = result.TryGetProperty("error", out var eEl) ? eEl.GetString() : null;
-                return (success, resolvedPath, error);
-            }
-
-            return (false, null, "Empty response from remote");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            return (false, null, ex.Message);
-        }
-    }
+        => CallAsync<(bool, string?, string?)>("file.write",
+            new { path, cwd, content = Convert.ToBase64String(content), encoding = "base64" },
+            result => (IsTrue(result, "success"), StringOf(result, "path"), StringOf(result, "error")),
+            error => (false, null, error), ct);
 
     /// <summary>
     /// Asks the host to describe the path. Uses <c>file.stat</c>, not <c>file.read</c>: reading is
@@ -228,66 +151,20 @@ internal sealed class BridgeFileContext : ISessionFiles
     /// instead of saying "not found". It also pulled the whole file across the bridge, and
     /// reported its length in UTF-16 characters where callers expect bytes.
     /// </summary>
-    public async Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+    public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
         string path, CancellationToken ct = default)
-    {
-        try
-        {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.stat", new { path }, ct);
-
-            if (response.IsError)
-                return (false, 0L, response.Error!.Message);
-
-            if (response.Result is { } result)
-            {
-                var exists = result.TryGetProperty("exists", out var eEl)
-                    && eEl.ValueKind == JsonValueKind.True;
-                var size = result.TryGetProperty("size", out var sEl)
-                    && sEl.TryGetInt64(out var bytes) ? bytes : 0L;
-                return (exists, size, null);
-            }
-
-            return (false, 0L, "Empty response from remote");
-        }
-        catch (Exception ex)
-        {
-            return (false, 0L, ex.Message);
-        }
-    }
+        => CallAsync<(bool, long, string?)>("file.stat", new { path },
+            result => (IsTrue(result, "exists"), Int64Of(result, "size"), null),
+            error => (false, 0L, error), ct);
 
     /// <summary>
     /// Reads at most <paramref name="maxSize"/> bytes. The ceiling is enforced on the host, so a
     /// preview of a large file does not first pull the whole thing across the bridge, and
     /// <c>TotalSize</c> is the file's real byte length rather than the length of what was returned.
     /// </summary>
-    public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+    public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
         string path, long maxSize, CancellationToken ct = default)
-    {
-        try
-        {
-            var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync("file.read",
-                new { path, maxBytes = maxSize }, ct);
-
-            if (response.IsError)
-                return (null, false, 0, response.Error!.Message);
-
-            if (response.Result is { } result)
-            {
-                var content = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
-                var truncated = result.TryGetProperty("truncated", out var tEl)
-                    && tEl.ValueKind == JsonValueKind.True;
-                var totalSize = result.TryGetProperty("size", out var sEl)
-                    && sEl.TryGetInt64(out var bytes) ? bytes : 0L;
-                return (content, truncated, totalSize, null);
-            }
-
-            return (null, false, 0, "Empty response from remote");
-        }
-        catch (Exception ex)
-        {
-            return (null, false, 0, ex.Message);
-        }
-    }
+        => CallAsync<(string?, bool, long, string?)>("file.read", new { path, maxBytes = maxSize },
+            result => (StringOf(result, "content"), IsTrue(result, "truncated"), Int64Of(result, "size"), null),
+            error => (null, false, 0L, error), ct);
 }

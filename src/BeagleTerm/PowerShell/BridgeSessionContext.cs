@@ -284,9 +284,14 @@ public sealed class BridgeSessionContext : ISessionContext
         // Without this, the wait below would block for the full 30-minute timeout while holding
         // the per-session execution-queue slot, so every later command silently produces nothing
         // until the timeout — even after the connection is restored. Fail fast on disconnect.
+        // The reason is a sentence the transport composed (host label and cause), never an
+        // exception's text, so it is what the user is shown.
+        string? lostReason = null;
         void OnDisconnected(object? sender, TransportDisconnectedEventArgs e)
-            => completeTcs.TrySetException(
-                new IOException($"Connection lost during execution: {e.Reason}"));
+        {
+            lostReason = e.Reason;
+            completeTcs.TrySetException(new IOException("Connection lost during execution"));
+        }
 
         bridge.NotificationReceived += OnNotification;
         bridge.Disconnected += OnDisconnected;
@@ -302,7 +307,7 @@ public sealed class BridgeSessionContext : ISessionContext
                 // saw — and the cache is only fed by ps.complete, which the terminal's sm:exec
                 // path never fires. The runspace already knows where it is.
                 new { sessionId = WireSessionId, command }, cancellationToken);
-            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: error={response.IsError}");
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: isError={response.IsError}");
 
             if (response.IsError)
             {
@@ -324,11 +329,11 @@ public sealed class BridgeSessionContext : ISessionContext
             {
                 onError("Remote execution timed out");
             }
-            catch (IOException ex)
+            catch (IOException)
             {
                 // Bridge disconnected mid-command — surface it and release the queue slot now
                 // instead of waiting out the 30-minute timeout.
-                onError(ex.Message);
+                onError($"Connection lost during execution: {lostReason}");
             }
         }
         finally
@@ -568,7 +573,8 @@ public sealed class BridgeSessionContext : ISessionContext
         }
         catch (Exception ex)
         {
-            return (string.Empty, ex.Message, -1);
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] process.run failed: {ex}");
+            return (string.Empty, ErrorSanitizer.ForClient(ex), -1);
         }
     }
 
