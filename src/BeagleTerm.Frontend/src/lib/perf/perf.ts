@@ -107,19 +107,6 @@ export function perfMark(op: string, durationMs: number, key?: string, detail?: 
 }
 
 /**
- * Opens a span. Returns a function that records elapsed time when called, or a no-op
- * when disabled — so callers need no branch of their own:
- * `const end = perfSpan('fe.render'); …; end();`
- */
-export function perfSpan(op: string, key?: string): () => void {
-  if (!enabled) return noop;
-  const t0 = performance.now();
-  return () => perfMark(op, performance.now() - t0, key);
-}
-
-function noop(): void {}
-
-/**
  * Keystroke→echo tracking. A PTY echoes typed characters back over the wire, so the
  * felt "typing lag" is the gap between sending input and painting the response.
  *

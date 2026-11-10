@@ -10,7 +10,6 @@
  */
 
 import { tick } from 'svelte';
-import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
 
@@ -214,20 +213,6 @@ export interface AiChatSession {
     payload: { sessionId?: string | null; correlationId?: string },
     attachSessionId?: string | null
   ): boolean;
-}
-
-/**
- * The daemon that owns a session manager's sessions, for the `daemonInstanceId` an agent chat
- * stamps on its `desktop:recordAttachment` row. Read the same way the inline-PTY recorder reads
- * it (sessionManagerStore, populated from sm.connect). Restore compares it against the daemon it
- * then reaches: without it a daemon restart is indistinguishable from the agent having exited,
- * and the record is deleted instead of reported. Shared by the three chats for the same reason
- * as `isOurReply` — it was copy-pasted into each, and copies drift.
- */
-export function daemonInstanceIdFor(sessionManagerId: string | null | undefined): string | undefined {
-  return sessionManagerId
-    ? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId
-    : undefined;
 }
 
 /**
