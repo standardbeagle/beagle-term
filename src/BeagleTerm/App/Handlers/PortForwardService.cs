@@ -179,9 +179,9 @@ internal sealed class PortForwardService : IDisposable
         var detected = new DetectedPort
         {
             Port = port,
-            Protocol = GetString(p, "protocol") ?? "tcp",
-            ProcessName = GetString(p, "processName"),
-            ServiceName = GetString(p, "serviceName"),
+            Protocol = JsonPayload.String(p, "protocol") ?? "tcp",
+            ProcessName = JsonPayload.String(p, "processName"),
+            ServiceName = JsonPayload.String(p, "serviceName"),
         };
         _detected[port] = detected;
 
@@ -425,9 +425,6 @@ internal sealed class PortForwardService : IDisposable
             return l;
         }
     }
-
-    private static string? GetString(JsonElement p, string name)
-        => p.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
     private static string PolicyString(ForwardPolicy p) => p switch
     {

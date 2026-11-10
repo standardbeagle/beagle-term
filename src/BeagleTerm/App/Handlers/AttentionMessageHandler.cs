@@ -26,15 +26,8 @@ internal sealed class AttentionMessageHandler : IMessageHandler
 
     private void HandleRequest(JsonElement payload)
     {
-        var title = GetString(payload, "title") ?? "An agent needs input";
-        var body = GetString(payload, "body") ?? "Waiting for your response.";
+        var title = JsonPayload.String(payload, "title") ?? "An agent needs input";
+        var body = JsonPayload.String(payload, "body") ?? "Waiting for your response.";
         _attention.Request(title, body);
     }
-
-    private static string? GetString(JsonElement payload, string name)
-        => payload.ValueKind == JsonValueKind.Object
-           && payload.TryGetProperty(name, out var el)
-           && el.ValueKind == JsonValueKind.String
-            ? el.GetString()
-            : null;
 }

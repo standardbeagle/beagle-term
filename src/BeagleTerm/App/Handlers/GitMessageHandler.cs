@@ -122,7 +122,7 @@ internal sealed class GitMessageHandler : IMessageHandler
         else try
         {
             var session = await _resolveSession(sessionId).ConfigureAwait(false);
-            var cwd = GetString(payload, "cwd") ?? session?.Cwd;
+            var cwd = JsonPayload.String(payload, "cwd") ?? session?.Cwd;
             outcome = session is null
                 ? new GitProxyResult(null, sessionId is null
                     ? "No session bridge available"
@@ -171,13 +171,6 @@ internal sealed class GitMessageHandler : IMessageHandler
             return "git:bisect:result";
         return $"{frontendMethod}:result";
     }
-
-    private static string? GetString(JsonElement payload, string name) =>
-        payload.ValueKind == JsonValueKind.Object
-        && payload.TryGetProperty(name, out var value)
-        && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
 
     private static bool HasMalformedSessionField(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object

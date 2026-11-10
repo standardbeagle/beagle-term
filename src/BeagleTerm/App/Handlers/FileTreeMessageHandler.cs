@@ -66,7 +66,7 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var sessionManagerId = ids.RoutingSessionId;
         var correlationId = ids.CorrelationId;
-        var path = GetString(payload, "path");
+        var path = JsonPayload.String(payload, "path");
         var depth = payload.TryGetProperty("depth", out var depthEl)
             && depthEl.ValueKind == JsonValueKind.Number
                 ? depthEl.GetInt32() : 1;
@@ -104,7 +104,7 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var sessionManagerId = ids.RoutingSessionId;
         var correlationId = ids.CorrelationId;
-        var path = GetString(payload, "path");
+        var path = JsonPayload.String(payload, "path");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -139,7 +139,7 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var sessionManagerId = ids.RoutingSessionId;
         var correlationId = ids.CorrelationId;
-        var path = GetString(payload, "path");
+        var path = JsonPayload.String(payload, "path");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -171,7 +171,7 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var sessionManagerId = ids.RoutingSessionId;
         var correlationId = ids.CorrelationId;
-        var path = GetString(payload, "path");
+        var path = JsonPayload.String(payload, "path");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -200,8 +200,4 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
 
     private void SendError(string eventName, string? correlationId, string? sessionManagerId,
         string error) => _sender.Send(eventName, new { correlationId, sessionManagerId, error });
-
-    private static string? GetString(JsonElement payload, string name)
-        => payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
-            ? el.GetString() : null;
 }

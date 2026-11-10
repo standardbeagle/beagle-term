@@ -244,26 +244,26 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private async Task HandleCreateAsync(JsonElement payload)
     {
         var sessionId = Guid.NewGuid().ToString();
-        var correlationId = GetString(payload, "correlationId");
-        var sessionManagerId = GetString(payload, "sessionManagerId");
+        var correlationId = JsonPayload.String(payload, "correlationId");
+        var sessionManagerId = JsonPayload.String(payload, "sessionManagerId");
 
         // The agent belongs to the session the command was typed in. An explicit cwd is not a
         // parameter alongside it — it derives a side session from it, so both cases resolve
         // down one path. See SessionScope.
         var scope = SessionScope.For(sessionManagerId ?? string.Empty);
-        if (GetString(payload, "cwd") is { Length: > 0 } explicitCwd)
+        if (JsonPayload.String(payload, "cwd") is { Length: > 0 } explicitCwd)
             scope = scope.DeriveAt(explicitCwd);
 
         var request = new AcpCreateRequest
         {
             SessionId = sessionId,
             CorrelationId = correlationId,
-            Command = GetString(payload, "command"),
-            InitialPrompt = GetString(payload, "initialPrompt"),
+            Command = JsonPayload.String(payload, "command"),
+            InitialPrompt = JsonPayload.String(payload, "initialPrompt"),
             Scope = scope,
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.
-            ResumeAgentSessionId = GetString(payload, "resumeAgentSessionId"),
+            ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);
@@ -300,7 +300,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private async Task HandleListAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
-        var sessionManagerId = GetString(payload, "sessionManagerId");
+        var sessionManagerId = JsonPayload.String(payload, "sessionManagerId");
         var channel = await ResolveChannelAsync(sessionManagerId);
         if (channel is null)
         {
@@ -377,8 +377,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         // budget on an attach that had already been discarded here.
         if (RequireSessionId(payload, "acp:attach") is not { } sessionId) return;
 
-        var correlationId = GetString(payload, "correlationId");
-        var sessionManagerId = GetString(payload, "sessionManagerId");
+        var correlationId = JsonPayload.String(payload, "correlationId");
+        var sessionManagerId = JsonPayload.String(payload, "sessionManagerId");
 
         var channel = await ResolveChannelAsync(sessionManagerId);
         if (channel is null)
@@ -390,7 +390,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 
         try
         {
-            await channel.AttachSessionAsync(sessionId, correlationId, takeover: GetString(payload, "takeover"));
+            await channel.AttachSessionAsync(sessionId, correlationId, takeover: JsonPayload.String(payload, "takeover"));
         }
         catch (AgentSessionHeldException ex)
         {
@@ -438,7 +438,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private string? RequireSessionId(JsonElement payload, string method)
     {
-        var sessionId = GetString(payload, "sessionId");
+        var sessionId = JsonPayload.String(payload, "sessionId");
         if (!string.IsNullOrEmpty(sessionId)) return sessionId;
         DiagnosticLog.Log($"[AcpMessageHandler] {method} without a sessionId");
         _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), $"{method} needs a sessionId");
@@ -446,12 +446,12 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     }
 
     private void ReportUnbound(JsonElement payload, string sessionId)
-        => _sender.Send("acp:error", new { sessionId, correlationId = GetString(payload, "correlationId"), error = UnboundSessionError });
+        => _sender.Send("acp:error", new { sessionId, correlationId = JsonPayload.String(payload, "correlationId"), error = UnboundSessionError });
 
     private async Task HandleInputAsync(JsonElement payload)
     {
         if (RequireSessionId(payload, "acp:input") is not { } sessionId) return;
-        var content = GetString(payload, "content") ?? "";
+        var content = JsonPayload.String(payload, "content") ?? "";
 
         if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
@@ -464,7 +464,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             _sender.Send("acp:error", new
             {
                 sessionId,
-                correlationId = GetString(payload, "correlationId"),
+                correlationId = JsonPayload.String(payload, "correlationId"),
                 error = $"Failed to send to the agent: {ErrorSanitizer.ForClient(ex)}"
             });
         }
@@ -528,13 +528,13 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private async Task HandlePermissionResponseAsync(JsonElement payload)
     {
         if (RequireSessionId(payload, "acp:permissionResponse") is not { } sessionId) return;
-        var requestId = GetString(payload, "requestId");
+        var requestId = JsonPayload.String(payload, "requestId");
         if (string.IsNullOrEmpty(requestId))
         {
             _sender.Send("acp:error", new { sessionId, error = "acp:permissionResponse needs a requestId" });
             return;
         }
-        var optionId = GetString(payload, "optionId");
+        var optionId = JsonPayload.String(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
 
         if (ChannelFor(sessionId) is not { } channel)
@@ -545,7 +545,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             {
                 sessionId,
                 requestId,
-                correlationId = GetString(payload, "correlationId"),
+                correlationId = JsonPayload.String(payload, "correlationId"),
                 error = UnboundSessionError
             });
             return;
@@ -569,13 +569,13 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private async Task HandleSetConfigOptionAsync(JsonElement payload)
     {
         if (RequireSessionId(payload, "acp:setConfigOption") is not { } sessionId) return;
-        var optionId = GetString(payload, "optionId");
+        var optionId = JsonPayload.String(payload, "optionId");
         if (string.IsNullOrEmpty(optionId))
         {
             _sender.Send("acp:error", new { sessionId, error = "acp:setConfigOption needs an optionId" });
             return;
         }
-        var value = GetString(payload, "value") ?? "";
+        var value = JsonPayload.String(payload, "value") ?? "";
 
         if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
@@ -595,12 +595,6 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             });
         }
     }
-
-    private static string? GetString(JsonElement payload, string name)
-        => payload.ValueKind == JsonValueKind.Object
-           && payload.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
-            ? v.GetString()
-            : null;
 
     public void Dispose()
     {

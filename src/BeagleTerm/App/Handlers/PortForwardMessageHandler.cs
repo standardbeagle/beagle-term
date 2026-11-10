@@ -129,22 +129,22 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
     private void HandleWatch(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
         if (string.IsNullOrEmpty(sessionManagerId)) return;
         GetOrCreateService(sessionManagerId); // creating starts it
     }
 
     private void HandleUnwatch(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
         if (string.IsNullOrEmpty(sessionManagerId)) return;
         ReleaseWatcher(sessionManagerId);
     }
 
     private async Task HandleStart(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
-        var port = GetInt(p, "remotePort");
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
+        var port = JsonPayload.Int(p, "remotePort");
         if (string.IsNullOrEmpty(sessionManagerId) || port is null) return;
         var svc = GetOrCreateService(sessionManagerId);
         // userInitiated: this message IS the user clicking Forward, and recording it is what
@@ -154,8 +154,8 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
     private void HandleStop(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
-        var port = GetInt(p, "remotePort");
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
+        var port = JsonPayload.Int(p, "remotePort");
         if (string.IsNullOrEmpty(sessionManagerId) || port is null) return;
         // Resolve through the same path as every other message: _services is keyed by
         // CONNECTION KEY, so the old sessionManagerId lookup never found the service and
@@ -167,7 +167,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
     private void HandleList(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
         if (string.IsNullOrEmpty(sessionManagerId)) return;
         var svc = GetOrCreateService(sessionManagerId);
         svc?.EmitList();
@@ -175,9 +175,9 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
     private void HandlePolicySet(JsonElement p)
     {
-        var sessionManagerId = GetString(p, "sessionManagerId");
-        var port = GetInt(p, "remotePort");
-        var policy = ParsePolicy(GetString(p, "policy"));
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
+        var port = JsonPayload.Int(p, "remotePort");
+        var policy = ParsePolicy(JsonPayload.String(p, "policy"));
         if (string.IsNullOrEmpty(sessionManagerId) || port is null) return;
         var svc = GetOrCreateService(sessionManagerId);
         svc?.SetPolicy(port.Value, policy);
@@ -232,12 +232,6 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             return svc;
         }
     }
-
-    private static string? GetString(JsonElement p, string name)
-        => p.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
-
-    private static int? GetInt(JsonElement p, string name)
-        => p.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetInt32() : null;
 
     private static ForwardPolicy ParsePolicy(string? s) => s switch
     {

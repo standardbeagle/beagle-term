@@ -67,7 +67,7 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
     private void HandleWatch(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
-        var watchId = GetString(payload, "watchId");
+        var watchId = JsonPayload.String(payload, "watchId");
         if (string.IsNullOrEmpty(watchId)) return; // nothing to address a reply to
 
         var pids = payload.TryGetProperty("pids", out var pidsElement) && pidsElement.ValueKind == JsonValueKind.Array
@@ -111,7 +111,7 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
 
     private void HandleUnwatch(JsonElement payload)
     {
-        if (GetString(payload, "watchId") is { Length: > 0 } watchId) Stop(watchId);
+        if (JsonPayload.String(payload, "watchId") is { Length: > 0 } watchId) Stop(watchId);
     }
 
     private void Stop(string watchId)
@@ -188,9 +188,6 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
 
     private void SendError(string watchId, string error)
         => _sender.Send("process:watchError", new { watchId, error });
-
-    private static string? GetString(JsonElement payload, string name)
-        => payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
     public void Dispose()
     {
