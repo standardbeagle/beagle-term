@@ -5,8 +5,13 @@
  */
 
 let context: AudioContext | null = null;
+let lastPlayed = -Infinity;
+/** Several desktops asking at once is one interruption, not a burst of chimes. */
+export const CHIME_MIN_GAP_MS = 1500;
 
-export function playAttentionChime(): void {
+export function playAttentionChime(now: number = Date.now()): void {
+  if (now - lastPlayed < CHIME_MIN_GAP_MS) return;
+  lastPlayed = now;
   try {
     const Ctor = globalThis.AudioContext;
     if (!Ctor) return;
