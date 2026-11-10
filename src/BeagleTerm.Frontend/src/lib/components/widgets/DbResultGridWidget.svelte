@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { createGridState } from '$lib/utils/grid-state.svelte';
+  import GridPager from './GridPager.svelte';
   import {
     isNumericType,
     formatCellValue,
@@ -7,10 +9,6 @@
     extractRows,
     extractRowCount,
     sortItems,
-    sortIndicator,
-    pageItems,
-    totalPages as computeTotalPages,
-    toggleSort as computeToggleSort,
   } from '$lib/utils/db-result-grid';
 
   interface Props {
@@ -32,24 +30,10 @@
   // Query expand state
   let queryExpanded = $state(false);
 
-  // Sort state
-  let sortColumn = $state<string | null>(null);
-  let sortDirection = $state<'asc' | 'desc'>('asc');
-
-  // Pagination state
-  const pageSize = 50;
-  let currentPage = $state(0);
-
-  const sortedRows = $derived(sortItems(rows, sortColumn, sortDirection));
-  const totalPages = $derived(computeTotalPages(sortedRows.length, pageSize));
-  const pagedRows = $derived(pageItems(sortedRows, currentPage, pageSize));
-
-  function toggleSort(colName: string) {
-    const result = computeToggleSort(colName, sortColumn, sortDirection);
-    sortColumn = result.sortColumn;
-    sortDirection = result.sortDirection;
-    currentPage = 0;
-  }
+  const grid = createGridState();
+  const sortedRows = $derived(sortItems(rows, grid.column, grid.direction));
+  const totalPages = $derived(grid.totalPages(sortedRows.length));
+  const pagedRows = $derived(grid.pageOf(sortedRows));
 </script>
 
 <div class="widget db-result-grid">
@@ -85,9 +69,9 @@
             {#each columns as col}
               <th
                 class:numeric={isNumericType(col.DataType)}
-                onclick={() => toggleSort(col.Name)}
+                onclick={() => grid.toggle(col.Name)}
               >
-                {col.Name}<span class="sort-indicator">{sortIndicator(sortColumn, col.Name, sortDirection)}</span>
+                {col.Name}<span class="sort-indicator">{grid.indicator(col.Name)}</span>
               </th>
             {/each}
           </tr>
@@ -112,23 +96,7 @@
 
     <div class="footer-section">
       <span class="footer-info">{rowCount} rows, {columns.length} columns</span>
-      {#if totalPages > 1}
-        <div class="pagination">
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage = 0}>
-            &laquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage--}>
-            &lsaquo;
-          </button>
-          <span class="page-info">Page {currentPage + 1} of {totalPages}</span>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage++}>
-            &rsaquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage = totalPages - 1}>
-            &raquo;
-          </button>
-        </div>
-      {/if}
+      <GridPager {grid} {totalPages} />
     </div>
   {/if}
 </div>
@@ -297,36 +265,4 @@
     font-size: 0.9em;
   }
 
-  .pagination {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .page-btn {
-    padding: 2px 6px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-secondary);
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-    cursor: pointer;
-  }
-
-  .page-btn:hover:not(:disabled) {
-    background-color: var(--bg-secondary);
-    color: var(--fg-primary);
-  }
-
-  .page-btn:disabled {
-    opacity: 0.3;
-    cursor: default;
-  }
-
-  .page-info {
-    color: var(--fg-muted);
-    font-size: 0.85em;
-    padding: 0 4px;
-  }
 </style>

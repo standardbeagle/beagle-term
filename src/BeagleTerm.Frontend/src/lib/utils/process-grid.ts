@@ -49,7 +49,6 @@ export function toggleSort(
   currentColumn: string | null,
   currentDirection: 'asc' | 'desc',
 ): { sortColumn: string | null; sortDirection: 'asc' | 'desc' } {
-  if (colKey === 'Status') return { sortColumn: currentColumn, sortDirection: currentDirection };
   if (currentColumn === colKey) {
     return { sortColumn: colKey, sortDirection: currentDirection === 'asc' ? 'desc' : 'asc' };
   }

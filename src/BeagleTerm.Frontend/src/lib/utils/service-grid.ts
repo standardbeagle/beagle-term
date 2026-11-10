@@ -151,17 +151,17 @@ export function sortIndicator(sortColumn: string | null, colKey: string, sortDir
 }
 
 /** Sort items by a column key and direction. */
-export function sortItems(
-  items: Record<string, unknown>[],
+export function sortItems<T extends object>(
+  items: T[],
   sortColumn: string | null,
   sortDirection: 'asc' | 'desc',
-): Record<string, unknown>[] {
+): T[] {
   if (!sortColumn) return items;
   const col = sortColumn;
   const dir = sortDirection === 'asc' ? 1 : -1;
   return [...items].sort((a, b) => {
-    const va = a[col];
-    const vb = b[col];
+    const va = (a as Record<string, unknown>)[col];
+    const vb = (b as Record<string, unknown>)[col];
     if (va === null || va === undefined) return dir;
     if (vb === null || vb === undefined) return -dir;
     if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;

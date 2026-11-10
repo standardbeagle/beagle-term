@@ -1,14 +1,12 @@
 <script lang="ts">
+  import { createGridState } from '$lib/utils/grid-state.svelte';
+  import GridPager from './GridPager.svelte';
   import {
     processColumns as columns,
     statusColor,
     getCellValue,
-    toggleSort as computeToggleSort,
-    pageItems,
-    totalPages as computeTotalPages,
     cpuBarWidth,
     sortItems,
-    sortIndicator as sortIndicatorFn,
   } from '$lib/utils/process-grid';
 
   interface Props {
@@ -43,35 +41,15 @@
   const itemCount = $derived((data.ItemCount as number) ?? items.length);
   const error = $derived((data.Error as string | null) ?? null);
 
-  // Sort state
-  let sortColumn = $state<string | null>(null);
-  let sortDirection = $state<'asc' | 'desc'>('asc');
-
-  // Pagination state
-  const pageSize = 50;
-  let currentPage = $state(0);
+  // The status column is a coloured dot; it has no useful order.
+  const grid = createGridState((key) => key === 'Status');
 
   // Expanded rows (thread sub-rows)
   let expandedRows = $state<Set<number>>(new Set());
 
-  const sortedItems = $derived.by(() => {
-    return sortItems(items as unknown as Record<string, unknown>[], sortColumn, sortDirection) as unknown as ProcessItem[];
-  });
-
-  const totalPages = $derived(computeTotalPages(sortedItems.length, pageSize));
-  const pagedItems = $derived(pageItems(sortedItems, currentPage, pageSize));
-
-  function toggleSort(colKey: string) {
-    const next = computeToggleSort(colKey, sortColumn, sortDirection);
-    if (next.sortColumn === sortColumn && next.sortDirection === sortDirection) return;
-    sortColumn = next.sortColumn;
-    sortDirection = next.sortDirection;
-    currentPage = 0;
-  }
-
-  function localSortIndicator(colKey: string): string {
-    return sortIndicatorFn(sortColumn, colKey, sortDirection);
-  }
+  const sortedItems = $derived(sortItems(items, grid.column, grid.direction));
+  const totalPages = $derived(grid.totalPages(sortedItems.length));
+  const pagedItems = $derived(grid.pageOf(sortedItems));
 
   function toggleExpand(pid: number) {
     const next = new Set(expandedRows);
@@ -102,9 +80,9 @@
               <th
                 class:numeric={col.numeric}
                 class:status-col={col.key === 'Status'}
-                onclick={() => toggleSort(col.key)}
+                onclick={() => grid.toggle(col.key)}
               >
-                {col.label}<span class="sort-indicator">{localSortIndicator(col.key)}</span>
+                {col.label}<span class="sort-indicator">{grid.indicator(col.key)}</span>
               </th>
             {/each}
           </tr>
@@ -170,23 +148,7 @@
 
     <div class="footer-section">
       <span class="footer-info">{itemCount} processes</span>
-      {#if totalPages > 1}
-        <div class="pagination">
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage = 0}>
-            &laquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage--}>
-            &lsaquo;
-          </button>
-          <span class="page-info">Page {currentPage + 1} of {totalPages}</span>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage++}>
-            &rsaquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage = totalPages - 1}>
-            &raquo;
-          </button>
-        </div>
-      {/if}
+      <GridPager {grid} {totalPages} />
     </div>
   {/if}
 </div>
@@ -369,36 +331,4 @@
     font-size: 0.9em;
   }
 
-  .pagination {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .page-btn {
-    padding: 2px 6px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-secondary);
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-    cursor: pointer;
-  }
-
-  .page-btn:hover:not(:disabled) {
-    background-color: var(--bg-secondary);
-    color: var(--fg-primary);
-  }
-
-  .page-btn:disabled {
-    opacity: 0.3;
-    cursor: default;
-  }
-
-  .page-info {
-    color: var(--fg-muted);
-    font-size: 0.85em;
-    padding: 0 4px;
-  }
 </style>

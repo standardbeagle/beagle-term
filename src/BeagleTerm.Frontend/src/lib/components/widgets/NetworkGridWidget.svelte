@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { createGridState } from '$lib/utils/grid-state.svelte';
+  import GridPager from './GridPager.svelte';
   import {
     detectViewType,
     columnsForView,
@@ -8,7 +10,6 @@
     formatSpeed,
     rttBarWidth,
     computeMaxRtt,
-    sortIndicator as sortIndicatorFn,
     sortItems,
   } from './network-grid';
 
@@ -83,37 +84,16 @@
   const columns = $derived(columnsForView(viewType));
   const viewLabelText = $derived(viewLabelForType(viewType));
 
-  // Sort state
-  let sortColumn = $state<string | null>(null);
-  let sortDirection = $state<'asc' | 'desc'>('asc');
-
-  // Pagination state
-  const pageSize = 50;
-  let currentPage = $state(0);
+  const grid = createGridState((key) => viewType === 'interface' && key === 'IsUp');
 
   const maxRtt = $derived(
     viewType === 'ping' || viewType === 'traceroute' ? computeMaxRtt(items) : 0,
   );
 
-  const sortedItems = $derived(sortItems(items, sortColumn, sortDirection, viewType));
+  const sortedItems = $derived(sortItems(items, grid.column, grid.direction, viewType));
 
-  const totalPages = $derived(Math.max(1, Math.ceil(sortedItems.length / pageSize)));
-  const pagedItems = $derived(sortedItems.slice(currentPage * pageSize, (currentPage + 1) * pageSize));
-
-  function toggleSort(colKey: string) {
-    if (viewType === 'interface' && colKey === 'IsUp') return;
-    if (sortColumn === colKey) {
-      sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
-    } else {
-      sortColumn = colKey;
-      sortDirection = 'asc';
-    }
-    currentPage = 0;
-  }
-
-  function sortIndicator(colKey: string): string {
-    return sortIndicatorFn(sortColumn, colKey, sortDirection);
-  }
+  const totalPages = $derived(grid.totalPages(sortedItems.length));
+  const pagedItems = $derived(grid.pageOf(sortedItems));
 </script>
 
 <div class="widget network-grid">
@@ -134,9 +114,9 @@
               <th
                 class:numeric={col.numeric}
                 class:status-col={viewType === 'interface' && col.key === 'IsUp'}
-                onclick={() => toggleSort(col.key)}
+                onclick={() => grid.toggle(col.key)}
               >
-                {col.label}<span class="sort-indicator">{sortIndicator(col.key)}</span>
+                {col.label}<span class="sort-indicator">{grid.indicator(col.key)}</span>
               </th>
             {/each}
           </tr>
@@ -283,23 +263,7 @@
 
     <div class="footer-section">
       <span class="footer-info">{itemCount} {viewLabelText}</span>
-      {#if totalPages > 1}
-        <div class="pagination">
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage = 0}>
-            &laquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage === 0} onclick={() => currentPage--}>
-            &lsaquo;
-          </button>
-          <span class="page-info">Page {currentPage + 1} of {totalPages}</span>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage++}>
-            &rsaquo;
-          </button>
-          <button type="button" class="page-btn" disabled={currentPage >= totalPages - 1} onclick={() => currentPage = totalPages - 1}>
-            &raquo;
-          </button>
-        </div>
-      {/if}
+      <GridPager {grid} {totalPages} />
     </div>
   {/if}
 </div>
@@ -471,36 +435,4 @@
     font-size: 0.9em;
   }
 
-  .pagination {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .page-btn {
-    padding: 2px 6px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-secondary);
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-    cursor: pointer;
-  }
-
-  .page-btn:hover:not(:disabled) {
-    background-color: var(--bg-secondary);
-    color: var(--fg-primary);
-  }
-
-  .page-btn:disabled {
-    opacity: 0.3;
-    cursor: default;
-  }
-
-  .page-info {
-    color: var(--fg-muted);
-    font-size: 0.85em;
-    padding: 0 4px;
-  }
 </style>

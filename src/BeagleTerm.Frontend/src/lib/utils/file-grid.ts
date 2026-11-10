@@ -53,9 +53,9 @@ export const diskUsageColumns: ColumnDef[] = [
 ];
 
 /** Determine which view to render based on the shape of the first item. */
-export function detectViewType(items: Record<string, unknown>[]): ViewType {
+export function detectViewType(items: readonly object[]): ViewType {
   if (items.length === 0) return 'files';
-  const first = items[0];
+  const first = items[0] as Record<string, unknown>;
   if (first.MatchLine !== undefined || first.MatchLineNumber !== undefined) return 'search';
   if (first.FileCount !== undefined || first.DirectoryCount !== undefined) return 'diskUsage';
   return 'files';
@@ -86,8 +86,8 @@ export function formatModified(value: unknown): string {
 }
 
 /** Extract the display value for a file grid cell. */
-export function getCellValue(item: Record<string, unknown>, key: string): string {
-  const value = item[key];
+export function getCellValue(item: object, key: string): string {
+  const value = (item as Record<string, unknown>)[key];
   if (value === null || value === undefined) return '';
   if (key === 'Modified') return formatModified(value);
   return String(value);

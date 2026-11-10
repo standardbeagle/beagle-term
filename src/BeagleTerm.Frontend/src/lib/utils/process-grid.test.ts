@@ -156,16 +156,12 @@ describe('getCellValue', () => {
 });
 
 describe('toggleSort', () => {
-  it('ignores Status column', () => {
+  // Which columns are unsortable is the widget's business (createGridState): a SQL result
+  // column named Status must sort like any other.
+  it('sorts a column named Status like any other', () => {
     const result = toggleSort('Status', null, 'asc');
-    expect(result.sortColumn).toBeNull();
+    expect(result.sortColumn).toBe('Status');
     expect(result.sortDirection).toBe('asc');
-  });
-
-  it('preserves existing sort when Status is clicked', () => {
-    const result = toggleSort('Status', 'Name', 'desc');
-    expect(result.sortColumn).toBe('Name');
-    expect(result.sortDirection).toBe('desc');
   });
 
   it('sets new column to ascending when different column clicked', () => {
