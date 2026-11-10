@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace BeagleTerm.PowerShell.Git;
@@ -129,68 +127,9 @@ public sealed partial class GitStatusService : GitServiceBase
     /// <summary>
     /// Stages a specific hunk using git apply --cached.
     /// </summary>
-    public async Task<GitCommandResult> StageHunk(
+    public Task<GitCommandResult> StageHunk(
         string dir, string patchContent, CancellationToken ct = default)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = "git",
-            WorkingDirectory = dir,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        psi.ArgumentList.Add("apply");
-        psi.ArgumentList.Add("--cached");
-
-        using var process = new System.Diagnostics.Process { StartInfo = psi };
-
-        try
-        {
-            process.Start();
-        }
-        catch (Exception)
-        {
-            return new GitCommandResult
-            {
-                ExitCode = -1,
-                Stdout = string.Empty,
-                Stderr = "git is not installed or not on PATH",
-            };
-        }
-
-        string stdout;
-        string stderr;
-        try
-        {
-            await process.StandardInput.WriteAsync(patchContent.AsMemory(), ct).ConfigureAwait(false);
-            process.StandardInput.Close();
-
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-            var stderrTask = process.StandardError.ReadToEndAsync(ct);
-
-            await process.WaitForExitAsync(ct).ConfigureAwait(false);
-            stdout = await stdoutTask.ConfigureAwait(false);
-            stderr = await stderrTask.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch { /* best effort; preserve cancellation */ }
-            throw;
-        }
-
-        return new GitCommandResult
-        {
-            ExitCode = process.ExitCode,
-            Stdout = stdout,
-            Stderr = stderr,
-        };
-    }
+        => RunGitAsync(["apply", "--cached"], dir, patchContent, ct);
 
     /// <summary>
     /// Returns a diff for the working directory or staging area.

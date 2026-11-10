@@ -28,6 +28,8 @@ public static class ProcessRunner
         public IReadOnlyDictionary<string, string>? Environment { get; init; }
         /// <summary>Redirect stdin and close it immediately, so a child that reads stdin sees EOF instead of inheriting the daemon's.</summary>
         public bool NullStandardInput { get; init; }
+        /// <summary>Text written to stdin, which is then closed. Takes precedence over <see cref="NullStandardInput"/>.</summary>
+        public string? StandardInput { get; init; }
     }
 
     /// <summary>
@@ -110,7 +112,7 @@ public static class ProcessRunner
             FileName = command,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = options.NullStandardInput,
+            RedirectStandardInput = options.NullStandardInput || options.StandardInput is not null,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -137,7 +139,7 @@ public static class ProcessRunner
         using var process = new Process { StartInfo = psi };
         process.Start();
 
-        if (options.NullStandardInput)
+        if (options.NullStandardInput && options.StandardInput is null)
             process.StandardInput.Close();
 
         using var linkedCts = options.Timeout.HasValue
@@ -158,6 +160,10 @@ public static class ProcessRunner
         var timedOut = false;
         try
         {
+            // Written after the readers start, so a child that answers while still reading cannot
+            // fill its stdout pipe and stall against this write.
+            if (options.StandardInput is { } input)
+                await WriteStandardInputAsync(process, input, effectiveCt).ConfigureAwait(false);
             await process.WaitForExitAsync(effectiveCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && options.Timeout.HasValue)
@@ -185,6 +191,20 @@ public static class ProcessRunner
         return new BoundedResult(
             stdoutCapture.Text, stderrCapture.Text, timedOut ? -1 : process.ExitCode,
             stdoutCapture.Truncated, timedOut);
+    }
+
+    private static async Task WriteStandardInputAsync(Process process, string input, CancellationToken ct)
+    {
+        try
+        {
+            await process.StandardInput.WriteAsync(input.AsMemory(), ct).ConfigureAwait(false);
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // The child exited without reading all of it (a broken pipe). Its exit code and
+            // stderr say why; that is the result, not this write.
+        }
     }
 
     /// <summary>

@@ -54,13 +54,26 @@ public abstract class GitServiceBase
     }
 
     /// <summary>Executes git with one process argument per token.</summary>
-    public async Task<GitCommandResult> RunGitAsync(
+    public Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, CancellationToken ct = default)
+        => RunGitCoreAsync(args, workDir, standardInput: null, ct);
+
+    /// <summary>
+    /// Executes git with <paramref name="standardInput"/> written to its stdin (<c>git apply</c>).
+    /// Same environment, timeout and output cap as every other git call. An injected runner has
+    /// no stdin, so this always runs the real git.
+    /// </summary>
+    protected Task<GitCommandResult> RunGitAsync(
+        IReadOnlyList<string> args, string workDir, string standardInput, CancellationToken ct)
+        => RunGitCoreAsync(args, workDir, standardInput, ct);
+
+    private async Task<GitCommandResult> RunGitCoreAsync(
+        IReadOnlyList<string> args, string workDir, string? standardInput, CancellationToken ct)
     {
         var timeout = TimeoutFor(args);
         try
         {
-            if (_processRunner is not null)
+            if (_processRunner is not null && standardInput is null)
             {
                 var (stdout, stderr, exitCode) = await _processRunner("git", args, workDir, ct)
                     .ConfigureAwait(false);
@@ -82,6 +95,7 @@ public abstract class GitServiceBase
                 MaxOutputBytes = MaxCapturedOutputBytes,
                 Environment = GitEnvironment,
                 NullStandardInput = true,
+                StandardInput = standardInput,
             }).ConfigureAwait(false);
 
             return new GitCommandResult
