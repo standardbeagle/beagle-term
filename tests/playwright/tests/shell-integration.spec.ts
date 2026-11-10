@@ -1,9 +1,11 @@
 /**
- * In a real PTY: a program's OSC 52 sets the clipboard, a query is refused, and OSC 133;A prompt
- * marks let Ctrl+Shift+Up/Down jump between prompts.
+ * In a real PTY: a program's OSC 52 sets the clipboard, a read asks the user first (Ghostty's
+ * policy), and OSC 133 prompt marks give exit-status bars and Ctrl+Shift+Up/Down prompt jumps.
  */
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, focusXterm, xtermContainer } from '../fixtures';
+import {
+  resetAppState, textarea, focusXterm, xtermContainer, addDesktop, checkWslFixture, getDefaultWslDistro
+} from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -26,19 +28,52 @@ const viewportY = (page: import('@playwright/test').Page) =>
     return el?.__beagleXterm?.buffer.active.viewportY ?? -1;
   });
 
-test('OSC 52 from a program sets the clipboard; a query leaves it alone', async ({ localPage: page }) => {
+test('OSC 52 from a program sets the clipboard', async ({ localPage: page }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => navigator.clipboard.writeText('before'));
   await openBash(page);
 
-  await page.keyboard.type(`printf '\\033]52;c;?\\007'`);
-  await page.keyboard.press('Enter');
-  await page.waitForTimeout(500);
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('before');
-
   await page.keyboard.type(`printf '\\033]52;c;%s\\007' "$(printf osc52-e2e | base64)"`);
   await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 }).toBe('osc52-e2e');
+});
+
+test('an OSC 52 read asks first: Deny answers empty, Allow once answers with the clipboard', async ({ localPage: page }) => {
+  // A Linux PTY: Windows ConPTY never forwards an OSC 52 *query* to the terminal, so under a local
+  // Windows shell a program asking for the clipboard simply gets nothing (it does forward a set).
+  let wslDistro: string | null = null;
+  if (process.platform === 'win32') {
+    wslDistro = (await checkWslFixture()) ? await getDefaultWslDistro() : null;
+    test.skip(!wslDistro, 'needs a Linux PTY: ConPTY swallows OSC 52 queries and WSL is unavailable');
+    test.setTimeout(240_000);
+  }
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText('secret-xyz'));
+  if (wslDistro) await addDesktop(page, `wsl://${wslDistro}`, 180_000);
+  await openBash(page);
+
+  // The program asks, then reads the reply in raw mode up to the ST's backslash and prints it.
+  const ask = (tag: string) =>
+    `stty raw -echo; printf '\\033]52;c;?\\007'; IFS= read -r -d '\\' -t 20 r; stty sane; printf '${tag}[%s]\\n' "\${r//$'\\e'/ESC}"`;
+  const prompt = page.getByRole('alertdialog');
+
+  await page.keyboard.type(ask('DENIED'));
+  await page.keyboard.press('Enter');
+  await expect(prompt).toBeVisible({ timeout: 10_000 });
+  await expect(prompt).toContainText('read your clipboard');
+  // Deny holds focus, so a stray Enter refuses rather than grants.
+  await expect(prompt.getByRole('button', { name: 'Deny' })).toBeFocused();
+  await prompt.getByRole('button', { name: 'Deny' }).click();
+  await expect(prompt).toHaveCount(0);
+  await expect(xtermContainer(page)).toContainText('DENIED[ESC]52;c;ESC]', { timeout: 15_000 });
+
+  await focusXterm(page);
+  await page.keyboard.type(ask('ALLOWED'));
+  await page.keyboard.press('Enter');
+  await expect(prompt).toBeVisible({ timeout: 10_000 });
+  await prompt.getByRole('button', { name: 'Allow once' }).click();
+  // base64('secret-xyz')
+  await expect(xtermContainer(page)).toContainText('ALLOWED[ESC]52;c;c2VjcmV0LXh5eg==ESC]', { timeout: 15_000 });
 });
 
 test('Ctrl+Shift+Up/Down jump between OSC 133 prompt marks', async ({ localPage: page }) => {
