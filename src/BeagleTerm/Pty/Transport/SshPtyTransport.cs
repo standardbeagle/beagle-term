@@ -524,10 +524,6 @@ internal static class SshSettingsBuilder
         CredentialPrompter? prompter,
         CancellationToken ct = default)
     {
-        var display = config.Username != null
-            ? $"{config.Username}@{config.Hostname}"
-            : config.Hostname;
-
         return BuildExplicitClientSettingsIfNeededAsync(
             config.AuthMethod,
             config.IdentityFiles,
@@ -535,7 +531,6 @@ internal static class SshSettingsBuilder
             config.Hostname,
             config.Port,
             config.Username,
-            display,
             ct);
     }
 
@@ -549,10 +544,6 @@ internal static class SshSettingsBuilder
         if (!string.IsNullOrWhiteSpace(config.ProxyJump))
             return Task.FromResult<SshClientSettings?>(null);
 
-        var display = config.Username != null
-            ? $"{config.Username}@{config.Hostname}"
-            : config.Hostname;
-
         return BuildExplicitClientSettingsIfNeededAsync(
             config.AuthMethod,
             config.IdentityFiles,
@@ -560,7 +551,6 @@ internal static class SshSettingsBuilder
             config.Hostname,
             config.Port,
             config.Username,
-            display,
             ct);
     }
 
@@ -571,7 +561,6 @@ internal static class SshSettingsBuilder
         string hostname,
         int port,
         string? username,
-        string display,
         CancellationToken ct = default)
     {
         // A password-only policy offers no key, so it never needs a key's passphrase asked up
@@ -608,16 +597,9 @@ internal static class SshSettingsBuilder
         }
 
         // Naming a passphrase-protected key must not hide the agent's keys: the explicit list
-        // replaces the library's defaults, which included the agent.
-        if (authMethod != SshAuthMethod.Password)
-            credentials.Add(new SshAgentCredentials());
-
-        if (authMethod == SshAuthMethod.Password)
-        {
-            var password = await prompter.PromptAsync($"Password for {display}:", ct)
-                .ConfigureAwait(false);
-            credentials.Add(new PasswordCredential(password));
-        }
+        // replaces the library's defaults, which included the agent. (A password-only policy never
+        // reaches here — it returned above — and is served by the config path's PasswordPrompt.)
+        credentials.Add(new SshAgentCredentials());
 
         var settings = new SshClientSettings
         {
