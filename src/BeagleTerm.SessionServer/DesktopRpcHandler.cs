@@ -74,8 +74,7 @@ internal sealed class DesktopRpcHandler : RpcHandlerBase
             }
             catch (Invalid bad)
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, bad.Message, ct);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct);
                 return;
             }
             if (!request.IsNotification) await client.WriteResponseAsync(request.Id, result, ct);
@@ -121,8 +120,7 @@ internal sealed class DesktopRpcHandler : RpcHandlerBase
         try { id = Id(request, "id"); }
         catch (Invalid bad)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, bad.Message, ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct);
             return;
         }
         if (request.IsNotification) return;

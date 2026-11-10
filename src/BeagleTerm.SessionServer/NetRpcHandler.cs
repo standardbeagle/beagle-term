@@ -44,8 +44,7 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         {
             ListenersFaultHookForTest?.Invoke();
             var ports = await SnapshotAsync(cancellationToken);
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { ports }, cancellationToken);
+            await client.ReplyAsync(request, new { ports }, cancellationToken);
         }
         catch (Exception ex)
         {

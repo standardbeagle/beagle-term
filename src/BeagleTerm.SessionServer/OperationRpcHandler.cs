@@ -66,9 +66,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         var id = request.GetStringParam("operationId");
         if (string.IsNullOrEmpty(id))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'operationId' parameter", ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'operationId' parameter", ct);
             return null;
         }
 
@@ -129,9 +128,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
             op = _store.Get(key);
             if (op is null)
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                        $"Operation '{key}' not found", new { operationId = key, reason = "not-found" }, ct);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    $"Operation '{key}' not found", new { operationId = key, reason = "not-found" }, ct);
                 return;
             }
         }
@@ -139,21 +137,19 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         var mine = _subscriptions.GetOrAdd(client.Id, _ => new ConcurrentDictionary<string, byte>());
         if (mine.Count >= MaxSubscriptionsPerClient && !mine.ContainsKey(key))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Too many operation subscriptions", new { reason = "limit" }, ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Too many operation subscriptions", new { reason = "limit" }, ct);
             return;
         }
 
         // A finished operation is never pushed, so there is nothing to register for it.
         if (op is null || !op.IsDone) mine[key] = 0;
 
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new
-            {
-                subscribed = op is null || !op.IsDone,
-                operation = op is null ? null : Project(op),
-            }, ct);
+        await client.ReplyAsync(request, new
+        {
+            subscribed = op is null || !op.IsDone,
+            operation = op is null ? null : Project(op),
+        }, ct);
     }
 
     private void PushFinished(OperationStore.Operation op)
@@ -187,9 +183,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
 
         if (!_processes.TryGetLiveProcess(op.ResourceId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Operation '{op.Id}' is no longer running", new { operationId = op.Id, reason = "not-running" }, ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Operation '{op.Id}' is no longer running", new { operationId = op.Id, reason = "not-running" }, ct);
             return;
         }
 
@@ -203,7 +198,6 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         // the reply says "cancelled" rather than "running"; a slow reporter just returns the live state.
         await _store.WaitAsync(op, CancelSettle, ct);
 
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, Project(op), ct);
+        await client.ReplyAsync(request, Project(op), ct);
     }
 }

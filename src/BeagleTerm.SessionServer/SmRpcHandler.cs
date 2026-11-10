@@ -528,9 +528,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var command = request.GetStringParam("command");
         if (string.IsNullOrEmpty(command))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'command' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'command' parameter", cancellationToken);
             return;
         }
 
@@ -557,14 +556,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             if (!_registry.TryGet(namedSessionId, out sm))
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                        "Session manager not found",
-                        // The instance id lets the caller tell "the daemon restarted, reconnect"
-                        // from "that manager was closed" without a second, non-atomic health
-                        // round trip.
-                        new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
-                        cancellationToken);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Session manager not found",
+                    // The instance id lets the caller tell "the daemon restarted, reconnect"
+                    // from "that manager was closed" without a second, non-atomic health
+                    // round trip.
+                    new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
+                    cancellationToken);
                 return;
             }
         }
@@ -576,9 +574,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
             catch
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                        "PowerShell not available on remote host", cancellationToken);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                    "PowerShell not available on remote host", cancellationToken);
                 return;
             }
         }
@@ -600,18 +597,15 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
             catch (RunspaceBusyException)
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                        RunspaceBusyException.UserMessage, cancellationToken);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                    RunspaceBusyException.UserMessage, cancellationToken);
                 return;
             }
 
             if (decision.UsePty)
             {
-                if (!request.IsNotification)
-                    await client.WriteResponseAsync(request.Id,
-                        new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand },
-                        cancellationToken);
+                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand },
+                    cancellationToken);
                 return;
             }
         }
@@ -657,24 +651,21 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             _runningExecutions.TryRemove(executionId, out _);
             execCts.Dispose();
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    ExecQueue.RefusalMessage(admitted),
-                    new
-                    {
-                        sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
-                        byteLimit = sm.ExecQueue.ByteCapacity
-                    },
-                    cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                ExecQueue.RefusalMessage(admitted),
+                new
+                {
+                    sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
+                    byteLimit = sm.ExecQueue.ByteCapacity
+                },
+                cancellationToken);
             return;
         }
 
         try
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id,
-                    routePty ? new { sessionId, executionId, route = "ps" } : (object)new { sessionId, executionId },
-                    cancellationToken);
+            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps" } : (object)new { sessionId, executionId },
+                cancellationToken);
             acked.TrySetResult(true);
         }
         catch
@@ -716,10 +707,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             if (!_registry.TryGet(sm.Id, out var current) || !ReferenceEquals(current, sm))
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                        "Session manager not found",
-                        new { sessionManagerId = sm.Id, daemonInstanceId = SessionServer.InstanceId }, ct);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Session manager not found",
+                    new { sessionManagerId = sm.Id, daemonInstanceId = SessionServer.InstanceId }, ct);
                 return false;
             }
 
@@ -738,9 +728,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         catch (InvalidOperationException)
         {
             // Reattach refuses a stopping manager.
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    SessionManagerInstance.StoppingMessage, ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                SessionManagerInstance.StoppingMessage, ct);
             return false;
         }
     }
@@ -1252,11 +1241,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         if (!_registry.TryGet(sessionId, out var sm))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Session manager not found",
-                    new { sessionManagerId = sessionId, daemonInstanceId = SessionServer.InstanceId },
-                    cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Session manager not found",
+                new { sessionManagerId = sessionId, daemonInstanceId = SessionServer.InstanceId },
+                cancellationToken);
             return;
         }
 
@@ -1279,14 +1267,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             // The transcript store refused the rewrite (nothing was cleared) or failed it on disk
             // (cleared here, not durably). Either way the caller is told, and may retry.
             RpcErrorScrub.LogFault("sm.clearHistory", ex);
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "The history could not be cleared durably; try again", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                "The history could not be cleared durably; try again", cancellationToken);
             return;
         }
 
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { throughSeq, cleared }, cancellationToken);
+        await client.ReplyAsync(request, new { throughSeq, cleared }, cancellationToken);
     }
 
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,

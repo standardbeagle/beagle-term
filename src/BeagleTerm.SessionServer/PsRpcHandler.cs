@@ -71,12 +71,11 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         if (_registry.TryGet(named, out var existing))
             return existing;
 
-        if (!request.IsNotification)
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                SessionManagerNotFoundMessage,
-                // As sm.exec: the instance id tells "the daemon restarted" from "that was closed".
-                new { sessionManagerId = named, daemonInstanceId = SessionServer.InstanceId },
-                cancellationToken);
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+            SessionManagerNotFoundMessage,
+            // As sm.exec: the instance id tells "the daemon restarted" from "that was closed".
+            new { sessionManagerId = named, daemonInstanceId = SessionServer.InstanceId },
+            cancellationToken);
         return null;
     }
 
@@ -132,9 +131,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         var command = request.GetStringParam("command");
         if (string.IsNullOrEmpty(command))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'command' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'command' parameter", cancellationToken);
             return;
         }
 
@@ -155,9 +153,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
         catch
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "PowerShell not available on remote host", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                "PowerShell not available on remote host", cancellationToken);
             return;
         }
         var sessionId = sm.Id;
@@ -180,23 +177,21 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    ExecQueue.RefusalMessage(admitted),
-                    new
-                    {
-                        sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
-                        byteLimit = sm.ExecQueue.ByteCapacity
-                    },
-                    cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                ExecQueue.RefusalMessage(admitted),
+                new
+                {
+                    sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
+                    byteLimit = sm.ExecQueue.ByteCapacity
+                },
+                cancellationToken);
             return;
         }
 
         try
         {
             // Acknowledge the request immediately with the sessionId
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { sessionId, executionId }, cancellationToken);
+            await client.ReplyAsync(request, new { sessionId, executionId }, cancellationToken);
             acked.TrySetResult(true);
         }
         catch
@@ -388,21 +383,18 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
         if (!_registry.TryGet(sessionId, out var sm))
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, (object?)null, cancellationToken);
+            await client.ReplyAsync(request, (object?)null, cancellationToken);
             return;
         }
 
         try
         {
             var result = sm.GetCompletions(input, cursorPosition, cancellationToken);
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, result, cancellationToken);
+            await client.ReplyAsync(request, result, cancellationToken);
         }
         catch (Exception)
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, (object?)null, cancellationToken);
+            await client.ReplyAsync(request, (object?)null, cancellationToken);
         }
     }
 
@@ -414,21 +406,18 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         if (!_registry.TryGet(sessionId, out var sm))
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { children = Array.Empty<object>() }, cancellationToken);
+            await client.ReplyAsync(request, new { children = Array.Empty<object>() }, cancellationToken);
             return;
         }
 
         try
         {
             var children = sm.GetChildren(path);
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { children }, cancellationToken);
+            await client.ReplyAsync(request, new { children }, cancellationToken);
         }
         catch (Exception)
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { children = Array.Empty<object>() }, cancellationToken);
+            await client.ReplyAsync(request, new { children = Array.Empty<object>() }, cancellationToken);
         }
     }
 
@@ -462,9 +451,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 }
                 catch (RunspaceBusyException)
                 {
-                    if (!request.IsNotification)
-                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                            RunspaceBusyException.UserMessage, cancellationToken);
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                        RunspaceBusyException.UserMessage, cancellationToken);
                     return;
                 }
                 recommendPty = decision.UsePty;
@@ -472,8 +460,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             }
         }
 
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { recommendPty, resolvedCommand }, cancellationToken);
+        await client.ReplyAsync(request, new { recommendPty, resolvedCommand }, cancellationToken);
     }
 
     private async Task HandlePsResolveEditor(ServerClient client, JsonRpcRequest request,

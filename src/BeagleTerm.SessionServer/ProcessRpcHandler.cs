@@ -103,22 +103,20 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var sessionManagerId = request.GetStringParam("sessionManagerId");
         if (string.IsNullOrEmpty(sessionManagerId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionManagerId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionManagerId' parameter", cancellationToken);
             return;
         }
 
         if (!_sessionManagers.TryGetValue(sessionManagerId, out var sm))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session manager '{sessionManagerId}' not found",
-                    // As sm.exec: the instance id tells "the daemon restarted under this page" from
-                    // any other refusal, and the GUI answers that one with session-manager-gone so
-                    // the spawner rebinds and resends instead of failing the terminal.
-                    new { sessionManagerId, daemonInstanceId = SessionServer.InstanceId },
-                    cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session manager '{sessionManagerId}' not found",
+                // As sm.exec: the instance id tells "the daemon restarted under this page" from
+                // any other refusal, and the GUI answers that one with session-manager-gone so
+                // the spawner rebinds and resends instead of failing the terminal.
+                new { sessionManagerId, daemonInstanceId = SessionServer.InstanceId },
+                cancellationToken);
             return;
         }
 
@@ -128,9 +126,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var rows = GetIntParam(request, "rows") is int r and > 0 ? r : 24;
         if (!TerminalGeometry.IsValid(cols, rows))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    TerminalGeometry.InvalidMessage, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                TerminalGeometry.InvalidMessage, cancellationToken);
             return;
         }
 
@@ -157,9 +154,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!Path.IsPathRooted(requestedCwd) || !Directory.Exists(requestedCwd))
             {
-                if (!request.IsNotification)
-                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                        "cwd must be an existing absolute directory", new { reason = "bad-cwd" }, cancellationToken);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "cwd must be an existing absolute directory", new { reason = "bad-cwd" }, cancellationToken);
                 return;
             }
             cwd = requestedCwd;
@@ -177,9 +173,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                     || !prop.Name.StartsWith("BEAGLE_", StringComparison.Ordinal) || prop.Name.Length > 64
                     || prop.Name == SessionManagerInstance.ProcessIdEnvVar || val.Contains('\0'))
                 {
-                    if (!request.IsNotification)
-                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                            "env accepts only BEAGLE_* string values", new { reason = "bad-env" }, cancellationToken);
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        "env accepts only BEAGLE_* string values", new { reason = "bad-env" }, cancellationToken);
                     return;
                 }
                 extraEnv[prop.Name] = val;
@@ -251,9 +246,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             // Allowlisted: fixed text around the name the client sent, and it says what to do —
             // "Internal error" left a /claude panel with nothing to act on.
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
-                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
+                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -377,16 +371,14 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (error is not null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, error, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error, cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId!, out var managed) || managed.Model.State == ProcessModelState.Exited)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
             return;
         }
 
@@ -412,8 +404,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                 managed.Notify(title ?? "", body ?? "");
         }
 
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { processId, state }, cancellationToken);
+        await client.ReplyAsync(request, new { processId, state }, cancellationToken);
     }
 
     /// <summary>Most processes one preview call answers for; a rail of docked cards, not a bulk read.</summary>
@@ -456,17 +447,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -599,17 +588,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (string.IsNullOrEmpty(processId) || data is null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' and/or 'data' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' and/or 'data' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -627,9 +614,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
         catch (ArgumentException ex)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    ex.Message, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                ex.Message, cancellationToken);
             return;
         }
         catch (InvalidOperationException ex)
@@ -653,9 +639,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
@@ -663,17 +648,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var rows = GetIntParam(request, "rows");
         if (!TerminalGeometry.IsValid(cols, rows))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    TerminalGeometry.InvalidMessage, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                TerminalGeometry.InvalidMessage, cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -712,17 +695,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -734,9 +715,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (!managed.Background())
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    $"Cannot background process in state '{managed.Model.State}'", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                $"Cannot background process in state '{managed.Model.State}'", cancellationToken);
             return;
         }
 
@@ -756,17 +736,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -778,9 +756,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (!await managed.ForegroundAsync())
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    $"Cannot foreground process in state '{managed.Model.State}'", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                $"Cannot foreground process in state '{managed.Model.State}'", cancellationToken);
             return;
         }
 
@@ -800,17 +777,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -822,9 +797,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (!managed.Detach())
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    $"Cannot detach process in state '{managed.Model.State}'", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                $"Cannot detach process in state '{managed.Model.State}'", cancellationToken);
             return;
         }
 
@@ -844,17 +818,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'processId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
             return;
         }
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 

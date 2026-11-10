@@ -206,9 +206,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             ExecutableNotFoundException notFound)
         {
             RpcErrorScrub.LogFault("session.create", ex);
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
-                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
+                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -218,9 +217,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // failure the client could tell apart. Fixed text — the exception names host paths
             // (security rule 3) — and the request's id.
             RpcErrorScrub.LogFault("session.create", ex);
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, SpawnFailedMessage,
-                    new { command, reason = "spawn-failed" }, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, SpawnFailedMessage,
+                new { command, reason = "spawn-failed" }, cancellationToken);
             return;
         }
         // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
@@ -310,17 +308,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(sessionId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
             return;
         }
 
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -335,10 +331,9 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // would let one GUI silently steal another's terminal. The holder's id rides in
             // `data` so the caller can make an informed takeover next time; the message stays
             // fixed text.
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    AttachTakeover.RefusedMessage,
-                    new { holderClientId = session.AttachedClientId }, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                AttachTakeover.RefusedMessage,
+                new { holderClientId = session.AttachedClientId }, cancellationToken);
             return;
         }
 
@@ -372,17 +367,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(sessionId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
             return;
         }
 
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -418,9 +411,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(sessionId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
             return;
         }
 
@@ -436,9 +428,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         if (!_sessions.TryRemove(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -506,17 +497,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(name))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'name' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'name' parameter", cancellationToken);
             return;
         }
 
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -547,9 +536,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(sessionId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
             return;
         }
 
@@ -557,17 +545,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var rows = GetIntParam(request, "rows");
         if (!TerminalGeometry.IsValid(cols, rows))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    TerminalGeometry.InvalidMessage, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                TerminalGeometry.InvalidMessage, cancellationToken);
             return;
         }
 
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -611,17 +597,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         if (string.IsNullOrEmpty(sessionId) || data is null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'data' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'data' parameter", cancellationToken);
             return;
         }
 
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Session '{sessionId}' not found", cancellationToken);
             return;
         }
 
@@ -637,9 +621,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
         catch (ArgumentException ex)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    ex.Message, cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                ex.Message, cancellationToken);
             return;
         }
         catch (Exception ex)

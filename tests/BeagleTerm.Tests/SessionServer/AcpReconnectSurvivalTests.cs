@@ -258,7 +258,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         using var cancellation = new CancellationTokenSource();
         var writer = new FailedResponseWriter(cancellation, cancel);
         await using var creator = new ServerClient(new StreamReader(new MemoryStream()), writer);
-        var clients = GetPrivate<System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>>(handler, "_clients");
+        var clients = GetPrivate<System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>>(_server, "_clients");
         clients[creator.Id] = creator;
         try
         {

@@ -121,9 +121,8 @@ internal sealed class AiRpcHandler : RpcHandlerBase
 
         if (string.IsNullOrEmpty(sessionId) || text is null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'text' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'text' parameter", cancellationToken);
             return;
         }
 
@@ -137,14 +136,12 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         {
             _aiManager.Input(sessionId, text);
 
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
+            await client.ReplyAsync(request, new { ok = true }, cancellationToken);
         }
         catch (KeyNotFoundException)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"AI session '{sessionId}' not found", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"AI session '{sessionId}' not found", cancellationToken);
         }
         catch (InvalidOperationException ex)
         {

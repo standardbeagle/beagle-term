@@ -373,9 +373,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         if (string.IsNullOrEmpty(sessionId) || content is null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'content' parameter", ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'content' parameter", ct);
             return;
         }
 
@@ -387,19 +386,16 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         try
         {
             _ = _acp.StartTurn(sessionId, content);
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { ok = true }, ct);
+            await client.ReplyAsync(request, new { ok = true }, ct);
         }
         catch (KeyNotFoundException)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    _journal.DescribeMissing(sessionId), ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                _journal.DescribeMissing(sessionId), ct);
         }
         catch (AcpUserFacingException ex)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, ex.Message, ct);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ex.Message, ct);
         }
     }
 
@@ -445,8 +441,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 return;
             _acp.Abort(sessionId);
         }
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { ok = true }, ct);
+        await client.ReplyAsync(request, new { ok = true }, ct);
     }
 
     private async Task HandlePermissionResponse(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -458,8 +453,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
         {
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { ok = true }, ct);
+            await client.ReplyAsync(request, new { ok = true }, ct);
             return;
         }
 

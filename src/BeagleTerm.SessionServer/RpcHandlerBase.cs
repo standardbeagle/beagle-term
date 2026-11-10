@@ -37,14 +37,10 @@ internal abstract class RpcHandlerBase : IRpcHandler
         CancellationToken cancellationToken)
     {
         if (_methods.TryGetValue(method, out var handler))
-        {
             await handler(client, request, cancellationToken);
-        }
-        else if (!request.IsNotification)
-        {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
+        else
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.MethodNotFound,
                 $"Method '{method}' not found", cancellationToken);
-        }
     }
 
     /// <summary>

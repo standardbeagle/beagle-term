@@ -1806,6 +1806,21 @@ internal sealed class ServerClient : IAsyncDisposable
         await WriteSerializedAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), 0, cancellationToken);
     }
 
+    // The reply forms: a JSON-RPC notification carries no id and must get no answer, so these
+    // answer the request itself and say nothing to a notification.
+
+    public Task ReplyAsync(JsonRpcRequest request, object? result, CancellationToken cancellationToken = default)
+        => request.IsNotification ? Task.CompletedTask : WriteResponseAsync(request.Id, result, cancellationToken);
+
+    public Task ReplyErrorAsync(JsonRpcRequest request, int code, string message,
+        CancellationToken cancellationToken = default)
+        => request.IsNotification ? Task.CompletedTask : WriteErrorAsync(request.Id, code, message, cancellationToken);
+
+    /// <inheritdoc cref="WriteErrorAsync(object?, int, string, object?, CancellationToken)"/>
+    public Task ReplyErrorAsync(JsonRpcRequest request, int code, string message, object? data,
+        CancellationToken cancellationToken)
+        => request.IsNotification ? Task.CompletedTask : WriteErrorAsync(request.Id, code, message, data, cancellationToken);
+
     public Task WriteLineAsync(string line, CancellationToken cancellationToken)
         => WriteSerializedAsync(() => line, line.Length, cancellationToken);
 

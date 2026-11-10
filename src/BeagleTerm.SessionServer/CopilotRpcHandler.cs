@@ -508,16 +508,14 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         var requestId = request.GetStringParam("requestId");
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'requestId' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'requestId' parameter", cancellationToken);
             return;
         }
         if (!AgentPermissionPrompts.TryParseDecision(request.GetStringParam("decision"), out var decision))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Unknown permission decision; expected 'approve', 'deny' or 'cancel'", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Unknown permission decision; expected 'approve', 'deny' or 'cancel'", cancellationToken);
             return;
         }
 
@@ -544,9 +542,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         if (string.IsNullOrEmpty(sessionId) || content is null)
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'sessionId' and/or 'content' parameter", cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'content' parameter", cancellationToken);
             return;
         }
 
@@ -557,9 +554,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         if (!_sessions.TryGetValue(sessionId, out var wrapper))
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    _journal.DescribeMissing(sessionId), cancellationToken);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }
 
@@ -587,8 +583,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 }
             }
 
-            if (!request.IsNotification)
-                await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
+            await client.ReplyAsync(request, new { ok = true }, cancellationToken);
         }
         catch (Exception ex)
         {
