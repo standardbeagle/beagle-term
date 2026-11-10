@@ -45,9 +45,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     private SessionManagerInstance GetOrCreateDefaultSessionManager(ServerClient client) =>
         ClientDefaultSessionManager.GetOrCreate(_registry, client);
 
-    /// <summary>Same text <c>sm.exec</c> answers with; the frontend keys its recovery on it.</summary>
-    internal const string SessionManagerNotFoundMessage = "Session manager not found";
-
     /// <summary>
     /// The session manager a session-scoped <c>ps.*</c> request addresses, or null after the
     /// not-found error has been written.
@@ -71,11 +68,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         if (_registry.TryGet(named, out var existing))
             return existing;
 
-        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-            SessionManagerNotFoundMessage,
-            // As sm.exec: the instance id tells "the daemon restarted" from "that was closed".
-            new { sessionManagerId = named, daemonInstanceId = SessionServer.InstanceId },
-            cancellationToken);
+        await ReplySessionManagerNotFoundAsync(client, request, named, cancellationToken);
         return null;
     }
 

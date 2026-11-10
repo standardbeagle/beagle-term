@@ -53,7 +53,7 @@ public sealed class PsSessionNotFoundTests : IAsyncLifetime
         var reply = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
         var error = reply.GetProperty("error");
-        Assert.Equal(PsRpcHandler.SessionManagerNotFoundMessage, error.GetProperty("message").GetString());
+        Assert.Equal(RpcHandlerBase.SessionManagerNotFoundMessage, error.GetProperty("message").GetString());
         Assert.Equal("sm-from-a-previous-daemon",
             error.GetProperty("data").GetProperty("sessionManagerId").GetString());
         Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId,
@@ -69,6 +69,52 @@ public sealed class PsSessionNotFoundTests : IAsyncLifetime
     {
         foreach (var manager in _managers.Values) manager.Dispose();
         await _client.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// Every daemon path that looks a session manager up answers an unknown one the same way, with
+/// the data the GUI recovers on (<c>BridgeRefusals.IsSessionManagerGone</c>). process.list,
+/// sm.get-env and the sm-runtime methods used to send only a text naming the id, so a daemon
+/// restart under them read as an ordinary refusal.
+/// </summary>
+public sealed class SessionManagerNotFoundReplyTests
+{
+    private const string Stale = "sm-from-a-previous-daemon";
+
+    [Theory]
+    [InlineData("process.list")]
+    [InlineData("process.spawn")]
+    [InlineData("sm.get-env")]
+    [InlineData("sm.status")]
+    [InlineData("sm.exec")]
+    public async Task UnknownManager_CarriesItsIdAndTheDaemonInstance(string method)
+    {
+        var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
+        var registry = new SessionManagerRegistry(managers, new ConcurrentDictionary<string, HashSet<string>>());
+        RpcHandlerBase handler = method switch
+        {
+            _ when method.StartsWith("process.") => new ProcessRpcHandler(managers, new()),
+            "sm.status" => new SmRuntimeRpcHandler(managers),
+            _ => new SmRpcHandler(registry),
+        };
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+
+        using var parameters = JsonDocument.Parse(
+            $$"""{"sessionManagerId":"{{Stale}}","sessionId":"{{Stale}}","command":"echo","cols":80,"rows":24}""");
+        await handler.HandleAsync(method, client,
+                new JsonRpcRequest(1L, method, parameters.RootElement.Clone()), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        var error = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement.GetProperty("error");
+        Assert.Equal(RpcHandlerBase.SessionManagerNotFoundMessage, error.GetProperty("message").GetString());
+        Assert.Equal(Stale, error.GetProperty("data").GetProperty("sessionManagerId").GetString());
+        Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId,
+            error.GetProperty("data").GetProperty("daemonInstanceId").GetString());
+        Assert.Empty(managers);
     }
 }
 

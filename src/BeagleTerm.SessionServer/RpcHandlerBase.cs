@@ -43,6 +43,21 @@ internal abstract class RpcHandlerBase : IRpcHandler
                 $"Method '{method}' not found", cancellationToken);
     }
 
+    /// <summary>The text of every "session manager not found"; the frontend shows it as-is.</summary>
+    internal const string SessionManagerNotFoundMessage = "Session manager not found";
+
+    /// <summary>
+    /// The daemon's one answer for a session manager it does not know. It always carries the id
+    /// and this daemon's instance id: together they let the GUI tell "the daemon restarted under
+    /// this page" (rebind and resend; nothing ran) from any other refusal without a second,
+    /// non-atomic health round trip (<c>BridgeRefusals.IsSessionManagerGone</c>). A copy without
+    /// the data reads as an ordinary refusal and the caller cannot recover.
+    /// </summary>
+    protected static Task ReplySessionManagerNotFoundAsync(ServerClient client, JsonRpcRequest request,
+        string? sessionManagerId, CancellationToken cancellationToken)
+        => client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, SessionManagerNotFoundMessage,
+            new { sessionManagerId, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+
     /// <summary>
     /// Extracts an integer parameter from the request, or null if not present or not a 32-bit
     /// integer. A JSON number that isn't a valid Int32 (fractional, out of range, exponent form)

@@ -110,13 +110,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (!_sessionManagers.TryGetValue(sessionManagerId, out var sm))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Session manager '{sessionManagerId}' not found",
-                // As sm.exec: the instance id tells "the daemon restarted under this page" from
-                // any other refusal, and the GUI answers that one with session-manager-gone so
-                // the spawner rebinds and resends instead of failing the terminal.
-                new { sessionManagerId, daemonInstanceId = SessionServer.InstanceId },
-                cancellationToken);
+            await ReplySessionManagerNotFoundAsync(client, request, sessionManagerId, cancellationToken);
             return;
         }
 
@@ -274,8 +268,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         if (!_sessionManagers.TryGetValue(sessionManagerId, out var sm))
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Session manager '{sessionManagerId}' not found", cancellationToken);
+            await ReplySessionManagerNotFoundAsync(client, request, sessionManagerId, cancellationToken);
             return;
         }
 

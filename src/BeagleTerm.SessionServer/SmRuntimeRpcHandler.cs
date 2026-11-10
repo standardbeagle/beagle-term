@@ -504,8 +504,7 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
 
         if (!_sessionManagers.TryGetValue(id, out var sm))
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Session manager '{id}' not found", ct);
+            await ReplySessionManagerNotFoundAsync(client, request, id, ct);
             return;
         }
 

@@ -556,13 +556,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             if (!_registry.TryGet(namedSessionId, out sm))
             {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "Session manager not found",
-                    // The instance id lets the caller tell "the daemon restarted, reconnect"
-                    // from "that manager was closed" without a second, non-atomic health
-                    // round trip.
-                    new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
-                    cancellationToken);
+                await ReplySessionManagerNotFoundAsync(client, request, namedSessionId, cancellationToken);
                 return;
             }
         }
@@ -707,9 +701,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             if (!_registry.TryGet(sm.Id, out var current) || !ReferenceEquals(current, sm))
             {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "Session manager not found",
-                    new { sessionManagerId = sm.Id, daemonInstanceId = SessionServer.InstanceId }, ct);
+                await ReplySessionManagerNotFoundAsync(client, request, sm.Id, ct);
                 return false;
             }
 
@@ -786,9 +778,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        Task NotFound() => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-            "Session manager not found",
-            new { sessionManagerId = id, daemonInstanceId = SessionServer.InstanceId }, ct);
+        Task NotFound() => ReplySessionManagerNotFoundAsync(client, request, id, ct);
 
         if (!_registry.TryGet(id, out var sm))
         {
@@ -1241,10 +1231,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         if (!_registry.TryGet(sessionId, out var sm))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "Session manager not found",
-                new { sessionManagerId = sessionId, daemonInstanceId = SessionServer.InstanceId },
-                cancellationToken);
+            await ReplySessionManagerNotFoundAsync(client, request, sessionId, cancellationToken);
             return;
         }
 
@@ -1290,8 +1277,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Session manager '{sessionManagerId}' not found", cancellationToken);
+            await ReplySessionManagerNotFoundAsync(client, request, sessionManagerId, cancellationToken);
             return;
         }
 
