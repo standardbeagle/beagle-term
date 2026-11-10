@@ -207,7 +207,8 @@
   function captureScreen(): ExecutionRenderState['screen'] | undefined {
     if (!pty) return undefined;
     try {
-      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols };
+      const marks = pty.promptMarks();
+      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
     } catch (err) {
       console.warn('[pty] could not serialize the terminal screen', err);
       return undefined;
@@ -228,6 +229,7 @@
     pty.terminal.write(screen.data, () => {
       pendingWrites--;
       if (destroyed || !pty) return;
+      if (screen.marks?.length) pty.restorePromptMarks(screen.marks);
       shrinkToContent();
     });
   }

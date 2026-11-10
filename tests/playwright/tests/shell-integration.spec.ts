@@ -72,3 +72,37 @@ test('OSC 133;D marks a finished command green or red on its prompt line', async
   await expect(fail).toHaveCount(1);
   await expect(fail).toHaveAttribute('title', 'Exit status 3');
 });
+
+test('a finished block keeps its exit-status bars when its process is switched away and back', async ({ localPage: page }) => {
+  // Desktops are only hidden, but switching the FOREGROUND PROCESS unmounts the block, and a
+  // completed block comes back from its saved screen — which the SerializeAddon writes without any
+  // OSC. The marks are saved beside it, or the bars vanish on the first switch.
+  await openBash(page);
+  await page.keyboard.type(`printf '\\033]133;A\\007ok-line\\n\\033]133;D;0\\007\\033]133;A\\007bad-line\\n\\033]133;D;3\\007'; echo DONE-SWITCH; exit`);
+  await page.keyboard.press('Enter');
+  await expect(xtermContainer(page)).toContainText('DONE-SWITCH', { timeout: 20_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+  const ok = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-ok');
+  const fail = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-fail');
+  await expect(ok).toHaveCount(1);
+
+  // A second process on this desktop becomes the foreground; the first one's blocks unmount.
+  const processTabs = page.locator('.process-tab');
+  const before = Math.max(1, await processTabs.count());
+  await textarea(page).focus(); // the exited terminal would swallow the chord
+  await page.keyboard.press('Shift+Alt+N');
+  const auto = page.locator('.autocomplete-input');
+  await expect(auto).toBeVisible({ timeout: 5_000 });
+  await auto.fill('local');
+  await auto.press('Enter');
+  await expect(processTabs).toHaveCount(before + 1, { timeout: 30_000 });
+  await expect(ok).toHaveCount(0);
+  await expect(xtermContainer(page)).toHaveCount(0);
+
+  await processTabs.nth(0).click();
+
+  await expect(xtermContainer(page)).toContainText('DONE-SWITCH', { timeout: 10_000 });
+  await expect(ok).toHaveCount(1, { timeout: 10_000 });
+  await expect(fail).toHaveCount(1);
+  await expect(fail).toHaveAttribute('title', 'Exit status 3');
+});

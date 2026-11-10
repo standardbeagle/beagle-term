@@ -189,9 +189,10 @@ export interface ExecutionRenderState {
    * the column width it was drawn at. Taken when an inline PTY exits and when a mounted one is
    * torn down. A COMPLETED block has no process left to attach to, so a remount (a foreground
    * switch, a dock) has nothing else to draw from: it replays this into a read-only terminal.
-   * Without it the block came back as an empty box where its output had been.
+   * Without it the block came back as an empty box where its output had been. `marks` are its
+   * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark).
    */
-  screen?: { data: string; cols: number };
+  screen?: { data: string; cols: number; marks?: { line: number; code?: number }[] };
 }
 
 export interface Execution {

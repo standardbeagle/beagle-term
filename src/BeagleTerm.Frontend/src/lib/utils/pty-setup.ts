@@ -1,7 +1,7 @@
 // Types only: the emulator itself is a lazily loaded chunk (`$lib/terminal/xterm-loader`), handed
 // to createPtyInstance by a caller that has awaited it. A runtime import here would put xterm back
 // in the entry bundle.
-import type { Terminal } from '@xterm/xterm';
+import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -28,9 +28,24 @@ export const PTY_FONT_FAMILY = 'Cascadia Mono, Consolas, Menlo, Monaco, monospac
 // two in sync — they are the single source of truth for usable terminal width.
 export const PTY_SCROLLBAR_WIDTH = 10;
 
+/**
+ * One OSC 133 prompt: its absolute buffer line, and the status its command finished with (absent
+ * while it runs, or when the shell gave none). Kept beside the serialized screen because the
+ * SerializeAddon writes cells and colours only — no OSC — so a replayed screen would otherwise come
+ * back with no exit-status bars and nothing for Ctrl+Shift+Up/Down to jump to.
+ */
+export interface PromptMark {
+  line: number;
+  code?: number;
+}
+
 export interface PtyInstance {
   terminal: Terminal;
   serializeAddon: SerializeAddon;
+  /** The live prompt marks, oldest first. */
+  promptMarks: () => PromptMark[];
+  /** Re-creates saved marks on a terminal the saved screen has just been written into. */
+  restorePromptMarks: (marks: readonly PromptMark[]) => void;
   dispose: () => void;
 }
 
@@ -97,31 +112,51 @@ export function createPtyInstance(
   // OSC 133 prompt marks, from shells with integration enabled. Each prompt start leaves a marker
   // on its line; Ctrl+Shift+Up/Down scroll to the previous/next one. Markers dispose themselves
   // when their line scrolls out of the buffer, so the list is filtered by `isDisposed` on use.
-  const promptMarkers: Array<{ line: number; isDisposed: boolean }> = [];
-  let lastPrompt: { line: number; isDisposed: boolean } | undefined;
+  const prompts: Array<{ marker: IMarker; code?: number }> = [];
+  let lastPrompt: { marker: IMarker; code?: number } | undefined;
+  // Dot a prompt line green for success, red for any other status.
+  const markStatus = (prompt: { marker: IMarker; code?: number }, code: number): void => {
+    prompt.code = code;
+    const dot = terminal.registerDecoration({ marker: prompt.marker, x: 0, width: 1 });
+    dot?.onRender((el) => {
+      el.classList.add('cmd-status', code === 0 ? 'cmd-ok' : 'cmd-fail');
+      el.title = code === 0 ? 'Succeeded' : `Exit status ${code}`;
+    });
+  };
   terminal.parser.registerOscHandler(133, (data) => {
     const kind = osc133Kind(data);
     if (kind === 'A') {
       const marker = terminal.registerMarker(0);
-      if (marker) promptMarkers.push(marker);
-      lastPrompt = marker;
-    } else if (kind === 'D' && lastPrompt && !lastPrompt.isDisposed) {
-      // The command that started at the last prompt has finished: dot its prompt line green for
-      // success, red for any other status (a status the shell did not give leaves no dot).
+      lastPrompt = marker ? { marker } : undefined;
+      if (lastPrompt) prompts.push(lastPrompt);
+    } else if (kind === 'D' && lastPrompt && !lastPrompt.marker.isDisposed) {
+      // The command that started at the last prompt has finished (a status the shell did not
+      // give leaves no dot).
       const code = osc133ExitCode(data);
-      if (code !== undefined) {
-        const dot = terminal.registerDecoration({ marker: lastPrompt as NonNullable<ReturnType<typeof terminal.registerMarker>>, x: 0, width: 1 });
-        dot?.onRender((el) => {
-          el.classList.add('cmd-status', code === 0 ? 'cmd-ok' : 'cmd-fail');
-          el.title = code === 0 ? 'Succeeded' : `Exit status ${code}`;
-        });
-      }
+      if (code !== undefined) markStatus(lastPrompt, code);
       lastPrompt = undefined;
     }
     return true;
   });
+  const promptMarks = (): PromptMark[] =>
+    prompts
+      .filter((p) => !p.marker.isDisposed)
+      .map((p) => (p.code === undefined ? { line: p.marker.line } : { line: p.marker.line, code: p.code }));
+  const restorePromptMarks = (marks: readonly PromptMark[]): void => {
+    // registerMarker takes an offset from the cursor; the saved lines are absolute.
+    const buf = terminal.buffer.active;
+    const cursor = buf.baseY + buf.cursorY;
+    for (const mark of marks) {
+      if (mark.line < 0 || mark.line >= buf.length) continue;
+      const marker = terminal.registerMarker(mark.line - cursor);
+      if (!marker) continue;
+      const prompt: { marker: IMarker; code?: number } = { marker };
+      prompts.push(prompt);
+      if (mark.code !== undefined) markStatus(prompt, mark.code);
+    }
+  };
   const jumpPrompt = (dir: 'up' | 'down'): void => {
-    const live = promptMarkers.filter((m) => !m.isDisposed).map((m) => m.line);
+    const live = promptMarks().map((m) => m.line);
     const target = pickPromptLine(live, terminal.buffer.active.viewportY, dir);
     if (target !== undefined) terminal.scrollToLine(target);
   };
@@ -142,6 +177,8 @@ export function createPtyInstance(
   return {
     terminal,
     serializeAddon,
+    promptMarks,
+    restorePromptMarks,
     dispose: () => {
       unregisterTheme();
       disposeTestExposure();
