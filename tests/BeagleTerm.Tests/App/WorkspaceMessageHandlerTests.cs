@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
@@ -27,10 +26,7 @@ public class WorkspaceMessageHandlerTests
         // (after bridge creation). Error path tests never reach them, so null! is safe.
         _handler = new WorkspaceMessageHandler(
             _sender, null!, null!,
-            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()),
-            new ConcurrentDictionary<string, int?>(),
-            new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>());
+            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
 
         _routes = new Dictionary<string, Func<JsonElement, Task>>();
         _handler.Register((type, handler) => _routes[type] = handler);
@@ -400,10 +396,7 @@ public class WorkspaceConnectionTimeoutTests
     {
         var resolver = new MockTransportResolver(mockManager);
         var handler = new WorkspaceMessageHandler(
-            _sender, null!, null!, resolver,
-            new ConcurrentDictionary<string, int?>(),
-            new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>());
+            _sender, null!, null!, resolver);
         return handler;
     }
 

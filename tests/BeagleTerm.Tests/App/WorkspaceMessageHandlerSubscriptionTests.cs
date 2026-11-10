@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using BeagleTerm.App;
@@ -73,10 +72,7 @@ public class WorkspaceMessageHandlerSubscriptionTests
     private static WorkspaceMessageHandler CreateHandler() =>
         new(new MessageSender(new NullTransport(), new JsonSerializerOptions()),
             null!, null!,
-            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()),
-            new ConcurrentDictionary<string, int?>(),
-            new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>());
+            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
 
     /// <summary>
     /// True when any delegate on the singleton's <paramref name="eventName"/> invocation list is

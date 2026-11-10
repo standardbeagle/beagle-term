@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
@@ -48,10 +47,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     private readonly PtySessionManager _ptySessionManager;
     private readonly SessionContextManager _sessionContextManager;
     private readonly ITransportResolver _transportResolver;
-    // Deferred PTY exit tracking (shared with PtyMessageHandler via MessageRouter)
-    private readonly ConcurrentDictionary<string, int?> _deferredPtyExits;
-    private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes;
-    private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
+    private readonly IPtyCreatedAnnouncer? _ptyCreated;
     private readonly SessionTransportRegistry _registry;
     private readonly BackgroundDoctorGate _doctorGate = new();
 
@@ -66,9 +62,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         PtySessionManager ptySessionManager,
         SessionContextManager sessionContextManager,
         ITransportResolver transportResolver,
-        ConcurrentDictionary<string, int?> deferredPtyExits,
-        ConcurrentDictionary<string, long> deferredPtyExitTimes,
-        ConcurrentDictionary<string, byte> ptyCreatedSent,
+        IPtyCreatedAnnouncer? ptyCreated = null,
         SessionTransportRegistry? registry = null)
     {
         _registry = registry ?? new SessionTransportRegistry();
@@ -76,9 +70,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         _ptySessionManager = ptySessionManager;
         _sessionContextManager = sessionContextManager;
         _transportResolver = transportResolver;
-        _deferredPtyExits = deferredPtyExits;
-        _deferredPtyExitTimes = deferredPtyExitTimes;
-        _ptyCreatedSent = ptyCreatedSent;
+        _ptyCreated = ptyCreated;
     }
 
     /// <summary>
@@ -412,9 +404,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             // attached from, which is what a reconcile must ask about.
             _sessionContextManager.RegisterBridgeSession(session.Id, transport!, daemonListedId: remoteSessionId);
 
-            _ptyCreatedSent.TryAdd(session.Id, 0);
-
-            _sender.Send("pty:created", new
+            void SendCreated() => _sender.Send("pty:created", new
             {
                 sessionId = session.Id,
                 command = session.Command,
@@ -427,13 +417,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 cwd = session.Cwd
             });
 
-            // Flush any deferred exit
-            if (_deferredPtyExits.TryRemove(session.Id, out var deferredExitCode))
-            {
-                _deferredPtyExitTimes.TryRemove(session.Id, out _);
-                _ptyCreatedSent.TryRemove(session.Id, out _);
-                _sender.Send("pty:exited", new { sessionId = session.Id, exitCode = deferredExitCode });
-            }
+            if (_ptyCreated is null) SendCreated();
+            else _ptyCreated.AnnounceCreated(session.Id, SendCreated);
         }
         catch (Exception ex)
         {

@@ -38,9 +38,7 @@ public sealed class WorkspaceReconcileIdSpaceTests
         using var sessions = new SessionManager();
         using var contexts = new SessionContextManager(managers, managers);
         using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
-            new TransportResolver(managers, managers),
-            new ConcurrentDictionary<string, int?>(), new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>(), registry);
+            new TransportResolver(managers, managers), registry: registry);
 
         var key = BridgeSessionContext.ComputeConnectionKey(Host);
         contexts.RegisterBridgeSession("sm-ps", Host);

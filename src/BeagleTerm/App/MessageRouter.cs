@@ -195,8 +195,7 @@ public sealed class MessageRouter : IDisposable
             _workspaceHandler = new WorkspaceMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 transportResolver,
-                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent,
-                _sessionTransportRegistry),
+                _ptyCoordinator, _sessionTransportRegistry),
 
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
             // restarted backend, ends the processes the daemon proves exited and reports the ones
@@ -243,7 +242,7 @@ public sealed class MessageRouter : IDisposable
             _pluginsHandler,
 
             new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager,
-                _ptyCoordinator.PtyCreatedSent, transportResolver, _sessionTransportRegistry, runtimeResolver),
+                _ptyCoordinator, transportResolver, _sessionTransportRegistry, runtimeResolver),
 
             new ConfigHandler(_dispatcher.Sender),
 

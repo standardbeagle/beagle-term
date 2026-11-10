@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
@@ -21,12 +20,12 @@ internal sealed class ConnectionHandler : IMessageHandler
     private readonly ITransportResolver? _transportResolver;
 
     /// <summary>
-    /// Shared with <see cref="PtyEventCoordinator"/> and <see cref="WorkspaceMessageHandler"/>:
-    /// every producer of <c>pty:created</c> must register the id here, or the coordinator defers
-    /// the session's exit for 10 s and then reports a bogus "exited before session was fully
-    /// created" plus a late <c>pty:exited</c>. This handler was the one producer that did not.
+    /// Every producer of <c>pty:created</c> announces through this, or the coordinator defers the
+    /// session's exit for 10 s and then reports a bogus "exited before session was fully created"
+    /// plus a late <c>pty:exited</c>. This handler used to mark the id itself and so never sent an
+    /// exit that arrived during the attach until that timeout.
     /// </summary>
-    private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
+    private readonly IPtyCreatedAnnouncer? _ptyCreated;
 
     /// <summary>
     /// Key → host for the attach dialog: a session manager registered on the key names its config,
@@ -40,7 +39,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         MessageSender sender,
         SessionContextManager sessionContextManager,
         PtySessionManager ptySessionManager,
-        ConcurrentDictionary<string, byte>? ptyCreatedSent = null,
+        IPtyCreatedAnnouncer? ptyCreated = null,
         ITransportResolver? transportResolver = null,
         SessionTransportRegistry? registry = null,
         SessionManagerBridgeResolver? routes = null)
@@ -51,7 +50,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         _sender = sender;
         _sessionContextManager = sessionContextManager;
         _ptySessionManager = ptySessionManager;
-        _ptyCreatedSent = ptyCreatedSent ?? new ConcurrentDictionary<string, byte>();
+        _ptyCreated = ptyCreated;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -415,10 +414,9 @@ internal sealed class ConnectionHandler : IMessageHandler
                 _sessionContextManager.RegisterBridgeSession(session.Id, config, daemonListedId: sessionId);
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PTY session={session.Id} connection={connectionKey}");
-                _ptyCreatedSent.TryAdd(session.Id, 0);
                 // The new local PTY id is the reply's sessionId; the request's (the remote one)
                 // is not echoed over it — MergeInto never overwrites.
-                _sender.ReplyAs("pty:created", ids, Fields(
+                void SendCreated() => _sender.ReplyAs("pty:created", ids, Fields(
                     ("sessionId", session.Id),
                     ("command", session.Command),
                     ("name", session.Name),
@@ -429,6 +427,9 @@ internal sealed class ConnectionHandler : IMessageHandler
                     ("rows", rows),
                     ("cwd", session.Cwd),
                     ("desktopId", desktopId)));
+
+                if (_ptyCreated is null) SendCreated();
+                else _ptyCreated.AnnounceCreated(session.Id, SendCreated);
             }
         }
         catch (Exception ex)

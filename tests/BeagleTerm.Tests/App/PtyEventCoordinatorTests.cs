@@ -44,6 +44,36 @@ public class PtyEventCoordinatorTests
         Assert.True(coordinator.DeferredPtyExits.ContainsKey("session-2"));
     }
 
+    // An attach whose session exits mid-attach: the exit is held, and announcing created releases
+    // it straight after — not on the 10 s timeout, and never before created.
+    [Fact]
+    public void AnnounceCreated_ReleasesAHeldExit_RightAfterCreated()
+    {
+        using var ptyManager = new PtySessionManager();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), _ => { });
+
+        ptyManager.RaiseSessionExited("attached", 7);
+        coordinator.AnnounceCreated("attached", () => sent.Add("pty:created"));
+
+        Assert.Equal(["pty:created", "pty:exited"], sent);
+        Assert.False(coordinator.DeferredPtyExits.ContainsKey("attached"));
+        Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
+    }
+
+    [Fact]
+    public void AnnounceCreated_WithNothingHeld_SendsCreatedAndMarksIt()
+    {
+        using var ptyManager = new PtySessionManager();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), _ => { });
+
+        coordinator.AnnounceCreated("live", () => sent.Add("pty:created"));
+
+        Assert.Equal(["pty:created"], sent);
+        Assert.True(coordinator.PtyCreatedSent.ContainsKey("live"));
+    }
+
     [Fact]
     public void MarkPtyCreatedSent_TracksSentState()
     {

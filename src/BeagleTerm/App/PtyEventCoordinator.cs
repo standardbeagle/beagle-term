@@ -5,10 +5,22 @@ using BeagleTerm.Pty;
 namespace BeagleTerm.App;
 
 /// <summary>
+/// What every producer of <c>pty:created</c> must do around sending it. A session can exit
+/// before its created message goes out; the exit is then held back
+/// (<see cref="PtyEventCoordinator"/>) and only this call releases it, in order, after created.
+/// </summary>
+internal interface IPtyCreatedAnnouncer
+{
+    /// <summary>Marks <paramref name="sessionId"/> as announced, runs
+    /// <paramref name="sendCreated"/>, then sends any <c>pty:exited</c> held back for it.</summary>
+    void AnnounceCreated(string sessionId, Action sendCreated);
+}
+
+/// <summary>
 /// Coordinates PTY session lifecycle events, owning the deferred exit
 /// race condition logic for fast-exiting processes.
 /// </summary>
-internal sealed class PtyEventCoordinator : IDisposable
+internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
 {
     private readonly PtySessionManager _ptySessionManager;
     private readonly Action<string, object> _send;
@@ -41,11 +53,21 @@ internal sealed class PtyEventCoordinator : IDisposable
 
     public ConcurrentDictionary<string, bool> BackgroundedPtySessions => _backgroundedPtySessions;
     public ConcurrentDictionary<string, int?> DeferredPtyExits => _deferredPtyExits;
-    public ConcurrentDictionary<string, long> DeferredPtyExitTimes => _deferredPtyExitTimes;
     public ConcurrentDictionary<string, byte> PtyCreatedSent => _ptyCreatedSent;
 
     public void MarkPtyCreatedSent(string sessionId)
         => _ptyCreatedSent[sessionId] = 0;
+
+    public void AnnounceCreated(string sessionId, Action sendCreated)
+    {
+        MarkPtyCreatedSent(sessionId);
+        sendCreated();
+
+        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode)) return;
+        _deferredPtyExitTimes.TryRemove(sessionId, out _);
+        _ptyCreatedSent.TryRemove(sessionId, out _);
+        _send("pty:exited", new { sessionId, exitCode });
+    }
 
     private void WireSessionExited()
     {

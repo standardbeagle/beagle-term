@@ -26,9 +26,7 @@ public sealed class WorkspaceOpenTabReplyTests
         using var sessions = new SessionManager();
         using var contexts = new SessionContextManager(unused, wsl);
         using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
-            new TransportResolver(unused, wsl),
-            new ConcurrentDictionary<string, int?>(), new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>());
+            new TransportResolver(unused, wsl));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 

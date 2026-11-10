@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
@@ -36,9 +35,7 @@ public sealed class BackgroundDoctorGateTests
     {
         var sender = new MessageSender(new NullTransport(), new JsonSerializerOptions());
         var handler = new WorkspaceMessageHandler(sender, null!, null!,
-            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()),
-            new ConcurrentDictionary<string, int?>(), new ConcurrentDictionary<string, long>(),
-            new ConcurrentDictionary<string, byte>());
+            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
         var config = new WorkspaceTransportConfig { Hostname = "100.64.0.10", Username = "beagle" };
 
         var runs = 0;
