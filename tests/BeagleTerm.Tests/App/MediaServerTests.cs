@@ -23,7 +23,7 @@ public sealed class MediaServerTests : IDisposable
 
     public MediaServerTests()
     {
-        _contexts = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contexts = new SessionContextManager(_bridgeManager, _bridgeManager);
         _server = new MediaServer(new ViewFileServer(), _contexts);
     }
 

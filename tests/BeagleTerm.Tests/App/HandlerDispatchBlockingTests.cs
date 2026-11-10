@@ -52,7 +52,7 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         _dispatcher = new MessageDispatcher(_transport);
         _sessionManager = new SessionManager();
         _bridgeManager = new FakeBridgeManager();
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         // The session the probes name explicitly. An absent sessionId means the LOCAL session,
         // which this fixture does not have (no local bridge manager), so every probe names this one.
         _contextManager.RegisterBridgeSession("default", new WslTransportConfig { Distro = "Ubuntu" });

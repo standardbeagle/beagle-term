@@ -35,7 +35,6 @@ namespace BeagleTerm.SessionServer;
 internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
     private readonly AcpService _acp;
-    private readonly ConcurrentDictionary<string, ServerClient> _clients;
 
     /// <summary>
     /// Ownership, transcript and detach state. Replaced a plain sessionId -> clientId map, which
@@ -63,7 +62,6 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
-        _clients = clients;
         _journal = new AgentSessionJournal("acp", transcripts);
         _surface = new AgentSurface("acp", _journal, clients);
         // Recovery is a courtesy; starting is not. A store that cannot be read must cost the

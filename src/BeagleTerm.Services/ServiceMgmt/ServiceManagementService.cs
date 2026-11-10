@@ -48,7 +48,6 @@ public sealed class ServiceManagementService
     public async Task<bool> StartServiceAsync(
         string name,
         bool wait = true,
-        int timeoutSeconds = 30,
         CancellationToken ct = default)
     {
         var args = wait

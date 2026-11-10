@@ -17,7 +17,7 @@ public class SessionContextManagerWaitTests : IDisposable
 
     public SessionContextManagerWaitTests()
     {
-        _manager = new SessionContextManager(_sessionManager, new FakeBridgeManager(), new FakeBridgeManager());
+        _manager = new SessionContextManager(new FakeBridgeManager(), new FakeBridgeManager());
     }
 
     public void Dispose()

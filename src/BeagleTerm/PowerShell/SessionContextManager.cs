@@ -44,27 +44,24 @@ public sealed class SessionContextManager : IDisposable
     /// </para>
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _sessionManagerAliases = new();
-    private readonly SessionManager _sessionManager;
     private readonly BridgeManagerSet _bridges;
     private readonly LocalSessionBridgeManager? _localBridgeManager;
     private readonly HashSet<TaskCompletionSource> _contextWaiters = new();
     private volatile bool _disposed;
 
     public SessionContextManager(
-        SessionManager sessionManager,
         ISessionBridgeManager workspaceBridgeManager,
         ISessionBridgeManager wslBridgeManager,
         LocalSessionBridgeManager? localBridgeManager = null)
-        : this(sessionManager,
+        : this(
             new BridgeManagerSet(workspaceBridgeManager, wslBridgeManager, localBridgeManager),
             localBridgeManager)
     {
     }
 
     public SessionContextManager(
-        SessionManager sessionManager, BridgeManagerSet bridges, LocalSessionBridgeManager? localBridgeManager)
+        BridgeManagerSet bridges, LocalSessionBridgeManager? localBridgeManager)
     {
-        _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _bridges = bridges ?? throw new ArgumentNullException(nameof(bridges));
         _localBridgeManager = localBridgeManager;
     }

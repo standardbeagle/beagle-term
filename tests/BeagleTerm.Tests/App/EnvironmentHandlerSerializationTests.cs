@@ -52,7 +52,7 @@ public sealed class EnvironmentHandlerSerializationTests : IDisposable
         _sessionManager = new SessionManager();
         _bridgeManager = new FakeBridgeManager();
         // WSL config routes through the wsl bridge manager argument (the FakeBridgeManager).
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
 
         _contextManager.RegisterBridgeSession(SessionId, new WslTransportConfig { Distro = "Ubuntu" });
 

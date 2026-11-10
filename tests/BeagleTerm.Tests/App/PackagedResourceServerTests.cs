@@ -36,7 +36,7 @@ public class PackagedResourceServerTests : IDisposable
         var pluginService = new PluginService(plugins, Path.Combine(_root, "plugins.kdl"));
         pluginService.ScanPlugins();
 
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         _server = new PackagedResourceServer(wwwroot, new ViewFileServer(), _contextManager, pluginService);
     }
 

@@ -46,7 +46,7 @@ public sealed class TerminalSocket : IAsyncDisposable
     /// <summary>
     /// Starts listening for connections on the Unix domain socket.
     /// </summary>
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public async Task StartAsync()
     {
         // Ensure socket directory exists with 0700 permissions
         var dir = Path.GetDirectoryName(SocketPath)!;

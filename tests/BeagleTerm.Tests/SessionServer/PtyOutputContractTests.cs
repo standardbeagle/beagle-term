@@ -202,7 +202,7 @@ public sealed class PtyOutputContractTests
                     if (ok) last = c;
                     return ok;
                 },
-                ResumeFn = () => process.ResumeAfterAttachAsync(last!),
+                ResumeFn = () => process.ResumeAfterAttachAsync(),
                 DetachIfFn = process.DetachIf,
                 HolderFn = () => process.AttachedClientId,
                 Owner = process,

@@ -39,7 +39,7 @@ public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>
         _sessionManager = inProcess.SessionManager;
         _workspaceBridgeManager = new FakeBridgeManager();
         _wslBridgeManager = new FakeBridgeManager();
-        _manager = new SessionContextManager(_sessionManager, _workspaceBridgeManager, _wslBridgeManager);
+        _manager = new SessionContextManager(_workspaceBridgeManager, _wslBridgeManager);
     }
 
     // The SessionManager is the fixture's and outlives this test.
@@ -48,24 +48,17 @@ public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>
     // --- Constructor validation ---
 
     [Fact]
-    public void Constructor_ThrowsOnNullSessionManager()
-    {
-        Assert.Throws<ArgumentNullException>(() =>
-            new SessionContextManager(null!, _workspaceBridgeManager, _wslBridgeManager));
-    }
-
-    [Fact]
     public void Constructor_ThrowsOnNullWorkspaceBridgeManager()
     {
         Assert.Throws<ArgumentNullException>(() =>
-            new SessionContextManager(_sessionManager, null!, _wslBridgeManager));
+            new SessionContextManager(null!, _wslBridgeManager));
     }
 
     [Fact]
     public void Constructor_ThrowsOnNullWslBridgeManager()
     {
         Assert.Throws<ArgumentNullException>(() =>
-            new SessionContextManager(_sessionManager, _workspaceBridgeManager, null!));
+            new SessionContextManager(_workspaceBridgeManager, null!));
     }
 
     // --- RegisterBridgeSession ---
@@ -507,6 +500,6 @@ public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>
             BridgeFactory = _ => Task.FromResult<ISessionBridge?>(bridge),
         };
         Assert.True(await localManager.TryInitializeAsync());
-        return (new SessionContextManager(sessionManager, new FakeBridgeManager(), new FakeBridgeManager(), localManager), bridge);
+        return (new SessionContextManager(new FakeBridgeManager(), new FakeBridgeManager(), localManager), bridge);
     }
 }

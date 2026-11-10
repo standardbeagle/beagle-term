@@ -46,13 +46,13 @@ public sealed class AgentSessionResolutionTests : IDisposable
     public AgentSessionResolutionTests()
     {
         _dispatcher = new MessageDispatcher(_transport);
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         // One session manager exists, so "unknown" below means genuinely unknown rather than
         // "nothing is registered at all".
         _contextManager.RegisterBridgeSession("wsl-1", new WslTransportConfig { Distro = "Ubuntu" });
 
         _acpHandler = new AcpMessageHandler(
-            _dispatcher.Sender, _sessionManager, _acpService, _contextManager);
+            _dispatcher.Sender, _acpService, _contextManager);
         _acpHandler.Register((type, h) => _routes[type] = h);
 
         _aiChatHandler = new AiChatMessageHandler(

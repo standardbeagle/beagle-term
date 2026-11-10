@@ -37,7 +37,7 @@ internal static class CrashDialog
             if (OperatingSystem.IsWindows())
                 return RunOnStaThread(() => WindowsDialog.Show(explanation, exception, reportText, reportPath, running, summary));
             if (OperatingSystem.IsLinux())
-                LinuxDialog(explanation, summary);
+                LinuxDialog(summary);
             else if (OperatingSystem.IsMacOS())
                 MacDialog(explanation, summary);
         }
@@ -84,7 +84,7 @@ internal static class CrashDialog
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
 
-    private static void LinuxDialog(CrashExplanation e, string summary)
+    private static void LinuxDialog(string summary)
     {
         if (!HasDisplay()) return;
         if (TryRun("zenity", "--error", "--title=BeagleTerm", "--width=520", "--no-markup", $"--text={summary}")) return;

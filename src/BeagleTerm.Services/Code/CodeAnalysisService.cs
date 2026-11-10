@@ -124,7 +124,7 @@ public sealed partial class CodeAnalysisService
                 continue;
 
             var lines = text.Split('\n');
-            functions.AddRange(ExtractFunctions(filePath, lines, text, lang));
+            functions.AddRange(ExtractFunctions(filePath, lines, lang));
         }
 
         if (name is not null)
@@ -154,7 +154,7 @@ public sealed partial class CodeAnalysisService
                 continue;
 
             var lines = text.Split('\n');
-            types.AddRange(ExtractTypes(filePath, lines, text, lang));
+            types.AddRange(ExtractTypes(filePath, lines, lang));
         }
 
         if (name is not null)
@@ -277,7 +277,7 @@ public sealed partial class CodeAnalysisService
         }
 
         var codeLines = totalLines - blankLines - commentLines;
-        var functions = ExtractFunctions(filePath, lines, text, lang);
+        var functions = ExtractFunctions(filePath, lines, lang);
 
         var maxComplexity = functions.Length > 0 ? functions.Max(f => f.CyclomaticComplexity) : 0;
         var avgComplexity = functions.Length > 0 ? functions.Average(f => f.CyclomaticComplexity) : 0;
@@ -337,7 +337,7 @@ public sealed partial class CodeAnalysisService
             var lines = text.Split('\n');
             totalLines += lines.Length;
 
-            var functions = ExtractFunctions(filePath, lines, text, lang);
+            var functions = ExtractFunctions(filePath, lines, lang);
             totalFunctions += functions.Length;
             totalComplexity += functions.Sum(f => f.CyclomaticComplexity);
         }
@@ -743,18 +743,18 @@ public sealed partial class CodeAnalysisService
         return symbols;
     }
 
-    private static FunctionSymbol[] ExtractFunctions(string filePath, string[] lines, string text, CodeLanguage lang)
+    private static FunctionSymbol[] ExtractFunctions(string filePath, string[] lines, CodeLanguage lang)
     {
         return lang switch
         {
-            CodeLanguage.CSharp => ExtractCSharpFunctions(filePath, lines, text),
-            CodeLanguage.TypeScript or CodeLanguage.JavaScript => ExtractTsFunctions(filePath, lines, text, lang),
+            CodeLanguage.CSharp => ExtractCSharpFunctions(filePath, lines),
+            CodeLanguage.TypeScript or CodeLanguage.JavaScript => ExtractTsFunctions(filePath, lines, lang),
             CodeLanguage.Python => ExtractPythonFunctions(filePath, lines),
             _ => [],
         };
     }
 
-    private static FunctionSymbol[] ExtractCSharpFunctions(string filePath, string[] lines, string text)
+    private static FunctionSymbol[] ExtractCSharpFunctions(string filePath, string[] lines)
     {
         var functions = new List<FunctionSymbol>();
 
@@ -803,7 +803,7 @@ public sealed partial class CodeAnalysisService
         return functions.ToArray();
     }
 
-    private static FunctionSymbol[] ExtractTsFunctions(string filePath, string[] lines, string text, CodeLanguage lang)
+    private static FunctionSymbol[] ExtractTsFunctions(string filePath, string[] lines, CodeLanguage lang)
     {
         var functions = new List<FunctionSymbol>();
 
@@ -947,7 +947,7 @@ public sealed partial class CodeAnalysisService
         return functions.ToArray();
     }
 
-    private static List<TypeSymbol> ExtractTypes(string filePath, string[] lines, string text, CodeLanguage lang)
+    private static List<TypeSymbol> ExtractTypes(string filePath, string[] lines, CodeLanguage lang)
     {
         return lang switch
         {

@@ -49,7 +49,7 @@ internal sealed class ServiceContainer : IDisposable
         // The composition root's one list of transports. Everything else is handed the set.
         Bridges = new BridgeManagerSet(
             WorkspaceConnectionManager.Default, WslConnectionManager.Default, _localBridgeManager);
-        SessionContextManager = new SessionContextManager(sessionManager, Bridges, _localBridgeManager);
+        SessionContextManager = new SessionContextManager(Bridges, _localBridgeManager);
         ConnectionProfileService = new ConnectionProfileService(SessionStore);
         ViewFileServer = new();
         MediaServer = new MediaServer(ViewFileServer, SessionContextManager);

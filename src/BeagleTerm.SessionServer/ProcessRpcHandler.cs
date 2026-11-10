@@ -906,7 +906,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
         finally
         {
-            await managed.ResumeAfterAttachAsync(client);
+            await managed.ResumeAfterAttachAsync();
         }
     }
 

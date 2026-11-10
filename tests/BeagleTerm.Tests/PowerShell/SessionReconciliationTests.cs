@@ -21,7 +21,7 @@ public class SessionReconciliationTests : IDisposable
         _sessionManager = new SessionManager();
         _workspaceBridgeManager = new FakeBridgeManager();
         _wslBridgeManager = new FakeBridgeManager();
-        _manager = new SessionContextManager(_sessionManager, _workspaceBridgeManager, _wslBridgeManager);
+        _manager = new SessionContextManager(_workspaceBridgeManager, _wslBridgeManager);
     }
 
     public void Dispose()

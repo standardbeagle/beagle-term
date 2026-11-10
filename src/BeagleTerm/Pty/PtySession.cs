@@ -200,7 +200,7 @@ public sealed class PtySession : IDisposable
         if (transportKind == LocalTransportConfig.LocalKind)
         {
             _terminalSocket = new TerminalSocket(Id);
-            await _terminalSocket.StartAsync(cancellationToken);
+            await _terminalSocket.StartAsync();
             TerminalSocketEnvironment.Apply(environment, _terminalSocket.SocketPath, _terminalSocket.AuthKey, Id);
 
             // Propagate control socket env vars so child processes can reach the app-level control socket

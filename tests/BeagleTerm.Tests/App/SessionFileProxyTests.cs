@@ -36,7 +36,7 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
         _fileServer = new ViewFileServer();
         _sessionManager = new SessionManager();
         _bridgeManager = new FakeBridgeManager();
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
     }
 
     public Task InitializeAsync()

@@ -8,15 +8,12 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class FileMessageHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    private readonly SessionManager _sessionManager;
     private readonly SessionContextManager _sessionContextManager;
     private readonly Func<string?, ISessionContext> _contextResolver;
 
-    public FileMessageHandler(MessageSender sender, SessionManager sessionManager,
-        SessionContextManager sessionContextManager)
+    public FileMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
     {
         _sender = sender;
-        _sessionManager = sessionManager;
         _sessionContextManager = sessionContextManager;
         _contextResolver = GetContext;
     }
@@ -26,11 +23,9 @@ internal sealed class FileMessageHandler : IMessageHandler
     /// </summary>
     internal FileMessageHandler(
         MessageSender sender,
-        SessionManager sessionManager,
         Func<string?, ISessionContext> contextResolver)
     {
         _sender = sender;
-        _sessionManager = sessionManager;
         _sessionContextManager = null!;
         _contextResolver = contextResolver;
     }

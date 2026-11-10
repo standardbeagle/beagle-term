@@ -27,7 +27,7 @@ public sealed class HistoryHandlerTests : IDisposable
     public HistoryHandlerTests()
     {
         _dispatcher = new MessageDispatcher(_transport);
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         // A WSL session exists, so the manager is not empty — but nothing is registered as local.
         _contextManager.RegisterBridgeSession("wsl-1", new WslTransportConfig { Distro = "Ubuntu" });
 

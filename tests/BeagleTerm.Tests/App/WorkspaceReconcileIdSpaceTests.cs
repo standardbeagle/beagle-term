@@ -36,7 +36,7 @@ public sealed class WorkspaceReconcileIdSpaceTests
         var managers = new StubBridgeManager();
         var registry = new SessionTransportRegistry();
         using var sessions = new SessionManager();
-        using var contexts = new SessionContextManager(sessions, managers, managers);
+        using var contexts = new SessionContextManager(managers, managers);
         using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
             new TransportResolver(managers, managers),
             new ConcurrentDictionary<string, int?>(), new ConcurrentDictionary<string, long>(),

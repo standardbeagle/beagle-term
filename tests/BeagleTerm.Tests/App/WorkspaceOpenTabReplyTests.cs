@@ -24,7 +24,7 @@ public sealed class WorkspaceOpenTabReplyTests
         var wsl = new AnsweringBridgeManager();
         var unused = new AnsweringBridgeManager();
         using var sessions = new SessionManager();
-        using var contexts = new SessionContextManager(sessions, unused, wsl);
+        using var contexts = new SessionContextManager(unused, wsl);
         using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
             new TransportResolver(unused, wsl),
             new ConcurrentDictionary<string, int?>(), new ConcurrentDictionary<string, long>(),

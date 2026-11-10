@@ -25,7 +25,7 @@ public sealed class ConnectionControlReplyTests : IDisposable
 
     public ConnectionControlReplyTests()
     {
-        _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         var sender = new MessageSender(new Transport(_messages),
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         new ConnectionHandler(sender, _contextManager, _ptySessionManager, transportResolver: new Resolver())

@@ -14,7 +14,7 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
 
         var displayName = GetDisplayName(psObject, kind.Value);
         var (columns, columnValues) = GetTableColumns(psObject, kind.Value);
-        var actions = GetActions(psObject, kind.Value);
+        var actions = GetActions(kind.Value);
 
         return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues, actions: actions);
     }
@@ -214,7 +214,7 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
         };
     }
 
-    private static List<ObjectAction> GetActions(PSObject psObject, ObjectKind kind)
+    private static List<ObjectAction> GetActions(ObjectKind kind)
     {
         return kind switch
         {

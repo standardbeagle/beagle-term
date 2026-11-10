@@ -24,7 +24,6 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<string, ServerClient> _clients;
     private CopilotClient? _client;
     private readonly SemaphoreSlim _clientLock = new(1, 1);
     private readonly ConcurrentDictionary<string, SessionWrapper> _sessions = new();
@@ -46,7 +45,6 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     public CopilotRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
-        _clients = clients;
         _journal = new AgentSessionJournal("copilot", transcripts);
         _surface = new AgentSurface("copilot", _journal, clients);
         // See AcpRpcHandler: a store that cannot be read costs the recovered chats, not the daemon.

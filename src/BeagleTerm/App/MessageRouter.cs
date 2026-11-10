@@ -205,7 +205,7 @@ public sealed class MessageRouter : IDisposable
 
             new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),
 
-            new FileMessageHandler(_dispatcher.Sender, _sessionManager, _services.SessionContextManager),
+            new FileMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -214,7 +214,7 @@ public sealed class MessageRouter : IDisposable
                 _services.SessionContextManager),
 
             _acpHandler = new AcpMessageHandler(
-                _dispatcher.Sender, _sessionManager, _services.AcpService,
+                _dispatcher.Sender, _services.AcpService,
                 _services.SessionContextManager),
 
             new JobMessageHandler(_dispatcher.Sender, runtimeResolver),

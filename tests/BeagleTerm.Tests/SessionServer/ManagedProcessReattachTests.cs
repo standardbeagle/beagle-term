@@ -234,7 +234,7 @@ public class ManagedProcessReattachTests
         Assert.True(process.TryClaim(newClient, cols: null, rows: null, takeover: holder.Id));
 
         gate.Release();
-        await process.ResumeAfterAttachAsync(newClient);
+        await process.ResumeAfterAttachAsync();
 
         await WaitUntilAsync(() => Harness.Decode(newSink)
             .Any(s => s.Contains("\"line\":1", StringComparison.Ordinal)));
@@ -417,7 +417,7 @@ public class ManagedProcessReattachTests
         await Task.Delay(100);
         Assert.Empty(Harness.Decode(newSink));
 
-        await h.Process.ResumeAfterAttachAsync(newClient);
+        await h.Process.ResumeAfterAttachAsync();
 
         Assert.Contains(Harness.Decode(newSink),
             s => s.Contains("earlier-transcript", StringComparison.Ordinal));
@@ -458,7 +458,7 @@ public class ManagedProcessReattachTests
 
         Assert.Empty(Harness.Decode(newSink)); // nothing may precede the reply
 
-        await h.Process.ResumeAfterAttachAsync(newClient);
+        await h.Process.ResumeAfterAttachAsync();
         await WaitUntilAsync(() => Harness.Decode(newSink)
             .Any(s => s.Contains("\"n\":3", StringComparison.Ordinal)));
 
@@ -479,7 +479,7 @@ public class ManagedProcessReattachTests
         // Stand in for a drain that is mid-send when the process is torn down.
         Assert.True(await gate.WaitAsync(TimeSpan.FromSeconds(5)));
         var (client, _) = Harness.NewClient();
-        var parked = h.Process.ResumeAfterAttachAsync(client);
+        var parked = h.Process.ResumeAfterAttachAsync();
         Assert.False(parked.IsCompleted);
 
         h.Process.Dispose();

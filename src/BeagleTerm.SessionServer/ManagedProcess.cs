@@ -531,7 +531,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows, string? takeover = null)
     {
         if (!TryClaim(client, cols, rows, takeover)) return false;
-        await ResumeAfterAttachAsync(client);
+        await ResumeAfterAttachAsync();
         return true;
     }
 
@@ -598,7 +598,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// the screen (or, for a pipe, replays the transcript from the top) to the holder, releases
     /// the claim's hold, and drains whatever followed.
     /// </summary>
-    public Task ResumeAfterAttachAsync(ServerClient client) => _pump.ResumeAsync();
+    public Task ResumeAfterAttachAsync() => _pump.ResumeAsync();
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {

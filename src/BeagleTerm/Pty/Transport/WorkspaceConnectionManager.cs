@@ -271,7 +271,7 @@ public static class ConnectionTimeout
         }
         catch (Exception ex)
         {
-            EmitFailure(onState, connectionKey, ex, deadline.Budget,
+            EmitFailure(onState, connectionKey, ex,
                 callerCancelled: ct.IsCancellationRequested);
             throw;
         }
@@ -334,7 +334,7 @@ public static class ConnectionTimeout
         }
         catch (Exception ex)
         {
-            EmitFailure(onState, connectionKey, ex, deadline.Budget,
+            EmitFailure(onState, connectionKey, ex,
                 callerCancelled: ct.IsCancellationRequested);
             throw;
         }
@@ -372,7 +372,6 @@ public static class ConnectionTimeout
         Action<ConnectionStateChangedEventArgs> onState,
         string connectionKey,
         Exception ex,
-        TimeSpan deadline,
         bool callerCancelled)
     {
         var reason = ClassifyException(ex, callerCancelled);

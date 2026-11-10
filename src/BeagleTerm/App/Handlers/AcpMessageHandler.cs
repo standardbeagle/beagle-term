@@ -40,7 +40,6 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 {
     private readonly MessageSender _sender;
-    private readonly SessionManager _sessionManager;
     private readonly AcpService _acpService;
     private readonly SessionContextManager _contextManager;
 
@@ -64,11 +63,10 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private int _disposed;
 
     public AcpMessageHandler(
-        MessageSender sender, SessionManager sessionManager, AcpService acpService,
+        MessageSender sender, AcpService acpService,
         SessionContextManager contextManager)
     {
         _sender = sender;
-        _sessionManager = sessionManager;
         _acpService = acpService;
         _contextManager = contextManager;
 

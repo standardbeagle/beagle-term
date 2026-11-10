@@ -75,7 +75,7 @@ public sealed class ControlSocket : IAsyncDisposable
     /// mirroring <c>SessionServer.StartAsync</c> — and success/failure is reported through
     /// <see cref="IsListening"/> so the caller can decline to advertise a dead socket.
     /// </summary>
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public async Task StartAsync()
     {
         var step = "init";
         try

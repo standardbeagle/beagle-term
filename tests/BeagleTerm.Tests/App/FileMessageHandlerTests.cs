@@ -26,7 +26,7 @@ public class FileMessageHandlerTests : IDisposable
         _sender = new MessageSender(_transport, jsonOptions);
 
         _context = new StubSessionContext();
-        var handler = new FileMessageHandler(_sender, null!, _ => _context);
+        var handler = new FileMessageHandler(_sender, _ => _context);
 
         _routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => _routes[type] = h);
@@ -137,7 +137,7 @@ public class FileMessageHandlerTests : IDisposable
     {
         string? seen = null;
         var recordingContext = new StubSessionContext();
-        var handler = new FileMessageHandler(_sender, null!, id =>
+        var handler = new FileMessageHandler(_sender, id =>
         {
             seen = id;
             return recordingContext;
