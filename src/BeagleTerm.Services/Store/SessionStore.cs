@@ -618,13 +618,13 @@ public sealed class SessionStore : IDisposable
 
     private static DesktopAttachment ReadDesktopAttachment(SqliteDataReader reader) => new()
     {
-        AttachmentId = reader.GetString(reader.GetOrdinal("attachment_id")),
-        DesktopId = reader.GetString(reader.GetOrdinal("desktop_id")),
+        AttachmentId = GetString(reader, "attachment_id"),
+        DesktopId = GetString(reader, "desktop_id"),
         OwnerProcessId = GetNullableString(reader, "owner_process_id"),
         Command = GetNullableString(reader, "command"),
         SourceKind = GetNullableString(reader, "source_kind"),
         SourceUri = GetNullableString(reader, "source_uri"),
-        CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at"))),
+        CreatedAt = GetTimestamp(reader, "created_at"),
         Kind = GetNullableString(reader, "kind") ?? DesktopAttachmentKinds.Pty,
         DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
         PayloadJson = GetNullableString(reader, "payload_json"),
@@ -1040,11 +1040,11 @@ public sealed class SessionStore : IDisposable
     {
         return new ConnectionProfile
         {
-            Id = reader.GetString(reader.GetOrdinal("id")),
-            Name = reader.GetString(reader.GetOrdinal("name")),
-            TransportKind = reader.GetString(reader.GetOrdinal("transport_kind")),
+            Id = GetString(reader, "id"),
+            Name = GetString(reader, "name"),
+            TransportKind = GetString(reader, "transport_kind"),
             Hostname = GetNullableString(reader, "hostname"),
-            Port = reader.GetInt32(reader.GetOrdinal("port")),
+            Port = GetInt(reader, "port"),
             Username = GetNullableString(reader, "username"),
             Distro = GetNullableString(reader, "distro"),
             Container = GetNullableString(reader, "container"),
@@ -1053,28 +1053,23 @@ public sealed class SessionStore : IDisposable
             SshConfigHost = GetNullableString(reader, "ssh_config_host"),
             Color = GetNullableString(reader, "color"),
             Icon = GetNullableString(reader, "icon"),
-            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
-            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
-            UpdatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("updated_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            SortOrder = GetInt(reader, "sort_order"),
+            CreatedAt = GetTimestamp(reader, "created_at"),
+            UpdatedAt = GetTimestamp(reader, "updated_at"),
         };
     }
-
-    private static DateTime? ParseNullableUtc(string? value)
-        => string.IsNullOrEmpty(value)
-            ? null
-            : DateTime.Parse(value, null, System.Globalization.DateTimeStyles.RoundtripKind);
 
     private static Desktop ReadDesktop(SqliteDataReader reader)
     {
         return new Desktop
         {
-            Id = reader.GetString(reader.GetOrdinal("id")),
-            Name = reader.GetString(reader.GetOrdinal("name")),
-            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
-            IsActive = reader.GetInt32(reader.GetOrdinal("is_active")) != 0,
-            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
-            UpdatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("updated_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
-            DetachedAt = ParseNullableUtc(GetNullableString(reader, "detached_at")),
+            Id = GetString(reader, "id"),
+            Name = GetString(reader, "name"),
+            SortOrder = GetInt(reader, "sort_order"),
+            IsActive = GetBool(reader, "is_active"),
+            CreatedAt = GetTimestamp(reader, "created_at"),
+            UpdatedAt = GetTimestamp(reader, "updated_at"),
+            DetachedAt = GetNullableTimestamp(reader, "detached_at"),
         };
     }
 
@@ -1083,20 +1078,20 @@ public sealed class SessionStore : IDisposable
         var pidOrd = reader.GetOrdinal("pid");
         return new DesktopProcess
         {
-            Id = reader.GetString(reader.GetOrdinal("id")),
-            DesktopId = reader.GetString(reader.GetOrdinal("desktop_id")),
-            Name = reader.GetString(reader.GetOrdinal("name")),
-            Type = reader.GetString(reader.GetOrdinal("type")),
+            Id = GetString(reader, "id"),
+            DesktopId = GetString(reader, "desktop_id"),
+            Name = GetString(reader, "name"),
+            Type = GetString(reader, "type"),
             Command = GetNullableString(reader, "command"),
             ConnectionProfileId = GetNullableString(reader, "connection_profile_id"),
             SourceKind = GetNullableString(reader, "source_kind"),
             SourceUri = GetNullableString(reader, "source_uri"),
             Cwd = GetNullableString(reader, "cwd"),
-            State = reader.GetString(reader.GetOrdinal("state")),
+            State = GetString(reader, "state"),
             Pid = reader.IsDBNull(pidOrd) ? null : reader.GetInt32(pidOrd),
-            IsForeground = reader.GetInt32(reader.GetOrdinal("is_foreground")) != 0,
-            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
-            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            IsForeground = GetBool(reader, "is_foreground"),
+            SortOrder = GetInt(reader, "sort_order"),
+            CreatedAt = GetTimestamp(reader, "created_at"),
             DaemonProcessId = GetNullableString(reader, "daemon_process_id"),
             DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
             SessionKey = GetNullableString(reader, "session_key"),
@@ -1130,11 +1125,11 @@ public sealed class SessionStore : IDisposable
         {
             Id = reader.GetInt64(reader.GetOrdinal("id")),
             ConnectionProfileId = GetNullableString(reader, "connection_profile_id"),
-            SourceKind = reader.GetString(reader.GetOrdinal("source_kind")),
+            SourceKind = GetString(reader, "source_kind"),
             SourceUri = GetNullableString(reader, "source_uri"),
             Cwd = GetNullableString(reader, "cwd"),
             Command = GetNullableString(reader, "command"),
-            UsedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("used_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            UsedAt = GetTimestamp(reader, "used_at"),
         };
     }
 
@@ -1142,16 +1137,16 @@ public sealed class SessionStore : IDisposable
     {
         return new PtySessionRecord
         {
-            Id = reader.GetString(reader.GetOrdinal("id")),
-            Name = reader.GetString(reader.GetOrdinal("name")),
-            Command = reader.GetString(reader.GetOrdinal("command")),
-            Cwd = reader.GetString(reader.GetOrdinal("cwd")),
-            Host = reader.GetString(reader.GetOrdinal("host")),
-            TransportKind = reader.GetString(reader.GetOrdinal("transport_kind")),
-            Pid = reader.GetInt32(reader.GetOrdinal("pid")),
-            State = reader.GetString(reader.GetOrdinal("state")),
-            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
-            LastAttachedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("last_attached_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            Id = GetString(reader, "id"),
+            Name = GetString(reader, "name"),
+            Command = GetString(reader, "command"),
+            Cwd = GetString(reader, "cwd"),
+            Host = GetString(reader, "host"),
+            TransportKind = GetString(reader, "transport_kind"),
+            Pid = GetInt(reader, "pid"),
+            State = GetString(reader, "state"),
+            CreatedAt = GetTimestamp(reader, "created_at"),
+            LastAttachedAt = GetTimestamp(reader, "last_attached_at"),
         };
     }
 
@@ -1160,6 +1155,26 @@ public sealed class SessionStore : IDisposable
         var ordinal = reader.GetOrdinal(column);
         return reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
     }
+
+    private static string GetString(SqliteDataReader reader, string column)
+        => reader.GetString(reader.GetOrdinal(column));
+
+    private static int GetInt(SqliteDataReader reader, string column)
+        => reader.GetInt32(reader.GetOrdinal(column));
+
+    private static bool GetBool(SqliteDataReader reader, string column) => GetInt(reader, column) != 0;
+
+    // Timestamps are written with ToString("o"). Read them back the same way, independent of
+    // culture and keeping their Kind: a plain DateTime.Parse turns a UTC value into local time.
+    private static DateTime GetTimestamp(SqliteDataReader reader, string column)
+        => ParseTimestamp(GetString(reader, column));
+
+    private static DateTime? GetNullableTimestamp(SqliteDataReader reader, string column)
+        => GetNullableString(reader, column) is { Length: > 0 } value ? ParseTimestamp(value) : null;
+
+    private static DateTime ParseTimestamp(string value)
+        => DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind);
 
     // -- Migrations -----------------------------------------------------------
 
