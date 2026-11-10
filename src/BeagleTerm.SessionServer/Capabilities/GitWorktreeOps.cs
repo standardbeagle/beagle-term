@@ -1,4 +1,3 @@
-using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell.Git;
 
 namespace BeagleTerm.SessionServer.Capabilities;

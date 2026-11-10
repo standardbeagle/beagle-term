@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;

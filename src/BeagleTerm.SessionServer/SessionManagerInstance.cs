@@ -4,7 +4,6 @@ using System.Text.Json.Serialization;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
-using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 using Porta.Pty;
 

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Management.Automation.Runspaces;
-using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Layout;
@@ -8,7 +7,6 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
-using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
 

@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
-using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 

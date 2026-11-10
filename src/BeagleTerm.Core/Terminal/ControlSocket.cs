@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text.Json;
-using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 
 namespace BeagleTerm.Terminal;

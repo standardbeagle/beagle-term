@@ -1,5 +1,4 @@
 using BeagleTerm.Terminal;
-using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 

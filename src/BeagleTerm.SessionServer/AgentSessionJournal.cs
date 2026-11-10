@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 

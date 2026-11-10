@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
-using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 

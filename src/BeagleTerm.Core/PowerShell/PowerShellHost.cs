@@ -1,7 +1,5 @@
-using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
-using System.Text;
 using BeagleTerm.PowerShell.Types;
 using PsBash.Core.Runtime;
 using PsBash.Core.Transpiler;

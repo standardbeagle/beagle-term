@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.PowerShell.Network;
 using BeagleTerm.Terminal;
-using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
