@@ -36,8 +36,6 @@ public sealed class PtyStreamMonitor
 
     // These are tracked for future use but not currently used in mode decisions
 #pragma warning disable CS0414 // Field is assigned but never used
-    private bool _applicationCursorKeys;
-    private bool _bracketedPasteMode;
 #pragma warning restore CS0414
 
     // Debounce rapid mode changes
@@ -147,8 +145,6 @@ public sealed class PtyStreamMonitor
             _buffer.Clear();
             _alternateScreenActive = false;
             _mouseTrackingEnabled = false;
-            _applicationCursorKeys = false;
-            _bracketedPasteMode = false;
             _cursorPositionRequested = false;
             _lastCursorRow = 0;
 
@@ -215,18 +211,6 @@ public sealed class PtyStreamMonitor
 
             case AnsiTokenType.MouseTrackingOff:
                 _mouseTrackingEnabled = false;
-                break;
-
-            case AnsiTokenType.ApplicationCursorKeys:
-                _applicationCursorKeys = true;
-                break;
-
-            case AnsiTokenType.BracketedPasteOn:
-                _bracketedPasteMode = true;
-                break;
-
-            case AnsiTokenType.BracketedPasteOff:
-                _bracketedPasteMode = false;
                 break;
 
             case AnsiTokenType.CursorPositionRequest:

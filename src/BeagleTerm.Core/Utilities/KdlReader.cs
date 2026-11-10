@@ -8,13 +8,11 @@ internal ref struct KdlReader
 {
     private readonly ReadOnlySpan<char> _content;
     private int _pos;
-    private int _depth;
 
     public KdlReader(ReadOnlySpan<char> content)
     {
         _content = content;
         _pos = 0;
-        _depth = 0;
     }
 
     /// <summary>
@@ -86,7 +84,6 @@ internal ref struct KdlReader
             if (_pos < _content.Length && _content[_pos] == '{')
             {
                 _pos++;
-                _depth++;
                 return true;
             }
         }
@@ -105,7 +102,6 @@ internal ref struct KdlReader
         if (_pos < _content.Length && _content[_pos] == '{')
         {
             _pos++;
-            _depth++;
             return true;
         }
         return false;
@@ -129,7 +125,6 @@ internal ref struct KdlReader
         if (_content[_pos] == '}')
         {
             _pos++;
-            _depth--;
             return false;
         }
 

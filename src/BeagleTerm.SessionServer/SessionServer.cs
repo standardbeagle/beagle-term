@@ -150,7 +150,6 @@ public sealed class SessionServer : IAsyncDisposable
     private Task? _acceptTask;
     private int _disposed;
     private readonly bool _localMode;
-    private readonly int _requestedPort;
 
     public string SocketPath => _socketPath;
 
@@ -216,7 +215,6 @@ public sealed class SessionServer : IAsyncDisposable
     public SessionServer(int port)
     {
         _localMode = true;
-        _requestedPort = port;
         _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(
             port == 0 ? "local-server" : $"local-server-{port}-{Environment.ProcessId}");
         _pidPath = string.Empty;

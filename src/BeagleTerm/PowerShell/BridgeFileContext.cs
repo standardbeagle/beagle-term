@@ -12,21 +12,13 @@ namespace BeagleTerm.PowerShell;
 internal sealed class BridgeFileContext : ISessionFiles
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
-    /// <summary>Lazily resolved — see BridgeEnvContext for why this cannot be a captured value.</summary>
-    private readonly Func<string> _sessionId;
-    private readonly JsonSerializerOptions _jsonOptions;
 
     internal const string TruncatedForEditMessage =
         "The file could not be read completely (it changed while being read, or has no fixed size), so it cannot be edited safely";
 
-    public BridgeFileContext(
-        Func<CancellationToken, Task<ISessionBridge>> getBridge,
-        Func<string> sessionId,
-        JsonSerializerOptions jsonOptions)
+    public BridgeFileContext(Func<CancellationToken, Task<ISessionBridge>> getBridge)
     {
         _getBridge = getBridge;
-        _sessionId = sessionId;
-        _jsonOptions = jsonOptions;
     }
 
     public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(

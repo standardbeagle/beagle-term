@@ -113,7 +113,7 @@ public class BridgeFileContextEditReadTests
     }
 
     private static BridgeFileContext Context(FakeBridge bridge)
-        => new(_ => Task.FromResult<ISessionBridge>(bridge), () => "owner", new JsonSerializerOptions());
+        => new(_ => Task.FromResult<ISessionBridge>(bridge));
 
     private static Task<FileEditRead> ReadAsync(object reply)
     {

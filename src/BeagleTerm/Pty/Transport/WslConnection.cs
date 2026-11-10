@@ -135,12 +135,6 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private const int DaemonDeathConsecutiveThreshold = 3;
 
     /// <summary>
-    /// Timeout for collecting stderr after the bridge process exits.
-    /// 10s allows slow WSL startup or large error messages to be captured.
-    /// </summary>
-    private const int StderrCollectionTimeoutMs = 10_000;
-
-    /// <summary>
     /// Timeout for the health RPC probe used to verify the bridge is alive.
     /// The daemon's health handler opens a PowerShell runspace to confirm readiness;
     /// the FIRST runspace open on a cold daemon was measured at ~10s on WSL (≈4-5s warm),

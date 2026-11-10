@@ -168,13 +168,12 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         private readonly NetRpcHandler _owner;
         private readonly ServerClient _client;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Task _loop;
 
         private Poller(NetRpcHandler owner, ServerClient client)
         {
             _owner = owner;
             _client = client;
-            _loop = RunAsync(_cts.Token);
+            _ = RunAsync(_cts.Token);
         }
 
         public static Poller Start(NetRpcHandler owner, ServerClient client) => new(owner, client);
