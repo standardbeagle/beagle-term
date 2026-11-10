@@ -131,3 +131,41 @@ test('PTY detached output replays into scrollback after a page reload', async ({
     await ctx.close();
   }
 });
+
+/**
+ * The exit-status bars of a LIVE terminal survive a reload. The reattach paints the daemon's
+ * current screen (TerminalSerializer), and a status lives on the prompt line there and is re-emitted
+ * as OSC 133;A + 133;D ahead of the line — without that the bars of every finished command vanished
+ * on reload while the text came back.
+ */
+test('a live PTY keeps its OSC 133 exit-status bars after a page reload', async ({ browser }) => {
+  await closeAllSessions();
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    await waitForSession(page, '/?auto-session');
+    await textarea(page).fill('/x bash');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 45_000 });
+    await focusXterm(page);
+    await page.keyboard.type(
+      `printf '\\033]133;A\\007ok-line\\n\\033]133;D;0\\007\\033]133;A\\007bad-line\\n\\033]133;D;3\\007'; echo DONE-RELOAD`
+    );
+    await page.keyboard.press('Enter');
+    await expect(xtermContainer(page)).toContainText('DONE-RELOAD', { timeout: 20_000 });
+    const ok = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-ok');
+    const fail = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-fail');
+    await expect(ok).toHaveCount(1);
+    await expect(fail).toHaveCount(1);
+
+    await page.goto('/');
+    await expect(xtermContainer(page), 'the terminal did not come back after the reload').toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toContain('DONE-RELOAD');
+
+    await expect(ok).toHaveCount(1, { timeout: 10_000 });
+    await expect(fail).toHaveCount(1);
+    await expect(fail).toHaveAttribute('title', 'Exit status 3');
+  } finally {
+    await ctx.close();
+  }
+});
