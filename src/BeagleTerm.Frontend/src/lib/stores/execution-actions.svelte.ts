@@ -20,7 +20,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
-import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
+import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { appendExecution } from './desktop-shared';
@@ -886,7 +886,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
     // A hidden/minimized window never runs requestAnimationFrame, so rAF-only batching let
-    // outputBuffers grow unbounded until terminal:complete finally flushed it — a long streaming
+    // outputBuffers grow unbounded until sm:complete finally flushed it — a long streaming
     // command left running in a backgrounded window accumulated its entire output in memory.
     const HIDDEN_FLUSH_INTERVAL_MS = 250;
     // Independent of visibility: a single burst this large forces an immediate flush rather than
@@ -954,113 +954,6 @@ export function createExecutionActions(ctx: DesktopContext) {
       clearPendingFlush();
       outputBuffers.clear();
     });
-
-    unsubs.push(
-      on<TerminalStartedPayload>('terminal:started', (payload) => {
-        const { executionId, command, sessionId } = payload;
-        perfCommandStarted(executionId);
-        const match = ctx.findProcessBySessionId(sessionId);
-        if (!match) return;
-
-        ctx.setExecutionProcess(executionId, match.processId);
-
-        flushSync(() => {
-          ctx.updateProcessState(match.processId, (state) => {
-            // Check if execution with this ID already exists (prevent duplicates)
-            if (state.executions.some((e) => e.id === executionId)) {
-              return;
-            }
-
-            if (state.pendingCommandQueue.length > 0) {
-              const pendingId = state.pendingCommandQueue.shift()!;
-              const pendingExec = state.executions.find((e) => e.id === pendingId);
-              if (pendingExec) {
-                ctx.deleteExecutionProcess(pendingId);
-                ctx.setExecutionProcess(executionId, match.processId);
-                // If an execution with executionId already exists, drop the pending
-                // duplicate rather than creating two entries with the same id.
-                const collision = state.executions.find((e) => e !== pendingExec && e.id === executionId);
-                if (collision) {
-                  state.executions = state.executions.filter((e) => e !== pendingExec);
-                } else {
-                  pendingExec.id = executionId;
-                  pendingExec.sessionId = sessionId;
-                  pendingExec.startTime = new Date();
-                  state.activeExecutionIds.push(executionId);
-                }
-                return;
-              }
-            }
-
-            const execution: Execution = {
-              id: executionId,
-              command,
-              sessionId,
-              startTime: new Date(),
-              outputs: []
-            };
-            appendExecution(state, execution, holdsLiveInlinePty);
-            state.activeExecutionIds.push(executionId);
-          });
-        });
-      })
-    );
-
-    unsubs.push(
-      on<TerminalOutputPayload>('terminal:output', (payload) => {
-        perfCommandFirstOutput(payload.executionId);
-        const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
-        bufferOutput(processId, payload.executionId, [
-          { type: 'text', block: payload.output }
-        ]);
-      })
-    );
-
-    unsubs.push(
-      on<TerminalObjectsPayload>('terminal:objects', (payload) => {
-        perfCommandFirstOutput(payload.executionId);
-        const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
-        const items: TerminalOutput[] = payload.objects.map((obj) => ({ type: 'object' as const, data: obj }));
-        bufferOutput(processId, payload.executionId, items);
-      })
-    );
-
-    unsubs.push(
-      on<TerminalErrorPayload>('terminal:error', (payload) => {
-        const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
-        bufferOutput(processId, payload.executionId, [
-          { type: 'error', message: payload.error }
-        ]);
-      })
-    );
-
-    unsubs.push(
-      on<TerminalCompletePayload>('terminal:complete', (payload) => {
-        perfCommandComplete(payload.executionId);
-        const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
-
-        // Drain buffered streamed output before applying completion.
-        flushExecution(payload.executionId);
-
-        flushSync(() => {
-          ctx.updateProcessState(processId, (state) => {
-            const exec = state.executions.find((e) => e.id === payload.executionId);
-            if (exec) {
-              exec.endTime = new Date();
-              exec.exitCode = payload.exitCode;
-              exec.cancelled = payload.cancelled;
-            }
-            state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
-          });
-        });
-
-        ctx.deleteExecutionProcess(payload.executionId);
-      })
-    );
 
     unsubs.push(
       on<TerminalClearPayload>('terminal:clear', (payload) => {
