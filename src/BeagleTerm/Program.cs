@@ -214,12 +214,12 @@ public static class Program
 
     private static string? GetStringArg(string[] args, string name)
     {
-        for (int i = 0; i < args.Length - 1; i++)
+        for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == name)
-            {
+            if (args[i] == name && i + 1 < args.Length)
                 return args[i + 1];
-            }
+            if (args[i].StartsWith(name + "=", StringComparison.Ordinal))
+                return args[i][(name.Length + 1)..];
         }
         return null;
     }
