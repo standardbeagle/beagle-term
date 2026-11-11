@@ -182,11 +182,17 @@ class NotificationStore {
     this.notifications = this.notifications.map((n) => ({ ...n, read: true }));
   }
 
+  /**
+   * Closes a toast, named by its own id or by the id of the notification it shows. The two part
+   * when a group collapses: the toast keeps the id it opened with and shows the LATEST
+   * notification, so a close keyed on the notification's id found nothing — and a `Decide` toast,
+   * which never fades, could not be closed at all ("Sessions interrupted" after a restore).
+   */
   dismissToast(id: string) {
-    const toast = this.toasts.find((t) => t.id === id);
+    const toast = this.toasts.find((t) => t.id === id || t.notification.id === id);
     if (toast) {
       clearTimeout(toast.timeoutId);
-      this.toasts = this.toasts.filter((t) => t.id !== id);
+      this.toasts = this.toasts.filter((t) => t.id !== toast.id);
     }
   }
 

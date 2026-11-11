@@ -33,14 +33,14 @@
     }
   }
 
-  function handleClick(notification: FrontendNotification) {
+  function handleClick(toastId: string, notification: FrontendNotification) {
     if (notification.payload?.$type === 'serverReady') {
       const url = notification.payload.url;
       if (url) window.open(url, '_blank');
     }
     // A toast about a terminal takes you to that terminal.
     desktopStore.focusNotificationSource(notification.sourceId);
-    notificationStore.dismissToast(notification.id);
+    notificationStore.dismissToast(toastId);
   }
 </script>
 
@@ -54,13 +54,13 @@
         role="alert"
       >
         <div class="toast-accent"></div>
-        <div class="toast-content" role="button" tabindex="0" onclick={() => handleClick(n)} onkeydown={(e) => e.key === 'Enter' && handleClick(n)}>
+        <div class="toast-content" role="button" tabindex="0" onclick={() => handleClick(toast.id, n)} onkeydown={(e) => e.key === 'Enter' && handleClick(toast.id, n)}>
           <div class="toast-header">
             <span class="toast-icon">{severityIcon(n.severity)}</span>
             <span class="toast-title">{n.title}</span>
             <button
               class="toast-close"
-              onclick={(e) => { e.stopPropagation(); notificationStore.dismissToast(n.id); }}
+              onclick={(e) => { e.stopPropagation(); notificationStore.dismissToast(toast.id); }}
               title="Dismiss"
             >
               &times;

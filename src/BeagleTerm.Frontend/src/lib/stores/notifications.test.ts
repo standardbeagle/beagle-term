@@ -116,6 +116,25 @@ describe('notification toasts', () => {
     expect(notificationStore.toasts[0].notification.title).toBe('Connection failed');
   });
 
+  it('closes a grouped decision by either id', () => {
+    // A restore that lost sessions on several hosts: one "Sessions interrupted" toast with a
+    // count. Decide never fades, so the close button is the only way out.
+    arrive({ demand: 'Decide', groupKey: 'sessions:interrupted' });
+    arrive({ demand: 'Decide', groupKey: 'sessions:interrupted' });
+    arrive({ demand: 'Decide', groupKey: 'sessions:interrupted' });
+    expect(notificationStore.toasts).toHaveLength(1);
+    const [toast] = notificationStore.toasts;
+    expect(toast.notification.id).not.toBe(toast.id);
+
+    notificationStore.dismissToast(toast.notification.id);
+    expect(notificationStore.toasts).toHaveLength(0);
+
+    arrive({ demand: 'Decide', groupKey: 'sessions:interrupted' });
+    arrive({ demand: 'Decide', groupKey: 'sessions:interrupted' });
+    notificationStore.dismissToast(notificationStore.toasts[0].id);
+    expect(notificationStore.toasts).toHaveLength(0);
+  });
+
   it('still auto-dismisses an outcome', () => {
     arrive({ demand: 'Outcome', title: 'Reconnected' });
     expect(notificationStore.toasts).toHaveLength(1);
