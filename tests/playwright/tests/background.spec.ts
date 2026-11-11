@@ -19,7 +19,7 @@ test('BG sidebar opens and shows empty state when no background tasks', async ({
 
   // Empty state should be present with no background items
   await expect(sidebar(page).locator('.empty-state')).toBeVisible();
-  await expect(sidebar(page).locator('.empty-state')).toContainText('No background tasks');
+  await expect(sidebar(page).locator('.empty-state')).toContainText('Nothing on the dock');
 });
 
 test('BG sidebar shows PowerShell Jobs section header when Start-Job runs', async ({ localPage: page }) => {
@@ -65,12 +65,13 @@ test('BG sidebar toggle closes sidebar', async ({ localPage: page }) => {
   await expect(sidebar(page)).not.toBeVisible();
 });
 
-test('sidebar header shows "Background Tasks" title', async ({ localPage: page }) => {
+test('background work lives on the dock — one rail, titled "Dock"', async ({ localPage: page }) => {
   const bgBtn = sidebarToggleBtn(page);
 
   await bgBtn.click();
   await expect(sidebar(page)).toBeVisible();
 
-  // Sidebar header title
-  await expect(sidebar(page).locator('.title')).toContainText('Background Tasks');
+  await expect(sidebar(page).locator('.dock-title')).toHaveText('Dock');
+  // The old second panel is gone, not merely hidden.
+  await expect(page.locator('aside.sidebar')).toHaveCount(0);
 });

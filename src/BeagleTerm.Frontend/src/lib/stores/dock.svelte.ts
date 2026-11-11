@@ -12,6 +12,12 @@
  * Scoped per desktop, because "which processes am I not looking at right now" is a fact about
  * one workspace. A process id is only ever docked under the desktop that owns it.
  *
+ * The dock is the app's ONE place for work running out of the way. There used to be a second
+ * right-hand panel, "Background Tasks", beside it: a backgrounded terminal was listed there while
+ * a docked one was a card here, so the same idea had two rails, two toggles and two vocabularies.
+ * Backgrounding a process now docks it, and the background commands, PowerShell jobs and
+ * backgrounded agent chats are sections of this rail.
+ *
  * Persisted through `ui:pref` so a reload brings the rail back the way it was left. It is
  * deliberately NOT a desktop attachment: an attachment records that a desktop DISPLAYS
  * something, and every process here is already recorded that way. This records how it is being
@@ -26,9 +32,10 @@ const KEY_DOCKED = 'dock.docked';
 const KEY_WIDTH = 'dock.width';
 const KEY_COLLAPSED = 'dock.collapsed';
 
-export const DOCK_DEFAULT_WIDTH = 240;
+// Wide enough for the job and background-command cards, which used to live in a 350px panel.
+export const DOCK_DEFAULT_WIDTH = 300;
 export const DOCK_MIN_WIDTH = 180;
-export const DOCK_MAX_WIDTH = 420;
+export const DOCK_MAX_WIDTH = 500;
 export const DOCK_COLLAPSED_WIDTH = 40;
 
 function createDockStore() {
@@ -36,6 +43,19 @@ function createDockStore() {
   let byDesktop = $state<Map<string, string[]>>(new Map());
   let width = $state(DOCK_DEFAULT_WIDTH);
   let collapsed = $state(false);
+
+  /*
+   * Whether the rail is on screen. It is the one place for everything running out of the way —
+   * docked processes, tasks, background commands, PowerShell jobs, backgrounded agent chats — and
+   * it shows itself when it has any of them, unless the user put it away. With nothing in it, it
+   * shows only when asked (the status bar's toggle), to say there is nothing there.
+   */
+  /** How many things the rail holds right now, reported by the rail (DockSidebar). */
+  let contentCount = $state(0);
+  /** The user put the rail away; new work arriving brings it back (`reveal`). */
+  let hidden = $state(false);
+  /** The user asked to see the rail while it was empty. */
+  let openedEmpty = $state(false);
 
   /** Aborts the in-flight pref reads on cleanup, so a late reply cannot land in a reset store. */
   let lifetime: AbortController | null = null;
@@ -69,9 +89,53 @@ function createDockStore() {
 
   function dock(desktopId: string, processId: string): void {
     if (!desktopId || !processId) return;
+    // Docking something is asking to see it on the rail, even after the rail was put away.
+    reveal();
     const current = dockedFor(desktopId);
     if (current.includes(processId)) return;
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
+  }
+
+  /** The rail is on screen. */
+  function isVisible(): boolean {
+    return !hidden && (contentCount > 0 || openedEmpty);
+  }
+
+  /**
+   * Called from the rail's own effect, which is already inside a flush — so no flushSync here.
+   * More than before means new work arrived (a task, a job, a docked process): it brings a
+   * put-away rail back, whichever path added it. Less never does.
+   */
+  function setContentCount(next: number): void {
+    if (next === contentCount) return;
+    if (next > contentCount) hidden = false;
+    contentCount = next;
+  }
+
+  /** New work arrived: take the rail out of hiding. Collapse is left as the user set it. */
+  function reveal(): void {
+    if (!hidden) return;
+    hidden = false;
+    flushSync();
+  }
+
+  /** Show the rail at full width — an explicit ask, such as the notification bell. */
+  function open(): void {
+    hidden = false;
+    openedEmpty = true;
+    flushSync();
+    if (collapsed) setCollapsed(false);
+  }
+
+  /** The status bar's toggle: put the rail away if it is showing, otherwise open it. */
+  function toggleVisible(): void {
+    if (isVisible()) {
+      hidden = true;
+      openedEmpty = false;
+      flushSync();
+    } else {
+      open();
+    }
   }
 
   function undock(desktopId: string, processId: string): void {
@@ -206,6 +270,9 @@ function createDockStore() {
     byDesktop = new Map();
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
+    contentCount = 0;
+    hidden = false;
+    openedEmpty = false;
   }
 
   return {
@@ -215,6 +282,16 @@ function createDockStore() {
     get collapsed() {
       return collapsed;
     },
+    get visible() {
+      return isVisible();
+    },
+    get contentCount() {
+      return contentCount;
+    },
+    setContentCount,
+    reveal,
+    open,
+    toggleVisible,
     dockedFor,
     isDocked,
     dock,

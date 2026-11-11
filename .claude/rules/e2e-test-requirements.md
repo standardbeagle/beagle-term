@@ -104,6 +104,6 @@ FD 路需遠端有 .NET 10+。SC 路自足，無需 dotnet。連時後端探針�
 
 ## 選擇器陷阱
 
-- `.sidebar` 中二元 — 桌 `div.sidebar` 與 背景 `aside.sidebar`。背景板。用 `aside.sidebar`。
+- 背景板已併入 dock。右欄用 `aside.dock-sidebar`。恆在 DOM。空或收則以 CSS 隱。`.sidebar` 唯桌之 `nav.sidebar`。
 - `.execution-block` 乃真。非 `.execution`。Svelte 混組件樣式。然類名存於 DOM。
 - `.tab-new` 鈕居 DesktopSidebar。非 TabBar。

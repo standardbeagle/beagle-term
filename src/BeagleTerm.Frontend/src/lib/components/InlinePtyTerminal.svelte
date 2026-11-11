@@ -31,7 +31,7 @@
    */
   import { onMount } from 'svelte';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
-  import { computeLiveFitHeight } from '$lib/utils/pty-shrink';
+  import { computeLiveFitHeight, nextMaxCursorY } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
@@ -467,10 +467,19 @@
         endLiveFit(true);
         resizeObserver?.disconnect();
         resizeObserver = null;
+        let leftAlternate = false;
         function waitAndShrink() {
           if (destroyed) return;
           if (pendingWrites > 0) {
             shrinkTimeoutId = setTimeout(waitAndShrink, 50);
+          } else if (!leftAlternate && pty?.terminal.buffer.active.type === 'alternate') {
+            // The program is gone but its full-screen frame is still up (killed, or it exited
+            // without leaving the alternate screen). Nothing else will leave it, and measuring it
+            // keeps the block at full height — leave it, then shrink to what the normal screen holds.
+            leftAlternate = true;
+            pendingWrites++;
+            pty.terminal.write('\x1b[?1049l', () => { pendingWrites--; });
+            shrinkTimeoutId = setTimeout(waitAndShrink, 0);
           } else {
             shrinkToContent();
             shrinkTimeoutId = null;
@@ -493,9 +502,7 @@
         pty.terminal.write(data, () => {
           pendingWrites--;
           if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
-          const buf = pty!.terminal.buffer.active;
-          const pos = buf.baseY + buf.cursorY;
-          if (pos > maxCursorY) maxCursorY = pos;
+          maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
           growLiveFit();
         });
       }

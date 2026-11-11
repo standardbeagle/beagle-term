@@ -55,12 +55,12 @@ export const xtermContainer = (page: Page): Locator =>
 export const statusBar = (page: Page): Locator => page.locator(".status-bar");
 
 /**
- * The BACKGROUND TASKS panel. `.sidebar` is worn by two unrelated elements — this
- * `aside`, and the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}).
- * `resetAppState` deliberately hides this one, so asserting it is visible in a test
- * about the desktop switcher can only fail.
+ * The DOCK — the right rail that holds docked processes, background commands, PowerShell
+ * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
+ * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
+ * puts it away; new work (a dock, a job, a background command) brings it back.
  */
-export const sidebar = (page: Page): Locator => page.locator("aside.sidebar");
+export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing Ctrl+B collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
@@ -188,7 +188,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
  */
 
 export const sidebarToggleBtn = (page: Page): Locator =>
-  page.locator(".status-btn.sidebar-toggle");
+  page.locator(".status-btn.dock-toggle");
 
 export const envBtn = (page: Page): Locator =>
   page.locator(".status-btn.env-btn");
@@ -978,10 +978,11 @@ export async function resetAppState(page: Page): Promise<void> {
   if (await page.locator(".plugins-panel").isVisible().catch(() => false))
     await page.locator(".status-btn.plg-btn").click();
 
-  // Close background tasks sidebar (aside.sidebar, not the desktop sidebar div.sidebar)
-  if (await page.locator("aside.sidebar").isVisible().catch(() => false)) {
-    await page.locator(".status-btn.sidebar-toggle").click();
-    await expect(page.locator("aside.sidebar")).toBeHidden({ timeout: 3_000 });
+  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). Docking
+  // something, or new background work, brings it back.
+  if (await page.locator("aside.dock-sidebar").isVisible().catch(() => false)) {
+    await page.locator(".status-btn.dock-toggle").click();
+    await expect(page.locator("aside.dock-sidebar")).toBeHidden({ timeout: 3_000 });
   }
 
   // Dismiss any open completion dropdown

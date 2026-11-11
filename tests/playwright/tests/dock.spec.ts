@@ -60,12 +60,17 @@ async function addSecondProcess(page: Page): Promise<number> {
  * backend-owned desktops. Left alone, the next test starts with a card already docked.
  */
 async function emptyDock(page: Page): Promise<void> {
+  // resetAppState puts the rail away; cards on a hidden rail are still docked, just not visible.
+  if ((await dockCards(page).count()) > 0 && !(await dockSidebar(page).isVisible())) {
+    await page.locator('.status-btn.dock-toggle').click();
+    await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
+  }
   for (let i = 0; i < 10; i++) {
     const card = dockCards(page).first();
     if (!(await card.isVisible({ timeout: 1_000 }).catch(() => false))) break;
     await card.locator('.dock-restore').click();
   }
-  await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+  await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
 }
 
 /** Dock (or restore) the Nth taskbar process through its context menu. */
@@ -90,7 +95,7 @@ test.describe('Process docking', () => {
 
     // The rail does not exist at all until something is docked — an empty chrome column
     // would just be taking space from the terminal.
-    await expect(dockSidebar(page)).toHaveCount(0);
+    await expect(dockCards(page)).toHaveCount(0);
 
     await addSecondProcess(page);
     await contextMenuAction(page, 0, /Dock to right rail/);
@@ -101,9 +106,9 @@ test.describe('Process docking', () => {
     // Same indicator vocabulary as the desktop cards on the left.
     await expect(dockCards(page).first().locator('.state-ring')).toHaveCount(1);
 
-    // Restore removes the card, and with nothing left docked the rail goes away again.
+    // Restore removes the card.
     await dockCards(page).first().locator('.dock-restore').click();
-    await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
   });
 
   test('a docked process keeps running and its output survives restore', async ({
@@ -131,7 +136,7 @@ test.describe('Process docking', () => {
     await expect(page.locator('.process-taskbar .process-tab')).toHaveCount(processCount);
 
     await dockCards(page).first().locator('.dock-restore').click();
-    await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
 
     await expect(page.locator('.desktop-content:not(.hidden)')).toContainText(
       'dock-survives-marker',
@@ -238,7 +243,7 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
 
     // Restore: the tile's terminal re-attaches to the SAME bash — its screen still has the marker.
     await dockCards(page).first().locator('.dock-restore').click();
-    await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
     await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 20_000 });
 
     await focusXterm(page);

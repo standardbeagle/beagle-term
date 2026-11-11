@@ -9,7 +9,6 @@
   import StatusBar from '$lib/components/StatusBar.svelte';
   import UpdateButton from '$lib/components/UpdateButton.svelte';
   import TransfersTray from '$lib/components/TransfersTray.svelte';
-  import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
@@ -69,8 +68,7 @@
     PtyBackgroundedPayload
   } from '$lib/types';
 
-  // --- Sidebar & panel toggles ---
-  let showSidebar = $state(false);
+  // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
   let showModules = $state(false);
   let showPlugins = $state(false);
@@ -88,34 +86,21 @@
     return fg?.sessionManagerId;
   });
 
-  // --- Background item tracking (app-level; jobs are not yet per-tab) ---
+  // --- Background command tracking (app-level) ---
   let hasBackgroundProcesses = $derived(
     Array.from(processStore.processes.values()).some(p => p.state === 'backgrounded')
   );
-  let hasJobs = $state(false);
 
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
-  const overlayManager = createOverlayManager(() => { showSidebar = true; });
+  // A chat sent to the background lands on the dock, so bring the dock out of hiding.
+  const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
 
-  // Background items scoped to the active desktop
-  let hasBackgroundPtySessions = $derived(
-    (desktopStore.activeDesktop?.processes.filter(p => p.type === 'pty' && p.state === 'backgrounded') ?? []).length > 0
-  );
-  let hasBackgroundItems = $derived(
-    hasBackgroundProcesses || hasJobs || hasBackgroundPtySessions ||
-    // Every agent chat the overlay cannot reach, of any kind and any slot — not just the active
-    // /claude and /copilot chat, which left a backgrounded /acp or a second chat of a kind with
-    // no sidebar card at all.
-    (overlayManager.activeOverlay?.hiddenChats().length ?? 0) > 0
-  );
-
-  // Auto-show sidebar when background processes APPEAR — the edge, not the state. Reading
-  // `showSidebar` here made the effect re-run on every toggle and reopen the sidebar the moment
-  // the user hid it, for as long as anything was backgrounded.
+  // Reveal the dock when background commands APPEAR — the edge, not the state, so putting the
+  // dock away is not undone for as long as anything is backgrounded.
   let hadBackgroundProcesses = false;
   $effect(() => {
     const has = hasBackgroundProcesses;
-    if (has && !hadBackgroundProcesses) showSidebar = true;
+    if (has && !hadBackgroundProcesses) dockStore.reveal();
     hadBackgroundProcesses = has;
   });
 
@@ -556,20 +541,12 @@
         if (why) console.warn('[window:command]', why);
         flushSync();
       }),
-      on<JobDiscoveredPayload>('job:discovered', () => {
-        hasJobs = true;
-        if (!showSidebar) showSidebar = true;
-        flushSync();
-      }),
+      // New background work brings the dock out of hiding (reveal flushes itself).
+      on<JobDiscoveredPayload>('job:discovered', () => dockStore.reveal()),
       on<JobListPayload>('job:list', (payload) => {
-        hasJobs = payload.jobs.length > 0;
-        if (hasJobs && !showSidebar) showSidebar = true;
-        flushSync();
+        if (payload.jobs.length > 0) dockStore.reveal();
       }),
-      on<PtyBackgroundedPayload>('pty:backgrounded', (_payload) => {
-        if (!showSidebar) showSidebar = true;
-        flushSync();
-      }),
+      on<PtyBackgroundedPayload>('pty:backgrounded', () => dockStore.reveal()),
       // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
       ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
@@ -683,7 +660,6 @@
         onForeground={handleProcessForeground}
       />
     {/if}
-    <BackgroundSidebar visible={showSidebar} />
     {#if showEnvVars}
       <div class="env-panel-container">
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
@@ -724,7 +700,7 @@
           class="status-btn notification-btn"
           class:has-errors={notificationStore.errorCount > 0}
           class:has-input={notificationStore.hasInputRequests}
-          onclick={() => { notificationStore.markAllRead(); showSidebar = true; }}
+          onclick={() => { notificationStore.markAllRead(); dockStore.open(); }}
           title="{notificationStore.unreadCount} unread notification{notificationStore.unreadCount !== 1 ? 's' : ''}"
         >
           <span class="bell-icon">&#x1F514;</span>
@@ -790,13 +766,14 @@
       <span class="status-separator">|</span>
       <button
         type="button"
-        class="status-btn sidebar-toggle"
-        class:active={showSidebar}
-        class:has-processes={hasBackgroundItems}
-        onclick={() => { showSidebar = !showSidebar; }}
-        title="Toggle background tasks and jobs"
+        class="status-btn dock-toggle"
+        class:active={dockStore.visible}
+        class:has-processes={dockStore.contentCount > 0}
+        onclick={() => dockStore.toggleVisible()}
+        title="Toggle the dock: docked processes, background commands, jobs and chats"
+        aria-label="Toggle dock"
       >
-        BG
+        DOCK
       </button>
       <span class="status-separator">|</span>
       <button
@@ -1094,7 +1071,7 @@
     border-color: var(--accent-blue);
   }
 
-  .sidebar-toggle.has-processes {
+  .dock-toggle.has-processes {
     color: var(--accent-blue);
   }
 

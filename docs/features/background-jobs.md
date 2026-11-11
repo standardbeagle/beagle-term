@@ -7,25 +7,37 @@ sidebar_position: 7
 
 # Background Jobs & PTY Sessions
 
-The Background Tasks sidebar (`BackgroundSidebar.svelte`) lists work that is running
-outside the command you are looking at. For the dock of live terminal cards and the `beaglectl
-op` CLI, see the reference site's "Background tasks and the dock" page.
+The dock (`DockSidebar.svelte`, the right rail) is the one place for work running outside the
+command you are looking at. It used to share the job with a second panel, "Background Tasks";
+that panel is gone, and its sections are part of the dock. For the `beaglectl op` CLI, see the
+reference site's "Background tasks and the dock" page.
 
-## Sidebar
+## The dock
 
-The header shows "Background Tasks" and a count of running items. When there is at least one
-item it also has **Stop All** (shown only while something is running) and **Clear All**.
-With nothing to show it displays "No background tasks".
+The status bar's **DOCK** button shows and hides it, and is highlighted while the dock holds
+anything. The dock shows itself when new work arrives: a process is docked or backgrounded,
+a job starts, a command is moved to the background, a chat is sent to the background. The
+notification bell opens it too. Hiding it while it holds work keeps it hidden until something
+new arrives. Collapse (») shrinks it to a column of docked-process icons.
 
-The sidebar has these sections, each a list of expandable cards:
+The header shows "Dock" and a count of what it holds (notifications are not counted). While it
+holds background commands, jobs or chats it also has **Clear** (finished commands and jobs,
+backgrounded chats) and, while one is running, **Stop**. Neither touches a docked process.
+With nothing to show it displays "Nothing on the dock".
+
+Its sections, top to bottom:
 
 | Section | Source | Component |
 |---------|--------|-----------|
 | Notifications | Background notifications; a Clear button and a Dismiss button per item | `BackgroundNotifications.svelte` |
+| Tasks | The desktop's `/task` workers | `TaskPanel.svelte` |
+| Docked processes | Processes docked or backgrounded on this desktop, as live cards | `DockCard.svelte` |
+| Agent chat indicators | Backgrounded agent chats, with a button to bring one to the foreground and one to close it | `BackgroundChatIndicators.svelte` |
 | Backgrounded Commands | A running command moved to the background | `BackgroundProcessList.svelte` |
 | PowerShell Jobs | Jobs created in the session, such as `Start-Job` | `BackgroundJobList.svelte` |
-| Sessions | PTY sessions | `BackgroundPtyList.svelte` |
-| Agent chat indicators | Open agent chats, with a button to bring one to the foreground and one to close it | `BackgroundChatIndicators.svelte` |
+
+Backgrounding a terminal docks it: it used to be listed under a "Sessions" section of the old
+panel while a docked one was a card here, two names for one idea.
 
 ### Backgrounded commands
 
@@ -48,17 +60,12 @@ card has **Receive** (reads output produced since the last read), **Stop** while
 runs, and **Remove** once it has finished. Output is shown as lines, with errors and
 warnings listed separately.
 
-### PTY sessions
+### Docked processes
 
-Each card shows its state (running, detached or exited), a transport badge (SSH, Docker or
-WSL) when the session is remote, and can be renamed by double-clicking the name. An expanded
-card shows the command, host, PID and status and has these buttons:
-
-| State | Buttons |
-|-------|---------|
-| Running | **Bring to foreground** (when not the active session), **Detach** (the process stays alive), **Close** |
-| Detached | **Reattach**, **Close** |
-| Exited | **Close** (removes the card) |
+A backgrounded or docked terminal is a card with its activity ring, its status or progress
+when the program reports one, and a live miniature of its last lines. Clicking the card brings
+the process to the front; **↗** undocks it. Rename, kill and the rest live on the process's tab
+in the taskbar, as for any process.
 
 ## PTY slash commands
 

@@ -181,8 +181,8 @@ test('background output ends an unanswered load in an error, and Refresh recover
   }, command);
   expect(refused, 'the backend did not create the background record').toBeNull();
   const card = page.locator('.process-card', { hasText: command });
-  // Opened the way a user does: the status bar's BG toggle (it may already be open).
-  const toggle = page.locator('.sidebar-toggle');
+  // Opened the way a user does: the status bar's DOCK toggle (it may already be open).
+  const toggle = page.locator('.status-btn.dock-toggle');
   if (!(await toggle.evaluate((el) => el.classList.contains('active')))) await toggle.click();
   await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
 

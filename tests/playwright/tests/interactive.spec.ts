@@ -79,6 +79,14 @@ test.describe('htop (via /x PTY)', () => {
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
     await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
+    // The block gives its space back: htop drew only on the alternate screen, so what remains
+    // is a line or two, not the ~300px it ran in. It kept full height while htop's cursor on
+    // its function-key bar counted as content.
+    const exitedBlock = page.locator('.inline-pty.exited').last();
+    await expect(exitedBlock).toBeVisible({ timeout: 10_000 });
+    await expect.poll(async () => (await exitedBlock.boundingBox())?.height ?? Infinity,
+      { message: 'the exited htop block kept its full height', timeout: 10_000 }).toBeLessThan(80);
+
     const firstOutput = page.locator('.output-block').first();
     await expect(firstOutput).toBeVisible({ timeout: 5_000 });
     await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });

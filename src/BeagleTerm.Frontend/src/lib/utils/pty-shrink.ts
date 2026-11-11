@@ -39,6 +39,25 @@ export function computeLiveFitHeight(
   return Math.min(maxHeight, Math.ceil(lines * cellHeight + borderH));
 }
 
+/** The cursor half of xterm's IBuffer. */
+export interface CursorBuffer {
+  readonly type?: 'normal' | 'alternate';
+  readonly baseY: number;
+  readonly cursorY: number;
+}
+
+/**
+ * The highest row the cursor has reached on the NORMAL screen — the fallback height
+ * `computeShrinkHeight` uses when the buffer reads empty. A full-screen program's cursor does not
+ * count: htop parks it on its function-key bar, the last row, and the alternate screen it drew
+ * there is gone once it exits. Counting it made an exited htop keep its full height over an
+ * empty normal buffer.
+ */
+export function nextMaxCursorY(prev: number, buf: CursorBuffer): number {
+  if (buf.type === 'alternate') return prev;
+  return Math.max(prev, buf.baseY + buf.cursorY);
+}
+
 /**
  * Compute how many rows an exited terminal should display and the wrapper height.
  * @param buf          xterm active buffer

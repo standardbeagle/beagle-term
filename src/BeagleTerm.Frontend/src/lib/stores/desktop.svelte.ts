@@ -644,7 +644,8 @@ function createDesktopStore() {
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     openSession: sessions.openSession,
-    endInlinePtys: endProcessInlinePtys
+    endInlinePtys: endProcessInlinePtys,
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
   });
   const hist = createHistoryStore(ctx);
   // Docking a terminal that runs inside a block (inline-pty-dock.ts).

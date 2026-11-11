@@ -234,3 +234,67 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d1')).toEqual([]);
   });
 });
+
+/**
+ * The dock absorbed the "Background Tasks" panel, so it is the one rail for work running out of
+ * the way: it shows itself when it holds something, the status bar toggles it, and new work
+ * brings it back after the user put it away.
+ */
+describe('dockStore visibility', () => {
+  it('is on screen when it holds something, and off when empty', () => {
+    expect(dockStore.visible).toBe(false);
+    dockStore.setContentCount(2);
+    expect(dockStore.visible).toBe(true);
+    dockStore.setContentCount(0);
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('the toggle opens an empty rail, and puts away a full one', () => {
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(true);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(false);
+
+    // Put away while empty: new work still brings it back.
+    dockStore.setContentCount(1);
+    expect(dockStore.visible).toBe(true);
+
+    dockStore.toggleVisible();
+    // Put away while it holds work: stays away while that work merely continues or ends...
+    expect(dockStore.visible).toBe(false);
+    dockStore.setContentCount(1);
+    dockStore.setContentCount(0);
+    expect(dockStore.visible).toBe(false);
+    // ...and comes back when something new arrives.
+    dockStore.setContentCount(1);
+    expect(dockStore.visible).toBe(true);
+  });
+
+  it('reveal() takes a put-away rail out of hiding', () => {
+    dockStore.setContentCount(1);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(false);
+    dockStore.reveal();
+    expect(dockStore.visible).toBe(true);
+  });
+
+  it('docking a process brings a put-away rail back', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    dockStore.setContentCount(1);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(false);
+
+    dockStore.dock('d1', 'p1');
+    expect(dockStore.visible).toBe(true);
+  });
+
+  it('open() (the bell) expands a collapsed rail', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    dockStore.setCollapsed(true);
+    dockStore.open();
+    expect(dockStore.visible).toBe(true);
+    expect(dockStore.collapsed).toBe(false);
+  });
+});

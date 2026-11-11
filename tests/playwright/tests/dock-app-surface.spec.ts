@@ -34,7 +34,10 @@ test('a docked program\'s status, progress and last lines show on its card', asy
   await textarea(page).press('Enter');
 
   const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
-  const ptyBlock = blocks.last();
+  // By name, never `.last()`: until the /x block renders, the last block is `git --version`, itself
+  // an inline terminal that stays live (and dockable) for the ~2s ConPTY drain after it exits —
+  // and the git block was what got docked.
+  const ptyBlock = blocks.filter({ hasText: '/x pwsh' });
   await expect(ptyBlock.locator('[data-testid="execution-dock"]')).toBeVisible({ timeout: 30_000 });
   await ptyBlock.locator('[data-testid="execution-dock"]').click();
 

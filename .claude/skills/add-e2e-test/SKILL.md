@@ -106,7 +106,7 @@ await expect(page.locator('.xterm')).toContainText('$', { timeout: 15_000 });
 
 | 元 | 正 | 誤 |
 |---------|-----------------|----------------|
-| 背景側欄 | `aside.sidebar` | `.sidebar`（中二）|
+| 右欄（dock，含背景） | `aside.dock-sidebar` | `aside.sidebar`（已除）|
 | 執行塊 | `.execution-block` | `.execution` |
 | 新頁鈕 | `.tab-new` | — |
 | 命令入 | `.command-input textarea` | — |

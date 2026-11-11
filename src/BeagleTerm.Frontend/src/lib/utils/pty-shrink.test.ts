@@ -1,5 +1,17 @@
 import { describe, it, expect } from 'vitest';
-import { computeShrinkHeight, computeLiveFitHeight, type ShrinkBuffer } from './pty-shrink';
+import { computeShrinkHeight, computeLiveFitHeight, nextMaxCursorY, type ShrinkBuffer } from './pty-shrink';
+
+describe('nextMaxCursorY', () => {
+  it('tracks the furthest row on the normal screen', () => {
+    expect(nextMaxCursorY(2, { type: 'normal', baseY: 10, cursorY: 3 })).toBe(13);
+    expect(nextMaxCursorY(20, { type: 'normal', baseY: 0, cursorY: 3 })).toBe(20);
+  });
+
+  it('ignores a full-screen program: htop parks its cursor on the last row', () => {
+    // Counted, an exited htop kept its full height over an empty normal screen.
+    expect(nextMaxCursorY(0, { type: 'alternate', baseY: 0, cursorY: 17 })).toBe(0);
+  });
+});
 
 /** Helper to build a mock buffer from an array of line strings. */
 function mockBuffer(lines: string[]): ShrinkBuffer {

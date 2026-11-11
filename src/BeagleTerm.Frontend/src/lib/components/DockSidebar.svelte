@@ -1,6 +1,13 @@
 <script lang="ts">
   /**
-   * The right rail: docked processes, as cards.
+   * The right rail: everything running out of the way. Docked processes as cards, then the
+   * desktop's tasks, backgrounded agent chats, background commands and PowerShell jobs, with the
+   * notification drawer on top. It replaced a second right-hand panel ("Background Tasks") that
+   * listed the same kind of thing under another name — see dock.svelte.ts.
+   *
+   * The background sections stay MOUNTED while the rail is hidden or collapsed: the job and
+   * background-command lists hold their own subscriptions, and unmounting them would lose a job
+   * that started while the rail was put away. Hidden is CSS, never `{#if}`.
    *
    * Mirrors {@link DesktopSidebar} on purpose — same card shape, same collapse behaviour, same
    * drag-to-resize with double-click to reset — because the two rails answer the same question
@@ -22,6 +29,10 @@
   } from '$lib/stores/dock.svelte';
   import DockCard from './DockCard.svelte';
   import TaskPanel from './TaskPanel.svelte';
+  import BackgroundNotifications from './BackgroundNotifications.svelte';
+  import BackgroundProcessList from './BackgroundProcessList.svelte';
+  import BackgroundJobList from './BackgroundJobList.svelte';
+  import BackgroundChatIndicators from './BackgroundChatIndicators.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
 
   interface Props {
@@ -34,7 +45,19 @@
   let resizing = $state(false);
   let stopDrag: (() => void) | null = null;
 
-  const hasTasks = $derived(taskStore.tasksFor(desktop.id).length > 0);
+  let processListRef: ReturnType<typeof BackgroundProcessList> | undefined;
+  let jobListRef: ReturnType<typeof BackgroundJobList> | undefined;
+  let chatRef: ReturnType<typeof BackgroundChatIndicators> | undefined;
+
+  /** Which background card is expanded; the lists share it so one opens at a time. */
+  let expandedSection = $state<string | null>(null);
+  let processRunning = $state(0);
+  let processTotal = $state(0);
+  let jobRunning = $state(0);
+  let jobTotal = $state(0);
+  let chatCount = $state(0);
+
+  const taskCount = $derived(taskStore.tasksFor(desktop.id).length);
   const dockedIds = $derived(dockStore.dockedFor(desktop.id));
 
   /**
@@ -55,6 +78,29 @@
     const live = desktop.processes.map((p) => p.id);
     dockStore.reconcile(desktop.id, live);
   });
+
+  /** Background work that is not a docked process: commands, jobs, chats. */
+  const backgroundCount = $derived(processTotal + jobTotal + chatCount);
+  /** Notifications are not counted: they have the bell, and they are not running work. */
+  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount);
+
+  // The store decides visibility from this, and the status bar reads it for its indicator.
+  $effect(() => {
+    dockStore.setContentCount(contentCount);
+  });
+
+  function stopAll() {
+    processListRef?.killAll();
+    jobListRef?.stopAll();
+  }
+
+  /** Clears finished background commands and jobs and closes backgrounded chats. Docked
+   *  processes are left alone — ending one stays its own deliberate act. */
+  function clearAll() {
+    processListRef?.clearAll();
+    jobListRef?.clearAll();
+    chatRef?.closeAll();
+  }
 
   function handleResizeStart(e: MouseEvent) {
     e.preventDefault();
@@ -93,14 +139,15 @@
   $effect(() => () => stopDrag?.());
 </script>
 
-{#if dockedProcesses.length > 0 || hasTasks}
-  <aside
-    class="dock-sidebar"
-    class:collapsed={dockStore.collapsed}
-    class:resizing
-    aria-label="Docked processes"
-    style:width="{dockStore.collapsed ? DOCK_COLLAPSED_WIDTH : dockStore.width}px"
-  >
+<aside
+  class="dock-sidebar"
+  class:hidden={!dockStore.visible}
+  class:collapsed={dockStore.collapsed}
+  class:resizing
+  aria-label="Dock"
+  aria-hidden={!dockStore.visible}
+  style:width="{dockStore.collapsed ? DOCK_COLLAPSED_WIDTH : dockStore.width}px"
+>
     {#if !dockStore.collapsed}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -113,9 +160,17 @@
 
     <div class="dock-header">
       {#if !dockStore.collapsed}
-        <span class="dock-title">Docked</span>
-        <span class="dock-count">{dockedProcesses.length}</span>
+        <span class="dock-title">Dock</span>
+        {#if backgroundCount > 0}
+          <button type="button" class="dock-action" onclick={clearAll}
+            title="Clear finished background commands and jobs, and close backgrounded chats">Clear</button>
+          {#if processRunning > 0 || jobRunning > 0}
+            <button type="button" class="dock-action" onclick={stopAll}
+              title="Stop running background commands and jobs">Stop</button>
+          {/if}
+        {/if}
       {/if}
+      <span class="dock-count" title="{contentCount} on the dock">{contentCount}</span>
       <button
         type="button"
         class="dock-collapse"
@@ -126,6 +181,9 @@
     </div>
 
     <div class="dock-cards">
+      <div class="dock-section" class:folded={dockStore.collapsed}>
+        <BackgroundNotifications />
+      </div>
       {#if !dockStore.collapsed}<TaskPanel desktopId={desktop.id} />{/if}
       {#each dockedProcesses as proc (proc.id)}
         <DockCard
@@ -143,9 +201,37 @@
           }}
         />
       {/each}
+
+      <!-- Background work: mounted always (the lists subscribe in onMount), folded away when
+           the rail is collapsed to its card column. -->
+      <div class="dock-section" class:folded={dockStore.collapsed}>
+        <BackgroundChatIndicators
+          bind:this={chatRef}
+          onCountChange={(n) => { chatCount = n; }}
+        />
+        <BackgroundProcessList
+          bind:this={processListRef}
+          {expandedSection}
+          onExpandSection={(s) => { expandedSection = s; }}
+          onCountChange={(r, t) => { processRunning = r; processTotal = t; }}
+        />
+        <BackgroundJobList
+          bind:this={jobListRef}
+          {expandedSection}
+          onExpandSection={(s) => { expandedSection = s; }}
+          onCountChange={(r, t) => { jobRunning = r; jobTotal = t; }}
+        />
+      </div>
+
+      {#if contentCount === 0 && !dockStore.collapsed}
+        <div class="empty-state">
+          <p>Nothing on the dock</p>
+          <p class="hint">Dock a process from its taskbar menu, press "Background" while a command
+            runs, or use Start-Job in PowerShell.</p>
+        </div>
+      {/if}
     </div>
   </aside>
-{/if}
 
 <style>
   .dock-sidebar {
@@ -220,5 +306,46 @@
     gap: 4px;
     padding: 6px;
     overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* Hidden and folded are CSS so the lists inside keep their subscriptions. */
+  .dock-sidebar.hidden,
+  .dock-section.folded {
+    display: none;
+  }
+
+  .dock-action {
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 10px;
+    padding: 1px 6px;
+    opacity: 0.8;
+  }
+
+  .dock-action:hover {
+    opacity: 1;
+    background-color: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  }
+
+  .empty-state {
+    padding: 16px 8px;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+
+  .empty-state p {
+    margin: 0;
+  }
+
+  .empty-state .hint {
+    margin-top: 4px;
+    font-size: 11px;
+    opacity: 0.7;
   }
 </style>

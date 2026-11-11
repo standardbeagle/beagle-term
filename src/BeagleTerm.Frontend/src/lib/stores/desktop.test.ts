@@ -648,6 +648,19 @@ describe('workspace:progress process matching', () => {
     expect(bgProc!.state).toBe('backgrounded');
     expect(bgProc!.connectionStatus).toBeUndefined();
   });
+
+  it('backgrounding a process docks it — the dock is where background work lives', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-bg', 'local', 'local://');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-bg');
+    const proc = foregroundProcess();
+
+    desktopStore.backgroundProcess(desktopId, proc!.id);
+
+    expect(dockStore.isDocked(desktopId, proc!.id)).toBe(true);
+    dockStore.cleanup();
+  });
 });
 
 describe('desktop:restored focus selection', () => {

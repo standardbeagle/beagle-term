@@ -251,6 +251,40 @@ describe('an inline terminal\'s screen across a remount', () => {
     });
   });
 
+  /** Spawn `htop` and put its full-screen frame up: cursor parked on the last row. */
+  async function runHtop(executionId: string) {
+    mountBlock({ executionId, command: 'htop' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId, processId: `proc-${executionId}`, pid: 9, sessionManagerId: 'sm-1' });
+    const term = FakeTerminal.instances[0];
+    const frame = { translateToString: () => 'F1Help  F2Setup  F10Quit' };
+    (term.buffer as { active: unknown }).active =
+      { type: 'alternate', baseY: 0, cursorY: 17, length: 18, getLine: () => frame };
+    deliver('process:output', { processId: `proc-${executionId}`, data: btoa('\x1b[?1049h...frame...') });
+    return term;
+  }
+
+  it('collapses an exited full-screen program to what the normal screen holds', async () => {
+    const term = await runHtop('exec-htop');
+    // q: htop leaves the alternate screen; nothing was ever written to the normal one.
+    (term.buffer as { active: unknown }).active =
+      { type: 'normal', baseY: 0, cursorY: 0, length: 18, getLine: () => ({ translateToString: () => '' }) };
+    deliver('process:exited', { processId: 'proc-exec-htop', exitCode: 0 });
+
+    await vi.waitFor(() => expect(renderStates.get('exec-htop')?.shrunkHeight).toBeDefined());
+    // One row, not htop's eighteen: its cursor on the function-key bar is not the normal screen's.
+    expect(term.rows).toBe(1);
+  });
+
+  it('leaves the alternate screen itself when the program exits without doing so', async () => {
+    const term = await runHtop('exec-htop-killed');
+    deliver('process:exited', { processId: 'proc-exec-htop-killed', exitCode: 137 });
+
+    await vi.waitFor(() => expect(renderStates.get('exec-htop-killed')?.shrunkHeight).toBeDefined());
+    expect(term.written).toContain('\x1b[?1049l');
+  });
+
   it('replays a completed block\'s screen into a read-only terminal, attaching to nothing', async () => {
     renderStates.set('exec-done', {
       shrunkHeight: '18px',

@@ -38,6 +38,11 @@ export interface ProcessStateDeps {
    * `spawnsOnly` leaves live ones alone — a PTY tile's own process is killed by its tile.
    */
   endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
+  /**
+   * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
+   * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
+   */
+  dock(desktopId: string, processId: string): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -311,6 +316,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!proc) return;
 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
+    deps.dock(desktopId, processId);
 
     if (desktop.foregroundProcessId === processId) {
       const remaining = desktop.processes.filter(
@@ -478,7 +484,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function backgroundPtySession(sessionId: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
-    send('pty:background', { sessionId });
+    // backgroundProcess tells the backend; sending it here as well announced it twice.
     backgroundProcess(match.desktopId, match.processId);
   }
 

@@ -58,8 +58,8 @@ test.describe('Feature', () => {
 
 ## Selector Gotchas
 
-- `.sidebar` matches TWO elements: `div.sidebar` (desktop) + `aside.sidebar` (background tasks)
-  - Use `aside.sidebar` for background tasks panel
+- `.sidebar` is the desktop switcher (`nav.sidebar`); the right rail is `aside.dock-sidebar` (docked processes, background commands, jobs — it absorbed the old `aside.sidebar` background panel)
+  - Use `aside.dock-sidebar` for the dock; it is always in the DOM, hidden by CSS when empty or put away
 - `.execution-block` is correct (not `.execution`)
 - `.tab-new` button is in DesktopSidebar, not TabBar
 - Svelte preserves class names but hashes component styles
