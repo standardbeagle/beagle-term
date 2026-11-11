@@ -7,7 +7,10 @@
 
   onMount(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
+      // Only while a question is on screen. This component is always mounted and listens in the
+      // capture phase, so an unconditional handler swallowed EVERY Escape in the app — no dialog,
+      // picker or overlay could be closed from the keyboard.
+      if (event.key === 'Escape' && clipboardPrompt.current) {
         event.preventDefault();
         event.stopPropagation();
         clipboardPrompt.answer(false);
