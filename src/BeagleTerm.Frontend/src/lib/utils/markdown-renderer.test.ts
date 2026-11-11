@@ -1,14 +1,11 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
-afterEach(() => {
-  vi.doUnmock('./markdown');
-  vi.restoreAllMocks();
-  vi.resetModules();
-});
-
+// The failed-load case lives in markdown-renderer-failure.test.ts. It needs a renderer that has
+// never loaded, and getting one here meant `vi.resetModules()`, which re-evaluates Svelte's client
+// runtime in the same happy-dom window: its dev guard then trips on the `$state` getter the first
+// copy installed (rune_outside_svelte) and the test never ran. A file of its own is a fresh window.
 async function freshRenderer() {
-  vi.resetModules();
   return (await import('./markdown-renderer.svelte')).markdownRenderer;
 }
 
@@ -31,21 +28,5 @@ describe('markdownRenderer', { timeout: COLD_IMPORT_BUDGET_MS }, () => {
     expect(html).toContain('katex');
     // Sanitization is the renderer's own (markdown.test.ts); this is the same function.
     expect(renderer.render).toBe((await import('./markdown')).renderMarkdown);
-  });
-
-  it('surfaces a failed load instead of swallowing it, and never rejects', async () => {
-    // What a chunk that cannot be fetched looks like to the caller.
-    vi.doMock('./markdown', () => {
-      throw new Error('Failed to fetch dynamically imported module');
-    });
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const renderer = await freshRenderer();
-
-    await expect(renderer.ensure()).resolves.toBeUndefined();
-    expect(renderer.render).toBeNull();
-    // Vitest rewraps a throwing mock factory's message, so assert the shape, not the words.
-    expect(renderer.error).toEqual(expect.any(String));
-    expect(renderer.error).not.toBe('');
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining('[markdown]'), expect.anything());
   });
 });

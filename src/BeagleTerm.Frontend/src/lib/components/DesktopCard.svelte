@@ -2,6 +2,8 @@
   import { tick } from 'svelte';
   import type { Desktop } from '$lib/types/desktop';
   import type { ConnectionKind, SessionManagerState } from '$lib/types/session-models';
+  import type { ActivityState } from '$lib/utils/activity-state';
+  import StateRing from './StateRing.svelte';
 
   interface Props {
     desktop: Desktop;
@@ -128,6 +130,21 @@
       onRenameHandled?.();
     }
   });
+
+  /**
+   * The same ring a docked card wears, for the desktop as a whole. A desktop is an aggregate, so the
+   * order differs from a single surface's on one point: a question anywhere on it outranks a dropped
+   * connection, because answering it is the user's next act and the tab is how they get there.
+   */
+  const ringState = $derived<ActivityState>(
+    needsInput
+      ? 'needs-input'
+      : connectionIndicator === 'disconnected' || connectionIndicator === 'failed'
+        ? 'disconnected'
+        : executing
+          ? 'working'
+          : 'ready'
+  );
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -166,6 +183,8 @@
   ondragend={(e) => { if (onDragEnd) onDragEnd(e); }}
   title={collapsed ? desktop.name : 'Double-click to rename'}
 >
+  <!-- The card is a role="tab" with its own aria-live, so the ring does not announce again. -->
+  <StateRing state={ringState} announce={false} />
   {#if collapsed}
     <span class="card-initials">
       {#if connectionIndicator}
@@ -280,6 +299,7 @@
     cursor: pointer;
     transition: background-color 0.1s, border-color 0.1s;
     overflow: hidden;
+    position: relative; /* StateRing anchors to this */
   }
 
   .card:hover {
@@ -291,41 +311,16 @@
   }
 
   /*
-   * A desktop whose agent is blocked on the user. Pulses the left edge and the background
-   * rather than the text, so a collapsed sidebar (initials only) flashes just as visibly as
-   * an expanded one — the indicator must not depend on how much of the card is rendered.
+   * A desktop whose agent is blocked on the user. The ring (StateRing, the same one a docked card
+   * wears) does the pulsing, and handles reduced motion itself; the card holds a lit orange edge and
+   * tint so a collapsed sidebar (initials only) is as visible as an expanded one.
    *
-   * Deliberately louder than `executing`: running work needs nothing from the user, whereas
-   * this has STOPPED until they act. It stops when they look at the tab, not when they answer
-   * (see attentionStore.clearDesktop) — an indicator that outlives the look is one you learn
-   * to ignore.
+   * It goes down when the user looks at the tab, not when they answer (see
+   * attentionStore.clearDesktop) — an indicator that outlives the look is one you learn to ignore.
    */
   .card.needs-input {
-    animation: needs-input-pulse 1.4s ease-in-out infinite;
     border-left-color: var(--accent-orange);
-  }
-
-  @keyframes needs-input-pulse {
-    0%, 100% {
-      background-color: transparent;
-      border-left-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
-    }
-    50% {
-      background-color: color-mix(in srgb, var(--accent-orange) 16%, transparent);
-      border-left-color: var(--accent-orange);
-    }
-  }
-
-  /*
-   * Reduced motion still needs the signal, just not the movement: hold the lit state instead
-   * of dropping the indicator, which would leave those users with no way to tell at all.
-   */
-  @media (prefers-reduced-motion: reduce) {
-    .card.needs-input {
-      animation: none;
-      background-color: color-mix(in srgb, var(--accent-orange) 16%, transparent);
-      border-left-color: var(--accent-orange);
-    }
+    background-color: color-mix(in srgb, var(--accent-orange) 12%, transparent);
   }
 
   /* Finished or a notice: lit but still. Pulsing is kept for work that has stopped on you. */
