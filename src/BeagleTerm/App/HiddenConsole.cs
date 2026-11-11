@@ -33,6 +33,16 @@ namespace BeagleTerm.App;
 /// </para>
 ///
 /// <para>
+/// Adjacent was not enough: <c>AllocConsole</c> creates the window with the show state the process
+/// was launched with, so from Explorer or the Start menu it is drawn before <c>SW_HIDE</c> lands.
+/// The flash moved from ~17s to launch instead of going away (measured: <c>IsWindowVisible</c> true
+/// straight after <c>AllocConsole</c> under a normal or minimized launch, false under a hidden one).
+/// <c>AllocConsoleWithOptions(ALLOC_CONSOLE_MODE_NO_WINDOW)</c>, Windows 11 24H2+, creates a console
+/// that has no window at all, exactly what <c>CREATE_NO_WINDOW</c> gives the daemon; older builds
+/// keep the allocate-then-hide fallback.
+/// </para>
+///
+/// <para>
 /// Windows-only by nature. Elsewhere this is a no-op: there is no console to allocate, and the
 /// pty is a real device.
 /// </para>
@@ -46,6 +56,20 @@ internal static class HiddenConsole
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AllocConsole();
+
+    private const int ALLOC_CONSOLE_MODE_NO_WINDOW = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AllocConsoleOptions
+    {
+        public int Mode;
+        public int UseShowWindow; // BOOL
+        public ushort ShowWindow;
+    }
+
+    /// <summary>Windows 11 24H2+ (build 26100). Absent on older builds: EntryPointNotFoundException.</summary>
+    [DllImport("kernel32.dll")]
+    private static extern int AllocConsoleWithOptions(ref AllocConsoleOptions options, out int result);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetConsoleWindow();
@@ -89,12 +113,18 @@ internal static class HiddenConsole
             var stdOut = GetStdHandle(STD_OUTPUT_HANDLE);
             var stdErr = GetStdHandle(STD_ERROR_HANDLE);
 
-            if (!AllocConsole())
-                return;
+            if (!AllocateWindowless())
+            {
+                // AllocConsole creates the window SHOWN — with the show state Explorer launched us
+                // with — and only then can it be hidden, so it is drawn for a few milliseconds:
+                // the flash at every launch. The fallback for builds before 24H2 only.
+                if (!AllocConsole())
+                    return;
 
-            var hwnd = GetConsoleWindow();
-            if (hwnd != IntPtr.Zero)
-                ShowWindow(hwnd, SW_HIDE);
+                var hwnd = GetConsoleWindow();
+                if (hwnd != IntPtr.Zero)
+                    ShowWindow(hwnd, SW_HIDE);
+            }
 
             RestoreStdHandle(STD_INPUT_HANDLE, stdIn);
             RestoreStdHandle(STD_OUTPUT_HANDLE, stdOut);
@@ -114,6 +144,23 @@ internal static class HiddenConsole
     /// the process genuinely had none (a shell-launched GUI has no stdout), and in that case the
     /// console's own handle is the better answer — so leave it alone.
     /// </summary>
+    /// <summary>
+    /// A console with no window at all, the same kind a child started with CREATE_NO_WINDOW gets.
+    /// False when the API is not on this build or refuses.
+    /// </summary>
+    private static bool AllocateWindowless()
+    {
+        try
+        {
+            var options = new AllocConsoleOptions { Mode = ALLOC_CONSOLE_MODE_NO_WINDOW };
+            return AllocConsoleWithOptions(ref options, out _) >= 0;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     private static void RestoreStdHandle(int which, IntPtr original)
     {
         if (original != IntPtr.Zero)
