@@ -235,6 +235,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         {
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(data));
         }
+        ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Session {Id}");
         _connection.WriterStream.Write(bytes);
         _connection.WriterStream.Flush();
     }

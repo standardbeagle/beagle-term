@@ -378,6 +378,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(base64Data));
         }
+        ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
         _connection.WriterStream.Write(bytes);
         _connection.WriterStream.Flush();
     }
