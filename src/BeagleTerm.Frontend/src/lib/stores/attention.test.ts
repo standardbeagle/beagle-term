@@ -335,3 +335,62 @@ describe('attention store', () => {
     });
   });
 });
+
+describe('attention: one wording, one history', () => {
+  const titles = () => requests().map((m) => (m.payload as { title: string }).title);
+  let notificationStore: typeof import('./notifications.svelte').notificationStore;
+
+  beforeEach(async () => {
+    ({ notificationStore } = await import('./notifications.svelte'));
+    attentionStore.reset();
+    sent.length = 0;
+    notificationStore.notifications = [];
+    attentionStore.noteActiveDesktop('d1');
+  });
+
+  it('titles the OS signal by what happened, not always "needs input"', () => {
+    attentionStore.request('d2', 'a', 'Allow?', { desktopName: 'Desktop 2' });
+    attentionStore.request('d2', 'b', 'claude finished', { desktopName: 'Desktop 2', durable: false });
+    attentionStore.request('d2', 'c', 'Build done', { desktopName: 'Desktop 2', durable: false, kind: 'notice' });
+    expect(titles()).toEqual(['Desktop 2 needs input', 'Finished on Desktop 2', 'Notification from Desktop 2']);
+  });
+
+  it('records what it told the user in the drawer, once, without a toast', () => {
+    attentionStore.request('d2', 'a', 'claude finished', { desktopName: 'Desktop 2', durable: false });
+    attentionStore.request('d2', 'a', 'claude finished', { desktopName: 'Desktop 2', durable: false });
+    expect(notificationStore.notifications).toHaveLength(1);
+    expect(notificationStore.notifications[0]).toMatchObject({ title: 'Finished on Desktop 2', message: 'claude finished' });
+    expect(notificationStore.toasts).toHaveLength(0);
+  });
+
+  it('records nothing the user watched happen, and nothing already in the drawer', () => {
+    attentionStore.request('d1', 'a', 'claude finished', { durable: false });
+    attentionStore.request('d2', 'b', 'Process waiting', { logged: true });
+    expect(notificationStore.notifications).toHaveLength(0);
+  });
+
+  it('does not re-record a relight', () => {
+    attentionStore.request('d2', 'a', 'Allow?');
+    attentionStore.noteActiveDesktop('d2');
+    attentionStore.noteActiveDesktop('d1');
+    expect(requests()).toHaveLength(2);
+    expect(notificationStore.notifications).toHaveLength(1);
+  });
+
+  it('lights a desktop quietly for news and loudly for a question', () => {
+    attentionStore.request('d2', 'done', 'claude finished', { durable: false });
+    expect(attentionStore.urgencyFor('d2')).toBe('news');
+    attentionStore.request('d2', 'ask', 'Allow?');
+    expect(attentionStore.urgencyFor('d2')).toBe('needs-input');
+    attentionStore.clear('d2', 'ask');
+    expect(attentionStore.urgencyFor('d2')).toBe('news');
+    expect(attentionStore.urgencyFor('d3')).toBeNull();
+  });
+
+  it('tells a source\'s new news: waiting, then finished, is two signals', () => {
+    attentionStore.request('d2', 'chat', 'Claude is waiting for you');
+    attentionStore.request('d2', 'chat', 'Claude finished', { durable: false });
+    expect(titles()).toEqual(['Something needs your input', 'Finished']);
+    expect(attentionStore.reasonsFor('d2').map((r) => r.reason)).toEqual(['Claude finished']);
+  });
+});

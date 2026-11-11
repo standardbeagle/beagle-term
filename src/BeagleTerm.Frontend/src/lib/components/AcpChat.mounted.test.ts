@@ -30,7 +30,7 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {}
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...args: string[]) => toasts.push(args) }
+  notificationStore: { showToast: (...args: string[]) => toasts.push(args), record: () => ({}) }
 }));
 
 import AcpChat from './AcpChat.svelte';

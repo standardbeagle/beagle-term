@@ -439,7 +439,7 @@
         {@const desktopHasError = desktopStore.hasDesktopError(desktop.id)}
         {@const sourceKind = desktopStore.getDesktopSourceKind(desktop.id)}
         {@const unreadCount = desktopStore.getDesktopUnreadCount(desktop.id)}
-        {@const needsInput = attentionStore.isWaiting(desktop.id)}
+        {@const urgency = attentionStore.urgencyFor(desktop.id)}
         {@const connInfo = getDesktopConnectionInfo(desktop)}
         {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
         {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
@@ -450,7 +450,8 @@
           {collapsed}
           {executing}
           hasError={desktopHasError}
-          {needsInput}
+          needsInput={urgency === 'needs-input'}
+          hasNews={urgency === 'news'}
           {unreadCount}
           {sourceKind}
           canClose={desktopStore.desktops.length > 1}

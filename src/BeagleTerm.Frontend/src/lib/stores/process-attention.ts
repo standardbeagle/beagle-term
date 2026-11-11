@@ -10,6 +10,8 @@
  * The attention store owns WHEN to show (never for a desktop the user is looking at). This owns WHAT.
  */
 import type { ProcessActivity, ProcessActivityListener, ProcessNotification } from './process-activity.svelte';
+import type { AttentionOptions } from './attention.svelte';
+import { attentionReason } from '$lib/utils/attention-message';
 
 /** Where a daemon process is on screen. */
 export interface DaemonProcessLocation {
@@ -21,7 +23,7 @@ export interface DaemonProcessLocation {
 
 export interface ProcessAttentionDeps {
   locate(daemonProcessId: string): DaemonProcessLocation | undefined;
-  request(desktopId: string, source: string, reason: string, opts: { desktopName?: string; durable?: boolean }): void;
+  request(desktopId: string, source: string, reason: string, opts: AttentionOptions): void;
   clear(desktopId: string, source: string): void;
   subscribe(listener: ProcessActivityListener): () => void;
   now?: () => number;
@@ -65,8 +67,8 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       if (!where) return;
       raised.set(id, where.desktopId);
       // Durable: a question stays asked until it is answered, however often the user glances.
-      deps.request(where.desktopId, waitingSource(id), next?.evidence ?? `${where.label} is waiting for you`,
-        { desktopName: where.desktopName });
+      deps.request(where.desktopId, waitingSource(id), attentionReason('needs-input', where.label, next?.evidence),
+        { desktopName: where.desktopName, kind: 'needs-input' });
       return;
     }
 
@@ -74,16 +76,17 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       const where = deps.locate(id);
       if (!where) return;
       // Non-durable: looking at it is the only acknowledgement "it finished" ever gets.
-      deps.request(where.desktopId, `process-done:${id}`, `${where.label} finished`,
-        { desktopName: where.desktopName, durable: false });
+      deps.request(where.desktopId, `process-done:${id}`, attentionReason('finished', where.label),
+        { desktopName: where.desktopName, durable: false, kind: 'finished' });
     }
   }
 
   function notify(id: string, n: ProcessNotification) {
     const where = deps.locate(id);
     if (!where) return;
-    deps.request(where.desktopId, `process-notify:${id}`, n.title ? `${n.title}: ${n.body}` : n.body,
-      { desktopName: where.desktopName, durable: false });
+    const said = n.title && n.body ? `${n.title}: ${n.body}` : n.title || n.body;
+    deps.request(where.desktopId, `process-notify:${id}`, attentionReason('notice', where.label, said),
+      { desktopName: where.desktopName, durable: false, kind: 'notice' });
   }
 
   let unsubscribe: (() => void) | null = null;

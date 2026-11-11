@@ -38,7 +38,7 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
   it('raises a durable "waiting" on the desktop showing a terminal that asks a question', () => {
     make();
     act('dp-1', { state: 'needs-input', evidence: 'Do you want to proceed?' });
-    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1', 'Do you want to proceed?', { desktopName: 'Desktop 2' });
+    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1', 'Do you want to proceed?', { desktopName: 'Desktop 2', kind: 'needs-input' });
   });
 
   it('does not re-raise a question it already raised', () => {
@@ -75,7 +75,7 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
     act('dp-1', { state: 'working' });
     act('dp-1', { state: 'idle' });
     expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process-done:dp-1', 'claude finished',
-      { desktopName: 'Desktop 2', durable: false });
+      { desktopName: 'Desktop 2', durable: false, kind: 'finished' });
   });
 
   it('says nothing for a short burst (the echo of typing)', () => {
@@ -97,7 +97,7 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
     make();
     listener.notify?.('dp-1', { seq: 1, title: 'Build', body: 'Finished' });
     expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process-notify:dp-1', 'Build: Finished',
-      { desktopName: 'Desktop 2', durable: false });
+      { desktopName: 'Desktop 2', durable: false, kind: 'notice' });
   });
 
   it('stays quiet for a process no open desktop shows', () => {

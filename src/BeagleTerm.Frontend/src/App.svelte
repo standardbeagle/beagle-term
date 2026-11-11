@@ -458,7 +458,10 @@
       const desktopId = desktopStore.findDesktopForNotificationSource(n.sourceId);
       if (!desktopId) return false;
       attentionStore.request(desktopId, `notification:${n.groupKey ?? n.sourceId}`, n.title, {
-        desktopName: desktopStore.desktops.find((d) => d.id === desktopId)?.name
+        desktopName: desktopStore.desktops.find((d) => d.id === desktopId)?.name,
+        kind: 'needs-input',
+        // Already in the drawer: the notification store records every backend notification.
+        logged: true
       });
       return true;
     });

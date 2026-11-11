@@ -5,7 +5,8 @@
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
-  import { demandsAttention, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { demandsAttention } from '$lib/utils/activity-state';
+  import { attentionReason } from '$lib/utils/attention-message';
   import { resolveChatEscapeAction } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -253,8 +254,14 @@
         // Only a blocking prompt is durable. An idle agent is news once: made durable it would
         // relight on every departure from this desktop for the rest of the session, and nothing
         // ever answers idleness, so nothing would ever clear it.
-        attentionStore.request(desktopId, source, ACTIVITY_STATE_LABEL[panelState], {
-          durable: panelState === 'needs-input'
+        // Worded by the same helper as a terminal running the same agent, so `/claude` and
+        // `claude` typed at the command bar say the same thing.
+        const blocked = panelState === 'needs-input';
+        const kind = blocked ? 'needs-input' : 'finished';
+        attentionStore.request(desktopId, source,
+          attentionReason(kind, provider.title, blocked ? session.pendingInputRequest?.question : undefined), {
+          durable: blocked,
+          kind
         });
       } else {
         attentionStore.clear(desktopId, source);

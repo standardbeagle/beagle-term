@@ -16,6 +16,8 @@
      * this is work that has STOPPED and will not resume until you look.
      */
     needsInput?: boolean;
+    /** Something here finished or sent a notice while you were away. Told, not asked: no pulse. */
+    hasNews?: boolean;
     unreadCount?: number;
     sourceKind?: ConnectionKind;
     connectionIndicator?: SessionManagerState;
@@ -46,6 +48,7 @@
     executing,
     hasError = false,
     needsInput = false,
+    hasNews = false,
     unreadCount = 0,
     sourceKind = 'local',
     connectionIndicator,
@@ -132,6 +135,7 @@
   class="card tab"
   class:active={isActive}
   class:needs-input={needsInput}
+  class:has-news={hasNews && !needsInput}
   class:collapsed={collapsed}
   class:dragging={dragging}
   class:drop-above={dropPosition === 'above'}
@@ -139,7 +143,7 @@
   role="tab"
   tabindex="0"
   aria-selected={isActive}
-  aria-live={needsInput ? 'polite' : undefined}
+  aria-live={needsInput || hasNews ? 'polite' : undefined}
   draggable={!renaming}
   style:border-left-color={isActive && profileColor ? profileColor : undefined}
   onclick={onActivate}
@@ -322,6 +326,12 @@
       background-color: color-mix(in srgb, var(--accent-orange) 16%, transparent);
       border-left-color: var(--accent-orange);
     }
+  }
+
+  /* Finished or a notice: lit but still. Pulsing is kept for work that has stopped on you. */
+  .card.has-news {
+    border-left-color: var(--accent-blue);
+    background-color: color-mix(in srgb, var(--accent-blue) 10%, transparent);
   }
 
   .card.drop-above {

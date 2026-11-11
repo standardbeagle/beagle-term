@@ -30,6 +30,8 @@
 import { send } from '$lib/stores/messages';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { playAttentionChime } from '$lib/utils/attention-sound';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import { attentionTitle, type AttentionKind } from '$lib/utils/attention-message';
 
 export interface AttentionRequest {
   /** What is waiting. One entry per agent session, whatever kind of input it wants. */
@@ -37,6 +39,7 @@ export interface AttentionRequest {
   /** Short human-readable reason, used for the OS notification body. */
   reason: string;
   since: number;
+  kind: AttentionKind;
 }
 
 interface PendingSource {
@@ -55,6 +58,18 @@ interface PendingSource {
    * a permanent OS flash attached to a chat with no question in it.
    */
   durable: boolean;
+  /** What happened, which decides the headline. */
+  kind: AttentionKind;
+}
+
+export interface AttentionOptions {
+  desktopName?: string;
+  /** Default true. See PendingSource.durable. */
+  durable?: boolean;
+  /** Default: `needs-input` when durable, `finished` when not. */
+  kind?: AttentionKind;
+  /** The caller already put this in the notification drawer (a backend notification), so don't add it twice. */
+  logged?: boolean;
 }
 
 function createAttentionStore() {
@@ -90,14 +105,14 @@ function createAttentionStore() {
     return (waiting[desktopId]?.length ?? 0) > 0;
   }
 
-  /** Lights one pending source on its desktop. Idempotent per (desktop, source). */
-  function light(desktopId: string, source: string, entry: PendingSource) {
+  /** Lights one pending source on its desktop. Idempotent per (desktop, source); true if it lit. */
+  function light(desktopId: string, source: string, entry: PendingSource): boolean {
     const existing = waiting[desktopId] ?? [];
-    if (existing.some((r) => r.source === source)) return;
+    if (existing.some((r) => r.source === source)) return false;
 
     waiting = {
       ...waiting,
-      [desktopId]: [...existing, { source, reason: entry.reason, since: Date.now() }]
+      [desktopId]: [...existing, { source, reason: entry.reason, since: Date.now(), kind: entry.kind }]
     };
 
     // The OS half is the host's job — it owns the window handle and the notification API.
@@ -106,7 +121,7 @@ function createAttentionStore() {
     send('attention:request', {
       desktopId,
       source,
-      title: entry.desktopName ? `${entry.desktopName} needs input` : 'An agent needs input',
+      title: attentionTitle(entry.kind, entry.desktopName),
       body: entry.reason,
       windowFocused
     });
@@ -114,6 +129,7 @@ function createAttentionStore() {
     // Only reached when the user is not looking at this desktop (`request` and `relight` are the
     // callers), which is exactly when a sound is useful rather than a nuisance.
     if (settingsStore.attentionSound) playAttentionChime();
+    return true;
   }
 
   /** Lights every pending source on a desktop the user has just stopped looking at. */
@@ -134,15 +150,27 @@ function createAttentionStore() {
     desktopId: string,
     source: string,
     reason: string,
-    opts: { desktopName?: string; durable?: boolean } = {}
+    opts: AttentionOptions = {}
   ) {
     if (!desktopId || !source) return;
 
+    const durable = opts.durable ?? true;
     const entry: PendingSource = {
       reason,
       desktopName: opts.desktopName,
-      durable: opts.durable ?? true
+      durable,
+      kind: opts.kind ?? (durable ? 'needs-input' : 'finished')
     };
+
+    // The same source with different news (a chat that was waiting has now finished) is a new
+    // signal, not a repeat: take down the old light so the new one is shown and told.
+    const prior = pending.get(desktopId)?.get(source);
+    if (prior && prior.kind !== entry.kind) {
+      const lit = waiting[desktopId];
+      if (lit?.some((r) => r.source === source)) {
+        waiting = { ...waiting, [desktopId]: lit.filter((r) => r.source !== source) };
+      }
+    }
 
     // Already being watched: the desktop is the open tab AND the window has focus, so the user
     // can see the prompt (or the finished turn) with their own eyes. Flashing the tab they are
@@ -159,7 +187,15 @@ function createAttentionStore() {
     }
 
     putPending(desktopId, source, entry);
-    light(desktopId, source, entry);
+    // The drawer keeps what the user was told while not looking, so a missed OS notification can
+    // still be found. Only a fresh light: a relight is the same news again, and a request made
+    // while the user looks was delivered by the screen itself.
+    if (light(desktopId, source, entry) && !opts.logged) {
+      notificationStore.record(attentionTitle(entry.kind, entry.desktopName), reason, {
+        severity: entry.kind === 'needs-input' ? 'warning' : 'info',
+        demand: entry.kind === 'needs-input' ? 'Blocked' : 'Outcome'
+      });
+    }
   }
 
   function putPending(desktopId: string, source: string, entry: PendingSource) {
@@ -270,6 +306,16 @@ function createAttentionStore() {
       return Object.values(waiting).some((v) => v.length > 0);
     },
     isWaiting,
+    /**
+     * How loud a desktop's light should be: `needs-input` while anything lit there is blocked on
+     * the user, `news` when everything lit is only telling them something (finished, a notice), else
+     * null. A finished turn must not look like a question nobody has answered.
+     */
+    urgencyFor(desktopId: string): 'needs-input' | 'news' | null {
+      const lit = waiting[desktopId];
+      if (!lit?.length) return null;
+      return lit.some((r) => r.kind === 'needs-input') ? 'needs-input' : 'news';
+    },
     reasonsFor: (desktopId: string) => waiting[desktopId] ?? [],
     request,
     clear,

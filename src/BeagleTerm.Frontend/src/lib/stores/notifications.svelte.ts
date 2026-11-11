@@ -229,11 +229,24 @@ class NotificationStore {
     severity: FrontendNotification['severity'] = 'info',
     opts: { demand?: NotificationDemand; groupKey?: string } = {}
   ) {
+    this.addToast(this.record(title, message, { severity, ...opts }));
+  }
+
+  /**
+   * Put an entry in the drawer WITHOUT a toast. For signals already delivered another way — the
+   * attention path (tab flash, OS notification) records what it raised here, so the drawer is the
+   * one history of everything the app told the user, whichever way it was told.
+   */
+  record(
+    title: string,
+    message: string,
+    opts: { severity?: FrontendNotification['severity']; demand?: NotificationDemand; groupKey?: string } = {}
+  ): FrontendNotification {
     const notification: FrontendNotification = {
       id: crypto.randomUUID(),
       sourceId: 'frontend',
       source: 'frontend',
-      severity,
+      severity: opts.severity ?? 'info',
       title,
       message,
       timestamp: new Date().toISOString(),
@@ -242,7 +255,7 @@ class NotificationStore {
       groupKey: opts.groupKey
     };
     this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
-    this.addToast(notification);
+    return notification;
   }
 
   destroy() {
