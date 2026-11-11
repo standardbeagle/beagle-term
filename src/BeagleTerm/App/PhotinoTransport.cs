@@ -5,39 +5,74 @@ namespace BeagleTerm.App;
 /// <summary>
 /// Message transport using Photino's native WebView bridge.
 ///
-/// THREAD SAFETY: Send() is safe to call from any thread. WebView2 requires
-/// all calls from the UI thread (STA model). Photino.Invoke() marshals the
-/// call to the UI thread, preventing access violations from concurrent event
-/// handlers (PTY output, process watcher, bridge notifications, etc.).
+/// THE UI THREAD IS NEVER LENT TO A HANDLER, AND NO SENDER WAITS FOR IT.
+///
+/// Photino raises a web message on the window's UI thread, and <c>PhotinoWindow.Invoke</c> from
+/// any other thread blocks until the UI thread has run the work. This transport used to call the
+/// dispatcher straight from the message callback and send through <c>Invoke</c>, which meant:
+/// <list type="bullet">
+/// <item>every handler's synchronous prefix ran on the UI thread — a slow one (a SQLite read, an
+/// SSH config preprocess running <c>Match exec</c> probes) froze the whole window for its
+/// duration;</item>
+/// <item>every send from every thread — replies, <c>rpc:progress</c> heartbeats, PTY output,
+/// bridge notifications — parked its thread until the UI thread was free, so a busy UI thread
+/// stalled the bridge read loops behind it, and the page, whose timers run in the renderer,
+/// failed requests with "no reply and no progress" while the answer sat queued here.</item>
+/// </list>
+/// Startup restore is where all of it lands at once: every tab connects, verifies and replays
+/// its transcript in the same few seconds.
+///
+/// Both directions now go through a <see cref="SerialMessagePump"/>, the shape the dev
+/// <see cref="WebSocketTransport"/> already had: inbound messages are handled in order on one
+/// background task, and outbound ones are queued and handed to the UI thread in batches — one
+/// <c>Invoke</c> per batch rather than one blocking round trip per message.
 /// </summary>
-public sealed class PhotinoTransport : IMessageTransport
+public sealed class PhotinoTransport : IMessageTransport, IDisposable
 {
     private readonly PhotinoWindow _window;
+    private readonly SerialMessagePump _inbound;
+    private readonly SerialMessagePump _outbound;
 
     public event Action<string>? MessageReceived;
 
     public PhotinoTransport(PhotinoWindow window)
     {
         _window = window;
+        _inbound = new SerialMessagePump("PhotinoTransport.inbound", DeliverInbound);
+        _outbound = new SerialMessagePump("PhotinoTransport.outbound", DeliverOutbound);
         _window.RegisterWebMessageReceivedHandler(OnMessageReceived);
     }
 
-    private void OnMessageReceived(object? sender, string message)
+    private void OnMessageReceived(object? sender, string message) => _inbound.Post(message);
+
+    private void DeliverInbound(IReadOnlyList<string> batch)
     {
-        MessageReceived?.Invoke(message);
+        foreach (var message in batch)
+        {
+            try { MessageReceived?.Invoke(message); }
+            catch (Exception ex) { DiagnosticLog.Log($"[PhotinoTransport] inbound handler threw: {ex}"); }
+        }
+    }
+
+    private void DeliverOutbound(IReadOnlyList<string> batch)
+    {
+        // SendWebMessage marshals itself, but inside this Invoke it runs inline (Photino skips the
+        // marshal on the UI thread), so the whole batch costs one round trip.
+        _window.Invoke(() =>
+        {
+            foreach (var message in batch)
+            {
+                try { _window.SendWebMessage(message); }
+                catch (Exception ex) { DiagnosticLog.Log($"[PhotinoTransport] send failed: {ex.Message}"); }
+            }
+        });
     }
 
     /// <summary>
-    /// Send a message to the frontend via Photino's native bridge.
-    /// Thread-safe: marshals to the UI thread via Invoke() because WebView2
-    /// requires all calls from the STA UI thread. Without this, concurrent
-    /// event handlers calling SendWebMessage from thread pool threads would
-    /// cause access violations or silent data corruption.
+    /// Send a message to the frontend. Thread-safe and non-blocking: the message is queued and
+    /// delivered in order by the outbound pump.
     /// </summary>
-    public void Send(string message)
-    {
-        _window.Invoke(() => _window.SendWebMessage(message));
-    }
+    public void Send(string message) => _outbound.Post(message);
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -47,6 +82,10 @@ public sealed class PhotinoTransport : IMessageTransport
 
     public Task StopAsync()
     {
+        _inbound.Dispose();
+        _outbound.Dispose();
         return Task.CompletedTask;
     }
+
+    public void Dispose() => StopAsync();
 }

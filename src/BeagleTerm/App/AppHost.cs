@@ -202,6 +202,9 @@ public sealed class AppHost : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        // First: the window is closing, so nothing sent from here on can reach the page, and a
+        // send queued now would be handed to a UI thread that is about to go away.
+        _transport.Dispose();
         _tray?.Dispose();
         _control?.Dispose();
         _router.Dispose();

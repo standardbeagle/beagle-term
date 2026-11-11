@@ -273,7 +273,18 @@ internal static class SshConfigPreprocessor
             {
                 var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(temp, content, new UTF8Encoding(false));
-                File.Move(temp, path, overwrite: true);
+                try
+                {
+                    File.Move(temp, path, overwrite: true);
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && File.Exists(path))
+                {
+                    // Another connect wrote the same copy first and is reading it — Windows refuses
+                    // to replace an open file ("Access to the path is denied"). The name is a hash of
+                    // the content, so the file already there is this one. Two hosts restored at once
+                    // used to fail one of them at ssh:auth on exactly this.
+                    try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
             }
             return path;
         }
