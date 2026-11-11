@@ -115,6 +115,21 @@ describe('inline PTY lifecycle', () => {
     ]);
   });
 
+  // A `/task` worker runs in its own worktree. Recording the session's directory instead sent a
+  // restarted worker into the main checkout — the one place it must never write.
+  it('records the directory the block was started in over the session\'s', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('/task fix-it', {
+      command: 'claude', args: [], cwd: '/repo/.worktrees/fix-it'
+    })!;
+    processStore.adoptProcess('process:worker', 'sm-1', 'claude');
+    desktopStore.recordInlinePtySession(executionId, 'process:worker');
+
+    expect(sent('desktop:recordAttachment')).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ cwd: '/repo/.worktrees/fix-it' }) })
+    ]);
+  });
+
   it('a tab switch keeps the PTY running and re-attachable', () => {
     restoreTwoDesktops();
     const executionId = startInlinePty('process:htop');

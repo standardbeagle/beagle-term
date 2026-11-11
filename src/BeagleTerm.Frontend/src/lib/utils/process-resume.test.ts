@@ -98,6 +98,13 @@ describe('restart refuses to run anywhere but where the process started', () => 
       .toEqual({ ok: false, message: RESTART_NEEDS_CWD });
   });
 
+  it('keeps a quoted argument of an expanded alias whole', () => {
+    // The backend quotes what an alias expands to; a whitespace split broke it in two.
+    const plan = planRecordedRestart({ command: 'cc', cwd: '/p' }, DEFAULT_RESUME_RULES,
+      "claude --append-system-prompt 'be terse'");
+    expect(plan.ok && plan.run.args).toEqual(['--continue', '--append-system-prompt', 'be terse']);
+  });
+
   it('plans a command line with a directory exactly as restartInvocation does', () => {
     const plan = planRestart('claude', '/p', DEFAULT_RESUME_RULES);
     expect(plan).toEqual({ ok: true, run: restartInvocation('claude', '/p', DEFAULT_RESUME_RULES) });

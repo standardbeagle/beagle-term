@@ -17,6 +17,7 @@
  */
 
 import { tileArgv } from './desktop-pty-tile';
+import { parseCommandLine } from './command-line';
 
 export interface ResumeRule {
   /** Stable key. A user rule with a built-in's id overrides it. */
@@ -67,10 +68,15 @@ export function mergeRules(user: readonly ResumeRule[] | undefined): ResumeRule[
   return [...byId.values()].filter((r) => r.enabled !== false);
 }
 
-/** Splits `/x claude --model opus` into its program and arguments. */
+/**
+ * Splits `/x claude --model opus` into its program and arguments — with the tokenizer the prompt's
+ * own PTY route uses, so a quoted argument stays whole. A whitespace split turned an alias's
+ * expansion (`claude --append-system-prompt 'be terse'`, quoted by the backend) into `'be` and
+ * `terse'`.
+ */
 export function splitCommandLine(commandLine: string): string[] {
   const line = commandLine.replace(/^\/x\s*/, '').trim();
-  return line.length > 0 ? line.split(/\s+/) : [];
+  return line.length > 0 ? parseCommandLine(line) : [];
 }
 
 /**

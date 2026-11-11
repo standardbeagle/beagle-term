@@ -823,17 +823,23 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(ownerSmId)?.daemonInstanceId
       : undefined;
 
-    // Where the process starts: the session's directory at spawn. Recorded so a restart after the
-    // daemon went away spawns THERE, not in the fresh session's home (see utils/process-resume).
-    const cwd = ownerSmId ? sessionManagerStore.getCwd(ownerSmId) || undefined : undefined;
-
     // What was actually spawned — an alias's expansion, not the typed text — so a restart runs a
     // program the host has (see inline-pty-restart). A block that attached rather than spawned
     // names no program; it keeps what the record already held.
     const ptyOut = execution?.outputs.find((o) => o.type === 'pty');
+    const recorded = restore.recordedPty(sessionId);
+
+    // Where the process started, recorded so a restart after the daemon went away spawns THERE,
+    // not in the fresh session's home (see utils/process-resume). The block's own directory when it
+    // named one (a `/task` worker runs in its worktree, not the session's checkout), else what the
+    // record already held (a re-record of a terminal the session has since `cd`-ed away from), else
+    // the session's directory now — which, for a fresh spawn, is where it started.
+    const cwd = (ptyOut && ptyOut.type === 'pty' ? ptyOut.cwd : undefined)
+      || recorded?.cwd
+      || (ownerSmId ? sessionManagerStore.getCwd(ownerSmId) || undefined : undefined);
     const argv = ptyOut && ptyOut.type === 'pty' && ptyOut.command
       ? [ptyOut.command, ...ptyOut.args]
-      : restore.recordedPty(sessionId)?.argv ?? undefined;
+      : recorded?.argv ?? undefined;
 
     send('desktop:recordAttachment', {
       desktopId,
