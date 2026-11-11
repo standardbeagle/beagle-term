@@ -130,6 +130,24 @@ describe('inline PTY lifecycle', () => {
     ]);
   });
 
+  // The daemon's spawn reply is the record: it spawned, so it knows the argv (aliases, `~` and
+  // globs expanded on its host) and the directory — the block's own guess is only the fallback.
+  it('records what the daemon says it spawned over what the block asked for', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('vim ~/*.md', { command: 'vim', args: ['~/*.md'] })!;
+    processStore.adoptProcess('process:vim', 'sm-1', 'vim');
+    desktopStore.recordInlinePtySession(executionId, 'process:vim', {
+      command: 'vim', args: ['/home/u/a.md', '/home/u/b c.md'], cwd: '/home/u/proj'
+    });
+
+    expect(sent('desktop:recordAttachment')).toEqual([
+      expect.objectContaining({
+        command: 'vim ~/*.md',
+        payload: expect.objectContaining({ argv: ['vim', '/home/u/a.md', '/home/u/b c.md'], cwd: '/home/u/proj' })
+      })
+    ]);
+  });
+
   it('a tab switch keeps the PTY running and re-attachable', () => {
     restoreTwoDesktops();
     const executionId = startInlinePty('process:htop');

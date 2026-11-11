@@ -32,7 +32,12 @@ internal static class BashAliasExpansion
     /// expands to anything other than one simple command with literal words (a pipeline, a
     /// substitution, a redirection) — those are for the shell to run, not for a terminal to exec.
     /// </summary>
-    internal static SimpleInvocation? TryExpand(string line, Runspace runspace)
+    /// <param name="ctx">
+    /// When given, the expanded words go through bash word expansion (<see cref="BashWordExpansion"/>):
+    /// <c>cdsp ~/x</c> becomes <c>claude … /home/me/x</c>. Without it only literal words are accepted,
+    /// which is all a routing decision needs.
+    /// </param>
+    internal static SimpleInvocation? TryExpand(string line, Runspace runspace, LaunchContext? ctx = null)
     {
         var aliases = ReadAliases(runspace);
         if (aliases is null || aliases.Count == 0) return null;
@@ -62,17 +67,39 @@ internal static class BashAliasExpansion
         foreach (var pair in simple.EnvPairs)
         {
             if (pair.Value is null) { env.Add((pair.Name, "")); continue; }
-            if (Literal(pair.Value) is not { } v) return null;
+            var v = ctx is null ? Literal(pair.Value) : BashWordExpansion.ExpandAssignmentValue(pair.Value, ctx);
+            if (v is null) return null;
             env.Add((pair.Name, v));
         }
 
         var argv = new List<string>();
         foreach (var word in simple.Words)
         {
-            if (Literal(word) is not { } w) return null;
-            argv.Add(w);
+            if (ctx is null)
+            {
+                if (Literal(word) is not { } w) return null;
+                argv.Add(w);
+            }
+            else
+            {
+                if (BashWordExpansion.ExpandWord(word, ctx) is not { } fields) return null;
+                argv.AddRange(fields);
+            }
         }
-        return new SimpleInvocation(env, argv);
+        return argv.Count == 0 ? null : new SimpleInvocation(env, argv);
+    }
+
+    /// <summary>The argv a terminal starts for <paramref name="inv"/>: <c>env K=V</c> first when the alias pins any.</summary>
+    internal static IReadOnlyList<string> ToArgv(SimpleInvocation inv)
+    {
+        var argv = new List<string>();
+        if (inv.Env.Count > 0)
+        {
+            argv.Add("env");
+            foreach (var (k, v) in inv.Env) argv.Add($"{k}={v}");
+        }
+        argv.AddRange(inv.Argv);
+        return argv;
     }
 
     /// <summary>The command line to hand a terminal: <c>env K=V program args…</c>, quoted where a word needs it.</summary>

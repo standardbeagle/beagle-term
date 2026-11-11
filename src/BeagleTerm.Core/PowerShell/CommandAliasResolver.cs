@@ -324,14 +324,57 @@ public static class CommandAliasResolver
     /// trades one failure for another ("could not start terminal process"); the terminal has
     /// to launch what the alias resolves to.
     /// </summary>
-    public readonly record struct PtyRoutingDecision(bool UsePty, string? ExpandedCommand);
+    /// <para>
+    /// <see cref="Argv"/> is what the terminal is to start, word-expanded on this host (see
+    /// <see cref="BashWordExpansion"/>); null when the decision was made without a
+    /// <see cref="LaunchContext"/> or the line needs a shell to expand.
+    /// </para>
+    public readonly record struct PtyRoutingDecision(bool UsePty, string? ExpandedCommand, IReadOnlyList<string>? Argv = null);
 
     /// <summary>
     /// Routing decision for <paramref name="command"/>, resolving aliases and thin wrapper
     /// functions to the command they ultimately invoke.
     /// </summary>
     public static PtyRoutingDecision ResolveForPty(
-        string command, System.Management.Automation.Runspaces.Runspace runspace)
+        string command, System.Management.Automation.Runspaces.Runspace runspace, LaunchContext? ctx = null)
+    {
+        var decision = RouteForPty(command, runspace, ctx);
+        if (!decision.UsePty || ctx is null || decision.Argv is not null) return decision;
+        return decision with { Argv = BashWordExpansion.ExpandLine(decision.ExpandedCommand ?? command.Trim(), ctx) };
+    }
+
+    /// <summary>
+    /// What <paramref name="command"/> starts when a terminal runs it, whatever the routing would say
+    /// — <c>/x</c>, <c>/tile</c> and <c>/task</c> open a terminal because the user asked for one. The
+    /// same expansion the prompt's own PTY route applies: a shell alias, then a PowerShell alias or
+    /// thin wrapper function, then bash word expansion. Without a runspace (one busy with a running
+    /// command) only the word expansion is done. Null when the line is not one simple command or
+    /// needs a shell.
+    /// </summary>
+    public static IReadOnlyList<string>? ResolveLaunch(
+        string command, System.Management.Automation.Runspaces.Runspace? runspace, LaunchContext ctx)
+    {
+        var trimmed = command.Trim();
+        if (trimmed.Length == 0) return null;
+        if (runspace is not null)
+        {
+            if (BashAliasExpansion.TryExpand(trimmed, runspace, ctx) is { } aliased)
+                return BashAliasExpansion.ToArgv(aliased);
+
+            var spaceIdx = trimmed.IndexOfAny([' ', '\t']);
+            var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
+            var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
+            if (!IsPowerShellSyntax(token) && !PowerShellKeywords.Contains(token)
+                && FindCommand(token, runspace) is { Count: > 0 } found
+                && found[0].BaseObject is System.Management.Automation.CommandInfo info
+                && ExpandCommand(info, userArgs, runspace) is { } expanded)
+                return BashWordExpansion.ExpandLine(expanded, ctx);
+        }
+        return BashWordExpansion.ExpandLine(trimmed, ctx);
+    }
+
+    private static PtyRoutingDecision RouteForPty(
+        string command, System.Management.Automation.Runspaces.Runspace runspace, LaunchContext? ctx)
     {
         var trimmed = command.Trim();
 
@@ -342,8 +385,17 @@ public static class CommandAliasResolver
         // A shell alias is bash text the shell owns: expand it with bash's rules and decide on the program
         // it really runs. (The function ps-bash registers for an alias is a generic trampoline that names
         // no program, so nothing about the target can be read from it.)
-        if (BashAliasExpansion.TryExpand(trimmed, runspace) is { } aliased)
-            return DecideForExpandedAlias(aliased, runspace);
+        // With a context, an alias whose arguments need expanding (`cdsp ~/notes`) is still an alias;
+        // literal-only matching refused it and the line ran in the session, with no terminal. A line
+        // word expansion cannot handle (`cdsp $(pwd)`) is decided as it always was.
+        var expandedAlias = ctx is null ? null : BashAliasExpansion.TryExpand(trimmed, runspace, ctx);
+        if ((expandedAlias ?? BashAliasExpansion.TryExpand(trimmed, runspace)) is { } aliased)
+        {
+            var decided = DecideForExpandedAlias(aliased, runspace);
+            return decided.UsePty && expandedAlias is not null
+                ? decided with { Argv = BashAliasExpansion.ToArgv(expandedAlias.Value) }
+                : decided;
+        }
 
         // A single simple invocation — the common case. ONE Get-Command of its head serves both
         // the routing decision and the expansion. They used to be two lookups of the same name,

@@ -89,8 +89,8 @@ describe('restart refuses to run anywhere but where the process started', () => 
     expect(plan.ok && plan.run.command).toBe('claude');
   });
 
-  it('plans an argv-less record from its expansion, else as typed, and refuses without a directory', () => {
-    const expanded = planRecordedRestart({ command: 'cdsp', cwd: '/p' }, DEFAULT_RESUME_RULES, 'claude --x');
+  it('plans an argv-less record from its host launch, else as typed, and refuses without a directory', () => {
+    const expanded = planRecordedRestart({ command: 'cdsp', cwd: '/p' }, DEFAULT_RESUME_RULES, ['claude', '--x']);
     expect(expanded.ok && [expanded.run.command, ...expanded.run.args]).toEqual(['claude', '--continue', '--x']);
     const typed = planRecordedRestart({ command: 'htop', cwd: '/p' }, DEFAULT_RESUME_RULES, null);
     expect(typed.ok && typed.run.command).toBe('htop');
@@ -98,10 +98,10 @@ describe('restart refuses to run anywhere but where the process started', () => 
       .toEqual({ ok: false, message: RESTART_NEEDS_CWD });
   });
 
-  it('keeps a quoted argument of an expanded alias whole', () => {
-    // The backend quotes what an alias expands to; a whitespace split broke it in two.
+  it('keeps an argument of the host launch whole', () => {
+    // The host answers with argv; nothing re-splits it.
     const plan = planRecordedRestart({ command: 'cc', cwd: '/p' }, DEFAULT_RESUME_RULES,
-      "claude --append-system-prompt 'be terse'");
+      ['claude', '--append-system-prompt', 'be terse']);
     expect(plan.ok && plan.run.args).toEqual(['--continue', '--append-system-prompt', 'be terse']);
   });
 

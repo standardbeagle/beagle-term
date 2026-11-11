@@ -3,6 +3,7 @@
   import ObjectTable from './ObjectTable.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution, TerminalOutput, ObjectData } from '$lib/types';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
 
@@ -30,7 +31,7 @@
     onToggleFullscreen?: () => void;
     onPtyFocus?: () => void;
     onPtyBlur?: () => void;
-    onPtySessionCreated?: (executionId: string, sessionId: string) => void;
+    onPtySessionCreated?: (executionId: string, sessionId: string, launch?: SpawnedLaunch) => void;
     onPtySessionExited?: (executionId: string, exitCode: number | null, sessionId?: string) => void;
     /**
      * Server-side id of this execution's inline PTY if it has already been spawned and is still
@@ -318,7 +319,7 @@
             isFullscreen={isFullscreen}
             {refreshToken}
             completed={!!execution.endTime}
-            onSessionCreated={(sid) => onPtySessionCreated?.(execution.id, sid)}
+            onSessionCreated={(sid, launch) => onPtySessionCreated?.(execution.id, sid, launch)}
             onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
             onFocus={onPtyFocus}
             onBlur={onPtyBlur}

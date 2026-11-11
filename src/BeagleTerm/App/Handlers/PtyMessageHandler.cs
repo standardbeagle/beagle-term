@@ -44,6 +44,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:close", p => { HandlePtyClose(p); return Task.CompletedTask; });
         register("pty:detach", p => { HandlePtyDetach(p); return Task.CompletedTask; });
         register("pty:resolveCommand", HandlePtyResolveCommandAsync);
+        register("pty:resolveLaunch", HandlePtyResolveLaunchAsync);
         register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
         register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
         register("session:rename", p => { HandleSessionRename(p); return Task.CompletedTask; });
@@ -184,6 +185,34 @@ internal sealed class PtyMessageHandler : IMessageHandler
     /// session lookup still answer inline; everything that can wait on the bridge runs after
     /// <see cref="HandlerYield.OffReadThread"/>, so the read thread never touches it either.
     /// </remarks>
+    /// <summary>
+    /// <c>pty:resolveLaunch {command, sessionManagerId, cwd?}</c> → <c>pty:resolveLaunch:result {argv}</c>:
+    /// the argv a terminal opened by <c>/x</c>, <c>/tile</c>, <c>/task</c> or a restart starts, expanded
+    /// by the host that will run it. <c>argv</c> null means the host could not say (a line that needs
+    /// a shell, an older daemon): the caller keeps the typed words. A failure to reach the host is an
+    /// error, not a null — it is the same host the spawn would then fail to reach.
+    /// </summary>
+    private async Task HandlePtyResolveLaunchAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var command = payload.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String
+            ? c.GetString() ?? "" : "";
+        var cwd = payload.TryGetProperty("cwd", out var w) && w.ValueKind == JsonValueKind.String
+            ? w.GetString() : null;
+        try
+        {
+            await HandlerYield.OffReadThread();
+            var context = _sessionContextManager.GetContextForSession(ids.RoutingSessionId);
+            var argv = await context.ResolveLaunchAsync(command, ids.SessionManagerId, string.IsNullOrEmpty(cwd) ? null : cwd);
+            _sender.Reply("pty:resolveLaunch", ids, new Dictionary<string, object?> { ["argv"] = argv });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveLaunch failed: {ex}");
+            _sender.ReplyError("pty:resolveLaunch", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
     private async Task HandlePtyResolveCommandAsync(JsonElement payload)
     {
         var command = payload.GetProperty("command").GetString() ?? "";

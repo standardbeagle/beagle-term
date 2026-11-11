@@ -399,6 +399,25 @@ public sealed class BridgeSessionContext : ISessionContext
         return [];
     }
 
+    public async Task<string[]?> ResolveLaunchAsync(
+        string command, string? sessionManagerId = null, string? cwd = null, CancellationToken ct = default)
+    {
+        // Same deadlines as ResolvePtyAsync: the connect budget for the bridge, the bridge's silence
+        // deadline for the answer.
+        var bridge = await GetBridgeAsync(ct);
+        var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
+        var response = await bridge.SendRequestAsync("ps.resolveLaunch",
+            new { sessionId = resolveSessionId, command, cwd }, ct);
+        if (response.IsError)
+        {
+            // An older daemon has no such method: nothing expanded, the caller keeps the typed words.
+            if (response.Error?.Code == JsonRpcProtocol.MethodNotFound) return null;
+            throw new InvalidOperationException(
+                $"ps.resolveLaunch failed: {response.Error?.Message ?? "unknown error"}");
+        }
+        return response.Result is { } result ? LaunchArgv.From(result) : null;
+    }
+
     public async Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(
         string command, string? sessionManagerId = null, CancellationToken ct = default)
     {

@@ -197,7 +197,7 @@ internal static class DispatchOrdering
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
-            "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand",
+            "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
         // Read an environment (the named session's SessionEnvironment store, else the daemon's) or
         // the PSReadLine history file; never a session's runspace or per-client state.

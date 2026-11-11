@@ -22,17 +22,25 @@ describe('restartInlinePty', () => {
     });
   });
 
-  it('expands an argv-less record through the session, then applies the resume rule', async () => {
-    const resolve = vi.fn(async () => 'claude --dangerously-skip-permissions');
+  it('launches an argv-less record through its host, then applies the resume rule', async () => {
+    const resolve = vi.fn(async () => ['claude', '--dangerously-skip-permissions']);
     const { spawn, d } = deps({ resolve });
     const result = await restartInlinePty(d, 'owner', { command: '/x cdsp', cwd: '/w' }, 'sm-1');
 
-    expect(resolve).toHaveBeenCalledWith('cdsp', 'sm-1');
+    expect(resolve).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-1', cwd: '/w' });
     expect(result).toEqual({ ok: true });
     expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'claude', args: ['--continue', '--dangerously-skip-permissions'] });
   });
 
-  it('runs the typed line when the session has no expansion or cannot answer', async () => {
+  // The host's argv keeps a quoted argument whole; the typed line's fallback tokenizes the same way.
+  it('keeps an argument with spaces as the host launched it', async () => {
+    const resolve = vi.fn(async () => ['vim', '/home/u/a b.md']);
+    const { spawn, d } = deps({ resolve });
+    await restartInlinePty(d, 'owner', { command: "vim '~/a b.md'", cwd: '/w' });
+    expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'vim', args: ['/home/u/a b.md'] });
+  });
+
+  it('runs the typed line when the host has no answer or cannot be reached', async () => {
     for (const resolve of [vi.fn(async () => null), vi.fn(async () => { throw new Error('no reply'); })]) {
       const { spawn, d } = deps({ resolve });
       expect(await restartInlinePty(d, 'owner', { command: 'htop -d 5', cwd: '/w' })).toEqual({ ok: true });

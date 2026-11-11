@@ -598,7 +598,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
             if (decision.UsePty)
             {
-                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand },
+                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv },
                     cancellationToken);
                 return;
             }

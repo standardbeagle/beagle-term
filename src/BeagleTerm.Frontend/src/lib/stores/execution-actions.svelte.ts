@@ -69,6 +69,8 @@ interface SmExecRoutedPayload {
   clientExecutionId?: string;
   route: 'pty';
   resolvedCommand?: string | null;
+  /** What to start, expanded by the host (aliases, `~`, `$VAR`, globs); null from an older daemon or a line that needs a shell. */
+  argv?: string[] | null;
 }
 
 interface SmExecErrorPayload {
@@ -95,7 +97,7 @@ export interface ExecutionTarget {
  * when nothing was spawned. Supplied by whoever knows how a PTY is opened for the target
  * (Terminal.svelte); passing one is what makes `executeOn` ask the backend to route.
  */
-export type PtyRouteHandler = (resolvedCommand: string | null) => string | null;
+export type PtyRouteHandler = (resolvedCommand: string | null, argv?: string[] | null) => string | null;
 
 /** Why a command was dropped instead of run — see `reportDroppedCommand`. */
 export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-manager';
@@ -1114,7 +1116,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         });
         if (!stopped) ctx.deleteExecutionProcess(pendingId);
 
-        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null);
+        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null, payload.argv ?? null);
         if (ptyId && index >= 0) {
           // Where the pending block stood, not after commands typed while the route was decided.
           ctx.updateProcessState(processId, (state) => {

@@ -39,7 +39,8 @@ import { createInlinePtyDock } from './inline-pty-dock';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import type { RestartRecord } from '$lib/utils/process-resume';
-import { restartInlinePty, type CommandLineResolver } from './inline-pty-restart';
+import { restartInlinePty } from './inline-pty-restart';
+import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
@@ -370,7 +371,7 @@ function createDesktopStore() {
    * Nothing is recorded when the session key is unknown: a verdict asked of the wrong session
    * manager would find the process "missing" on the same daemon and delete a live tile.
    */
-  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string) {
+  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string, spawnedCwd?: string) {
     const owner = membership.ownerOf(processId);
     const proc = owner?.process;
     if (!owner || !proc || proc.type !== 'pty') return;
@@ -383,11 +384,12 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
       : undefined;
     if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
-    // Where the terminal starts: the session's directory at spawn, kept from the FIRST spawn so a
-    // restart's own spawn (which rebinds) never overwrites it with the fresh session's home.
-    // A rebind of a tile that already had a process and no recorded directory is a restart: the
-    // session's cwd now is the fresh session's home, so nothing is recorded rather than that.
-    const startCwd = proc.startCwd ?? (!proc.daemonProcessId && smId ? sessionManagerStore.getCwd(smId) || undefined : undefined);
+    // Where the terminal starts: what the daemon says it spawned in (`process:spawned`'s cwd — a
+    // restart spawns in the recorded directory, so it says the same). From a daemon too old to say:
+    // kept from the FIRST spawn, or the session's directory for a first spawn. A rebind of a tile
+    // that already had a process and no recorded directory is a restart, whose session cwd is the
+    // fresh session's home, so nothing is recorded rather than that.
+    const startCwd = spawnedCwd ?? proc.startCwd ?? (!proc.daemonProcessId && smId ? sessionManagerStore.getCwd(smId) || undefined : undefined);
     const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { startCwd } : {}) });
     // A detached desktop's record is the backend's; the page's memory of it follows so a later
     // lookup (another spawn, a reattach) sees the linkage.
@@ -654,14 +656,9 @@ function createDesktopStore() {
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
   const unverified = createPtyUnverified(ctx);
-  // How a typed line is expanded before an argv-less record is restarted (an alias exists only in
-  // the runspace). Installed by the component that owns the PTY store, so this store does not
-  // import it; unset, the line runs as typed.
-  let restartResolver: CommandLineResolver | null = null;
   const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string) =>
     restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
-      resolve: restartResolver,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
     }, ownerProcessId, rec, sessionManagerId);
   const restore = createDesktopRestore({
@@ -752,9 +749,10 @@ function createDesktopStore() {
    * rather than dropping the terminal.
    *
    * `sessionId` here is a `process:*` id — the session-manager process id-space, not
-   * the `pty:*` one.
+   * the `pty:*` one. `launch` is what the daemon says it started (`process:spawned`); absent for a
+   * block that attached rather than spawned, and from a daemon that predates it.
    */
-  function recordInlinePtySession(executionId: string, sessionId: string) {
+  function recordInlinePtySession(executionId: string, sessionId: string, launch?: SpawnedLaunch) {
     // Idempotent: the spawn-adoption path below and the component's own process:spawned handler
     // both report the same binding, and the backend needs to hear about it once.
     if (runtime.liveSession(executionId) === sessionId) return;
@@ -809,7 +807,7 @@ function createDesktopStore() {
         const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
         if (pty && pty.type === 'pty' && pty.attachSessionId !== sessionId) pty.attachSessionId = sessionId;
       });
-      bindDesktopPtyDaemon(processId, sessionId);
+      bindDesktopPtyDaemon(processId, sessionId, undefined, launch?.cwd);
       return;
     }
 
@@ -829,17 +827,20 @@ function createDesktopStore() {
     const ptyOut = execution?.outputs.find((o) => o.type === 'pty');
     const recorded = restore.recordedPty(sessionId);
 
-    // Where the process started, recorded so a restart after the daemon went away spawns THERE,
-    // not in the fresh session's home (see utils/process-resume). The block's own directory when it
-    // named one (a `/task` worker runs in its worktree, not the session's checkout), else what the
-    // record already held (a re-record of a terminal the session has since `cd`-ed away from), else
-    // the session's directory now — which, for a fresh spawn, is where it started.
-    const cwd = (ptyOut && ptyOut.type === 'pty' ? ptyOut.cwd : undefined)
+    // What ran and where, recorded so a restart after the daemon went away runs the same program in
+    // the same directory (see utils/process-resume). The daemon's own answer when it gave one — it
+    // spawned, so it knows; nothing here has to guess. Otherwise (an attach, or an older daemon):
+    // the block's own launch, else what the record already held, else the session's directory now,
+    // which for a fresh spawn is where it started.
+    const cwd = launch?.cwd
+      || (ptyOut && ptyOut.type === 'pty' ? ptyOut.cwd : undefined)
       || recorded?.cwd
       || (ownerSmId ? sessionManagerStore.getCwd(ownerSmId) || undefined : undefined);
-    const argv = ptyOut && ptyOut.type === 'pty' && ptyOut.command
-      ? [ptyOut.command, ...ptyOut.args]
-      : recorded?.argv ?? undefined;
+    const argv = launch?.command
+      ? [launch.command, ...(launch.args ?? [])]
+      : ptyOut && ptyOut.type === 'pty' && ptyOut.command
+        ? [ptyOut.command, ...ptyOut.args]
+        : recorded?.argv ?? undefined;
 
     send('desktop:recordAttachment', {
       desktopId,
@@ -1060,7 +1061,7 @@ function createDesktopStore() {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
       }),
-      on<{ correlationId?: string; processId: string; sessionManagerId?: string }>('process:spawned', (payload) => {
+      on<{ correlationId?: string; processId: string; sessionManagerId?: string; command?: string; args?: string[]; cwd?: string }>('process:spawned', (payload) => {
         if (!payload.correlationId) return;
         const abandoned = abandonedInlineSpawns.get(payload.correlationId);
         if (abandoned !== undefined) {
@@ -1076,7 +1077,7 @@ function createDesktopStore() {
           // A desktop-level PTY tile's terminal is one of these blocks too (createPtyProcess →
           // createDesktopPtyTerminal), so this is also how a new tile learns its daemon process:
           // recordInlinePtySession binds it onto the tile's desktop process record.
-          recordInlinePtySession(executionId, payload.processId);
+          recordInlinePtySession(executionId, payload.processId, spawnedLaunch(payload));
           flushSync();
           return;
         }
@@ -1680,7 +1681,6 @@ function createDesktopStore() {
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
     /** How a Restart expands a typed alias before spawning it (installed by Terminal). */
-    setRestartCommandResolver: (resolver: CommandLineResolver | null) => { restartResolver = resolver; },
     /** Re-issues the attach for a session frozen by `pty:unverified`. */
     retryUnverifiedSession: unverified.retry,
     /** True while a session is frozen by an unverified report — the pane must not read as live. */

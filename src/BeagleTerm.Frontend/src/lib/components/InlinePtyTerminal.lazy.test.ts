@@ -185,10 +185,13 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
 
     // The daemon notifies as soon as the process writes; process:spawned is still on its way.
     deliver('process:output', { processId: 'proc-1', data: btoa('prompt$ ') });
-    deliver('process:spawned', { correlationId, processId: 'proc-1', pid: 42, sessionManagerId: 'sm-1' });
+    deliver('process:spawned', {
+      correlationId, processId: 'proc-1', pid: 42, sessionManagerId: 'sm-1', command: 'bash', args: ['-l'], cwd: '/w'
+    });
     deliver('process:output', { processId: 'proc-1', data: btoa('ls\r\n') });
 
-    expect(onSessionCreated).toHaveBeenCalledWith('proc-1');
+    // With what the daemon says it started: the record a restart replays.
+    expect(onSessionCreated).toHaveBeenCalledWith('proc-1', { command: 'bash', args: ['-l'], cwd: '/w' });
     expect(FakeTerminal.instances[0].written.join('')).toBe('prompt$ ls\r\n');
   });
 

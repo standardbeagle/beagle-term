@@ -535,8 +535,36 @@ internal sealed class SessionManagerInstance : IDisposable
     /// and answering "busy" would leave it unroutable.
     /// </summary>
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
-        => WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace()),
+        => WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
+
+    /// <summary>
+    /// The argv a terminal starts for <paramref name="command"/> in this session (aliases, wrapper
+    /// functions, then bash word expansion against <paramref name="cwdOverride"/> or the session's
+    /// directory). A command holding the runspace past a short wait leaves only the word expansion:
+    /// <c>/x</c> typed beside a running build must not wait for it.
+    /// </summary>
+    public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
+    {
+        var ctx = LaunchContextFor(cwdOverride);
+        try
+        {
+            return WithRunspace(() => CommandAliasResolver.ResolveLaunch(command, _host.GetRunspace(), ctx), ReadWait, ct);
+        }
+        catch (RunspaceBusyException)
+        {
+            return CommandAliasResolver.ResolveLaunch(command, null, ctx);
+        }
+    }
+
+    /// <summary>What a command line's words expand against: this session's variables, home and directory.</summary>
+    internal LaunchContext LaunchContextFor(string? cwdOverride)
+    {
+        var home = _env.Get("HOME")
+            ?? (OperatingSystem.IsWindows() ? _env.Get("USERPROFILE") : null)
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return new LaunchContext(_env.Get, cwdOverride ?? Cwd, string.IsNullOrEmpty(home) ? null : home);
+    }
 
     /// <summary>
     /// The raw runspace. Callers must hold no expectation that it is idle; prefer a method on

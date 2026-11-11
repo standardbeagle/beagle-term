@@ -172,16 +172,17 @@ export interface RestartRecord {
 
 /**
  * Plans the restart of a recorded inline terminal: from its spawned argv when recorded, else from
- * `resolvedLine` (the session's expansion of the typed line, for a record from before argv was
- * kept), else from the typed line itself.
+ * `resolvedArgv` (the host's launch of the typed line, for a record from before argv was kept),
+ * else from the typed line itself.
  */
 export function planRecordedRestart(
   rec: RestartRecord,
   rules: readonly ResumeRule[],
-  resolvedLine?: string | null
+  resolvedArgv?: readonly string[] | null
 ): RestartPlan {
-  if (rec.argv && rec.argv.length > 0) return planTileRestart(rec.argv[0], rec.argv.slice(1), rec.cwd, rules);
-  return planRestart(resolvedLine || rec.command, rec.cwd, rules);
+  const argv = rec.argv && rec.argv.length > 0 ? rec.argv : resolvedArgv && resolvedArgv.length > 0 ? resolvedArgv : null;
+  if (argv) return planTileRestart(argv[0], argv.slice(1), rec.cwd, rules);
+  return planRestart(rec.command, rec.cwd, rules);
 }
 
 /** The same for a tile, whose argv is recorded as a list (a quoted argument must not be re-split). */

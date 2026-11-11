@@ -63,6 +63,8 @@ export type KillOutcome =
 
 /** Silence budget for a kill; the backend's `rpc:progress` heartbeat restarts it. */
 const KILL_SILENCE_MS = 10_000;
+/** Silence budget for a takeover's attach; restarted the same way. */
+const TAKEOVER_SILENCE_MS = 15_000;
 
 /**
  * Base64-encode bytes without spreading them into one `String.fromCharCode(...bytes)` call.
@@ -312,6 +314,46 @@ function createProcessStore() {
     send('process:attach', payload);
     flushSync(() => { foregroundProcessId = processId; });
     return correlationId;
+  }
+
+  /**
+   * A deliberate takeover of a process another client holds, resolved with what happened. The
+   * marker that offers it used to dismiss itself as soon as it SENT the attach, so a refused or
+   * failed takeover (the holder moved on, the host dropped) left a quiet pane and no word. Settles
+   * on `process:attached` for this process, a `process:error` echoing this attach, the link
+   * dropping, or silence.
+   */
+  function takeOverProcess(
+    processId: string,
+    sessionManagerId: string | undefined,
+    holderClientId: string
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    return new Promise((resolve) => {
+      const disposers: Array<() => void> = [];
+      let settled = false;
+      const settle = (outcome: { ok: true } | { ok: false; message: string }) => {
+        if (settled) return;
+        settled = true;
+        for (const dispose of disposers) dispose();
+        resolve(outcome);
+      };
+      // Subscribed before the send: a warm daemon can answer inside the same tick.
+      disposers.push(on<{ processId?: string }>('process:attached', (payload) => {
+        if (payload.processId === processId) settle({ ok: true });
+      }));
+      let correlationId = '';
+      disposers.push(on<ProcessErrorPayload>('process:error', (payload) => {
+        if (correlationId && payload.correlationId === correlationId) {
+          settle({ ok: false, message: `Not taken over: ${payload.error || 'the host refused.'}` });
+        }
+      }));
+      disposers.push(onConnectionChange((change) => {
+        if (change.status === 'disconnected') settle({ ok: false, message: 'Not taken over: the connection to the backend dropped.' });
+      }));
+      correlationId = attachProcess(processId, sessionManagerId, undefined, undefined, holderClientId);
+      disposers.push(silenceDeadline(correlationId, TAKEOVER_SILENCE_MS, () =>
+        settle({ ok: false, message: 'Not taken over: the host did not answer.' })));
+    });
   }
 
   /**
@@ -656,6 +698,7 @@ function createProcessStore() {
     spawnProcess,
     adoptProcess,
     attachProcess,
+    takeOverProcess,
     backgroundProcess,
     foregroundProcess,
     killProcess,

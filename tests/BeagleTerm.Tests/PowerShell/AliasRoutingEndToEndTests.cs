@@ -61,6 +61,42 @@ public class AliasRoutingEndToEndTests
         finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
     }
 
+    private static LaunchContext Launch(string cwd = "/w")
+        => new(n => n == "PROJ" ? "/p/my proj" : null, cwd, "/home/u");
+
+    // The argv a terminal starts is the alias's program with the typed arguments expanded on the
+    // host: a restart that replayed the typed `cdsp` asked the host for a program called `cdsp`.
+    [Fact]
+    public void ResolveLaunch_ExpandsTheAlias_ThenTheTypedWords()
+    {
+        var (host, home) = HostWithRc("alias zz='BT_X=1 definitely-not-installed-tui --flag'\n");
+        try
+        {
+            var argv = CommandAliasResolver.ResolveLaunch("zz ~/a.md \"$PROJ\" 'b c'", host.GetRunspace(), Launch());
+            Assert.Equal(new[] { "env", "BT_X=1", "definitely-not-installed-tui", "--flag", "/home/u/a.md", "/p/my proj", "b c" }, argv);
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    // The prompt's PTY route carries the same argv, so a routed alias spawns exactly what a restart would.
+    [Fact]
+    public void ResolveForPty_WithAContext_CarriesTheLaunchArgv()
+    {
+        var (host, home) = HostWithRc("alias zz='definitely-not-installed-tui --flag'\n");
+        try
+        {
+            var decision = CommandAliasResolver.ResolveForPty("zz ~/x", host.GetRunspace(), Launch());
+            Assert.True(decision.UsePty);
+            Assert.Equal(new[] { "definitely-not-installed-tui", "--flag", "/home/u/x" }, decision.Argv);
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    [Fact]
+    public void ResolveLaunch_WithoutARunspace_IsWordExpansionAlone()
+        => Assert.Equal(new[] { "vim", "/home/u/n.md" },
+            CommandAliasResolver.ResolveLaunch("vim ~/n.md", null, Launch()));
+
     [Fact]
     public void RcAlias_ChainedAliases_ExpandLikeBash()
     {

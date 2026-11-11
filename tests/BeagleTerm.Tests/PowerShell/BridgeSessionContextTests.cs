@@ -456,6 +456,43 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
+    public async Task ResolveLaunch_AsksTheHostInTheNamedSession_AndReturnsItsArgv()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L,
+            JsonDocument.Parse("""{"argv": ["vim", "/home/u/a b.md"]}""").RootElement, null));
+
+        var argv = await _context.ResolveLaunchAsync("vim ~/'a b.md'", "sm-remote", "/home/u");
+
+        Assert.Equal(new[] { "vim", "/home/u/a b.md" }, argv);
+        var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveLaunch");
+        var json = JsonSerializer.SerializeToElement(sent);
+        Assert.Equal("sm-remote", json.GetProperty("sessionId").GetString());
+        Assert.Equal("/home/u", json.GetProperty("cwd").GetString());
+    }
+
+    // A daemon from before the method: the caller falls back to the typed words, never an error.
+    [Fact]
+    public async Task ResolveLaunch_OnAnOlderDaemon_IsNull()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
+            new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found")));
+
+        Assert.Null(await _context.ResolveLaunchAsync("htop"));
+    }
+
+    [Theory]
+    [InlineData("""{"argv": null}""")]
+    [InlineData("""{"argv": []}""")]
+    [InlineData("""{"argv": ["htop", 3]}""")]
+    [InlineData("""{}""")]
+    public async Task ResolveLaunch_WithNoUsableArgv_IsNull(string result)
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, JsonDocument.Parse(result).RootElement, null));
+
+        Assert.Null(await _context.ResolveLaunchAsync("htop"));
+    }
+
+    [Fact]
     public async Task ResolvePty_SendsPsResolveCommandRpc()
     {
         var resultJson = """{"recommendPty": true}""";

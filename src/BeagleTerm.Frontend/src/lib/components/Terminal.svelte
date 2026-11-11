@@ -24,6 +24,7 @@
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
+  import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore } from '$lib/stores/tasks.svelte';
@@ -667,7 +668,7 @@ import type { Execution } from '$lib/types';
    * nothing.
    */
   function ptyRouteFor(command: string, target: ExecutionTarget): PtyRouteHandler {
-    return (resolvedCommand) => {
+    return (resolvedCommand, argv) => {
       // The route can be decided behind a running command (up to 30s). Everything below acts on
       // the tab the command was typed into — never on whichever is in front now. If that tab
       // closed in the meantime the command is dropped, visibly (createPtyExecutionOn reports it),
@@ -676,8 +677,10 @@ import type { Execution } from '$lib/types';
       // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside the
       // PowerShell runspace; a PTY execs the binary directly with no shell to expand it, so
       // spawning the typed token would fail with "could not start terminal process". The label
-      // keeps the user's own text — they typed `cdsp`, not the expansion.
-      const [executable, ...args] = parseCommandLine(resolvedCommand ?? command);
+      // keeps the user's own text — they typed `cdsp`, not the expansion. `argv` is the host's
+      // expansion of it (`~`, `$VAR`, globs too); the line's own words only for a daemon too old
+      // to send one, or a line that needs a shell.
+      const [executable, ...args] = argv && argv.length > 0 ? argv : parseCommandLine(resolvedCommand ?? command);
       return createInlinePtyExecution(command, { command: executable, args }, target);
     };
   }
@@ -689,7 +692,7 @@ import type { Execution } from '$lib/types';
    * The tile lands on the host the current tab is connected to: a WSL or SSH tab's session
    * manager supplies the connection, so `/tile htop` from a WSL tab runs htop on that distro.
    */
-  function openPtyTile(command: string, tile: TileArgv): void {
+  async function openPtyTile(command: string, tile: TileArgv): Promise<void> {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) {
       desktopStore.addSystemError(command, 'No desktop to open the tile on');
@@ -700,7 +703,11 @@ import type { Execution } from '$lib/types';
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
       : undefined;
-    desktopStore.createPtyProcess(desktopId, tile.command, tile.args, undefined, {
+    // The host this tile runs on expands the line (launch.ts); a bare `/tile` is its shell.
+    const run = tile.command
+      ? await launchArgv(command.trim().slice('/tile'.length).trim(), { sessionManagerId })
+      : tile;
+    desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
       ...(source ? { source } : {})
     });
   }
@@ -726,12 +733,14 @@ import type { Execution } from '$lib/types';
     }
     const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base);
     if ('error' in started) {
-      desktopStore.addSystemError(command, started.error);
+      desktopStore.addSystemError(command, started.error, target);
       return;
     }
+    // Expanded where it will run: the worktree is the directory a glob in it means.
+    const run = await launchArgv(task.line, { sessionManagerId, cwd: started.task.worktreePath });
     const executionId = createInlinePtyExecution(
       command,
-      { command: task.command, args: task.args, cwd: started.task.worktreePath },
+      { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.task.worktreePath },
       target
     );
     if (executionId) taskStore.setWorker(started.task.id, executionId);
@@ -750,7 +759,7 @@ import type { Execution } from '$lib/types';
 
     const tile = parseTileCommand(command);
     if (tile) {
-      openPtyTile(command, tile);
+      void openPtyTile(command, tile);
       return true;
     }
 
@@ -781,9 +790,28 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // `/x <command>` runs on this tab's host, which expands it; /ssh and /docker name another
+    // host with no session server to ask, and a bare `/x` is the shell.
+    if (parsed.type === 'shell' && !parsed.host && parsed.command) {
+      void startShellCommand(command, parsed);
+      return true;
+    }
+
     // Shell-type PTY commands (/x, /ssh, /docker) create inline executions
     createInlinePtyExecution(command, parsed);
     return true;
+  }
+
+  /**
+   * `/x <command>`: the terminal starts what the line means on its host — an alias's expansion,
+   * `~`, `$VAR`, globs (launch.ts) — not the browser's split of the text. The tab is captured
+   * before asking, so the answer lands where the command was typed.
+   */
+  async function startShellCommand(command: string, parsed: ParsedPtyCommand): Promise<void> {
+    const target = desktopStore.captureExecutionTarget();
+    const { sessionManagerId } = getContextFor(target);
+    const run = await launchArgv(command.trim().replace(/^\/x\s*/, ''), { sessionManagerId });
+    createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
   }
 
   /**
@@ -1128,12 +1156,12 @@ import type { Execution } from '$lib/types';
    * which is why the registry cannot live here: those paths run in the store and used to wipe
    * blocks this component had no chance to end first.
    */
-  function handlePtySessionCreated(executionId: string, sessionId: string) {
+  function handlePtySessionCreated(executionId: string, sessionId: string, launch?: SpawnedLaunch) {
     // InlinePtyTerminal owns the session lifecycle, so the store deliberately does
     // NOT create a DesktopProcess here. Record the desktop→session link anyway:
     // the session server outlives this page, so a reload must be able to find and
     // reattach this terminal instead of dropping it.
-    desktopStore.recordInlinePtySession(executionId, sessionId);
+    desktopStore.recordInlinePtySession(executionId, sessionId, launch);
   }
 
   function handlePtySessionExited(executionId: string, exitCode: number | null, _sessionId?: string) {
@@ -1228,13 +1256,8 @@ import type { Execution } from '$lib/types';
 
   onMount(() => {
     window.addEventListener('keydown', handleKeyDown);
-    // A Restart of a terminal recorded before its spawned argv was kept expands the typed line
-    // the way the prompt did (an alias lives only in the runspace) — see inline-pty-restart.
-    desktopStore.setRestartCommandResolver(async (line, sessionManagerId) =>
-      (await ptyStore.resolveCommand(line, undefined, sessionManagerId)).resolvedCommand ?? null);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      desktopStore.setRestartCommandResolver(null);
     };
   });
 

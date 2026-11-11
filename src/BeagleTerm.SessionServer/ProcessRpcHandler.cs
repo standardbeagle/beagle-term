@@ -175,6 +175,10 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // Where it starts, decided here rather than inside the spawn, so the reply can say: a
+        // restart has to start it in the same place, and the session's cwd may have moved by then.
+        cwd ??= sm.Cwd;
+
         try
         {
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
@@ -185,7 +189,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
-            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd ?? sm.Cwd}");
+            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
 
             // Reply BEFORE attaching and reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
@@ -195,11 +199,16 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             {
                 try
                 {
+                    // What was started, as started: the client records it and a restart replays it,
+                    // instead of re-deriving a directory from whatever the session holds later.
                     await client.WriteResponseAsync(request.Id, new
                     {
                         processId = managed.Id,
                         pid = managed.Model.Pid,
-                        sessionManagerId
+                        sessionManagerId,
+                        command,
+                        args = args ?? Array.Empty<string>(),
+                        cwd
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.

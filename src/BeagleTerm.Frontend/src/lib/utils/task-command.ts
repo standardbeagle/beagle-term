@@ -8,6 +8,11 @@ export interface TaskCommand {
   /** argv of the worker; the default is an agent, since a task is isolation for one. */
   command: string;
   args: string[];
+  /**
+   * The worker's command line as typed (after `--`), for the host to expand (`launch.ts`): the
+   * tokens above have lost which words were quoted, and `~`, `$VAR` and globs depend on it.
+   */
+  line: string;
 }
 
 export const DEFAULT_TASK_COMMAND = 'claude';
@@ -46,7 +51,10 @@ export function parseTaskCommand(input: string): TaskCommand | string | null {
   if (!title) return TASK_USAGE;
   if (split >= 0 && worker.length === 0) return TASK_USAGE;
 
-  return worker.length > 0
-    ? { title, base, command: worker[0], args: worker.slice(1) }
-    : { title, base, command: DEFAULT_TASK_COMMAND, args: [] };
+  if (worker.length === 0) return { title, base, command: DEFAULT_TASK_COMMAND, args: [], line: DEFAULT_TASK_COMMAND };
+  // The raw text after the first standalone `--` (the tokenizer found one, so the text has one).
+  const rest = trimmed.slice('/task'.length);
+  const at = rest.search(/(^|\s)--(\s|$)/);
+  const line = at < 0 ? worker.join(' ') : rest.slice(at).replace(/^\s*--\s*/, '');
+  return { title, base, command: worker[0], args: worker.slice(1), line };
 }

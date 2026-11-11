@@ -33,15 +33,24 @@
   const reason = $derived(interruptions.reasonFor(sessionId));
   const entry = $derived(interruptions.entryFor(sessionId));
 
-  function takeOver() {
-    processStore.attachProcess(
-      sessionId,
-      sessionManagerId ?? entry?.sessionManagerId,
-      undefined,
-      undefined,
-      entry?.holderClientId
-    );
-    interruptions.dismissSession(sessionId);
+  /**
+   * Displaces the named holder. The marker goes only once the attach is answered: it used to be
+   * dismissed as the request left, so a refused takeover left a quiet pane and no reason.
+   */
+  async function takeOver() {
+    const holder = entry?.holderClientId;
+    if (!holder || busy) return;
+    busy = true;
+    actionFailure = null;
+    try {
+      const result = await processStore.takeOverProcess(sessionId, sessionManagerId ?? entry?.sessionManagerId, holder);
+      if (result.ok) interruptions.dismissSession(sessionId);
+      else actionFailure = result.message;
+    } catch (err) {
+      actionFailure = `Not taken over: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      busy = false;
+    }
   }
 
   function retry() {
@@ -60,9 +69,9 @@
     desktopStore.dismissLostSession(sessionId);
   }
 
-  /** Why the last Restart did not start, shown in place of the description until the next try. */
-  let restartFailure = $state<string | null>(null);
-  let restarting = $state(false);
+  /** Why the last Restart or Take over did not happen, shown under the description until the next try. */
+  let actionFailure = $state<string | null>(null);
+  let busy = $state(false);
 
   /**
    * Runs the lost command again in this pane. The reporter's own act (it knows the command and
@@ -72,17 +81,17 @@
    */
   async function restart() {
     const run = entry?.restart;
-    if (!run || restarting) return;
-    restarting = true;
-    restartFailure = null;
+    if (!run || busy) return;
+    busy = true;
+    actionFailure = null;
     try {
       const result = await run(sessionId);
       if (result.ok) desktopStore.dismissLostSession(sessionId);
-      else restartFailure = result.message;
+      else actionFailure = result.message;
     } catch (err) {
-      restartFailure = `Not restarted: ${err instanceof Error ? err.message : String(err)}`;
+      actionFailure = `Not restarted: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      restarting = false;
+      busy = false;
     }
   }
 </script>
@@ -90,18 +99,20 @@
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
     <span class="text">{describeLostSession(reason, entry?.detail)}</span>
-    {#if restartFailure}
-      <span class="failure" role="alert" data-testid="restart-failure">{restartFailure}</span>
+    {#if actionFailure}
+      <span class="failure" role="alert" data-testid="restart-failure">{actionFailure}</span>
     {/if}
     <span class="actions">
       {#if reason === 'daemon-restarted' && entry?.restart}
-        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={restart} disabled={restarting}>
-          {restarting ? 'Restarting…' : 'Restart'}
+        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={restart} disabled={busy}>
+          {busy ? 'Restarting…' : 'Restart'}
         </button>
       {/if}
       {#if reason === 'held-elsewhere' || reason === 'unverified'}
         {#if reason === 'held-elsewhere' && entry?.holderClientId}
-          <button type="button" class="marker-btn" onclick={takeOver}>Take over</button>
+          <button type="button" class="marker-btn" data-testid="takeover-interruption" onclick={takeOver} disabled={busy}>
+            {busy ? 'Taking over…' : 'Take over'}
+          </button>
         {/if}
         <button type="button" class="marker-btn" data-testid="retry-interruption" onclick={retry}>
           Retry

@@ -178,6 +178,12 @@ public class ProcessSpawnTests : IAsyncLifetime
             });
             Assert.False(spawned.IsError, spawned.Error?.Message);
             var processId = spawned.Result!.Value.GetProperty("processId").GetString();
+            // The reply says what was started and where: that is what the GUI records for a
+            // restart, so nothing has to be guessed from the session's cwd after the fact.
+            Assert.Equal("bash", spawned.Result!.Value.GetProperty("command").GetString());
+            Assert.Equal(new[] { "-c", "pwd" },
+                spawned.Result!.Value.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray());
+            Assert.Equal(dir, spawned.Result!.Value.GetProperty("cwd").GetString());
 
             var waited = await _bridge.SendRequestAsync("operation.wait",
                 new { operationId = "op-" + processId, timeoutMs = 20_000 });

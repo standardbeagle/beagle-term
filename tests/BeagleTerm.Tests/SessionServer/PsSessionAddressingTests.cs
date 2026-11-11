@@ -73,6 +73,52 @@ public sealed class PsSessionNotFoundTests : IAsyncLifetime
 }
 
 /// <summary>
+/// <c>ps.resolveLaunch</c> globs against the directory it is given, so that directory is checked
+/// first: a relative or missing one is refused before any session is looked up or built.
+/// </summary>
+public sealed class PsResolveLaunchCwdTests : IAsyncLifetime
+{
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly PsRpcHandler _handler;
+
+    public PsResolveLaunchCwdTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        _handler = new PsRpcHandler(new SessionManagerRegistry(_managers, _clients));
+    }
+
+    [Theory]
+    [InlineData("relative/dir")]
+    [InlineData("/definitely/not/a/dir/beagle")]
+    public async Task ABadCwd_IsInvalidParams_AndNoRunspaceIsBuilt(string cwd)
+    {
+        using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "vim *.md", cwd }));
+        await _handler.HandleAsync("ps.resolveLaunch", _client,
+                new JsonRpcRequest(1L, "ps.resolveLaunch", parameters.RootElement.Clone()), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        var reply = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
+        var error = reply.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        Assert.Equal("bad-cwd", error.GetProperty("data").GetProperty("reason").GetString());
+        Assert.Empty(_managers);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        await _client.DisposeAsync();
+    }
+}
+
+/// <summary>
 /// Every daemon path that looks a session manager up answers an unknown one the same way, with
 /// the data the GUI recovers on (<c>BridgeRefusals.IsSessionManagerGone</c>). process.list,
 /// sm.get-env and the sm-runtime methods used to send only a text naming the id, so a daemon

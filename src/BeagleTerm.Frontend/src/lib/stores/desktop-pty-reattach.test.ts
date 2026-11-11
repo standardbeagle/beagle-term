@@ -54,6 +54,14 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   }
 }));
 
+// The host's launch of a typed line (`pty:resolveLaunch`): unanswered by default, so a restart
+// of an argv-less record runs the typed words, as it does against a daemon that predates it.
+const mockResolveLaunch = vi.fn(async (..._a: unknown[]): Promise<string[] | null> => null);
+vi.mock('./launch', async () => ({
+  ...(await vi.importActual<typeof import('./launch')>('./launch')),
+  resolveLaunch: (...a: unknown[]) => mockResolveLaunch(...a)
+}));
+
 const mockAdoptProcess = vi.fn();
 vi.mock('$lib/stores/process.svelte', () => ({
   processStore: {
@@ -432,7 +440,7 @@ describe('inline PTY reattach on restore', () => {
       verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
     });
 
-    interruptions.entryFor('p-top')?.restart?.('p-top');
+    await interruptions.entryFor('p-top')?.restart?.('p-top');
 
     // A fresh block, bound to nothing yet (no attachSessionId — it spawns), carrying the command
     // and its arguments on the pane's own host. The tombstone is still there; the marker's own
@@ -491,11 +499,12 @@ describe('inline PTY reattach on restore', () => {
     });
   });
 
-  it('expands a record kept before its argv was, the way the prompt expanded it', async () => {
+  // Asked of the pane's own host (sm-wsl), in the recorded directory: the hook this replaced asked
+  // with no session at all, so a remote terminal's alias was looked up on the LOCAL machine.
+  it('launches a record kept before its argv was through its own host, in its recorded directory', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
-    const resolver = vi.fn(async () => 'claude --dangerously-skip-permissions');
-    desktopStore.setRestartCommandResolver(resolver);
-    try {
+    mockResolveLaunch.mockResolvedValueOnce(['claude', '--dangerously-skip-permissions']);
+    {
       restoreWslDesktopWithPtys([
         { sessionId: 'p-claude', command: 'cdsp', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A',
           payload: { cwd: '/home/u/app' } },
@@ -509,15 +518,13 @@ describe('inline PTY reattach on restore', () => {
 
       const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
-      expect(resolver).toHaveBeenCalledWith('cdsp', 'sm-wsl');
+      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-wsl', cwd: '/home/u/app' });
       expect(result).toEqual({ ok: true });
       // Expanded first, so the resume rule sees `claude` and continues its conversation.
       const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
       expect(spawned?.outputs[0]).toMatchObject({
         type: 'pty', command: 'claude', args: ['--continue', '--dangerously-skip-permissions'], cwd: '/home/u/app'
       });
-    } finally {
-      desktopStore.setRestartCommandResolver(null);
     }
   });
 
@@ -536,7 +543,7 @@ describe('inline PTY reattach on restore', () => {
       verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
     });
 
-    interruptions.entryFor('p-claude')?.restart?.('p-claude');
+    await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
     const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
     expect(spawned?.outputs[0]).toMatchObject({

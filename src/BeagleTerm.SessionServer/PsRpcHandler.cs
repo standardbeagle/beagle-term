@@ -33,6 +33,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         Register("ps.getCompletions", HandlePsGetCompletions);
         Register("ps.getChildren", HandlePsGetChildren);
         Register("ps.resolveCommand", HandlePsResolveCommand);
+        Register("ps.resolveLaunch", HandlePsResolveLaunch);
         Register("ps.resolveEditor", HandlePsResolveEditor);
         Register("ps.getEnvironment", HandlePsGetEnvironment);
         Register("ps.getEnvVars", HandlePsGetEnvVars);
@@ -454,6 +455,39 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
 
         await client.ReplyAsync(request, new { recommendPty, resolvedCommand }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>ps.resolveLaunch {sessionId, command, cwd?}</c> → <c>{argv}</c>: what a terminal started
+    /// from <c>command</c> in that session runs — the one place a typed line becomes an argv (see
+    /// <see cref="CommandAliasResolver.ResolveLaunch"/>). <c>argv</c> is null when the line needs a
+    /// shell. <c>cwd</c> is where the program will start, which is what a glob matches against; it
+    /// is a location, validated as process.spawn validates it.
+    /// </summary>
+    private async Task HandlePsResolveLaunch(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var command = request.GetStringParam("command") ?? "";
+        string? cwd = null;
+        if (request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
+        {
+            if (!Path.IsPathRooted(requestedCwd) || !Directory.Exists(requestedCwd))
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "cwd must be an existing absolute directory", new { reason = "bad-cwd" }, cancellationToken);
+                return;
+            }
+            cwd = requestedCwd;
+        }
+
+        IReadOnlyList<string>? argv = null;
+        if (command.Trim().Length > 0)
+        {
+            var sm = GetSessionManagerForResolve(request.GetStringParam("sessionId") ?? client.Id, client);
+            argv = await Task.Run(() => sm.ResolveLaunch(command, cwd, cancellationToken), cancellationToken);
+        }
+        await client.ReplyAsync(request, new { argv }, cancellationToken);
     }
 
     private async Task HandlePsResolveEditor(ServerClient client, JsonRpcRequest request,

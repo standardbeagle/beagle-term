@@ -255,7 +255,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var resolved = result.TryGetProperty("resolvedCommand", out var resolvedEl)
                 && resolvedEl.ValueKind == JsonValueKind.String ? resolvedEl.GetString() : null;
-            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved);
+            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved, LaunchArgv.From(result));
             return;
         }
 
@@ -323,7 +323,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var expanded = resolved.TryGetProperty("resolvedCommand", out var expandedEl)
                 && expandedEl.ValueKind == JsonValueKind.String ? expandedEl.GetString() : null;
-            ReplyRoutedToPty(scope, sessionManagerId, scope.Ids.ExecutionId, expanded);
+            ReplyRoutedToPty(scope, sessionManagerId, scope.Ids.ExecutionId, expanded, LaunchArgv.From(resolved));
             return null;
         }
         return await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
@@ -332,16 +332,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// <summary>
     /// <c>sm:exec:routed</c>: the command was not executed because it needs a terminal. Carries
     /// <c>route: "pty"</c>, the <c>resolvedCommand</c> an alias or wrapper expands to (null when
-    /// the typed command is already the executable), and the pending execution it answers as
-    /// <c>clientExecutionId</c> — the same field <c>sm:exec:started</c> names it by.
+    /// the typed command is already the executable), the <c>argv</c> the host expanded it to (null
+    /// from a daemon that predates it, or for a line that needs a shell), and the pending execution
+    /// it answers as <c>clientExecutionId</c> — the same field <c>sm:exec:started</c> names it by.
     /// </summary>
     private static void ReplyRoutedToPty(ReplyScope scope, string? sessionManagerId, string? executionId,
-        string? resolvedCommand)
+        string? resolvedCommand, string[]? argv)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["route"] = PtyRoute,
             ["resolvedCommand"] = resolvedCommand,
+            ["argv"] = argv,
             ["sessionId"] = sessionManagerId,
         };
         if (executionId is not null) fields["clientExecutionId"] = executionId;

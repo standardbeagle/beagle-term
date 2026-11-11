@@ -34,6 +34,7 @@
   import { computeLiveFitHeight } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
+  import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -57,7 +58,8 @@
     isFullscreen?: boolean;
     completed?: boolean;
     refreshToken?: number;
-    onSessionCreated?: (sessionId: string) => void;
+    /** `launch`: what the daemon says it started, on a spawn (never on an attach). */
+    onSessionCreated?: (sessionId: string, launch?: SpawnedLaunch) => void;
     onSessionExited?: (sessionId: string, exitCode: number | null) => void;
     onFocus?: () => void;
     onBlur?: () => void;
@@ -582,7 +584,7 @@
         }, delay);
       }
 
-      unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
+      unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; command?: string; args?: string[]; cwd?: string }>('process:spawned', (payload) => {
         if (ourSessionCreated) return;
         if (payload.correlationId !== spawnCorrelationId) return;
 
@@ -594,7 +596,7 @@
           writeOutputData(data);
         });
 
-        onSessionCreated?.(payload.processId);
+        onSessionCreated?.(payload.processId, spawnedLaunch(payload));
       });
 
       unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {

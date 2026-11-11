@@ -99,6 +99,34 @@ public sealed class SmExecRoutingTests : IDisposable
         Assert.Equal("sm-1", payload.GetProperty("sessionId").GetString());
     }
 
+    // The host's launch argv (aliases, `~`, `$VAR`, globs expanded where the program runs) is
+    // forwarded as-is: the frontend spawns it instead of re-tokenizing the typed line.
+    [Fact]
+    public async Task PtyRoute_ForwardsTheHostsLaunchArgv()
+    {
+        _bridge.Script["sm.execRouted"] = () => Result("""
+            { "sessionId": "sm-1", "route": "pty", "resolvedCommand": "claude -c", "argv": ["claude", "-c", "/home/u/a b.md"] }
+            """);
+
+        await Exec("cdsp ~/'a b.md'");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:routed", type);
+        Assert.Equal(new[] { "claude", "-c", "/home/u/a b.md" },
+            payload.GetProperty("argv").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task PtyRoute_FromADaemonWithoutArgv_SaysNothingAboutIt()
+    {
+        _bridge.Script["sm.execRouted"] = () => Result("""{ "sessionId": "sm-1", "route": "pty", "resolvedCommand": null }""");
+
+        await Exec("htop");
+
+        var (_, payload) = SingleMessage();
+        Assert.True(!payload.TryGetProperty("argv", out var argv) || argv.ValueKind == JsonValueKind.Null);
+    }
+
     [Fact]
     public async Task HostRefusal_AnswersOnTheExecErrorChannel_WithTheRequestsIds()
     {

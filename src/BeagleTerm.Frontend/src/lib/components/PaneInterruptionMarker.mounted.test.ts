@@ -12,17 +12,23 @@ vi.mock('svelte', async () => {
 
 const h = vi.hoisted(() => ({
   restart: vi.fn(),
-  dismissLostSession: vi.fn()
+  dismissLostSession: vi.fn(),
+  dismissSession: vi.fn(),
+  takeOverProcess: vi.fn(),
+  reason: 'daemon-restarted' as string
 }));
 
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: {
-    reasonFor: () => 'daemon-restarted',
-    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart })
+    reasonFor: () => h.reason,
+    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, holderClientId: 'client-other' }),
+    dismissSession: (...a: unknown[]) => h.dismissSession(...a)
   },
   describeLostSession: () => 'The session server restarted; this terminal ended.'
 }));
-vi.mock('$lib/stores/process.svelte', () => ({ processStore: { attachProcess: vi.fn() } }));
+vi.mock('$lib/stores/process.svelte', () => ({
+  processStore: { attachProcess: vi.fn(), takeOverProcess: (...a: unknown[]) => h.takeOverProcess(...a) }
+}));
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { dismissLostSession: (...a: unknown[]) => h.dismissLostSession(...a) }
 }));
@@ -33,13 +39,19 @@ import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 
-beforeEach(async () => {
-  h.restart.mockReset();
-  h.dismissLostSession.mockReset();
+async function mountMarker(reason: string) {
+  h.reason = reason;
   host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(PaneInterruptionMarker, { target: host, props: { sessionId: 'p-1' } } as never) as Record<string, unknown>;
   await tick();
+}
+
+beforeEach(() => {
+  h.restart.mockReset();
+  h.dismissLostSession.mockReset();
+  h.dismissSession.mockReset();
+  h.takeOverProcess.mockReset();
 });
 
 afterEach(() => {
@@ -49,15 +61,19 @@ afterEach(() => {
   host = null;
 });
 
-async function clickRestart() {
-  (host!.querySelector('[data-testid="restart-interruption"]') as HTMLButtonElement).click();
+async function click(testId: string) {
+  (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
   // The restart may be async (an alias expanded first): let it settle, then render.
   await Promise.resolve();
   await Promise.resolve();
   await tick();
 }
 
+const clickRestart = () => click('restart-interruption');
+
 describe('PaneInterruptionMarker Restart', () => {
+  beforeEach(() => mountMarker('daemon-restarted'));
+
   it('dismisses the tombstone once the restart says it started', async () => {
     h.restart.mockResolvedValue({ ok: true });
     await clickRestart();
@@ -80,5 +96,25 @@ describe('PaneInterruptionMarker Restart', () => {
     await clickRestart();
     expect(h.dismissLostSession).not.toHaveBeenCalled();
     expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toContain('bridge down');
+  });
+});
+
+// Take over used to dismiss the marker as the attach left, so a refused takeover left a quiet pane.
+describe('PaneInterruptionMarker Take over', () => {
+  beforeEach(() => mountMarker('held-elsewhere'));
+
+  it('names the holder and dismisses once the attach is answered', async () => {
+    h.takeOverProcess.mockResolvedValue({ ok: true });
+    await click('takeover-interruption');
+    expect(h.takeOverProcess).toHaveBeenCalledWith('p-1', 'sm-1', 'client-other');
+    expect(h.dismissSession).toHaveBeenCalledWith('p-1');
+  });
+
+  it('keeps the marker and shows why when the takeover was refused', async () => {
+    h.takeOverProcess.mockResolvedValue({ ok: false, message: 'Not taken over: the host did not answer.' });
+    await click('takeover-interruption');
+    expect(h.dismissSession).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toBe('Not taken over: the host did not answer.');
+    expect(host!.querySelector('[data-testid="takeover-interruption"]')).not.toBeNull();
   });
 });

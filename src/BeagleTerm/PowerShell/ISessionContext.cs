@@ -71,6 +71,16 @@ public interface ISessionContext : IDisposable
     Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(
         string command, string? sessionManagerId = null, CancellationToken ct = default);
 
+    /// <summary>
+    /// The argv a terminal started from <paramref name="command"/> runs, expanded by the host that
+    /// will run it (<c>ps.resolveLaunch</c>): aliases, wrapper functions, <c>~</c>, <c>$VAR</c>,
+    /// globs against <paramref name="cwd"/> (or the session's directory). Null when the host cannot
+    /// say — the line needs a shell, or the daemon predates the method.
+    /// </summary>
+    Task<string[]?> ResolveLaunchAsync(
+        string command, string? sessionManagerId = null, string? cwd = null, CancellationToken ct = default)
+        => Task.FromResult<string[]?>(null);
+
 
     /// <summary>
     /// Gather environment info (user, hostname, cwd, git branch, etc.) for this session.
