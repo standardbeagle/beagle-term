@@ -16,6 +16,8 @@ public sealed class AppHost : IDisposable
 
     public AppHost(string? devUrl = null, string? openUri = null)
     {
+        // The constructing thread runs the window's message loop (Run -> WaitForClose).
+        UiThread.Capture();
         _sessionManager = new SessionManager();
 
         _window = new PhotinoWindow()
@@ -166,9 +168,15 @@ public sealed class AppHost : IDisposable
         _window.WaitForClose();
     }
 
+    /// <summary>
+    /// Runs ON the UI thread, so it only stops sends to the closing page. Everything else — router,
+    /// bridges, connection managers — is disposed after <see cref="Run"/> returns, by Program's
+    /// cleanup thread under its 3s cap. Disposing here put that teardown on the render thread with
+    /// no bound at all, and left the cap guarding an already-disposed host.
+    /// </summary>
     private bool OnWindowClosing(object sender, EventArgs e)
     {
-        Dispose();
+        _transport.Dispose();
         return false; // Allow close
     }
 

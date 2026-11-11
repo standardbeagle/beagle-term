@@ -257,9 +257,10 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     private Task<ISessionBridge?> CreateBridgeAsync(CancellationToken ct)
         => BridgeFactory is { } factory
             ? factory(ct)
-            : LocalSessionBridge.TryCreateAsync(ct).ContinueWith(
-                t => (ISessionBridge?)t.GetAwaiter().GetResult(),
-                ct, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            : CreateLocalBridgeAsync(ct);
+
+    private static async Task<ISessionBridge?> CreateLocalBridgeAsync(CancellationToken ct)
+        => await LocalSessionBridge.TryCreateAsync(ct).ConfigureAwait(false);
 
     /// <summary>
     /// Starts the reconnect loop for <paramref name="key"/> unless one already owns it. The loop

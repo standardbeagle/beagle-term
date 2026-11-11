@@ -33,8 +33,9 @@ internal sealed class TrayIcon : IDisposable
         _data.Tip = tooltip.Length > 127 ? tooltip[..127] : tooltip;
         _thread = new Thread(Loop) { IsBackground = true, Name = "tray-icon" };
         _thread.SetApartmentState(ApartmentState.STA);
+        // Not waited for: the constructor runs on the UI thread before the window is shown, and
+        // nothing here needs the icon to exist yet. Dispose waits for it instead.
         _thread.Start();
-        _ready.Wait(TimeSpan.FromSeconds(5));
     }
 
     private void Loop()
@@ -137,6 +138,7 @@ internal sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _ready.Wait(TimeSpan.FromSeconds(2));
         if (_hwnd != 0) PostMessage(_hwnd, WM_CLOSE, 0, 0);
         _thread.Join(TimeSpan.FromSeconds(2));
     }

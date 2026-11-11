@@ -7,17 +7,19 @@ using BeagleTerm.PowerShell;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// A loopback HTTP endpoint for video and audio. The packaged window loads its page through a custom
+/// A loopback HTTP endpoint for file previews. The packaged window loads its page through a custom
 /// scheme, and that channel can return only a whole body: no status, no headers, so no
-/// <c>Range</c>, so a video could neither seek nor exceed the whole-file cap. Media is therefore served
-/// from here, where <see cref="ViewFileServer"/> can answer ranges with 206.
+/// <c>Range</c>, so a video could neither seek nor exceed the whole-file cap. And it is answered on the
+/// window's UI thread, synchronously, so a file read from a remote host froze the whole window until
+/// it arrived. Previews are therefore served from here, asynchronously, where
+/// <see cref="ViewFileServer"/> can answer ranges with 206.
 ///
 /// It serves one thing, /session-file, and only to a caller that holds this run's token: the token is
 /// the first path segment (<c>/m/&lt;token&gt;/session-file?...</c>), is minted at random per process,
 /// and is handed to the window in the <c>view:info</c> reply — a local process that merely scans ports
 /// finds nothing to read. The Host header must be this listener's own (DNS rebinding), only GET is
 /// answered, and the listener binds loopback. It starts on first use, so a session that never opens a
-/// media file opens no port.
+/// file opens no port.
 /// </summary>
 internal sealed class MediaServer : IDisposable
 {
@@ -39,12 +41,15 @@ internal sealed class MediaServer : IDisposable
         _tokenText = Convert.ToHexString(_token).ToLowerInvariant();
     }
 
-    /// <summary>The URL a media element loads to play <paramref name="path"/> from the session, or null if the server cannot start.</summary>
-    public string? UrlFor(string path, string sessionId)
+    /// <summary>
+    /// The URL a viewer loads <paramref name="path"/> from — on the session's host, or locally when
+    /// <paramref name="sessionId"/> is null — or null if the server cannot start.
+    /// </summary>
+    public string? UrlFor(string path, string? sessionId)
     {
         if (!EnsureStarted()) return null;
-        return $"http://127.0.0.1:{_port}/m/{_tokenText}/session-file"
-            + $"?path={Uri.EscapeDataString(path)}&session={Uri.EscapeDataString(sessionId)}";
+        var url = $"http://127.0.0.1:{_port}/m/{_tokenText}/session-file?path={Uri.EscapeDataString(path)}";
+        return sessionId is null ? url : $"{url}&session={Uri.EscapeDataString(sessionId)}";
     }
 
     private bool EnsureStarted()

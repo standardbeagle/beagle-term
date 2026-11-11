@@ -134,6 +134,7 @@ internal sealed class MessageDispatcher : IDisposable
             // Payload-level ids are what the frontend actually stamps (the envelope-level
             // requestId above is only ever set by internal callers). Read them here so dispatch can
             // heartbeat the request and stamp any error it emits without every handler opting in.
+            UiThread.WarnIfCurrent($"dispatch {type}");
             var syncStart = System.Diagnostics.Stopwatch.GetTimestamp();
             _ = HandleMessageAsync(type, payload, requestId, RequestIds.From(payload));
             // The synchronous prefix of a handler holds THIS thread, and with it every later message

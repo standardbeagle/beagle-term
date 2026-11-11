@@ -49,16 +49,22 @@ public sealed class WindowAttention
 
         StartFlashing();
 
-        try
+        // SendNotification marshals onto the UI thread and blocks its caller until that thread
+        // runs it. The caller is the inbound message pump, so waiting here would hold every
+        // message behind it for as long as the UI thread is busy. Fire and forget.
+        _ = Task.Run(() =>
         {
-            _window.SendNotification(title, body);
-        }
-        catch (Exception ex)
-        {
-            // A desktop with no notification daemon (or a user who denied the permission) is a
-            // normal state, not an error worth surfacing — the taskbar flash still stands.
-            DiagnosticLog.Log($"Attention notification failed: {ex.Message}");
-        }
+            try
+            {
+                _window.SendNotification(title, body);
+            }
+            catch (Exception ex)
+            {
+                // A desktop with no notification daemon (or a user who denied the permission) is a
+                // normal state, not an error worth surfacing — the taskbar flash still stands.
+                DiagnosticLog.Log($"Attention notification failed: {ex.Message}");
+            }
+        });
     }
 
     /// <summary>Stops the flashing. Safe to call when nothing is flashing.</summary>

@@ -42,15 +42,14 @@ internal sealed class ControlSocketHandler
     {
         if (_browser is { } hub)
         {
-            _services.ControlSocket.BrowserHandler = (p, ct) =>
+            _services.ControlSocket.BrowserHandler = async (p, ct) =>
             {
                 var cmd = p.GetProperty("cmd").GetString()!;
                 var panelId = p.TryGetProperty("panelId", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null;
                 JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind != JsonValueKind.Null ? a.Clone() : null;
                 TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.TryGetInt32(out var ms) && ms > 0
                     ? TimeSpan.FromMilliseconds(ms) : null;
-                return hub.CallAsync(cmd, panelId, args, timeout, ct).ContinueWith(
-                    task => (object?)task.GetAwaiter().GetResult(), TaskScheduler.Default);
+                return await hub.CallAsync(cmd, panelId, args, timeout, ct).ConfigureAwait(false);
             };
         }
 

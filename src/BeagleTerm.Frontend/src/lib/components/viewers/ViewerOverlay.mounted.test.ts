@@ -132,7 +132,7 @@ describe('ViewerOverlay (mounted)', () => {
     expect(onCacheChange).toHaveBeenCalledTimes(1);
   });
 
-  it('plays video from the media server when the backend offers one', async () => {
+  it('loads from the backend file server when it offers one', async () => {
     const el = mountIn(ViewerOverlay as never, {
       filePath: '/srv/clip.mkv', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
     });
@@ -140,7 +140,7 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', {
       path: '/srv/clip.mkv', exists: true, viewerType: 'media', mimeType: 'video/x-matroska', correlationId,
-      mediaUrl: 'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fclip.mkv&session=owner-sm'
+      fileUrl: 'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fclip.mkv&session=owner-sm'
     });
     await settle();
 
@@ -148,14 +148,14 @@ describe('ViewerOverlay (mounted)', () => {
       'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fclip.mkv&session=owner-sm');
   });
 
-  it('falls back to the page route for media when the backend gives no media URL', async () => {
+  it('falls back to the page route when the backend gives no file URL', async () => {
     const el = mountIn(ViewerOverlay as never, {
       filePath: '/srv/clip.mp4', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
     });
     await settle();
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', {
-      path: '/srv/clip.mp4', exists: true, viewerType: 'media', mimeType: 'video/mp4', correlationId, mediaUrl: null
+      path: '/srv/clip.mp4', exists: true, viewerType: 'media', mimeType: 'video/mp4', correlationId, fileUrl: null
     });
     await settle();
 

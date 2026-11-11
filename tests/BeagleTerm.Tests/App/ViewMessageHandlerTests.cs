@@ -151,7 +151,7 @@ public class ViewMessageHandlerTests
     }
 
     [Fact]
-    public async Task ViewOpen_Media_CarriesAMediaUrl_AndOtherKindsDoNot()
+    public async Task ViewOpen_EveryKind_CarriesAFileUrl_WithOrWithoutASession()
     {
         using var media = new MediaServer(new ViewFileServer(), null!);
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
@@ -166,13 +166,18 @@ public class ViewMessageHandlerTests
             File.WriteAllBytes(video, [1]);
             File.WriteAllText(text, "x");
             await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = video, sessionId = "s1" })).RootElement);
-            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = text, sessionId = "s1" })).RootElement);
+            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = text })).RootElement);
 
             var msgs = GetMessages();
             Assert.Equal("media", msgs[0].Payload.GetProperty("viewerType").GetString());
-            Assert.StartsWith("http://127.0.0.1:", msgs[0].Payload.GetProperty("mediaUrl").GetString());
+            var mediaUrl = msgs[0].Payload.GetProperty("fileUrl").GetString();
+            Assert.StartsWith("http://127.0.0.1:", mediaUrl);
+            Assert.Contains("&session=s1", mediaUrl);
             Assert.Equal("text", msgs[1].Payload.GetProperty("viewerType").GetString());
-            Assert.Equal(JsonValueKind.Null, msgs[1].Payload.GetProperty("mediaUrl").ValueKind);
+            // A local file: same server, no session on the URL.
+            var textUrl = msgs[1].Payload.GetProperty("fileUrl").GetString();
+            Assert.StartsWith("http://127.0.0.1:", textUrl);
+            Assert.DoesNotContain("session=", textUrl);
         }
         finally { Directory.Delete(dir, true); }
     }

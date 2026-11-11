@@ -81,18 +81,18 @@ internal sealed class ViewMessageHandler : IMessageHandler
             var mimeType = MimeTypes.GetMimeType(path);
             var viewerType = GetViewerType(mimeType);
 
-            // Video and audio load from the loopback media server, which can answer Range requests
-            // (seeking, files past the whole-file cap); everything else keeps the page's own route.
-            var mediaUrl = viewerType == "media" && !string.IsNullOrEmpty(sessionId)
-                ? _media?.UrlFor(path, sessionId)
-                : null;
+            // Every preview loads from the loopback file server. It answers Range requests (a video
+            // seeks, a file past the whole-file cap plays) and, unlike the packaged page's custom
+            // scheme, it serves asynchronously off the window's UI thread: a custom-scheme request is
+            // answered ON the UI thread, so a remote file there froze the whole window until it arrived.
+            var fileUrl = _media?.UrlFor(path, string.IsNullOrEmpty(sessionId) ? null : sessionId);
 
             _sender.ReplyAs("view:info", ids, Fields(
                 ("path", path),
                 ("mimeType", mimeType),
                 ("size", size),
                 ("viewerType", viewerType),
-                ("mediaUrl", mediaUrl),
+                ("fileUrl", fileUrl),
                 ("exists", true)));
         }
         catch (Exception ex)

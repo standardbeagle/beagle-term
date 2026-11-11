@@ -58,7 +58,7 @@
     path: string;
     exists?: boolean;
     viewerType?: string;
-    mediaUrl?: string | null;
+    fileUrl?: string | null;
     mimeType?: string;
     size?: number;
     error?: string;
@@ -108,9 +108,10 @@
 
         let url = '';
         if (viewer === 'iframe') {
-          // Video and audio come from the backend's media server when it offers one: it answers
-          // Range requests, so a video seeks and a file past the whole-file cap plays.
-          url = typeof payload.mediaUrl === 'string' && payload.mediaUrl ? payload.mediaUrl : buildSessionFileUrl(path, owner);
+          // From the backend's loopback file server when it offers one: it answers Range requests
+          // (a video seeks, a file past the whole-file cap plays) and serves off the window's UI
+          // thread. The page route is the fallback; in the packaged app it is answered on that thread.
+          url = typeof payload.fileUrl === 'string' && payload.fileUrl ? payload.fileUrl : buildSessionFileUrl(path, owner);
           iframeUrl = url;
         }
 
