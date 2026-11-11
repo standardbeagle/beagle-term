@@ -118,6 +118,32 @@ public sealed class SpawnCommandResolverTests : IDisposable
         Assert.Same(pathEx, SpawnCommandResolver.TranslateStartFailure(pathEx, absolute));
     }
 
+    /// <summary>
+    /// A PTY fork succeeds before its exec fails, so on Unix an unknown program used to end the
+    /// terminal blank with exit 2 — a Restart of the bash alias <c>cdsp</c> did exactly that. A bare
+    /// name still bare after <see cref="SpawnCommandResolver.Resolve"/> is refused up front there.
+    /// </summary>
+    [Fact]
+    public void PtySpawn_OfAnUnresolvedBareName_IsRefusedOnUnixOnly()
+    {
+        var name = "beagle-no-such-cli-" + Guid.NewGuid().ToString("N")[..8];
+        if (OperatingSystem.IsWindows())
+        {
+            // The loader finds things the search cannot (app execution aliases); ConPTY reports a
+            // failed start itself.
+            SpawnCommandResolver.ThrowIfUnresolvedForPty(name);
+        }
+        else
+        {
+            var refused = Assert.Throws<ExecutableNotFoundException>(() => SpawnCommandResolver.ThrowIfUnresolvedForPty(name));
+            Assert.Equal(name, refused.Command);
+            Assert.Contains("alias", refused.Message);
+        }
+
+        // A resolved path is the exec's to judge, on every platform.
+        SpawnCommandResolver.ThrowIfUnresolvedForPty(Path.Combine(_dir, name));
+    }
+
     private static async Task<string> ReadAllAsync(Stream stream)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));

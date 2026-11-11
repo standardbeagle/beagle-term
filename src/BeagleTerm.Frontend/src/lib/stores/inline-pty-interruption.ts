@@ -16,6 +16,7 @@
 
 import type { Execution } from '$lib/types';
 import { interruptions } from './interruptions.svelte';
+import type { RestartResult } from '$lib/utils/process-resume';
 
 export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
@@ -35,8 +36,9 @@ export interface InlinePtyInterruptionDeps {
   dropFromReverify(sessionId: string): void;
   /** Retires the session's layout record — the user's Dismiss. */
   forgetRecord(sessionId: string): void;
-  /** Starts a fresh inline terminal under `ownerProcessId`. */
-  spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string): void;
+  /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. */
+  spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string):
+    RestartResult | Promise<RestartResult>;
 }
 
 export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
@@ -78,7 +80,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         retire: (sessionId) => deps.forgetRecord(sessionId),
         restart: (sessionId) => {
           const entry = lost.find((l) => l.sessionId === sessionId);
-          deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
+          return deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
         }
       });
     }

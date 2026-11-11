@@ -457,11 +457,68 @@ describe('inline PTY reattach on restore', () => {
       verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
     });
 
-    interruptions.entryFor('p-top')?.restart?.('p-top');
+    // The refusal is the marker's to show (it stays up with the reason); nothing is spawned.
+    const result = await interruptions.entryFor('p-top')?.restart?.('p-top');
 
     const execs = desktopStore.executionsForDesktop('d1');
     expect(execs.some((e) => !e.lostSessionId && e.outputs.some((o: any) => o.type === 'pty'))).toBe(false);
-    expect(JSON.stringify(execs)).toContain('Not restarted');
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('Not restarted') });
+  });
+
+  // The report behind these: every Restart of `claude` on an SSH host failed silently. The user had
+  // typed `cdsp -c` — a bash alias for `claude --dangerously-skip-permissions` — and the restart
+  // replayed the typed text, so the host was asked for a program called `cdsp` and the PTY died.
+  it('restarts what was actually spawned, not the alias that was typed', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-claude', command: 'cdsp -c', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A',
+        payload: { cwd: '/home/u/app', argv: ['claude', '--dangerously-skip-permissions', '-c'] } },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+
+    const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
+
+    expect(result).toEqual({ ok: true });
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({
+      type: 'pty', command: 'claude', args: ['--dangerously-skip-permissions', '-c'],
+      cwd: '/home/u/app', sessionManagerId: 'sm-wsl'
+    });
+  });
+
+  it('expands a record kept before its argv was, the way the prompt expanded it', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    const resolver = vi.fn(async () => 'claude --dangerously-skip-permissions');
+    desktopStore.setRestartCommandResolver(resolver);
+    try {
+      restoreWslDesktopWithPtys([
+        { sessionId: 'p-claude', command: 'cdsp', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A',
+          payload: { cwd: '/home/u/app' } },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+        verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+      });
+
+      const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
+
+      expect(resolver).toHaveBeenCalledWith('cdsp', 'sm-wsl');
+      expect(result).toEqual({ ok: true });
+      // Expanded first, so the resume rule sees `claude` and continues its conversation.
+      const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+      expect(spawned?.outputs[0]).toMatchObject({
+        type: 'pty', command: 'claude', args: ['--continue', '--dangerously-skip-permissions'], cwd: '/home/u/app'
+      });
+    } finally {
+      desktopStore.setRestartCommandResolver(null);
+    }
   });
 
   // The report behind this: after a daemon upgrade, Restart brought `claude` back in `~` — the fresh

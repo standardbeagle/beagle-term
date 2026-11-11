@@ -1228,7 +1228,14 @@ import type { Execution } from '$lib/types';
 
   onMount(() => {
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    // A Restart of a terminal recorded before its spawned argv was kept expands the typed line
+    // the way the prompt did (an alias lives only in the runspace) — see inline-pty-restart.
+    desktopStore.setRestartCommandResolver(async (line, sessionManagerId) =>
+      (await ptyStore.resolveCommand(line, undefined, sessionManagerId)).resolvedCommand ?? null);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      desktopStore.setRestartCommandResolver(null);
+    };
   });
 
   // --- Drag-and-drop file upload ---

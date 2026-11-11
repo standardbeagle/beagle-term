@@ -72,6 +72,24 @@ internal static class SpawnCommandResolver
             ? new ExecutableNotFoundException(executable, ex)
             : ex;
 
+    /// <summary>
+    /// Refuses a PTY spawn of a bare name nothing could find — on Unix, where nothing else would.
+    /// <para>
+    /// A PTY's child is forked before it execs, so there a program that does not exist does not
+    /// fail the start: the fork succeeds, the exec fails, and the child exits 2 having written
+    /// nothing. The terminal just ends, blank. That is what a Restart of <c>cdsp</c> (a bash alias,
+    /// replayed as a program name) looked like. <see cref="Resolve"/> has already searched the
+    /// child's PATH, the daemon's own (all the child's exec can search) and the user's shell PATH,
+    /// so a name still bare here is one the exec cannot find either. Windows is left alone: its
+    /// loader finds things this search does not, and ConPTY reports a failed start itself.
+    /// </para>
+    /// </summary>
+    public static void ThrowIfUnresolvedForPty(string executable)
+    {
+        if (!OperatingSystem.IsWindows() && IsBareName(executable))
+            throw new ExecutableNotFoundException(executable);
+    }
+
     private static bool IsBareName(string command) =>
         !string.IsNullOrWhiteSpace(command) && !command.Contains('/') && !command.Contains('\\');
 }
@@ -95,6 +113,7 @@ internal sealed class ExecutableNotFoundException : Exception
     {
         var name = command.Length > 64 ? command[..64] + "…" : command;
         return $"'{name}' was not found on the host's PATH. Install it there, or add its directory " +
-            "to PATH in the shell profile the session server reads (e.g. ~/.bashrc), then try again.";
+            "to PATH in the shell profile the session server reads (e.g. ~/.bashrc), then try again. " +
+            "A shell alias or function is not a program a terminal can start.";
     }
 }

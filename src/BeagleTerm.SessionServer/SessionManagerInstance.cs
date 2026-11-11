@@ -916,6 +916,7 @@ internal sealed class SessionManagerInstance : IDisposable
             {
                 if (usePty)
                 {
+                    SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
                     ptyConnection = await SpawnPtyAsync(new PtyOptions
                     {
                         App = executable,

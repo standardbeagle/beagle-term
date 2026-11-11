@@ -147,6 +147,8 @@ export interface RecordedPtySession {
   daemonInstanceId?: string | null;
   /** The directory the process was started in, recorded with it; what a restart spawns in. */
   cwd?: string | null;
+  /** What was actually spawned (an alias's expansion, not the typed text); what a restart runs. */
+  argv?: string[] | null;
   /** Started in this page, not read from the layout at boot (see desktop-restore `noteInlinePty`). */
   inPage?: boolean;
 }

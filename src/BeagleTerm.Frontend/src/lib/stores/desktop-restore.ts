@@ -42,7 +42,7 @@ import type {
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
-import { mergeRules, planRestart, planTileRestart, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, planTileRestart, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -207,6 +207,16 @@ export interface RestoreDeps {
   queueOverlayRestores(desktopId: string, restores: PendingOverlayRestore[]): void;
   forgetAgentSession(sessionId: string): void;
   forgetInlinePtySession(sessionId: string): void;
+  /**
+   * Starts a recorded inline terminal again under its owner, on its host (desktop.svelte.ts owns
+   * it: the same act serves the backend's `process:interrupted` path).
+   */
+  restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+}
+
+/** A recorded argv, only when it is a non-empty list of strings. */
+function recordedArgv(value: unknown): string[] | null {
+  return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string') ? [...value] : null;
 }
 
 export function createDesktopRestore(deps: RestoreDeps) {
@@ -514,7 +524,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ownerProcessId: a.ownerProcessId,
           daemonInstanceId: a.daemonInstanceId,
           // Where the process was started (recorded with it), so a restart can spawn there.
-          cwd: typeof a.payload?.cwd === 'string' ? a.payload.cwd : null
+          cwd: typeof a.payload?.cwd === 'string' ? a.payload.cwd : null,
+          argv: recordedArgv(a.payload?.argv)
         }));
       if (ptys.length > 0) recordedPtys.set(d.id, ptys);
 
@@ -1727,17 +1738,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // from it. The record itself is retired by the marker's dismiss that follows.
         restart: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
-          // In the directory it was started in, resumed the way its program resumes (claude
-          // --continue): a bare re-run in the fresh session's `~` was a different project.
-          const plan = planRestart(rec?.command ?? '', rec?.cwd, deps.resumeRules?.() ?? mergeRules(undefined));
-          if (!plan.ok) { exec.addSystemError(rec?.command || '(shell)', plan.message); return; }
-          const run = plan.run;
-          exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
-            command: run.command,
-            args: run.args,
-            sessionManagerId,
-            ...(run.cwd ? { cwd: run.cwd } : {})
-          });
+          return deps.restartInlinePty(ownerProcessId, {
+            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd
+          }, sessionManagerId);
         }
       });
     }
@@ -2082,13 +2085,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Once only: a second invocation (a double click, the marker and the dock card both
           // offering it) would append a second spawn block, and two processes would run in the
           // tile with only one of them ever recorded.
-          restart: () => {
-            if (restarted) return;
+          restart: (): RestartResult => {
+            if (restarted) return { ok: true };
             // In the directory the tile was started in, resumed the way its program resumes. With
             // no directory recorded it is refused: run in the fresh session's home it would be a
             // different project, and a claude tile would silently start an empty conversation.
             const plan = planTileRestart(p.command, p.args, p.startCwd, deps.resumeRules?.() ?? mergeRules(undefined));
-            if (!plan.ok) { exec.addSystemError(command || '(shell)', plan.message); return; }
+            // Refused: said on the marker, which stays (a toast-less error on whichever tab is in
+            // front was the whole report, and the tombstone was dismissed regardless).
+            if (!plan.ok) return { ok: false, message: plan.message };
             restarted = true;
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
             exec.createDesktopPtyTerminal(
@@ -2096,6 +2101,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               { command: plan.run.command, args: plan.run.args },
               { sessionManagerId, ...(plan.run.cwd ? { cwd: plan.run.cwd } : {}) });
             flushSync();
+            return { ok: true };
           }
         });
         flushSync();

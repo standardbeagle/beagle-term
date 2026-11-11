@@ -60,24 +60,43 @@
     desktopStore.dismissLostSession(sessionId);
   }
 
+  /** Why the last Restart did not start, shown in place of the description until the next try. */
+  let restartFailure = $state<string | null>(null);
+  let restarting = $state(false);
+
   /**
    * Runs the lost command again in this pane. The reporter's own act (it knows the command and
-   * the host); the tombstone is then dismissed exactly as if the user had — the new block is the
-   * answer to the loss, and a marker left beside it would describe a session that is now back.
+   * the host). Only once it says it started is the tombstone dismissed, exactly as if the user had —
+   * the new block is the answer to the loss. A refusal stays here with its reason: dismissing
+   * regardless is what made a refused restart vanish without a word.
    */
-  function restart() {
-    entry?.restart?.(sessionId);
-    desktopStore.dismissLostSession(sessionId);
+  async function restart() {
+    const run = entry?.restart;
+    if (!run || restarting) return;
+    restarting = true;
+    restartFailure = null;
+    try {
+      const result = await run(sessionId);
+      if (result.ok) desktopStore.dismissLostSession(sessionId);
+      else restartFailure = result.message;
+    } catch (err) {
+      restartFailure = `Not restarted: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      restarting = false;
+    }
   }
 </script>
 
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
     <span class="text">{describeLostSession(reason, entry?.detail)}</span>
+    {#if restartFailure}
+      <span class="failure" role="alert" data-testid="restart-failure">{restartFailure}</span>
+    {/if}
     <span class="actions">
       {#if reason === 'daemon-restarted' && entry?.restart}
-        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={restart}>
-          Restart
+        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={restart} disabled={restarting}>
+          {restarting ? 'Restarting…' : 'Restart'}
         </button>
       {/if}
       {#if reason === 'held-elsewhere' || reason === 'unverified'}
@@ -108,6 +127,12 @@
     background: var(--bg-tertiary);
     color: var(--text-primary);
     font-size: 0.85em;
+  }
+
+  .failure {
+    flex-basis: 100%;
+    order: 3;
+    color: var(--intent-error);
   }
 
   .actions {

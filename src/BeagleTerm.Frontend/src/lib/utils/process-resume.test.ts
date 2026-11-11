@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, mergeRules, planRestart, planTileRestart, programName, restartInvocation
+  DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, mergeRules, planRecordedRestart, planRestart, planTileRestart, programName, restartInvocation
 } from './process-resume';
 
 const rules = mergeRules(undefined);
@@ -80,6 +80,22 @@ describe('restart refuses to run anywhere but where the process started', () => 
     for (const cwd of [undefined, null, '']) {
       expect(planRestart('claude', cwd, DEFAULT_RESUME_RULES)).toEqual({ ok: false, message: RESTART_NEEDS_CWD });
     }
+  });
+
+  it('plans a recorded terminal from its spawned argv over its typed line', () => {
+    const plan = planRecordedRestart(
+      { command: 'cdsp', argv: ['claude', '--dangerously-skip-permissions'], cwd: '/p' }, DEFAULT_RESUME_RULES);
+    expect(plan.ok && plan.run.args).toEqual(['--continue', '--dangerously-skip-permissions']);
+    expect(plan.ok && plan.run.command).toBe('claude');
+  });
+
+  it('plans an argv-less record from its expansion, else as typed, and refuses without a directory', () => {
+    const expanded = planRecordedRestart({ command: 'cdsp', cwd: '/p' }, DEFAULT_RESUME_RULES, 'claude --x');
+    expect(expanded.ok && [expanded.run.command, ...expanded.run.args]).toEqual(['claude', '--continue', '--x']);
+    const typed = planRecordedRestart({ command: 'htop', cwd: '/p' }, DEFAULT_RESUME_RULES, null);
+    expect(typed.ok && typed.run.command).toBe('htop');
+    expect(planRecordedRestart({ command: 'cdsp', argv: ['claude'] }, DEFAULT_RESUME_RULES))
+      .toEqual({ ok: false, message: RESTART_NEEDS_CWD });
   });
 
   it('plans a command line with a directory exactly as restartInvocation does', () => {

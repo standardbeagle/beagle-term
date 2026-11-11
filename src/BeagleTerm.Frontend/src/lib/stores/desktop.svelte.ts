@@ -38,7 +38,8 @@ import type { DaemonProcessLocation } from './process-attention';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
-import { planRestart } from '$lib/utils/process-resume';
+import type { RestartRecord } from '$lib/utils/process-resume';
+import { restartInlinePty, type CommandLineResolver } from './inline-pty-restart';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
@@ -653,6 +654,16 @@ function createDesktopStore() {
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
   const unverified = createPtyUnverified(ctx);
+  // How a typed line is expanded before an argv-less record is restarted (an alias exists only in
+  // the runspace). Installed by the component that owns the PTY store, so this store does not
+  // import it; unset, the line runs as typed.
+  let restartResolver: CommandLineResolver | null = null;
+  const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string) =>
+    restartInlinePty({
+      rules: () => settingsStore.effectiveResumeRules,
+      resolve: restartResolver,
+      spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
+    }, ownerProcessId, rec, sessionManagerId);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -663,7 +674,8 @@ function createDesktopStore() {
       pendingOverlayRestores = new Map(pendingOverlayRestores).set(desktopId, restores);
     },
     forgetAgentSession,
-    forgetInlinePtySession
+    forgetInlinePtySession,
+    restartInlinePty: restartInline
   });
 
   // --- Initialization: restore persisted desktops ---
@@ -815,6 +827,14 @@ function createDesktopStore() {
     // daemon went away spawns THERE, not in the fresh session's home (see utils/process-resume).
     const cwd = ownerSmId ? sessionManagerStore.getCwd(ownerSmId) || undefined : undefined;
 
+    // What was actually spawned — an alias's expansion, not the typed text — so a restart runs a
+    // program the host has (see inline-pty-restart). A block that attached rather than spawned
+    // names no program; it keeps what the record already held.
+    const ptyOut = execution?.outputs.find((o) => o.type === 'pty');
+    const argv = ptyOut && ptyOut.type === 'pty' && ptyOut.command
+      ? [ptyOut.command, ...ptyOut.args]
+      : restore.recordedPty(sessionId)?.argv ?? undefined;
+
     send('desktop:recordAttachment', {
       desktopId,
       id: sessionId,
@@ -824,14 +844,15 @@ function createDesktopStore() {
       sourceKind: owner?.source?.kind,
       sourceUri: owner?.source?.uri,
       daemonInstanceId,
-      ...(cwd ? { payload: { cwd } } : {})
+      ...(cwd || argv ? { payload: { ...(cwd ? { cwd } : {}), ...(argv ? { argv } : {}) } } : {})
     });
     restore.noteInlinePty(desktopId, {
       sessionId,
       command: execution?.command ?? '',
       ownerProcessId: processId,
       daemonInstanceId,
-      cwd
+      cwd,
+      argv
     });
   }
 
@@ -1116,14 +1137,8 @@ function createDesktopStore() {
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
-      const cwd = sessionId ? restore.recordedPty(sessionId)?.cwd : undefined;
-      const plan = planRestart(commandLine, cwd, settingsStore.effectiveResumeRules);
-      if (!plan.ok) { exec.addSystemError(commandLine || '(shell)', plan.message); return; }
-      const run = plan.run;
-      exec.createPtyExecutionForProcess(ownerProcessId, run.label, {
-        command: run.command, args: run.args, sessionManagerId,
-        ...(run.cwd ? { cwd: run.cwd } : {})
-      });
+      const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
+      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId);
     }
   });
 
@@ -1658,6 +1673,8 @@ function createDesktopStore() {
     forgetInlinePtySession,
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
+    /** How a Restart expands a typed alias before spawning it (installed by Terminal). */
+    setRestartCommandResolver: (resolver: CommandLineResolver | null) => { restartResolver = resolver; },
     /** Re-issues the attach for a session frozen by `pty:unverified`. */
     retryUnverifiedSession: unverified.retry,
     /** True while a session is frozen by an unverified report — the pane must not read as live. */

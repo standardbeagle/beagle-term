@@ -99,6 +99,22 @@ describe('inline PTY lifecycle', () => {
     ]);
   });
 
+  it('records what the block spawned — an alias expansion — so a restart can run it', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('cdsp -c', {
+      command: 'claude', args: ['--dangerously-skip-permissions', '-c']
+    })!;
+    processStore.adoptProcess('process:claude', 'sm-1', 'claude');
+    desktopStore.recordInlinePtySession(executionId, 'process:claude');
+
+    expect(sent('desktop:recordAttachment')).toEqual([
+      expect.objectContaining({
+        id: 'process:claude', command: 'cdsp -c',
+        payload: expect.objectContaining({ argv: ['claude', '--dangerously-skip-permissions', '-c'] })
+      })
+    ]);
+  });
+
   it('a tab switch keeps the PTY running and re-attachable', () => {
     restoreTwoDesktops();
     const executionId = startInlinePty('process:htop');

@@ -326,11 +326,12 @@ describe('desktop-level PTY restore', () => {
       verdicts: { 'p-claude': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
     });
 
-    interruptions.entryFor('p-claude')?.restart?.('p-claude');
+    const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
     const all = desktopStore.executionsForDesktop('d1');
     expect(all.some((e) => e.outputs.some((o: any) => o.type === 'pty' && !e.lostSessionId))).toBe(false);
-    expect(JSON.stringify(all)).toContain('Not restarted');
+    // Said on the marker, which stays up — not on whichever tab is in front.
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('Not restarted') });
     expect(mockSpawnProcess).not.toHaveBeenCalled();
   });
 

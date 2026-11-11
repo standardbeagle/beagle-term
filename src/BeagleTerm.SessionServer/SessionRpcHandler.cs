@@ -191,6 +191,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         IPtyConnection ptyConnection;
         try
         {
+            SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
             ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
             {
                 App = executable,

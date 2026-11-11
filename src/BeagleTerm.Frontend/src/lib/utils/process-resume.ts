@@ -148,6 +148,36 @@ export function planRestart(commandLine: string, cwd: string | null | undefined,
   return { ok: true, run: restartInvocation(commandLine, cwd, rules) };
 }
 
+/** What a Restart did: started, or not, with the reason the user is shown in its place. */
+export type RestartResult = { ok: true } | { ok: false; message: string };
+
+/** The parts of a recorded inline terminal a restart is planned from. */
+export interface RestartRecord {
+  /** The line as typed: the label, and the fallback when nothing better was recorded. */
+  command: string;
+  /**
+   * What was actually spawned. A typed alias (`cdsp` → `claude --dangerously-skip-permissions`)
+   * only exists inside the PowerShell runspace; the PTY exec'd its expansion. Replaying the typed
+   * text asked the host for a program called `cdsp`, which does not exist, and the restart died.
+   */
+  argv?: readonly string[] | null;
+  cwd?: string | null;
+}
+
+/**
+ * Plans the restart of a recorded inline terminal: from its spawned argv when recorded, else from
+ * `resolvedLine` (the session's expansion of the typed line, for a record from before argv was
+ * kept), else from the typed line itself.
+ */
+export function planRecordedRestart(
+  rec: RestartRecord,
+  rules: readonly ResumeRule[],
+  resolvedLine?: string | null
+): RestartPlan {
+  if (rec.argv && rec.argv.length > 0) return planTileRestart(rec.argv[0], rec.argv.slice(1), rec.cwd, rules);
+  return planRestart(resolvedLine || rec.command, rec.cwd, rules);
+}
+
 /** The same for a tile, whose argv is recorded as a list (a quoted argument must not be re-split). */
 export function planTileRestart(
   command: string | null | undefined,

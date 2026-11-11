@@ -12,6 +12,7 @@
  * specific ones are visible where the user is already looking.
  */
 
+import type { RestartResult } from '$lib/utils/process-resume';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -109,9 +110,10 @@ export interface Interruption {
   /**
    * Starts the lost session's command again in the same pane, for `daemon-restarted`. The
    * reporter supplies it because only the reporter knows the command, its owner and its host;
-   * the marker just offers it. Restarting also retires the record, as a dismiss would.
+   * the marker just offers it. Restarting also retires the record, as a dismiss would — but only
+   * once it says it started: a refused or failed restart leaves the tombstone up with its reason.
    */
-  restart?: (sessionId: string) => void;
+  restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
   at: Date;
 }
 
@@ -217,7 +219,7 @@ function createInterruptionStore() {
       retry?: () => void;
       retire?: (sessionId: string) => void;
       ownerProcessId?: string;
-      restart?: (sessionId: string) => void;
+      restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
     }) {
       if (input.sessionIds.length === 0) return;
 
