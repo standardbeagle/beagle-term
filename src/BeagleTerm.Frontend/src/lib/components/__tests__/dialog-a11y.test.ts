@@ -121,12 +121,23 @@ describe('modal dialogs', () => {
 
   it('ConfirmReplaceServerDialog: axe-clean, Tab cycles within it', async () => {
     const root = mountIn(ConfirmReplaceServerDialog as never, {
-      prompt: {
-        requestId: 'r1', connectionKey: 'ssh://host', localVersion: '2.0', remoteVersion: '1.0',
-        prompt: 'Replace it?', question: 'VersionMismatch', timeoutMs: 60_000
-      },
-      onReplace: vi.fn(), onKeep: vi.fn(), onDismiss: vi.fn()
+      prompts: [
+        {
+          requestId: 'r1', connectionKey: 'ssh://host', localVersion: '2.0', remoteVersion: '1.0',
+          prompt: 'Replace it?', question: 'VersionMismatch', timeoutMs: 60_000
+        },
+        {
+          requestId: 'r2', connectionKey: 'wsl://Ubuntu', localVersion: '2.0', remoteVersion: '1.0',
+          prompt: 'Replace it?', question: 'UnrecognizedHealth', timeoutMs: 60_000
+        }
+      ],
+      attachedTo: (key: string) => (key === 'ssh://host' ? [{ id: 'd1', name: 'Desktop 1', processCount: 2 }] : []),
+      onAnswer: vi.fn(), onAnswerAll: vi.fn(), onExpire: vi.fn(), onDismiss: vi.fn()
     });
+    // Both connections are named, with what is attached to each.
+    expect(root.textContent).toContain('ssh://host');
+    expect(root.textContent).toContain('wsl://Ubuntu');
+    expect(root.textContent).toContain('Desktop 1 (2 processes)');
     await settled();
     pretendVisible(root);
     const items = focusables(root);

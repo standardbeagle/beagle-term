@@ -34,6 +34,7 @@ import { processStore } from './process.svelte';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
+import type { DaemonProcessLocation } from './process-attention';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
@@ -496,6 +497,30 @@ function createDesktopStore() {
   function findDesktopForNotificationSource(sourceId: string): string | undefined {
     const owner = membership.ownerOf(sourceId);
     return findProcessBySessionId(sourceId)?.desktopId ?? (owner && !owner.detached ? owner.desktopId : undefined);
+  }
+
+  /**
+   * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
+   * program run from the command bar). Activity is reported by daemon process id; only this store
+   * knows both places such a process can be on screen. Undefined for a detached desktop: it has no
+   * tab to light.
+   */
+  function locateDaemonProcess(daemonProcessId: string): DaemonProcessLocation | undefined {
+    if (!daemonProcessId) return undefined;
+    for (const d of desktops) {
+      const tile = d.processes.find((p) => (p.daemonProcessId ?? p.id) === daemonProcessId);
+      if (tile) return { desktopId: d.id, desktopName: d.name, label: tile.name };
+    }
+    for (const [processId, state] of processStates) {
+      const block = state.executions.find((e) => !e.endTime && (runtime.liveSession(e.id) === daemonProcessId
+        || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === daemonProcessId)));
+      if (!block) continue;
+      const owner = membership.ownerOf(processId);
+      if (!owner || owner.detached) return undefined;
+      const d = desktops.find((x) => x.id === owner.desktopId);
+      return { desktopId: owner.desktopId, desktopName: d?.name, label: block.command || 'A terminal' };
+    }
+    return undefined;
   }
 
   /**
@@ -1673,6 +1698,7 @@ function createDesktopStore() {
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,
     findDesktopForNotificationSource,
+    locateDaemonProcess,
     focusNotificationSource
   };
 }

@@ -239,11 +239,6 @@
         <span class="card-cwd">{abbreviatedCwd()}</span>
       {/if}
     </div>
-    {#if connectionBadge}
-      <div class="card-detail">
-        <span class="connection-badge">{connectionBadge}</span>
-      </div>
-    {/if}
     <div class="card-detail">
       <span
         class="state-indicator"
@@ -252,7 +247,11 @@
         class:state-error={hasError && !executing}
         class:state-none={processCount === 0}
       ></span>
-      {#if sourceKind === 'ssh'}
+      <!-- One label for where the desktop runs: kind and host together, where they used to be a
+           row of their own plus a second "ssh" tag beside the process count. -->
+      {#if connectionBadge}
+        <span class="source-icon connection-badge" title={connectionBadge}>{connectionBadge}</span>
+      {:else if sourceKind === 'ssh'}
         <span class="source-icon" title="SSH">ssh</span>
       {:else if sourceKind === 'wsl'}
         <span class="source-icon" title="WSL">wsl</span>
@@ -422,12 +421,16 @@
     white-space: nowrap;
   }
 
-  .connection-badge {
+  /* Kind and host on the status line: a host name is not uppercased, and it yields width to the
+     process count rather than pushing it off the card. */
+  .source-icon.connection-badge {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: var(--intent-info);
-    font-size: calc(var(--font-size) * 0.7);
+    text-transform: none;
+    letter-spacing: 0;
+    flex-shrink: 1;
+    min-width: 0;
   }
 
   .state-indicator {

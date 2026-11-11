@@ -1,0 +1,101 @@
+/**
+ * Raises attention for terminals the way the agent chats raise it for themselves: an agent CLI
+ * asking a question, an agent finishing its turn, a program's own notification.
+ *
+ * `/claude` and `/acp` escalate from their own chat shell, so `claude` typed at the command bar —
+ * an ordinary terminal — never lit its tab. The daemon already classified it (`process:activity`);
+ * only a docked card listened, so a terminal in a block or a tile on another desktop said nothing.
+ * This is the one listener, keyed by daemon process id, wherever that process is on screen.
+ *
+ * The attention store owns WHEN to show (never for a desktop the user is looking at). This owns WHAT.
+ */
+import type { ProcessActivity, ProcessActivityListener, ProcessNotification } from './process-activity.svelte';
+
+/** Where a daemon process is on screen. */
+export interface DaemonProcessLocation {
+  desktopId: string;
+  desktopName?: string;
+  /** What to call it: the tile's name, or the command a block runs. */
+  label: string;
+}
+
+export interface ProcessAttentionDeps {
+  locate(daemonProcessId: string): DaemonProcessLocation | undefined;
+  request(desktopId: string, source: string, reason: string, opts: { desktopName?: string; durable?: boolean }): void;
+  clear(desktopId: string, source: string): void;
+  subscribe(listener: ProcessActivityListener): () => void;
+  now?: () => number;
+}
+
+/**
+ * A turn shorter than this is not news. The classifier reports working on ANY output, including
+ * the echo of the user's own typing; a few seconds of that ending is not "it finished".
+ */
+export const MIN_TURN_MS = 5_000;
+
+export const waitingSource = (daemonProcessId: string) => `process:${daemonProcessId}`;
+
+export function createProcessAttention(deps: ProcessAttentionDeps) {
+  const now = deps.now ?? Date.now;
+  /** Daemon id → the desktop whose tab holds its "waiting for you". Cleared from there, not re-located. */
+  const raised = new Map<string, string>();
+  const workingSince = new Map<string, number>();
+
+  function lower(id: string) {
+    const desktopId = raised.get(id);
+    if (!desktopId) return;
+    raised.delete(id);
+    deps.clear(desktopId, waitingSource(id));
+  }
+
+  function activity(id: string, next: ProcessActivity | undefined) {
+    const state = next?.state;
+    if (state !== 'needs-input') lower(id);
+
+    if (state === 'working') {
+      if (!workingSince.has(id)) workingSince.set(id, now());
+      return;
+    }
+    const began = workingSince.get(id);
+    workingSince.delete(id);
+
+    if (state === 'needs-input') {
+      if (raised.has(id)) return;
+      const where = deps.locate(id);
+      if (!where) return;
+      raised.set(id, where.desktopId);
+      // Durable: a question stays asked until it is answered, however often the user glances.
+      deps.request(where.desktopId, waitingSource(id), next?.evidence ?? `${where.label} is waiting for you`,
+        { desktopName: where.desktopName });
+      return;
+    }
+
+    if (state === 'idle' && began !== undefined && now() - began >= MIN_TURN_MS) {
+      const where = deps.locate(id);
+      if (!where) return;
+      // Non-durable: looking at it is the only acknowledgement "it finished" ever gets.
+      deps.request(where.desktopId, `process-done:${id}`, `${where.label} finished`,
+        { desktopName: where.desktopName, durable: false });
+    }
+  }
+
+  function notify(id: string, n: ProcessNotification) {
+    const where = deps.locate(id);
+    if (!where) return;
+    deps.request(where.desktopId, `process-notify:${id}`, n.title ? `${n.title}: ${n.body}` : n.body,
+      { desktopName: where.desktopName, durable: false });
+  }
+
+  let unsubscribe: (() => void) | null = null;
+  return {
+    start() {
+      if (!unsubscribe) unsubscribe = deps.subscribe({ activity, notify });
+    },
+    stop() {
+      unsubscribe?.();
+      unsubscribe = null;
+      for (const id of [...raised.keys()]) lower(id);
+      workingSince.clear();
+    }
+  };
+}

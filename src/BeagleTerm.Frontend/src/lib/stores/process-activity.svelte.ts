@@ -49,9 +49,17 @@ interface NotifyPayload {
 
 const KNOWN = new Set<string>(['needs-input', 'working', 'idle']);
 
+/** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
+export interface ProcessActivityListener {
+  /** `next` is undefined when the process's activity was forgotten (exited, or no longer classified). */
+  activity?(processId: string, next: ProcessActivity | undefined): void;
+  notify?(processId: string, notification: ProcessNotification): void;
+}
+
 function createProcessActivityStore() {
   let byProcess = $state<Record<string, ProcessActivity>>({});
   let unsubs: Array<() => void> = [];
+  const listeners = new Set<ProcessActivityListener>();
 
   function apply(payload: ActivityPayload) {
     const id = payload.processId;
@@ -78,6 +86,7 @@ function createProcessActivityStore() {
       }
     };
     flushSync();
+    for (const l of listeners) l.activity?.(id, byProcess[id]);
   }
 
   let notifySeq = 0;
@@ -87,11 +96,10 @@ function createProcessActivityStore() {
   function applyNotify(payload: NotifyPayload) {
     const id = payload.processId;
     if (!id || (!payload.title && !payload.body)) return;
-    notifications = {
-      ...notifications,
-      [id]: { seq: ++notifySeq, title: payload.title ?? '', body: payload.body ?? '' }
-    };
+    const notification = { seq: ++notifySeq, title: payload.title ?? '', body: payload.body ?? '' };
+    notifications = { ...notifications, [id]: notification };
     flushSync();
+    for (const l of listeners) l.notify?.(id, notification);
   }
 
   function forget(id: string) {
@@ -99,6 +107,7 @@ function createProcessActivityStore() {
     const { [id]: _gone, ...rest } = byProcess;
     byProcess = rest;
     flushSync();
+    for (const l of listeners) l.activity?.(id, undefined);
   }
 
   return {
@@ -113,6 +122,10 @@ function createProcessActivityStore() {
     /** The latest notification this process raised, if any. */
     notification(processId: string | undefined): ProcessNotification | undefined {
       return processId ? notifications[processId] : undefined;
+    },
+    subscribe(listener: ProcessActivityListener): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     start() {
       if (unsubs.length) return;

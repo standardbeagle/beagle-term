@@ -58,8 +58,6 @@ function render(over: Record<string, unknown> = {}) {
       isForeground: false,
       executing: false,
       collapsed: false,
-      desktopId: 'd1',
-      desktopName: 'Desktop 1',
       onRestore: () => {},
       onActivate: () => {},
       ...over
@@ -192,14 +190,13 @@ describe('DockCard docked-app surface', () => {
     expect((bar!.querySelector('.dock-progress-fill') as HTMLElement).style.width).toBe('40%');
   });
 
-  it('raises a notification once, non-durably, on the owning desktop', async () => {
+  // Attention (a question, a finished turn, a program's notification) is raised by
+  // process-attention.ts for every terminal, docked or not — the card only renders.
+  it('raises no attention itself', async () => {
+    h.activity.set('p1', { state: 'needs-input', evidence: 'Do you want to proceed?' });
     h.notices.set('p1', { seq: 1, title: 'Build', body: 'Finished' });
     render();
     await settle();
-    const calls = h.request.mock.calls.filter((c) => String(c[1]).startsWith('process-notify'));
-    expect(calls).toHaveLength(1);
-    expect(calls[0][0]).toBe('d1');
-    expect(calls[0][2]).toBe('Build: Finished');
-    expect(calls[0][3]).toMatchObject({ durable: false });
+    expect(h.request).not.toHaveBeenCalled();
   });
 });

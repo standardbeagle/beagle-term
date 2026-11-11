@@ -63,6 +63,8 @@
     untrack(() => void hostDesktopsStore.refreshConnected());
   });
 
+  const openDesktopIds = $derived(new Set(desktopStore.desktops.map((d) => d.id)));
+
   function hostStatusText(status: string): string {
     if (status === 'unreachable') return 'unreachable';
     if (status === 'unsupported') return 'cannot own desktops yet';
@@ -184,9 +186,8 @@
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
-      const kindLabel = kind.toUpperCase();
       const host = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
-      const badge = host ? `${kindLabel} ${host}` : kindLabel;
+      const badge = host ? `${kind} ${host}` : kind;
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
@@ -487,7 +488,12 @@
         the deliberate act that ends it.
       -->
       {#if !collapsed}
-        {#each hostListings as listing (listing.host)}
+        <!--
+          A host's own desktops, minus the ones already open here as tabs (attaching those again
+          does nothing new). A host that cannot own desktops has nothing to offer and is not shown.
+        -->
+        {#each hostListings.filter((l) => l.status !== 'unsupported') as listing (listing.host)}
+          {@const unopened = listing.desktops.filter((d) => !openDesktopIds.has(d.id))}
           <div class="host-section" data-testid="host-desktops" data-host={listing.host}>
             <div class="host-header" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
               <span>{uriHost(listing.host)}</span>
@@ -504,7 +510,7 @@
               >＋</button>
             </div>
             <ul class="host-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
-              {#each listing.desktops as d (d.id)}
+              {#each unopened as d (d.id)}
                 <li class="host-item" data-desktop-id={d.id}>
                   <button
                     type="button"

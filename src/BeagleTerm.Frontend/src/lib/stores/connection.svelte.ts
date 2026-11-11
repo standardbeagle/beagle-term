@@ -189,6 +189,31 @@ export function processConnectionKey(proc: {
   return connectionKeyFromUri(source.uri) ?? LOCAL_CONNECTION_KEY;
 }
 
+/** A desktop that has processes on one connection, as a question about that connection names it. */
+export interface DesktopOnConnection {
+  id: string;
+  name: string;
+  processCount: number;
+}
+
+/**
+ * The desktops with processes on `connectionKey`, in tab order. Answers "what will this end?" for
+ * a question that is about a connection, not about a tab — keyed the same way connection events
+ * are matched to processes (processConnectionKey).
+ */
+export function desktopsOnConnection(
+  desktops: readonly { id: string; name: string; processes: readonly Parameters<typeof processConnectionKey>[0][] }[],
+  connectionKey: string
+): DesktopOnConnection[] {
+  if (!connectionKey) return [];
+  const found: DesktopOnConnection[] = [];
+  for (const d of desktops) {
+    const processCount = d.processes.filter((p) => processConnectionKey(p) === connectionKey).length;
+    if (processCount > 0) found.push({ id: d.id, name: d.name, processCount });
+  }
+  return found;
+}
+
 function createConnectionStore() {
   let connectionStates = $state<Map<string, ConnectionState>>(new Map());
   // Connections attached to an older session server, by key. Shown until the key's next state

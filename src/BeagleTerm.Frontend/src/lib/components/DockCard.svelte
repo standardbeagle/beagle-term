@@ -15,7 +15,6 @@
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
-  import { attentionStore } from '$lib/stores/attention.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
 
@@ -28,9 +27,6 @@
     /** This process's last execution failed. */
     hasError?: boolean;
     collapsed: boolean;
-    /** The desktop this card's process belongs to, so a prompt can light that desktop's tab. */
-    desktopId?: string;
-    desktopName?: string;
     /** Bring it back into the desktop. */
     onRestore: () => void;
     /** Focus it without undocking. */
@@ -44,8 +40,6 @@
     executing,
     hasError = false,
     collapsed,
-    desktopId,
-    desktopName,
     onRestore,
     onActivate,
     onContextMenu
@@ -116,24 +110,6 @@
     return processPreview.watch(previewId, process.sessionManagerId);
   });
 
-  /**
-   * A notification the program raised is news once: light the desktop's tab (non-durable, so looking at
-   * it retires it) and never re-raise the same one. Keyed by the notification's own sequence number.
-   */
-  const notification = $derived(processActivity.notification(previewId));
-  let notifiedSeq = 0;
-  $effect(() => {
-    const n = notification;
-    if (!n || !desktopId || n.seq <= notifiedSeq) return;
-    notifiedSeq = n.seq;
-    attentionStore.request(
-      desktopId,
-      `process-notify:${process.id}`,
-      n.title ? `${n.title}: ${n.body}` : n.body,
-      { desktopName, durable: false }
-    );
-  });
-
   const state = $derived(
     interrupted === 'daemon-restarted'
       // The pane's session is gone; the only act is to dismiss it. Disconnected, like a dead
@@ -150,23 +126,6 @@
             now: Date.now()
           })
   );
-
-  /**
-   * A docked terminal is hidden, so nothing else will tell the user it is waiting: raise it on its
-   * desktop's tab (and the OS, via the attention store's own rules). Keyed by process, so answering
-   * or exiting clears exactly this prompt and no other.
-   */
-  $effect(() => {
-    if (!desktopId || !waitingOnUser) return;
-    const source = `process:${process.id}`;
-    attentionStore.request(
-      desktopId,
-      source,
-      daemonActivity?.evidence ?? `${process.name} is waiting for you`,
-      { desktopName }
-    );
-    return () => attentionStore.clear(desktopId, source);
-  });
 
   const INTERRUPTION_LABEL: Record<string, string> = {
     'daemon-restarted': 'session lost',

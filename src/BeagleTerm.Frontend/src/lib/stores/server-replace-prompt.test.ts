@@ -29,7 +29,8 @@ describe('serverReplacePromptStore', () => {
     expect(serverReplacePromptStore.current).toEqual({
       ...basePrompt,
       question: 'VersionMismatch',
-      timeoutMs: 60_000
+      timeoutMs: 60_000,
+      deadline: expect.any(Number)
     });
   });
 
@@ -196,5 +197,54 @@ describe('serverReplacePromptStore', () => {
     serverReplacePromptStore.expire({ requestId: 'req-1' });
     serverReplacePromptStore.clearExpiredNotice();
     expect(serverReplacePromptStore.expiredNotice).toBeNull();
+  });
+
+  describe('several hosts asking at once (a restart with sessions on each)', () => {
+    beforeEach(() => {
+      serverReplacePromptStore.request(basePrompt);
+      serverReplacePromptStore.request({ ...basePrompt, requestId: 'req-2', connectionKey: 'testuser@host:22' });
+      serverReplacePromptStore.request({ ...basePrompt, requestId: 'req-3', connectionKey: 'wsl://other' });
+    });
+
+    it('exposes every question, oldest first, each with the backend deadline', () => {
+      const before = Date.now();
+      expect(serverReplacePromptStore.pending.map((p) => p.requestId)).toEqual(['req-1', 'req-2', 'req-3']);
+      for (const p of serverReplacePromptStore.pending) {
+        expect(p.deadline).toBeGreaterThan(before);
+        expect(p.deadline).toBeLessThanOrEqual(before + p.timeoutMs);
+      }
+    });
+
+    it('answers one question wherever it is, leaving the others', () => {
+      serverReplacePromptStore.answerOne('req-2', 'yes');
+      expect(mockSend).toHaveBeenCalledExactlyOnceWith('auth:response', { requestId: 'req-2', credential: 'yes' });
+      expect(serverReplacePromptStore.pending.map((p) => p.requestId)).toEqual(['req-1', 'req-3']);
+    });
+
+    it('answers every question the same way', () => {
+      serverReplacePromptStore.answerAll('no');
+      expect(mockSend.mock.calls).toEqual([
+        ['auth:response', { requestId: 'req-1', credential: 'no' }],
+        ['auth:response', { requestId: 'req-2', credential: 'no' }],
+        ['auth:response', { requestId: 'req-3', credential: 'no' }]
+      ]);
+      expect(serverReplacePromptStore.pending).toHaveLength(0);
+    });
+
+    it('cancels one question whose countdown ran out, and every question on dismiss', () => {
+      serverReplacePromptStore.dismissOne('req-1');
+      expect(mockSend).toHaveBeenCalledExactlyOnceWith('auth:cancel', { requestId: 'req-1' });
+      serverReplacePromptStore.dismissAll();
+      expect(mockSend).toHaveBeenCalledWith('auth:cancel', { requestId: 'req-2' });
+      expect(mockSend).toHaveBeenCalledWith('auth:cancel', { requestId: 'req-3' });
+      expect(serverReplacePromptStore.pending).toHaveLength(0);
+    });
+
+    it('sends nothing for an id that is no longer pending', () => {
+      serverReplacePromptStore.expire({ requestId: 'req-3' });
+      serverReplacePromptStore.answerOne('req-3', 'yes');
+      serverReplacePromptStore.dismissOne('req-3');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
   });
 });

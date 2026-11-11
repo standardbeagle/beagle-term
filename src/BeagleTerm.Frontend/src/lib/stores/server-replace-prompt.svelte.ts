@@ -13,6 +13,11 @@
  * reports `connection:olderServerAttached` and the tab offers Replace now (connectionStore).
  * That is also why a second question does not overwrite the first: it queues, and each one gets
  * an explicit answer instead of being silently dropped into a timeout.
+ *
+ * The queue is shown WHOLE, as one dialog (`pending`): a restart with several remote desktops asks
+ * once per host at about the same moment, and one dialog per host in sequence gave no way to see
+ * them together or to tell which desktops each one would end. Each request is still answered on its
+ * own requestId — the backend asks per connection and keeps a pending entry per question.
  */
 
 import { send } from '$lib/stores/messages';
@@ -45,6 +50,8 @@ export interface ServerReplacePrompt {
    * click was a silent no-op and the user believed they had approved the replacement.
    */
   timeoutMs: number;
+  /** When the backend stops waiting (ms since epoch), stamped on arrival. */
+  deadline?: number;
 }
 
 /**
@@ -76,6 +83,10 @@ function normalize(payload: Partial<ServerReplacePrompt> | null | undefined): Se
   };
 }
 
+function stamp(prompt: ServerReplacePrompt): ServerReplacePrompt {
+  return { ...prompt, deadline: Date.now() + prompt.timeoutMs };
+}
+
 function createServerReplacePromptStore() {
   let queue = $state<ServerReplacePrompt[]>([]);
   let expiredNotice = $state<string | null>(null);
@@ -103,7 +114,38 @@ function createServerReplacePromptStore() {
       const prompt = normalize(payload);
       if (!prompt) return;
       if (queue.some((p) => p.requestId === prompt.requestId)) return;
-      queue = [...queue, prompt];
+      queue = [...queue, stamp(prompt)];
+    },
+
+    /** Every question asked and not yet answered, oldest first — the dialog shows them all. */
+    get pending(): readonly ServerReplacePrompt[] {
+      return queue;
+    },
+
+    /** Answers one question, wherever it is in the queue. Unknown ids (already expired) are ignored. */
+    answerOne(requestId: string, credential: string): void {
+      if (!queue.some((p) => p.requestId === requestId)) return;
+      send('auth:response', { requestId, credential });
+      queue = queue.filter((p) => p.requestId !== requestId);
+    },
+
+    /** The same answer to every pending question. */
+    answerAll(credential: string): void {
+      for (const p of queue) send('auth:response', { requestId: p.requestId, credential });
+      queue = [];
+    },
+
+    /** One question taken away unanswered (its own countdown ran out). A cancel is a refusal. */
+    dismissOne(requestId: string): void {
+      if (!queue.some((p) => p.requestId === requestId)) return;
+      send('auth:cancel', { requestId });
+      queue = queue.filter((p) => p.requestId !== requestId);
+    },
+
+    /** The dialog dismissed (Escape): every pending question cancelled. */
+    dismissAll(): void {
+      for (const p of queue) send('auth:cancel', { requestId: p.requestId });
+      queue = [];
     },
 
     /** Approve: restart the remote daemon, ending the sessions it holds. */

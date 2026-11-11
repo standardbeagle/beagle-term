@@ -134,8 +134,6 @@
           executing={desktopStore.isProcessExecuting(proc.id)}
           hasError={desktopStore.hasProcessError(proc.id)}
           collapsed={dockStore.collapsed}
-          desktopId={desktop.id}
-          desktopName={desktop.name}
           onActivate={() => onForeground(proc.id)}
           onRestore={() => {
             // Undock AND focus: restoring a process you then have to go find would be a

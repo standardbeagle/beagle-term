@@ -1,79 +1,84 @@
 <script lang="ts">
   import type { ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
+  import { REPLACE_ANSWER_NO, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
+  import type { DesktopOnConnection } from '$lib/stores/connection.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
 
   interface Props {
-    prompt: ServerReplacePrompt;
-    onReplace: () => void;
-    onKeep: () => void;
+    /** Every pending question. A restart asks once per host at about the same moment; one dialog shows them all. */
+    prompts: readonly ServerReplacePrompt[];
+    /** The desktops with processes on a connection — what replacing its server would end. */
+    attachedTo?: (connectionKey: string) => DesktopOnConnection[];
+    onAnswer: (requestId: string, credential: string) => void;
+    onAnswerAll: (credential: string) => void;
+    /** A question whose own countdown ran out: the backend stops waiting, so the row goes. */
+    onExpire: (requestId: string) => void;
     onDismiss: () => void;
   }
 
-  let { prompt, onReplace, onKeep, onDismiss }: Props = $props();
+  let { prompts, attachedTo = () => [], onAnswer, onAnswerAll, onExpire, onDismiss }: Props = $props();
 
   let keepRef: HTMLButtonElement | undefined;
+  const many = $derived(prompts.length > 1);
 
   /**
-   * The two questions are not the same decision, so they are not the same sentence.
-   *
-   * A version mismatch is an upgrade: we know what is running there and it is older. An
-   * unrecognized health reply means we could not read what is running there at all — the daemon
-   * answered, but not in a shape this build understands — so "replace" ends sessions nobody can
-   * enumerate. Saying "an older version" for that case would be a claim we cannot make.
+   * The countdowns. Each question carries the BACKEND's deadline (stamped on arrival from its
+   * timeoutMs), never one of our own: a budget copied from the password dialog once left the dialog
+   * clickable for two minutes after the backend had dropped the request, and a click was a silent
+   * no-op the user took for an approval. A prompt without a stamp (tests, an old store) counts from
+   * when the dialog first saw it.
    */
-  const unrecognized = $derived(prompt.question === 'UnrecognizedHealth');
-  const unreachable = $derived(prompt.question === 'UnreachableRelay');
+  const firstSeen = new Map<string, number>();
+  let now = $state(Date.now());
+  function deadlineOf(p: ServerReplacePrompt): number {
+    if (p.deadline) return p.deadline;
+    if (!firstSeen.has(p.requestId)) firstSeen.set(p.requestId, Date.now());
+    return firstSeen.get(p.requestId)! + p.timeoutMs;
+  }
+  function secondsLeft(p: ServerReplacePrompt): number {
+    return Math.max(0, Math.ceil((deadlineOf(p) - now) / 1000));
+  }
 
-  /**
-   * Seconds the backend will still accept an answer for. Drives the countdown line.
-   *
-   * Seeded to zero and owned entirely by the effect below, never from `prompt` directly: an
-   * initializer that reads a prop captures the FIRST prompt only. The store queues questions and
-   * hands this same instance the next one, so a seeded-from-prop counter would show the second
-   * question whatever seconds were left on the first.
-   */
-  let secondsLeft = $state(0);
+  $effect(() => {
+    const tick = setInterval(() => {
+      now = Date.now();
+      // A non-answer is a refusal on the backend: take the row away rather than leave buttons that
+      // answer into a connect that has already given up.
+      for (const p of prompts) if (deadlineOf(p) <= now) onExpire(p.requestId);
+    }, 1000);
+    return () => clearInterval(tick);
+  });
+
+  // Focus the safe choice once: Replace ends live sessions, Keep does not. Not on every arrival — a
+  // question landing mid-click must not move the focus under the user.
+  $effect(() => {
+    keepRef?.focus();
+  });
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape') onDismiss();
   }
 
   /**
-   * One countdown per question, restarted whenever the question changes.
-   *
-   * The budget is the BACKEND's (payload.timeoutMs), not one of our own. It was hardcoded to the
-   * credential prompt's 180s, copied from the password dialog, while ConfirmReplaceAsync gave up
-   * at 60s and dropped the requestId — so for two of those three minutes the dialog was on
-   * screen, clickable, and answering into nothing. The user clicked Replace, saw the dialog
-   * close, and believed they had approved a replacement that never happened. Showing the
-   * remaining seconds makes the window visible instead of implicit.
-   *
-   * Keyed on requestId as well as the budget: two questions can carry the same timeout, and the
-   * second one must still get a full, freshly-started countdown and its own self-dismiss rather
-   * than inheriting what was left of the first. The teardown runs before every re-run and on
-   * destroy, so neither timer can outlive the question it belongs to.
+   * The questions are not the same decision, so they are not the same sentence. A version mismatch
+   * is an upgrade; an unrecognized health reply means we cannot tell what is running there, so
+   * "an older version" would be a claim we cannot make.
    */
-  $effect(() => {
-    const { requestId, timeoutMs } = prompt;
-    void requestId;
+  function reasonOf(p: ServerReplacePrompt): string | null {
+    if (p.question === 'UnrecognizedHealth')
+      return 'Its daemon answered, but the health reply was not understood.';
+    if (p.question === 'UnreachableRelay')
+      return 'Its daemon answers on its socket, but the relay to it keeps dying, so nothing can run through it.';
+    return null;
+  }
 
-    const deadline = Date.now() + timeoutMs;
-    secondsLeft = Math.ceil(timeoutMs / 1000);
-
-    const tick = setInterval(() => {
-      secondsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    }, 1000);
-    // A non-answer is a refusal on the backend, so the dialog takes itself away rather than
-    // sitting on screen answering into a connect that has already given up.
-    const timeout = setTimeout(() => onDismiss(), timeoutMs);
-    // Focus the safe choice: Replace ends live sessions, Keep does not.
-    keepRef?.focus();
-
-    return () => {
-      clearInterval(tick);
-      clearTimeout(timeout);
-    };
-  });
+  function attachedLine(key: string): string {
+    const desktops = attachedTo(key);
+    if (desktops.length === 0) return 'No open desktop uses it';
+    return desktops
+      .map((d) => `${d.name} (${d.processCount} ${d.processCount === 1 ? 'process' : 'processes'})`)
+      .join(', ');
+  }
 </script>
 
 <div
@@ -86,56 +91,66 @@
   use:focusTrap
 >
   <div class="confirm-card">
-    <h2>Replace the session server?</h2>
-    {#if unrecognized}
-      <p class="reason">
-        The daemon on this host answered, but its health reply was not understood. Replacing it
-        ends its sessions.
-      </p>
-    {:else if unreachable}
-      <p class="reason">
-        The daemon on this host is answering on its socket, but the relay to it keeps dying, so
-        nothing can be run through it. Restarting it ends its sessions.
-      </p>
-    {/if}
-    <p class="prompt">{prompt.prompt}</p>
-    <dl class="versions">
-      <div class="row">
-        <dt>Host</dt>
-        <!-- The connection key VERBATIM, port and all. An SSH key carries the port, and a user
-             with two daemons on one machine needs to see which of them is about to be ended. -->
-        <dd>{prompt.connectionKey || 'unknown'}</dd>
-      </div>
-      <div class="row">
-        <dt>Running there</dt>
-        <dd>{unrecognized ? (prompt.remoteVersion || 'not recognized') : (prompt.remoteVersion || 'unknown')}</dd>
-      </div>
-      <div class="row">
-        <dt>This build</dt>
-        <dd>{prompt.localVersion || 'unknown'}</dd>
-      </div>
-    </dl>
-    <p class="warning">
-      Replacing it restarts the daemon on {prompt.connectionKey || 'that host'}. Every terminal and
-      agent chat it is running right now will be ended. Keeping it leaves those sessions alive on
-      the older build.
+    <h2>
+      {many ? `Replace the session servers on ${prompts.length} connections?` : 'Replace the session server?'}
+    </h2>
+    <p class="lead">
+      {many ? 'These connections are' : 'This connection is'} running a different build of the
+      session server. Replacing one restarts its daemon and ends every terminal and agent chat it is
+      running; keeping it leaves them alive on the older build.
     </p>
-    <p class="countdown" aria-live="polite">
-      {secondsLeft}s left to answer — after that the connect keeps the running server.
-    </p>
+
+    <ul class="hosts">
+      {#each prompts as p (p.requestId)}
+        <li class="host" data-connection={p.connectionKey}>
+          <div class="host-head">
+            <!-- The connection key VERBATIM, port and all: a user with two daemons on one machine
+                 needs to see which of them is about to be ended. -->
+            <span class="host-key">{p.connectionKey || 'unknown connection'}</span>
+            <span class="countdown" aria-live="polite">{secondsLeft(p)}s</span>
+          </div>
+          {#if reasonOf(p)}
+            <p class="reason">{reasonOf(p)}</p>
+          {/if}
+          <dl class="facts">
+            <div class="row">
+              <dt>Attached</dt>
+              <dd>{attachedLine(p.connectionKey)}</dd>
+            </div>
+            <div class="row">
+              <dt>Running there</dt>
+              <dd>{p.remoteVersion || (p.question === 'UnrecognizedHealth' ? 'not recognized' : 'unknown')}</dd>
+            </div>
+            <div class="row">
+              <dt>This build</dt>
+              <dd>{p.localVersion || 'unknown'}</dd>
+            </div>
+          </dl>
+          {#if many}
+            <div class="row-actions">
+              <button type="button" class="keep-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_NO)}
+                aria-label={`Keep running on ${p.connectionKey}`}>Keep</button>
+              <button type="button" class="replace-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_YES)}
+                aria-label={`Replace on ${p.connectionKey}`}>Replace</button>
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+
+    <p class="note">Unanswered questions keep the running server; its tab then offers Replace now.</p>
     <div class="actions">
-      <button bind:this={keepRef} type="button" class="keep-btn" onclick={onKeep}>Keep running</button>
-      <button type="button" class="replace-btn" onclick={onReplace}>Replace</button>
+      <button bind:this={keepRef} type="button" class="keep-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>
+        {many ? 'Keep all' : 'Keep running'}
+      </button>
+      <button type="button" class="replace-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_YES)}>
+        {many ? 'Replace all' : 'Replace'}
+      </button>
     </div>
   </div>
 </div>
 
 <style>
-  .reason {
-    color: var(--text-secondary);
-    margin: 0 0 var(--spacing-sm);
-  }
-
   .overlay {
     position: fixed;
     inset: 0;
@@ -151,8 +166,10 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 24px 32px;
-    max-width: 460px;
+    max-width: 520px;
     width: 90%;
+    max-height: 85vh;
+    overflow-y: auto;
     box-shadow: 0 8px 32px var(--scrim-overlay);
   }
 
@@ -163,46 +180,90 @@
     color: var(--text-primary);
   }
 
-  .prompt {
-    margin: 0 0 16px;
-    font-size: 0.9em;
-    color: var(--text-primary);
-  }
-
-  .versions {
-    margin: 0 0 16px;
-    font-size: 0.85em;
-    font-family: var(--font-mono, monospace);
-  }
-
-  .versions .row {
-    display: flex;
-    gap: 8px;
-    padding: 2px 0;
-  }
-
-  .versions dt {
-    min-width: 110px;
-    color: var(--text-muted);
-  }
-
-  .versions dd {
-    margin: 0;
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
-  }
-
-  .warning {
-    margin: 0 0 16px;
+  .lead {
+    margin: 0 0 12px;
     font-size: 0.85em;
     color: var(--text-primary);
     border-left: 3px solid var(--intent-warning);
     padding-left: 10px;
   }
 
+  .hosts {
+    list-style: none;
+    margin: 0 0 12px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .host {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  .host-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .host-key {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono, monospace);
+    font-weight: 600;
+    font-size: 0.9em;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
   .countdown {
-    margin: 0 0 8px;
+    font-size: 0.75em;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .reason {
+    color: var(--text-secondary);
     font-size: 0.8em;
+    margin: 0 0 4px;
+  }
+
+  .facts {
+    margin: 0;
+    font-size: 0.8em;
+  }
+
+  .facts .row {
+    display: flex;
+    gap: 8px;
+    padding: 1px 0;
+  }
+
+  .facts dt {
+    min-width: 96px;
+    color: var(--text-muted);
+  }
+
+  .facts dd {
+    margin: 0;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .note {
+    margin: 0 0 8px;
+    font-size: 0.75em;
     color: var(--text-muted);
   }
 
@@ -218,6 +279,11 @@
     font-size: 0.9em;
     cursor: pointer;
     border: 1px solid var(--border);
+  }
+
+  .row-actions .keep-btn, .row-actions .replace-btn {
+    padding: 2px 10px;
+    font-size: 0.8em;
   }
 
   .keep-btn {

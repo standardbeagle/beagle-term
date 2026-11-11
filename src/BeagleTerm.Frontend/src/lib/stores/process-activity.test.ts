@@ -56,4 +56,22 @@ describe('processActivity', () => {
     processActivity.applyNotify({ title: 'x', body: 'y' });
     expect(processActivity.notification('p1')).toBeUndefined();
   });
+
+  it('tells subscribers every transition in order, including the forget', () => {
+    const seen: Array<[string, string | undefined]> = [];
+    const notes: string[] = [];
+    const off = processActivity.subscribe({
+      activity: (id, next) => seen.push([id, next?.state]),
+      notify: (id, n) => notes.push(`${id}:${n.body}`)
+    });
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    processActivity.apply({ processId: 'p1', state: 'needs-input' });
+    processActivity.answered('p1');
+    processActivity.applyNotify({ processId: 'p1', body: 'done' });
+    off();
+    processActivity.apply({ processId: 'p1', state: 'idle' });
+
+    expect(seen).toEqual([['p1', 'working'], ['p1', 'needs-input'], ['p1', undefined]]);
+    expect(notes).toEqual(['p1:done']);
+  });
 });

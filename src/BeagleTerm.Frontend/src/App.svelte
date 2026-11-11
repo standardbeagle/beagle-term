@@ -3,6 +3,8 @@
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { createProcessAttention } from '$lib/stores/process-attention';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import UpdateButton from '$lib/components/UpdateButton.svelte';
@@ -49,7 +51,7 @@
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -476,6 +478,15 @@
     // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
     // a finished one as untracked.
     transferStore.initialize();
+    // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
+    // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
+    const terminalAttention = createProcessAttention({
+      locate: (id) => desktopStore.locateDaemonProcess(id),
+      request: attentionStore.request,
+      clear: attentionStore.clear,
+      subscribe: processActivity.subscribe
+    });
+    terminalAttention.start();
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -572,6 +583,7 @@
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
+      terminalAttention.stop();
       unsubs.forEach((u) => u());
       ptyStore.cleanup();
       desktopStore.cleanup();
@@ -874,15 +886,15 @@
       onCancel={(rid) => authPromptStore.cancel(rid)}
     />
   {/if}
-  {#if serverReplacePromptStore.current}
-    {#key serverReplacePromptStore.current.requestId}
-      <ConfirmReplaceServerDialog
-        prompt={serverReplacePromptStore.current}
-        onReplace={() => serverReplacePromptStore.replace()}
-        onKeep={() => serverReplacePromptStore.keep()}
-        onDismiss={() => serverReplacePromptStore.dismiss()}
-      />
-    {/key}
+  {#if serverReplacePromptStore.pending.length > 0}
+    <ConfirmReplaceServerDialog
+      prompts={serverReplacePromptStore.pending}
+      attachedTo={(key) => desktopsOnConnection(desktopStore.desktops, key)}
+      onAnswer={(id, credential) => serverReplacePromptStore.answerOne(id, credential)}
+      onAnswerAll={(credential) => serverReplacePromptStore.answerAll(credential)}
+      onExpire={(id) => serverReplacePromptStore.dismissOne(id)}
+      onDismiss={() => serverReplacePromptStore.dismissAll()}
+    />
   {/if}
   {#if showAttachSessionDialog}
     <AttachSessionDialog
