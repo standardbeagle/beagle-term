@@ -41,11 +41,9 @@ public class HandlerBlockingInvariantTests
     /// </summary>
     private static readonly Dictionary<string, string> Exemptions = new()
     {
-        // The shell PATH probe waits on a child process it started, bounded (ProbeTimeout plus
-        // PipeDrainTimeout), and only off Windows: on the GUI's platform Resolve reads the
-        // registry instead and never reaches it. On a daemon it runs inside an agent spawn.
-        ["src/BeagleTerm.Core/Acp/AgentExecutableResolver.cs"] =
-            "debt: bounded child-process probe, Unix-only (the daemon side of an agent spawn)",
+        // AgentExecutableResolver no longer probes the shell itself: it asks UserShellEnvironment
+        // (src/BeagleTerm.Core/Utilities), whose WaitFor is bounded (ShellPathWait) and returns at
+        // once on Windows, so the GUI's read thread never waits on it.
     };
 
     [Theory]

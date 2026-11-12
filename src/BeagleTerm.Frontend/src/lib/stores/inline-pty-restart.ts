@@ -16,6 +16,7 @@ import {
   planRecordedRestart, type RestartRecord, type RestartResult, type ResumeRule
 } from '$lib/utils/process-resume';
 import { resolveLaunch } from './launch';
+import { stripShellPrefix } from '$lib/utils/command-line';
 
 /** The host's argv for a typed line, or null when it could not say. */
 export type LaunchResolver = (line: string, where: { sessionManagerId?: string; cwd?: string }) => Promise<string[] | null>;
@@ -57,7 +58,7 @@ export function restartInlinePty(
   };
 
   // Nothing to resolve: argv recorded, a refusal coming anyway (no directory), or an empty line.
-  const line = rec.command.replace(/^\/x\s*/, '').trim();
+  const line = stripShellPrefix(rec.command);
   if ((rec.argv && rec.argv.length > 0) || !rec.cwd || line.length === 0) return start();
   // A host that cannot answer is not a reason to refuse: the typed line runs, and a program the
   // host does not have is reported on the new block by the daemon.

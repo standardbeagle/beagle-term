@@ -149,6 +149,9 @@ internal sealed class SessionManagerInstance : IDisposable
     public ConsoleProcess Console => _console;
     public ShellConfig ShellConfig { get; private set; } = null!;
 
+    /// <summary>Which .psbashrc this session's host sourced (<see cref="PowerShellHost.PsBashRcSource"/>).</summary>
+    public string PsBashRcSource => _host.PsBashRcSource;
+
     /// <summary>
     /// The authoritative current working directory. Updated after every successful
     /// Set-Location; unchanged when Set-Location fails (US-15.1a safety).
@@ -224,7 +227,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 // Building concurrently with another host costs ~4.8s where building after one
                 // costs ~1.7s.
                 _host = PowerShellWarmup.Serialize("session", () =>
-                    CreateHost(sessionId, _jobManager, HostEnvironment(), defaultPsBashRc, _env));
+                    CreateHost(sessionId, _jobManager, environment: null, defaultPsBashRc, _env));
             }
             catch
             {
@@ -266,24 +269,6 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     /// <summary>
-    /// The environment every session host is built with: the login shell's PATH. A property of
-    /// the daemon, not of a session (see <see cref="SharedShellConfig"/>), so a spare built from
-    /// it earlier is built from what a session built now would get.
-    /// </summary>
-    internal static IReadOnlyDictionary<string, string>? HostEnvironment()
-    {
-        var path = SharedShellConfig.Value.ExtractedPath;
-        return path is null ? null : new Dictionary<string, string> { ["PATH"] = path };
-    }
-
-    /// <summary>
-    /// Whether <see cref="HostEnvironment"/> is already known. Resolving it the first time spawns
-    /// the login shell (seconds on WSL), so a caller that only wants to ASK about a spare checks
-    /// this first rather than blocking a dispatch thread on it — no spare can exist before it.
-    /// </summary>
-    internal static bool HostEnvironmentResolved => SharedShellConfig.IsValueCreated;
-
-    /// <summary>
     /// Builds a session's PowerShell host. The one set of constructor arguments, shared by a
     /// manager building its own and by <see cref="SpareHostPool{TSpare}"/> building one ahead of time —
     /// a spare is only ever adoptable because both go through here. Not serialized: callers wrap
@@ -307,48 +292,53 @@ internal sealed class SessionManagerInstance : IDisposable
     internal static SessionEnvironment NewSessionEnvironment() => new(NativeLauncherPath());
 
     /// <summary>
-    /// Detects the login shell, extracts PATH from it, and stores the result as ShellConfig.
-    /// Called once during construction. Shell version is detected by running --version.
+    /// The parts of the daemon's shell configuration that never change: the login shell, its
+    /// version, the locale. Resolved ONCE per process — <c>GetShellVersion</c> spawns the shell,
+    /// and resolving it per session made every new desktop on a warm daemon pay for it again.
+    /// Lazy so a daemon that never serves a session never pays it, and
+    /// <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> so two simultaneous first sessions
+    /// resolve it once between them.
     /// </summary>
-    /// <summary>
-    /// The daemon's shell configuration, resolved ONCE per process.
-    ///
-    /// <para>
-    /// Every input here is a property of the daemon's own environment — the user's login shell,
-    /// the PATH that shell exports, the locale — and not of any particular session. Resolving it
-    /// per session meant every new desktop on an already-running daemon paid for it again, and it
-    /// is not cheap: <c>GetLoginShellPath</c> spawns the login shell with <c>-lic</c>, so both
-    /// .profile AND .bashrc are sourced, and <c>GetShellVersion</c> spawns it a second time.
-    /// Measured on a live WSL daemon at <b>5756ms of a 8960ms session construction</b> — the
-    /// reason a second WSL desktop timed out while the server was already up and warm.
-    /// </para>
-    /// <para>
-    /// Lazy rather than eager so a daemon that never serves a session never pays it, and
-    /// <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> so two simultaneous first
-    /// sessions resolve it once between them rather than racing two pairs of shell spawns.
-    /// </para>
-    /// </summary>
-    private static readonly Lazy<ShellConfig> SharedShellConfig = new(() =>
+    private static readonly Lazy<(string LoginShell, string? Locale, string? ShellVersion)> StaticShellConfig = new(() =>
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var loginShell = ShellResolver.GetDefaultShell();
-        var extractedPath = ShellResolver.GetLoginShellPath();
-        var locale = Environment.GetEnvironmentVariable("LANG");
         var shellVersion = ShellResolver.GetShellVersion(loginShell);
-
         ServerLog.Log($"shell config resolved in {sw.ElapsedMilliseconds}ms (once per daemon)");
+        return (loginShell, Environment.GetEnvironmentVariable("LANG"), shellVersion);
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
 
-        return new ShellConfig
+    /// <summary>
+    /// How long a session waits for the user's shell to report its environment before starting
+    /// without it. The probe began at daemon start (<c>Program</c>), so this is normally already
+    /// settled; when it is not, the probe keeps running and its answer reaches this session's
+    /// children anyway — it is applied to the process environment, which they are built from.
+    /// </summary>
+    internal static readonly TimeSpan ShellEnvironmentWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// This session's view of the shell configuration. The PATH is NOT injected into the host: the
+    /// daemon applies the user's shell environment to its own process environment
+    /// (<see cref="UserShellEnvironment.ApplyToProcessWhenReady"/>), which the runspace's
+    /// <c>Env:</c> and every child read live. Injecting a copy per host pinned whatever the probe
+    /// had said by then — and when it had said nothing (a 5s timeout during the cold prewarm),
+    /// pinned nothing for the daemon's lifetime.
+    /// </summary>
+    private void InitializeShellConfig()
+    {
+        var (loginShell, locale, shellVersion) = StaticShellConfig.Value;
+        var environment = UserShellEnvironment.WaitFor(ShellEnvironmentWait, m => ServerLog.Log(m, "shell-env"));
+        ShellConfig = new ShellConfig
         {
             LoginShell = loginShell,
-            ExtractedPath = extractedPath,
-            ProfileSourced = extractedPath != null,
+            ExtractedPath = environment?.Path,
+            ProfileSourced = environment is not null,
+            ShellEnvironmentStatus = UserShellEnvironment.CurrentStatus,
+            ShellEnvironmentFailure = environment is null ? UserShellEnvironment.LastFailure : null,
             Locale = locale,
             ShellVersion = shellVersion
         };
-    }, LazyThreadSafetyMode.ExecutionAndPublication);
-
-    private void InitializeShellConfig() => ShellConfig = SharedShellConfig.Value;
+    }
 
     /// <summary>
     /// Execute a command. After completion, CWD is refreshed from the runspace.
@@ -904,6 +894,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>The environment variable a spawned process finds its own daemon process id in.</summary>
     internal const string ProcessIdEnvVar = "BEAGLE_PROCESS_ID";
 
+    /// <summary>
+    /// The bash a PTY program is parented by, or null for a direct launch. A seam: tests that
+    /// fake the PTY provider must not have their command lines rewritten by the host they run on.
+    /// </summary>
+    internal Func<string?> JobControlBash { get; set; } = () => JobControlParent.FindBash();
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -932,23 +928,34 @@ internal sealed class SessionManagerInstance : IDisposable
             // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
                 foreach (var (k, v) in extraEnv) env[k] = v;
+            // `env NAME=value prog` becomes prog with those variables, on every host (Windows has
+            // no env executable). Before the process id, which a user assignment must not shadow.
+            var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
             env[ProcessIdEnvVar] = processId;
-            (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
+            (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
 
+            // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
+            // suspends it instead of being discarded (JobControlParent). Decided after resolution,
+            // so a missing program is still refused by name before anything starts.
+            var jobParent = usePty ? JobControlBash() : null;
+
             try
             {
                 if (usePty)
                 {
                     SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
+                    var (app, commandLine) = jobParent is null
+                        ? (executable, resolvedArgs)
+                        : JobControlParent.Wrap(jobParent, executable, resolvedArgs, env);
                     ptyConnection = await SpawnPtyAsync(new PtyOptions
                     {
-                        App = executable,
-                        CommandLine = resolvedArgs,
+                        App = app,
+                        CommandLine = commandLine,
                         Cols = cols,
                         Rows = rows,
                         Cwd = cwd,
@@ -978,12 +985,15 @@ internal sealed class SessionManagerInstance : IDisposable
                 Pid = ptyConnection.Pid,
                 Kind = ProcessKind.Pty,
                 Command = command,
-                Name = Path.GetFileName(command),
+                Name = Path.GetFileName(program),
                 Cols = cols,
                 Rows = rows,
                 StartedAt = DateTime.UtcNow
             };
-            managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty);
+            managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
+            {
+                UnderJobParent = jobParent is not null
+            };
             _unpublishedProcesses.Add(managed);
             _unpublishedConnections.Remove(ptyConnection);
 

@@ -378,7 +378,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(base64Data));
         }
-        ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
+        if (UnderJobParent)
+        {
+            // Under a job-control parent the stop is real; ShelllessSuspend would read the parent as
+            // a shell-less leader in a cooked terminal and SIGCONT it — undoing the suspend at once.
+            if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
+        }
+        else
+        {
+            ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
+        }
         _connection.WriterStream.Write(bytes);
         _connection.WriterStream.Flush();
     }
@@ -404,7 +413,86 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
+        // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
+        // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
+        // terminal and then dies of the hangup, which reaches the job as well.
+        if (UnderJobParent && StoppedProbe(_connection.Pid)) ResumeSignal(_connection.Pid);
         return Task.Run(() => PtyTermination.Terminate(_connection, KillGrace, KillHardWait));
+    }
+
+    // ── Suspension (Ctrl+Z under a job-control parent; see JobControlParent) ─────────────────
+
+    private const byte CtrlZ = 0x1A;
+    private static readonly TimeSpan SuspendPoll = TimeSpan.FromMilliseconds(50);
+    internal static readonly TimeSpan SuspendWatchWindow = TimeSpan.FromSeconds(3);
+
+    /// <summary>The PTY's session leader is a <see cref="JobControlParent"/>, not the program itself.</summary>
+    internal bool UnderJobParent { get; set; }
+
+    private int _suspended;
+
+    /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
+    public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
+
+    /// <summary>Called on every change of <see cref="IsSuspended"/>, from whichever thread noticed it.</summary>
+    internal Action<ManagedProcess>? SuspensionChanged { get; set; }
+
+    /// <summary>Test seams: how a stopped parent is recognised, and how it is continued.</summary>
+    internal Func<int, bool> StoppedProbe { get; set; } = JobControlParent.IsStopped;
+    internal Func<int, bool> ResumeSignal { get; set; } = JobControlParent.Resume;
+
+    /// <summary>
+    /// Re-reads whether the program is suspended and reports a change. Polled by the activity
+    /// publisher (a stop from anywhere — a typed <c>kill -TSTP</c>, vim's <c>:suspend</c>) and right
+    /// after a Ctrl+Z, so the common case is reported in tens of milliseconds, not a poll later.
+    /// </summary>
+    internal bool RefreshSuspended()
+    {
+        if (!UnderJobParent) return false;
+        var now = Model.State != ProcessModelState.Exited && StoppedProbe(_connection.Pid);
+        var was = Interlocked.Exchange(ref _suspended, now ? 1 : 0) == 1;
+        if (was == now) return false;
+        ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
+        SuspensionChanged?.Invoke(this);
+        return true;
+    }
+
+    private async Task WatchForSuspendAsync()
+    {
+        try
+        {
+            var deadline = DateTime.UtcNow + SuspendWatchWindow;
+            while (DateTime.UtcNow < deadline && Model.State != ProcessModelState.Exited)
+            {
+                await Task.Delay(SuspendPoll).ConfigureAwait(false);
+                RefreshSuspended();
+                if (IsSuspended) return;
+            }
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Process {Id}: suspend watch failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// <c>process.resume</c>: continues a suspended program (the parent's <c>fg</c> gives it the
+    /// terminal back) and waits briefly for the resume to be observed. False when it was not suspended.
+    /// </summary>
+    internal async Task<bool> ResumeAsync(CancellationToken cancellationToken)
+    {
+        if (!UnderJobParent || Model.State == ProcessModelState.Exited) return false;
+        var pid = _connection.Pid;
+        if (!IsSuspended && !StoppedProbe(pid)) return false;
+        if (!ResumeSignal(pid)) return false;
+        var deadline = DateTime.UtcNow + SuspendWatchWindow;
+        while (DateTime.UtcNow < deadline)
+        {
+            RefreshSuspended();
+            if (!IsSuspended) return true;
+            await Task.Delay(SuspendPoll, cancellationToken).ConfigureAwait(false);
+        }
+        return !IsSuspended;
     }
 
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);

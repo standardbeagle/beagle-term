@@ -23,7 +23,7 @@
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
   import { runAiCommand } from '$lib/terminal/ai-command';
-  import { parseCommandLine } from '$lib/utils/command-line';
+  import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
@@ -810,7 +810,7 @@ import type { Execution } from '$lib/types';
   async function startShellCommand(command: string, parsed: ParsedPtyCommand): Promise<void> {
     const target = desktopStore.captureExecutionTarget();
     const { sessionManagerId } = getContextFor(target);
-    const run = await launchArgv(command.trim().replace(/^\/x\s*/, ''), { sessionManagerId });
+    const run = await launchArgv(stripShellPrefix(command), { sessionManagerId });
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
   }
 
@@ -1132,9 +1132,13 @@ import type { Execution } from '$lib/types';
     focusedPtyExecutionId = executionId;
   }
 
+  /**
+   * Focus has left an inline terminal (InlinePtyTerminal reports real focusout). It does not
+   * refocus the command input: that was right only while Escape was the way out of a terminal,
+   * and Escape now belongs to the program. Focus is already wherever the user moved it.
+   */
   function handlePtyBlur() {
     focusedPtyExecutionId = null;
-    commandInputRef?.focus();
   }
 
   function toggleFullscreen(executionId: string) {

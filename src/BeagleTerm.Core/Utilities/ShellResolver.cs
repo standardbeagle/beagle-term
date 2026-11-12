@@ -56,55 +56,15 @@ public static class ShellResolver
     }
 
     /// <summary>
-    /// Spawns the user's login shell in interactive mode to resolve the fully-initialized PATH.
-    /// Uses -lic (login + interactive) so both .profile and .bashrc/.zshrc are sourced.
-    /// Returns null on Windows, on error, or when the shell is killed at <see cref="LoginShellTimeout"/>.
+    /// The PATH the user's interactive login shell has (<see cref="UserShellEnvironment"/>, the one
+    /// owner of that probe), waiting at most <see cref="LoginShellWait"/> for it. Null on Windows, or
+    /// when the shell has not answered — the probe keeps running and a later call gets its answer.
     /// </summary>
-    /// <remarks>
-    /// Stdin is redirected to a closed pipe rather than inherited. An interactive shell in a background
-    /// process group that reads the controlling tty is stopped by the kernel (SIGTTIN), so it never
-    /// reaches EOF — the reason this method used to hang forever. Reading is bounded by
-    /// <see cref="ProcessRunner.RunCappedAsync"/>, which kills the process tree at the deadline, so a
-    /// shell that is stopped (or otherwise never exits) cannot block a session open. Callers treat null
-    /// as "no extracted PATH" and keep the process's current PATH.
-    /// </remarks>
-    public static string? GetLoginShellPath()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            return null;
+    public static string? GetLoginShellPath() =>
+        UserShellEnvironment.WaitFor(LoginShellWait)?.Path;
 
-        try
-        {
-            var shell = Environment.GetEnvironmentVariable("SHELL") ?? "/bin/sh";
-            var result = ProcessRunner.RunCappedAsync(
-                shell,
-                new[] { "-lic", "echo $PATH" },
-                CancellationToken.None,
-                new ProcessRunner.Options
-                {
-                    Timeout = LoginShellTimeout,
-                    NullStandardInput = true,
-                }).GetAwaiter().GetResult();
-
-            if (result.TimedOut) return null;
-
-            var output = result.Stdout.Trim();
-            if (string.IsNullOrEmpty(output)) return null;
-
-            // Take last line — interactive shells may emit prompt/motd noise before echo
-            var lastLine = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim();
-            return string.IsNullOrEmpty(lastLine) ? null : lastLine;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Deadline for the login-shell PATH probe. A shell that outlives it is killed and the probe gives up.
-    /// </summary>
-    internal static readonly TimeSpan LoginShellTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>How long <see cref="GetLoginShellPath"/> waits for the shared probe.</summary>
+    internal static readonly TimeSpan LoginShellWait = TimeSpan.FromSeconds(10);
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? GetCurrentPathWindows()

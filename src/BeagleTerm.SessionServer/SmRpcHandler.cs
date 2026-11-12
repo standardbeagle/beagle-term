@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -222,8 +223,14 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         // Create new session manager
         var requestedCwd = request.GetStringParam("requestedCwd");
-        // Default .psbashrc content the GUI resolved for a machine lacking its own (may be null).
-        var defaultPsBashRc = request.GetStringParam("defaultPsBashRc");
+        // Default .psbashrc content the GUI resolved for a machine lacking its own (may be null),
+        // withheld when it is the GUI machine's own rc for a different platform (PsBashRcDefaults).
+        var rcDecision = PsBashRcDefaults.ForHost(
+            request.GetStringParam("defaultPsBashRc"),
+            request.GetStringParam("defaultPsBashRcOrigin"),
+            request.GetStringParam("defaultPsBashRcPlatform"),
+            hostIsWindows: OperatingSystem.IsWindows());
+        var defaultPsBashRc = rcDecision.Content;
         string? warning = null;
 
         SessionManagerInstance sm;
@@ -236,12 +243,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         try
         {
             SpareHost? spare = null;
-            // No spare can exist before the host environment is known (spares are built from a
-            // spec a connect recorded), and resolving it spawns the login shell — so a connect
-            // that would have to resolve it does not stop to ask.
-            if (spares is not null && SessionManagerInstance.HostEnvironmentResolved)
+            // Hosts carry no environment of their own any more: the user's shell environment is
+            // applied to the daemon process, which every runspace reads live — so a spare built
+            // before the shell reported is as good as one built after.
+            if (spares is not null)
             {
-                spec = new SpareHostSpec(SessionManagerInstance.HostEnvironment(), defaultPsBashRc);
+                spec = new SpareHostSpec(null, defaultPsBashRc);
                 spare = await spares.TryTakeAsync(spec, PowerShellWarmup.MaxWait, cancellationToken);
             }
 
@@ -273,7 +280,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 }
             }
             sm.BindNotificationClient(client);
-            spec ??= spares is null ? null : new SpareHostSpec(SessionManagerInstance.HostEnvironment(), defaultPsBashRc);
+            spec ??= spares is null ? null : new SpareHostSpec(null, defaultPsBashRc);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -384,6 +391,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
             shell = info.PsVersion,
             warning,
+            shellEnvironment = ShellEnvironmentReport(sm.ShellConfig),
+            psBashRc = new { source = sm.PsBashRcSource, skippedDefault = rcDecision.Skipped },
             reattached = false,
             recoveredHistory = sm.Console.Recovery is not null,
             shellExpired = expired is null ? null : new
@@ -1295,11 +1304,30 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             psVersion = info.PsVersion,
             locale = config.Locale,
             profileSourced = config.ProfileSourced,
+            shellEnvironment = ShellEnvironmentReport(config),
             cwd = info.Cwd
         }, cancellationToken);
     }
 
-    private async Task HandleSmListProcesses(ServerClient client, JsonRpcRequest request,
+    /// <summary>
+    /// Whether this session got the user's shell environment, in the shape the GUI reads
+    /// (<c>sm.connect</c>, <c>sm.get-env</c>). <c>pending</c> is not a failure: the probe is still
+    /// running and its answer reaches the session's children when it lands.
+    /// </summary>
+    private static object ShellEnvironmentReport(ShellConfig config) => new
+    {
+        status = config.ShellEnvironmentStatus switch
+        {
+            UserShellEnvironment.Status.Ready => "ready",
+            UserShellEnvironment.Status.Failed => "failed",
+            UserShellEnvironment.Status.Pending => "pending",
+            _ => "not-applicable",
+        },
+        shell = config.LoginShell,
+        failure = config.ShellEnvironmentFailure,
+    };
+
+        private async Task HandleSmListProcesses(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         if (request.IsNotification) return;

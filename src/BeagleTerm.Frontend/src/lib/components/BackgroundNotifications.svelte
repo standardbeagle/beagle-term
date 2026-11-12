@@ -1,5 +1,6 @@
 <script lang="ts">
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import NotificationSourceAction from './NotificationSourceAction.svelte';
 </script>
 
 {#if notificationStore.notifications.length > 0}
@@ -46,6 +47,9 @@
           <code class="command">{notification.title}</code>
           <div class="meta">
             <span class="notification-message">{notification.message}</span>
+          </div>
+          <div class="source-row">
+            <NotificationSourceAction {notification} />
           </div>
         </div>
 
@@ -157,7 +161,6 @@
     background: transparent;
     border: none;
     text-align: left;
-    cursor: pointer;
     color: var(--fg-primary);
     transition: background-color 0.1s;
   }
@@ -218,6 +221,15 @@
     margin-top: 2px;
     color: var(--fg-muted);
     font-size: 0.8em;
+  }
+
+  .source-row {
+    display: flex;
+    min-width: 0;
+  }
+
+  .source-row > :global(*) {
+    margin-top: 4px;
   }
 
   .notification-message {

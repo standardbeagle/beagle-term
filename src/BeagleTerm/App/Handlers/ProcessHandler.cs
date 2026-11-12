@@ -48,6 +48,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.
             ["process.displaced"] = "process:displaced",
+            // Ctrl+Z stopped the program under its job-control parent (Linux/SSH/WSL), or it was
+            // continued. Re-sent to a new owner while suspended, so a reload still shows it docked.
+            ["process.suspended"] = "process:suspended",
+            ["process.resumed"] = "process:resumed",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),
@@ -63,6 +67,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:kill", HandleProcessKillAsync);
         register("process:background", HandleProcessBackgroundAsync);
         register("process:foreground", HandleProcessForegroundAsync);
+        register("process:resume", HandleProcessResumeAsync);
         // process:detach and process:list are gone: no frontend sent either
         // (.claude/rules/message-naming.md, dead messages). A client disconnect is what detaches,
         // and the process inventory comes from sm:list-processes. The daemon-side process.detach /
@@ -339,6 +344,13 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     private Task HandleProcessForegroundAsync(JsonElement payload)
         => RelayStateChangeAsync(payload, "process.foreground", "process:foregrounded");
 
+    /// <summary>
+    /// fg for a Ctrl+Z-suspended program. The reply (<c>{processId, resumed, suspended}</c>) is the
+    /// answer; the daemon's own <c>process.resumed</c> notification is what moves the block.
+    /// </summary>
+    private Task HandleProcessResumeAsync(JsonElement payload)
+        => RelayStateChangeAsync(payload, "process.resume", "process:resume:result");
+
     /// <summary>background / foreground: one RPC naming a process, its result relayed as an event.</summary>
     private async Task RelayStateChangeAsync(JsonElement payload, string rpcMethod, string resultType)
     {
@@ -367,7 +379,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(BridgeRefusals.NoResult(rpcMethod));
             return;
         }
-        _sender.Send(resultType, MessageSenderReplyExtensions.Flatten(result));
+        scope.ResultAs(resultType, MessageSenderReplyExtensions.Flatten(result));
     }
 
     private async Task HandleProcessAttachAsync(JsonElement payload)

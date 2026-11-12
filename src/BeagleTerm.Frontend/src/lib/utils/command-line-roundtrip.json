@@ -1,0 +1,20 @@
+{
+  "about": "The quoting contract between the host and the frontend. `line` is exactly what BashAliasExpansion.ToCommandLine writes for `env` + `argv`; BashWordExpansion.ExpandLine (C#) and parseCommandLine (TS) must both read it back as `env` K=V words followed by `argv`. Pinned by BashAliasQuotingRoundTripTests and command-line.test.ts.",
+  "cases": [
+    { "argv": ["claude", "--append-system-prompt", "it's"], "line": "claude --append-system-prompt 'it'\\''s'" },
+    { "argv": ["vim", "a b"], "line": "vim 'a b'" },
+    { "argv": ["x", "a  b "], "line": "x 'a  b '" },
+    { "argv": ["printf", "a\tb"], "line": "printf 'a\tb'" },
+    { "argv": ["printf", "a\nb"], "line": "printf 'a\nb'" },
+    { "argv": ["ls", "C:\\Users\\me"], "line": "ls 'C:\\Users\\me'" },
+    { "argv": ["echo", "$HOME", "`date`", "$(id)"], "line": "echo '$HOME' '`date`' '$(id)'" },
+    { "argv": ["echo", ""], "line": "echo ''" },
+    { "argv": ["vim", "~/notes.md", "*.md", "[ab]", "?"], "line": "vim '~/notes.md' '*.md' '[ab]' '?'" },
+    { "argv": ["x", "a'b\"c\\d$e"], "line": "x 'a'\\''b\"c\\d$e'" },
+    { "argv": ["x", "''"], "line": "x ''\\'''\\'''" },
+    { "argv": ["x", "--k=v", "a=b", "-", "user@host:22", "50%", "a,b+c", "./p/q.txt"], "line": "x --k=v a=b - user@host:22 50% a,b+c ./p/q.txt" },
+    { "argv": ["x", "!", "a;b", "a|b", "a&b", "(a)", "{a,b}", "#c"], "line": "x '!' 'a;b' 'a|b' 'a&b' '(a)' '{a,b}' '#c'" },
+    { "argv": ["x", "ü"], "line": "x 'ü'" },
+    { "env": [["K", "a b"], ["E", ""], ["Q", "it's"]], "argv": ["claude", "-c"], "line": "env K='a b' E='' Q='it'\\''s' claude -c" }
+  ]
+}

@@ -44,6 +44,9 @@ internal sealed class ActivityPublisher : IDisposable
             {
                 var id = process.Model.Id;
                 seen.Add(id);
+                // A stop that no key started (SIGTSTP from `kill`, a program suspending itself) is found
+                // here; a change publishes from RefreshSuspended, an unchanged one re-checks the owner.
+                if (process.UnderJobParent && !process.RefreshSuspended()) _processes.PublishSuspension(process);
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 _processes.TryGetOwnerClient(id, out var owner);

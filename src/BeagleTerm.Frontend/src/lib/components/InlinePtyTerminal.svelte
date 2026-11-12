@@ -37,7 +37,7 @@
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
-  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { terminalTakesKey } from '$lib/utils/terminal-focus';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { classifyAttachError } from '$lib/utils/pty-attach';
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
@@ -293,6 +293,27 @@
     onFocus?.();
   }
 
+  /**
+   * The focus ring follows real focus. Escape used to be the only thing that cleared it (by
+   * blurring the terminal), which also kept Escape from ever reaching the program; now leaving
+   * is by mouse or the reserved chord, and whichever it is, focus leaving the block clears it.
+   * Nothing is refocused here — focus already went where the user sent it.
+   */
+  function handleFocusIn(event: FocusEvent) {
+    if (exited || focused) return;
+    if (!(event.target instanceof Node) || !containerRef?.contains(event.target)) return;
+    focused = true;
+    onFocus?.();
+  }
+
+  function handleFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && wrapperRef?.contains(next)) return;
+    if (!focused) return;
+    focused = false;
+    onBlur?.();
+  }
+
   function fitTerminal(): { cols: number; rows: number } | null {
     if (!pty || !containerRef) return null;
     const rect = containerRef.getBoundingClientRect();
@@ -426,7 +447,10 @@
 
     function startTerminal(xterm: XtermModule) {
       pty = createPtyInstance(xterm, containerRef, (event) => {
-        if (keybindingsStore.processKeyEvent(event) !== null) return false;
+        // A focused terminal is a keyboard sink; the one chord that is still the app's is refused
+        // here (terminal-focus.ts). Escape in particular is the program's — vim's normal mode,
+        // Claude Code's interrupt — and must never be taken as "leave the terminal".
+        if (!terminalTakesKey(event)) return false;
         // Paste (Ctrl+V only): xterm would otherwise emit the \x16 (SYN) control
         // char AND preventDefault the keydown, which kills the browser's native
         // paste. Returning false stops xterm's \x16 handling WITHOUT calling
@@ -438,12 +462,6 @@
         // left to the OS). AltGr (ctrl+alt) is excluded.
         if (event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey
             && (event.key === 'v' || event.key === 'V')) {
-          return false;
-        }
-        if (event.key === 'Escape' && event.type === 'keydown') {
-          focused = false;
-          pty?.terminal.blur();
-          onBlur?.();
           return false;
         }
         return true;
@@ -752,6 +770,8 @@
   class:exited
   bind:this={wrapperRef}
   onclick={handleContainerClick}
+  onfocusin={handleFocusIn}
+  onfocusout={handleFocusOut}
 >
   <!--
     A pane whose process another window holds goes quiet with nothing on screen to say so — the

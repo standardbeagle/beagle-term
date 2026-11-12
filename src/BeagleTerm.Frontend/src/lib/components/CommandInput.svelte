@@ -764,7 +764,7 @@
         }, 150);
       }}
       disabled={!desktopStore.isSessionReady}
-      placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length)}
+      placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"

@@ -409,6 +409,72 @@ public class CommandAliasResolverTests
         Assert.Null(decision.ExpandedCommand);
     }
 
+    // ── A wrapper's arguments keep their PowerShell values ─────────────────────────────────
+    //
+    // The expansion is read back as BASH (BashWordExpansion.ExpandLine). It used to be built from
+    // the body's source text, which is PowerShell: `'it''s'` came back as `its`, and a backtick —
+    // PowerShell's escape character — read as a command substitution and lost the whole argv.
+
+    private static LaunchContext NoVars()
+        => new(_ => null, Path.Combine(Path.GetTempPath(), "beagle-nowhere-" + Guid.NewGuid().ToString("N")), "/home/u");
+
+    [Fact]
+    public void ResolveLaunch_WrapperArguments_AreTheirPowerShellValues()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-q {{ {NativeExe} --append-system-prompt 'it''s' \"cost `$5\" a``b 'a b' @args }}");
+
+        Assert.Equal(
+            new[] { NativeExe, "--append-system-prompt", "it's", "cost $5", "a`b", "a b", "--typed" },
+            CommandAliasResolver.ResolveLaunch("bt-q --typed", rs, NoVars()));
+        // The routed line is bash text that means the same words.
+        Assert.Equal($"{NativeExe} --append-system-prompt 'it'\\''s' 'cost $5' 'a`b' 'a b' --typed",
+            CommandAliasResolver.ResolveForPty("bt-q --typed", rs).ExpandedCommand);
+    }
+
+    [Fact]
+    public void ResolveLaunch_WrapperBarewords_KeepTheirTildeAndGlobMeaning()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-bare {{ {NativeExe} --flag=1 ~/notes.md }}");
+
+        Assert.Equal(new[] { NativeExe, "--flag=1", "/home/u/notes.md" },
+            CommandAliasResolver.ResolveLaunch("bt-bare", rs, NoVars()));
+    }
+
+    // The env prefix's grammar: NAME a shell identifier, the value anything — empty, or quoted.
+    [Fact]
+    public void ResolveLaunch_WrapperEnvPrefix_AcceptsEmptyAndQuotedValues()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-envq {{ & BT_E= BT_Q='a b' {NativeExe} --pinned @args }}");
+
+        Assert.Equal(new[] { "env", "BT_E=", "BT_Q=a b", NativeExe, "--pinned" },
+            CommandAliasResolver.ResolveLaunch("bt-envq", rs, NoVars()));
+    }
+
+    [Fact]
+    public void ResolveLaunch_WrapperSettingEnvFirst_PinsTheVariable()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-envs {{ $env:BT_S = 'x y'; {NativeExe} --flag @args }}");
+
+        Assert.Equal(new[] { "env", "BT_S=x y", NativeExe, "--flag" },
+            CommandAliasResolver.ResolveLaunch("bt-envs", rs, NoVars()));
+    }
+
+    [Fact]
+    public void ResolveLaunch_NestedWrappers_TheInnerVariableWins()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-inner {{ & BT_X=inner {NativeExe} --inner @args }}");
+        Run(rs, "function bt-outer { & BT_X=outer bt-inner --outer @args }");
+
+        // env(1) applies assignments in order: the wrapper that runs last must come last.
+        Assert.Equal(new[] { "env", "BT_X=outer", "BT_X=inner", NativeExe, "--inner", "--outer" },
+            CommandAliasResolver.ResolveLaunch("bt-outer", rs, NoVars()));
+    }
+
     [Fact]
     public void ResolveForPty_FunctionWithParamBlock_RefusesToExpand()
     {

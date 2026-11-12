@@ -82,7 +82,8 @@ describe('portForwardStore refused forwards', () => {
       'Port forward refused',
       'Port 3000 could not be forwarded: address already in use',
       'warning',
-      { groupKey: 'forward:error:sm-a:3000' }
+      // The origin is what lets the toast go to the tab that holds this connection.
+      { groupKey: 'forward:error:sm-a:3000', origin: { sessionManagerId: 'sm-a' } }
     );
   });
 
@@ -93,7 +94,7 @@ describe('portForwardStore refused forwards', () => {
       'Port forward refused',
       'Port forwarding is unavailable: connection not ready for port forwarding',
       'warning',
-      { groupKey: 'forward:error:sm-a:' }
+      { groupKey: 'forward:error:sm-a:', origin: { sessionManagerId: 'sm-a' } }
     );
   });
 });

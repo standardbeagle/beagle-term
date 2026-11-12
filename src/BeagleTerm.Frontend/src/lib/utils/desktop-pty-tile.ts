@@ -6,7 +6,7 @@
  * re-starts the tile's terminal reads it through {@link tileArgv}, so creation, reattach and a
  * restart after a daemon restart cannot disagree about what the tile runs.
  */
-import { parseCommandLine } from './command-line';
+import { parseCommandLine, stripShellPrefix } from './command-line';
 
 /** The fields of a desktop process that say what a tile runs. */
 export interface TileCommandSource {
@@ -25,15 +25,16 @@ export interface TileArgv {
  *
  * Recorded args win and are used verbatim. A record written before args were persisted has only a
  * command, which some older paths stored as a whole `/x ...` line; that legacy form is the one
- * place a split is still done, because there is nothing better to go on.
+ * place a split is still done, because there is nothing better to go on — with the tokenizer `/x`
+ * itself uses, so `/x claude --append-system-prompt 'be terse'` keeps its quoted argument whole.
  */
 export function tileArgv(tile: TileCommandSource): TileArgv {
   const command = tile.command?.trim() || undefined;
   if (tile.args) return { command, args: [...tile.args] };
 
   // Legacy fallback: no args recorded.
-  const line = (command ?? '').replace(/^\/x(\s+|$)/, '').trim();
-  const parts = line.length > 0 ? line.split(/\s+/) : [];
+  const line = stripShellPrefix(command ?? '');
+  const parts = line.length > 0 ? parseCommandLine(line) : [];
   return { command: parts[0], args: parts.slice(1) };
 }
 

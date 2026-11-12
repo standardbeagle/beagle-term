@@ -26,20 +26,26 @@ export function createDesktopMembership(getTabs: () => readonly Desktop[]) {
   /** Detached desktop id → its processes as they were when its tab went. */
   const detached = new Map<string, DesktopProcess[]>();
 
-  function ownerOf(processId: string): ProcessOwner | undefined {
+  /** The first process matching `match`, tabs before detached desktops. */
+  function find(match: (p: DesktopProcess) => boolean): ProcessOwner | undefined {
     for (const desktop of getTabs()) {
-      const process = desktop.processes.find((p) => p.id === processId);
+      const process = desktop.processes.find(match);
       if (process) return { desktopId: desktop.id, detached: false, process };
     }
     for (const [desktopId, processes] of detached) {
-      const process = processes.find((p) => p.id === processId);
+      const process = processes.find(match);
       if (process) return { desktopId, detached: true, process };
     }
     return undefined;
   }
 
+  function ownerOf(processId: string): ProcessOwner | undefined {
+    return find((p) => p.id === processId);
+  }
+
   return {
     ownerOf,
+    find,
     /** The desktop's tab is going; its processes stay its own. */
     rememberDetached(desktop: Desktop) {
       detached.set(desktop.id, [...desktop.processes]);

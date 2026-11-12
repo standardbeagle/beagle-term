@@ -346,11 +346,21 @@ public sealed class SessionServer : IAsyncDisposable
     }
 
 
-    /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>
-    private void StartAbandonedSweep()
+    /// <summary>
+    /// Starts the once-a-second activity tick (activity states, notifications, job-control stops).
+    /// Part of every listening start; internal so a test server driven over injected streams, which
+    /// never listens, can run it too — a stop no keystroke started is only ever seen by this tick.
+    /// </summary>
+    internal void StartActivityPublisher()
     {
         _activityPublisher ??= new ActivityPublisher(_processHandler);
         _activityPublisher.Start();
+    }
+
+    /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>
+    private void StartAbandonedSweep()
+    {
+        StartActivityPublisher();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();

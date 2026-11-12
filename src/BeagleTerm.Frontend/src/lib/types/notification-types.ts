@@ -132,6 +132,28 @@ export interface FrontendNotification {
   groupKey?: string;
   /** How many events this entry stands for, once collapsed. */
   groupCount?: number;
+  /**
+   * Where a FRONTEND-raised notification came from, when its raiser knows. Backend notifications
+   * leave it unset: their `sourceId` already names the source, and the frontend resolves that.
+   * See `notification-target.ts` for how either becomes a desktop and a pane.
+   */
+  origin?: NotificationOrigin;
+}
+
+/**
+ * What raised a notification, as far as the raiser can say. Every field is optional and the most
+ * specific one that still resolves wins: a process that has gone falls back to its desktop. Ids,
+ * never DOM references — the target is re-resolved whenever it is shown, because the desktop it
+ * names may have been switched away from, detached or shut down since.
+ */
+export interface NotificationOrigin {
+  desktopId?: string;
+  /** A desktop process (a tile, or the PowerShell process that holds a block). */
+  processId?: string;
+  /** A daemon process (`process.*` id-space): a PTY tile, or the live terminal of a block. */
+  daemonProcessId?: string;
+  /** A session manager: the first process on a tab that uses it. */
+  sessionManagerId?: string;
 }
 
 export interface NotificationNewPayload extends FrontendNotification {}

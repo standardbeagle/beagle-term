@@ -81,6 +81,24 @@ export function fallbackForegroundProcessId(
 }
 
 /**
+ * Who takes the front when `leavingId` stops being there but stays on the desktop — docked,
+ * backgrounded, or a tile whose program exited: the fallback among the OTHER live processes, else
+ * `leavingId` itself.
+ *
+ * Never null while the desktop has processes. Docking a tab's only process, or a tile exiting with
+ * nothing live beside it, used to set the front to null — and the input read "Connecting..." for
+ * good, disabled, with no connect anywhere to end it (placeholder.ts treats "no session in front"
+ * as connecting). Keeping the process in front keeps its session typeable.
+ */
+export function successorForegroundProcessId(
+  processes: readonly Pick<DesktopProcess, 'id' | 'type' | 'state'>[],
+  leavingId: string
+): string {
+  return fallbackForegroundProcessId(processes.filter((p) => p.id !== leavingId && p.state !== 'exited'))
+    ?? leavingId;
+}
+
+/**
  * Where a process stands once a connect started for it resolves — the question every
  * connect-then-bind path has to ask, because a cold connect is seconds long and the user can act
  * in the meantime:

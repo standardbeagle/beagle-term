@@ -45,7 +45,31 @@ export function isTerminalFocused(doc: Document = document): boolean {
 
 /**
  * True when a window-level shortcut handler should stand down and let the terminal have the key.
+ *
+ * Every window/document keydown listener that acts on a key a terminal program could want
+ * (Escape included — it is how vim leaves insert mode and how Claude Code interrupts a turn)
+ * asks this first. A side panel that closes on Escape while the terminal beside it keeps
+ * focus would otherwise eat the keystroke's meaning even though xterm also received it.
  */
 export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = document): boolean {
   return isTerminalFocused(doc) && !isTerminalEscapeChord(event);
+}
+
+/**
+ * The terminal's own side of the same rule: xterm's custom key handler (`attachCustomKeyEventHandler`)
+ * for every live terminal. True lets xterm turn the key into program input; false drops it.
+ *
+ * Only the reserved escape chord is refused — App's capture-phase dispatcher acts on it before
+ * xterm sees it, and refusing it here as well means xterm never also sends it as input. Nothing
+ * else is the app's while a terminal has focus. The inline terminal used to refuse two more
+ * things here, and both were dead keys:
+ *  - **Escape**, which it took as "leave the terminal" (blur and refocus the command input). Esc
+ *    never reached the program: vim could not leave insert mode and Claude Code could not be
+ *    interrupted, in every live terminal — inline block, full screen, or a foregrounded tile.
+ *  - **Every global keybinding** (Ctrl+B, Ctrl+W, Ctrl+T, Ctrl+Left/Right, F1, ...). App's
+ *    dispatcher already stands down for a focused terminal (`shouldYieldToTerminal`), so refusing
+ *    them here meant that neither the app nor the program received them.
+ */
+export function terminalTakesKey(event: KeyboardEvent): boolean {
+  return !isTerminalEscapeChord(event);
 }

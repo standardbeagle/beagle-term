@@ -13,6 +13,10 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("IntegrationServer")]
 public sealed class SmStopTests : IAsyncLifetime
 {
+    // A PATH, never a bare name: these tests stub the PTY provider, and on Unix a bare name nothing
+    // can find is refused by name before any provider runs (SpawnCommandResolver.ThrowIfUnresolvedForPty).
+    private const string StubbedProgram = "/stubbed/program";
+
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
     private readonly ConcurrentDictionary<string, string> _index = new();
@@ -434,7 +438,7 @@ public sealed class SmStopTests : IAsyncLifetime
         var pty = new RecordingPty { FailKill = failKill, HasExited = !failKill, FailPid = failPid };
         var calls = 0;
         manager.SpawnPtyAsync = (_, _) => { calls++; entered.TrySetResult(); return provider.Task; };
-        var spawn = manager.SpawnProcessAsync("x", null, 80, 24, null);
+        var spawn = manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -607,7 +611,7 @@ public sealed class SmStopTests : IAsyncLifetime
         // The provider started a child, reading its pid failed, and killing it failed too.
         var orphan = new RecordingPty { FailPid = true, FailKill = true, HasExited = false };
         manager.SpawnPtyAsync = (_, _) => Task.FromResult<IPtyConnection>(orphan);
-        await Assert.ThrowsAsync<AggregateException>(() => manager.SpawnProcessAsync("x", null, 80, 24, null));
+        await Assert.ThrowsAsync<AggregateException>(() => manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null));
 
         Assert.False(manager.IsStopping);
         Assert.False(manager.HasLiveWork);
@@ -621,7 +625,7 @@ public sealed class SmStopTests : IAsyncLifetime
         orphan.HasExited = true;
         var healthy = new RecordingPty();
         manager.SpawnPtyAsync = (_, _) => Task.FromResult<IPtyConnection>(healthy);
-        var spawned = await manager.SpawnProcessAsync("y", null, 80, 24, null);
+        var spawned = await manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null);
         Assert.NotNull(manager.GetProcess(spawned.Model.Id));
         Assert.True(orphan.Killed);
         Assert.True(orphan.Disposed);

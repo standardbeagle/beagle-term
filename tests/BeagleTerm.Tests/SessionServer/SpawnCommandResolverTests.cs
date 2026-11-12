@@ -144,6 +144,103 @@ public sealed class SpawnCommandResolverTests : IDisposable
         SpawnCommandResolver.ThrowIfUnresolvedForPty(Path.Combine(_dir, name));
     }
 
+    /// <summary>
+    /// <c>env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 claude --dangerously-skip-permissions</c>
+    /// on a Windows host answered "Internal error": a PTY execs one program, the program was
+    /// <c>env</c>, and Windows has none. The daemon now does env's job itself, on every host.
+    /// </summary>
+    [Fact]
+    public async Task EnvPrefix_IsFoldedIntoTheEnvironment_AndTheProgramStarts()
+    {
+        var marker = OperatingSystem.IsWindows() ? "%BEAGLE_ENV_PROBE%" : "$BEAGLE_ENV_PROBE";
+        WriteStub("beagle-stub-env", marker);
+        AgentExecutableResolver.SetCacheForTest([]);
+
+        var env = new Dictionary<string, string> { ["PATH"] = _dir };
+        var (program, args) = SpawnCommandResolver.ApplyEnvPrefix(
+            "env", ["BEAGLE_ENV_PROBE=folded-value", "beagle-stub-env", "--flag"], env);
+
+        Assert.Equal("beagle-stub-env", program);
+        Assert.Equal(["--flag"], Assert.IsType<string[]>(args));
+        Assert.Equal("folded-value", env["BEAGLE_ENV_PROBE"]);
+
+        using var connection = PipeProcessConnection.Spawn(SpawnCommandResolver.Resolve(program, env), null, _dir, env);
+        Assert.Contains("folded-value", await ReadAllAsync(connection.ReaderStream));
+    }
+
+    [Fact]
+    public void EnvPrefix_FoldsOnlyThePlainForm()
+    {
+        var env = new Dictionary<string, string>();
+        string Fold(string command, params string[] args)
+        {
+            var (program, rest) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
+            return string.Join(' ', new[] { program }.Concat(rest ?? []));
+        }
+
+        // Options a real env implements and this does not, and an env with no program, are left as written.
+        Assert.Equal("env -u HOME claude", Fold("env", "-u", "HOME", "claude"));
+        Assert.Equal("env A=1", Fold("env", "A=1"));
+        Assert.Equal("env A=1 -- claude", Fold("env", "A=1", "--", "claude"));
+        // `1A=1` is not an assignment, so it is the program, as env would take it.
+        Assert.Equal("1A=1 claude", Fold("env", "1A=1", "claude"));
+        // Only a bare `env` is env; nothing else is touched.
+        Assert.Equal("/usr/bin/env A=1 claude", Fold("/usr/bin/env", "A=1", "claude"));
+        Assert.Equal("claude A=1", Fold("claude", "A=1"));
+        Assert.Empty(env);
+
+        // No assignments at all is still env running a program.
+        Assert.Equal("claude", Fold("env", "claude"));
+        // An empty value is a value.
+        Assert.Equal("claude --x", Fold("env", "EMPTY=", "claude", "--x"));
+        Assert.Equal("", env["EMPTY"]);
+    }
+
+    [SkippableFact]
+    public void EnvPrefix_ReplacesAVariableInWindowsCasing_RatherThanDuplicatingIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "environment names are case-sensitive off Windows");
+        var env = new Dictionary<string, string> { ["Path"] = @"C:\old" };
+        SpawnCommandResolver.ApplyEnvPrefix("env", [@"PATH=C:\new", "claude"], env);
+        Assert.Equal(@"C:\new", Assert.Single(env).Value);
+    }
+
+    /// <summary>
+    /// The Windows PTY provider wraps the OS error: <c>InvalidOperationException: Could not start
+    /// terminal process …</c> over <c>Win32Exception (2)</c>. Only the outer exception was tested,
+    /// so every not-found PTY start on Windows reached the user as "Internal error".
+    /// </summary>
+    [Fact]
+    public void FailedStart_WrappedByThePtyProvider_IsStillANotFound()
+    {
+        var wrapped = new InvalidOperationException("Could not start terminal process C:\\somewhere\\env",
+            new System.ComponentModel.Win32Exception(2));
+        var translated = Assert.IsType<ExecutableNotFoundException>(SpawnCommandResolver.TranslateStartFailure(wrapped, "env"));
+        Assert.Equal("env", translated.Command);
+
+        var other = new InvalidOperationException("x", new System.ComponentModel.Win32Exception(5));
+        Assert.Same(other, SpawnCommandResolver.TranslateStartFailure(other, "env"));
+    }
+
+    [SkippableFact]
+    public async Task ConPtyStart_OfAMissingProgram_TranslatesToNotFound()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the ConPTY provider's wrapping is what this pins");
+        var name = "beagle-no-such-cli-" + Guid.NewGuid().ToString("N")[..8];
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => Porta.Pty.PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
+        {
+            App = name,
+            CommandLine = [],
+            Cols = 80,
+            Rows = 24,
+            Cwd = _dir,
+            Name = "beagle-test-missing",
+            Environment = new Dictionary<string, string>(),
+        }, CancellationToken.None));
+
+        Assert.IsType<ExecutableNotFoundException>(SpawnCommandResolver.TranslateStartFailure(ex, name));
+    }
+
     private static async Task<string> ReadAllAsync(Stream stream)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));

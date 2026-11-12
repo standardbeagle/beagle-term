@@ -42,19 +42,7 @@ internal static class BashAliasExpansion
         var aliases = ReadAliases(runspace);
         if (aliases is null || aliases.Count == 0) return null;
 
-        var current = line.Trim();
-        var expandedAny = false;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var depth = 0; depth < MaxAliasDepth; depth++)
-        {
-            var split = current.IndexOfAny([' ', '\t']);
-            var head = split < 0 ? current : current[..split];
-            // Bash expands a given alias once per command word (that is what stops `alias ls='ls -l'` recursing).
-            if (!aliases.TryGetValue(head, out var body) || !seen.Add(head)) break;
-            current = body.TrimEnd() + (split < 0 ? "" : current[split..]);
-            expandedAny = true;
-        }
-        if (!expandedAny) return null;
+        if (ApplyAliases(line, aliases) is not { } current) return null;
 
         Command? parsed;
         try { parsed = BashParser.Parse(current); }
@@ -89,6 +77,61 @@ internal static class BashAliasExpansion
         return argv.Count == 0 ? null : new SimpleInvocation(env, argv);
     }
 
+    /// <summary>
+    /// <paramref name="line"/> with bash's alias substitution applied; null when no word was an alias.
+    ///
+    /// <para>
+    /// Bash's rules, in its words: the first word of a simple command is checked for an alias; the
+    /// first word of the replacement text is checked in turn, but a word identical to an alias being
+    /// expanded is not expanded a second time (that is what stops <c>alias ls='ls -l'</c> recursing);
+    /// and <b>if the last character of the alias value is a blank, the next command word following
+    /// the alias is also checked</b>. That last rule is what <c>alias sudo='sudo '</c> exists for:
+    /// <c>sudo ll</c> runs <c>sudo ls -l</c>. Trimming the body lost it, and <c>ll</c> went to sudo
+    /// as a program name.
+    /// </para>
+    /// </summary>
+    internal static string? ApplyAliases(string line, IReadOnlyDictionary<string, string> aliases)
+    {
+        var text = line.Trim();
+        var expandedAny = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Where the word after each blank-ended replacement starts, nearest first: each is checked
+        // once the word before it turns out not to be an alias.
+        var pending = new Stack<int>();
+        var pos = 0;
+        var expansions = 0;
+        while (true)
+        {
+            while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
+            var end = pos >= text.Length ? -1 : text.IndexOfAny([' ', '\t'], pos);
+            if (end < 0) end = text.Length;
+            var word = text[pos..end];
+
+            if (word.Length > 0 && expansions < MaxAliasDepth
+                && aliases.TryGetValue(word, out var body) && seen.Add(word))
+            {
+                text = text[..pos] + body + text[end..];
+                var delta = body.Length - word.Length;
+                // Offsets past the replaced word moved with it.
+                if (pending.Count > 0)
+                {
+                    var shifted = pending.Reverse().Select(p => p >= end ? p + delta : p).ToList();
+                    pending.Clear();
+                    foreach (var p in shifted) pending.Push(p);
+                }
+                if (body.Length > 0 && body[^1] is ' ' or '\t') pending.Push(pos + body.Length);
+                expandedAny = true;
+                expansions++;
+                continue; // the replacement's first word is checked next
+            }
+
+            // Not an alias: the next word to check, if any, follows a blank-ended replacement.
+            if (pending.Count == 0) break;
+            pos = pending.Pop();
+        }
+        return expandedAny ? text : null;
+    }
+
     /// <summary>The argv a terminal starts for <paramref name="inv"/>: <c>env K=V</c> first when the alias pins any.</summary>
     internal static IReadOnlyList<string> ToArgv(SimpleInvocation inv)
     {
@@ -115,10 +158,19 @@ internal static class BashAliasExpansion
         return string.Join(' ', parts);
     }
 
-    private static string Quote(string s)
-        => s.Length > 0 && s.All(c => char.IsLetterOrDigit(c) || "-_./=:@%+,".Contains(c))
+    /// <summary>
+    /// <paramref name="s"/> as one bash word that means exactly <paramref name="s"/>: bare when every
+    /// character is inert, else single-quoted (inside which nothing is special) with each <c>'</c>
+    /// written as <c>'\''</c>. The frontend's fallback tokenizer (<c>parseCommandLine</c>) reads it
+    /// back with bash's rules; <c>command-line-roundtrip.json</c> pins both directions.
+    /// </summary>
+    internal static string Quote(string s)
+        => s.Length > 0 && s.All(IsInert)
             ? s
             : "'" + s.Replace("'", "'\\''") + "'";
+
+    /// <summary>A character bash gives no meaning to in an unquoted word (ASCII only: a letter in another script is left quoted).</summary>
+    internal static bool IsInert(char c) => char.IsAsciiLetterOrDigit(c) || "-_./=:@%+,".Contains(c);
 
     /// <summary>A word's text when it is fixed at parse time (no expansion of any kind), else null.</summary>
     private static string? Literal(CompoundWord word)

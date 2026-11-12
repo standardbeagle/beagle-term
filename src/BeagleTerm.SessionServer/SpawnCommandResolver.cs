@@ -63,14 +63,87 @@ internal static class SpawnCommandResolver
     }
 
     /// <summary>
+    /// Folds a leading <c>env NAME=value… program args</c> into <paramref name="environment"/> and
+    /// returns the program and its arguments — the same thing <c>env</c> does, done by the daemon.
+    ///
+    /// <para>
+    /// A PTY execs one program with no shell, so the host writes a bash line's leading
+    /// <c>NAME=value</c> words as an <c>env</c> prefix (<c>BashWordExpansion</c>), and a user can
+    /// type one themselves. That leans on an <c>env</c> executable, which a Windows host does not
+    /// have: <c>env CLAUDE_CODE_…=1 claude</c> failed there to start <c>env</c> at all. Folding it
+    /// here makes the line mean the same on every host, and the child is the program the user
+    /// named rather than an <c>env</c> process wrapped around it.
+    /// </para>
+    /// <para>
+    /// Only the plain form is folded. An <c>env</c> option (<c>-i</c>, <c>-u NAME</c>, <c>--</c>,
+    /// <c>-S</c>) or an <c>env</c> with no program (which prints the environment) is left as
+    /// written, for a real <c>env</c> to run — refusing what it does not implement rather than
+    /// approximating it.
+    /// </para>
+    /// </summary>
+    public static (string Command, string[]? Args) ApplyEnvPrefix(
+        string command, string[]? args, IDictionary<string, string> environment)
+    {
+        if (!string.Equals(command, "env", StringComparison.Ordinal) || args is null) return (command, args);
+
+        var i = 0;
+        while (i < args.Length && SplitAssignment(args[i]) is not null) i++;
+        if (i >= args.Length || args[i].StartsWith('-')) return (command, args);
+
+        for (var j = 0; j < i; j++)
+        {
+            var (name, value) = SplitAssignment(args[j])!.Value;
+            SetVariable(environment, name, value);
+        }
+        return (args[i], args[(i + 1)..]);
+    }
+
+    /// <summary><c>NAME=value</c> with NAME a shell identifier; null for anything else.</summary>
+    internal static (string Name, string Value)? SplitAssignment(string word)
+    {
+        var eq = word.IndexOf('=');
+        if (eq <= 0) return null;
+        if (!(char.IsAsciiLetter(word[0]) || word[0] == '_')) return null;
+        for (var k = 1; k < eq; k++)
+            if (!(char.IsAsciiLetterOrDigit(word[k]) || word[k] == '_')) return null;
+        return (word[..eq], word[(eq + 1)..]);
+    }
+
+    /// <summary>
+    /// Sets a variable the way the host's environment names it: on Windows names are
+    /// case-insensitive and the inherited entry may be spelled differently (<c>Path</c>), and a
+    /// second key differing only in case would put two definitions in the child's block.
+    /// </summary>
+    private static void SetVariable(IDictionary<string, string> environment, string name, string value)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var existing in environment.Keys.ToList())
+                if (string.Equals(existing, name, StringComparison.OrdinalIgnoreCase)) environment.Remove(existing);
+        }
+        environment[name] = value;
+    }
+
+    /// <summary>
     /// A start that failed because a still-bare command was not found becomes an
     /// <see cref="ExecutableNotFoundException"/>; anything else is returned unchanged.
+    /// The OS error is looked for down the inner chain: the Windows PTY provider wraps it in an
+    /// <see cref="InvalidOperationException"/> ("Could not start terminal process …"), and testing
+    /// only the outer exception let every not-found PTY start on Windows reach the client as
+    /// "Internal error".
     /// </summary>
     public static Exception TranslateStartFailure(Exception ex, string executable) =>
-        IsBareName(executable)
-        && ex is Win32Exception { NativeErrorCode: 2 or 3 } // ERROR_FILE_NOT_FOUND / PATH_NOT_FOUND (ENOENT is 2 too)
+        IsBareName(executable) && IsNotFound(ex)
             ? new ExecutableNotFoundException(executable, ex)
             : ex;
+
+    private static bool IsNotFound(Exception ex)
+    {
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+            if (e is Win32Exception { NativeErrorCode: 2 or 3 }) // ERROR_FILE_NOT_FOUND / PATH_NOT_FOUND (ENOENT is 2 too)
+                return true;
+        return false;
+    }
 
     /// <summary>
     /// Refuses a PTY spawn of a bare name nothing could find — on Unix, where nothing else would.

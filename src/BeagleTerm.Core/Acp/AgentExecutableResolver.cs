@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Acp;
 
@@ -33,48 +34,11 @@ namespace BeagleTerm.Acp;
 public static class AgentExecutableResolver
 {
     /// <summary>
-    /// Cached interactive-shell PATH entries. The probe costs a shell startup, and the answer
-    /// cannot change for the life of the daemon without the user editing their rc files.
-    /// Only a DEFINITIVE probe is cached here — one where the shell actually reported (or ran
-    /// to completion without reporting). A probe that timed out says nothing about the PATH,
-    /// and caching it for good pinned "no supplemental PATH" for the daemon's entire lifetime
-    /// after one slow rc file.
+    /// How long a resolve waits for the user's shell to report. The probe itself is shared and
+    /// keeps running past this (<see cref="UserShellEnvironment"/>); a resolve that gives up here
+    /// falls back to the command unchanged, and the next one finds the answer cached.
     /// </summary>
-    private static string[]? _shellPathEntries;
-
-    /// <summary>
-    /// When the last probe timed out, or null. A timed-out probe is not cached as an answer,
-    /// but it IS remembered for <see cref="TimedOutProbeBackoff"/>: without that, a slow rc
-    /// file cost the full probe timeout on EVERY resolve for the daemon's life — every agent
-    /// spawn stalled for five seconds. The cost is now paid at most once per backoff window,
-    /// after which the shell is asked again.
-    /// </summary>
-    private static DateTime? _probeTimedOutAt;
-    private static readonly object ProbeLock = new();
-
-    /// <summary>How long a timed-out shell probe is trusted as "empty" before re-probing.</summary>
-    internal static readonly TimeSpan TimedOutProbeBackoff = TimeSpan.FromSeconds(60);
-
-    /// <summary>Clock for the backoff. Test seam; null means <see cref="DateTime.UtcNow"/>.</summary>
-    internal static Func<DateTime>? ClockForTest;
-
-    private static DateTime Now => ClockForTest?.Invoke() ?? DateTime.UtcNow;
-
-    /// <summary>Outcome of one shell probe. Test seam via <see cref="ProbeOverrideForTest"/>.</summary>
-    internal readonly record struct ShellPathProbe(string[] Entries, bool Definitive);
-
-    /// <summary>Replaces the real shell probe so tests need no shell. Reset after each test.</summary>
-    internal static Func<Action<string>?, ShellPathProbe>? ProbeOverrideForTest;
-
-    /// <summary>How long to wait for the shell to report its PATH before giving up.</summary>
-    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>
-    /// How long to keep draining stdout/stderr AFTER the shell has exited. Short, because the
-    /// only thing still holding the pipes at that point is a process the shell backgrounded and
-    /// left behind; the bytes we want were written before it exited.
-    /// </summary>
-    private static readonly TimeSpan PipeDrainTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ShellPathWait = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Returns an absolute path for <paramref name="command"/> when one can be found, or the
@@ -159,23 +123,15 @@ public static class AgentExecutableResolver
         catch { return null; }
     }
 
-    /// <summary>Clears the cached shell PATH and any probe override. Test seam.</summary>
-    internal static void ResetCacheForTest()
-    {
-        lock (ProbeLock)
-        {
-            _shellPathEntries = null;
-            _probeTimedOutAt = null;
-            ProbeOverrideForTest = null;
-            ClockForTest = null;
-        }
-    }
+    /// <summary>Clears the shared shell environment and its seams. Test seam.</summary>
+    internal static void ResetCacheForTest() => UserShellEnvironment.ResetForTest();
 
-    /// <summary>Overrides the cached shell PATH so tests need no real shell. Test seam.</summary>
-    internal static void SetCacheForTest(string[] entries)
-    {
-        lock (ProbeLock) _shellPathEntries = entries;
-    }
+    /// <summary>Installs a shell PATH as if the user's shell had reported it. Test seam.</summary>
+    internal static void SetCacheForTest(string[] entries) =>
+        UserShellEnvironment.SetForTest(new Dictionary<string, string>
+        {
+            ["PATH"] = string.Join(Path.PathSeparator, entries),
+        });
 
     /// <summary>
     /// Splits a PATH value into existing directory entries, dropping blanks so an empty
@@ -269,106 +225,9 @@ public static class AgentExecutableResolver
     }
 
     /// <summary>
-    /// Asks the user's shell for its PATH, as an INTERACTIVE shell — the only flavour that
-    /// sources ~/.bashrc, which is where a large share of CLI installers put their bin dir.
-    /// Returns an empty array if the shell cannot be run; the caller then falls back cleanly.
+    /// The PATH entries the user's interactive shell reports (<see cref="UserShellEnvironment"/>),
+    /// or none when it has not answered within <see cref="ShellPathWait"/>.
     /// </summary>
-    internal static string[] GetShellPathEntries(Action<string>? logger)
-    {
-        lock (ProbeLock)
-        {
-            if (_shellPathEntries is not null)
-                return _shellPathEntries;
-
-            // A recent timeout: answer "nothing supplemental" without paying the probe again.
-            // Bounded — once the backoff elapses the shell is asked afresh.
-            var now = Now;
-            if (_probeTimedOutAt is { } timedOutAt && now - timedOutAt < TimedOutProbeBackoff)
-                return [];
-
-            var override_ = ProbeOverrideForTest;
-            var probe = override_ is not null ? override_(logger) : ProbeShellPath(logger);
-            if (probe.Definitive)
-            {
-                _shellPathEntries = probe.Entries;
-                _probeTimedOutAt = null;
-            }
-            else
-            {
-                _probeTimedOutAt = now;
-            }
-            return probe.Entries;
-        }
-    }
-
-    private static ShellPathProbe ProbeShellPath(Action<string>? logger)
-    {
-        var shell = Environment.GetEnvironmentVariable("SHELL");
-        if (string.IsNullOrWhiteSpace(shell) || !File.Exists(shell))
-            shell = File.Exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
-
-        try
-        {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = shell,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            // -i sources the interactive rc files; -l also picks up login-only exports.
-            startInfo.ArgumentList.Add("-ilc");
-            startInfo.ArgumentList.Add("printf %s \"$PATH\"");
-
-            using var process = Process.Start(startInfo);
-            if (process is null)
-                return new ShellPathProbe([], Definitive: false);
-
-            // Drain BOTH pipes concurrently. An interactive shell can be chatty on stderr
-            // (banners, prompts, rc-file warnings); with stderr redirected but never read, a
-            // shell that fills that pipe blocks on write and never exits — the probe then
-            // "times out" on every daemon, for a shell that was one read away from finishing.
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit((int)ProbeTimeout.TotalMilliseconds))
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                logger?.Invoke($"shell PATH probe timed out after {ProbeTimeout.TotalSeconds}s");
-                // Not definitive: a slow rc file today says nothing about the PATH, so the
-                // next resolve asks again rather than living with an empty answer forever.
-                return new ShellPathProbe([], Definitive: false);
-            }
-
-            // The pipes close when the LAST writer closes them, and the shell is not necessarily
-            // the last: an rc file that starts ssh-agent, keychain, or anything with `… &`
-            // leaves a child holding the inherited write handles for the life of the session.
-            // Reading unbounded after WaitForExit therefore parks this thread — inside
-            // ProbeLock — forever, and every later agent spawn queues behind it. The exit is
-            // bounded, so the drain must be too.
-            if (!Task.WhenAll(stdout, stderr).Wait(PipeDrainTimeout))
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                logger?.Invoke(
-                    $"shell PATH probe exited but its output pipes stayed open for " +
-                    $"{PipeDrainTimeout.TotalSeconds}s (a backgrounded rc-file child holds them); giving up");
-                // Not definitive, for the same reason a timed-out probe is not: nothing was
-                // learned about the PATH, so the next resolve asks again.
-                return new ShellPathProbe([], Definitive: false);
-            }
-
-            // An interactive shell may print banners/prompts to stderr; only stdout carries
-            // the printf output, and the last line is the PATH even if rc files were chatty.
-            var value = stdout.GetAwaiter().GetResult()
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .LastOrDefault();
-
-            return new ShellPathProbe(SplitPath(value), Definitive: true);
-        }
-        catch (Exception ex)
-        {
-            logger?.Invoke($"shell PATH probe failed: {ex.Message}");
-            return new ShellPathProbe([], Definitive: false);
-        }
-    }
+    internal static string[] GetShellPathEntries(Action<string>? logger) =>
+        UserShellEnvironment.WaitFor(ShellPathWait, logger)?.PathEntries ?? [];
 }

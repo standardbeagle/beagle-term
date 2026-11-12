@@ -222,7 +222,7 @@
           'Connection failed',
           `"${command}" was not run: ${err instanceof Error ? err.message : String(err)}`,
           'error',
-          { demand: 'Decide', groupKey: 'connection:failed' }
+          { demand: 'Decide', groupKey: 'connection:failed', origin: { desktopId } }
         );
         return;
       }
@@ -441,11 +441,15 @@
     // already imports it back). See routeBlockedNotification for why the signal is not durable.
     notificationStore.setBlockedRouter((n) =>
       routeBlockedNotification(n, {
-        findDesktop: (sourceId) => desktopStore.findDesktopForNotificationSource(sourceId),
-        desktopName: (id) => desktopStore.desktops.find((d) => d.id === id)?.name,
+        resolve: (x) => desktopStore.resolveNotificationTarget(x),
         request: attentionStore.request
       })
     );
+    // The toast's and the drawer's "Go to source" — the same resolution the route above uses.
+    notificationStore.setSourceFocus({
+      resolve: (n) => desktopStore.resolveNotificationTarget(n),
+      focus: (target) => desktopStore.focusNotificationTarget(target)
+    });
     notificationStore.initialize();
     modelHistoryStore.initialize();
     dockStore.initialize();

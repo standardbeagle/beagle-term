@@ -39,6 +39,8 @@ import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
 import { dockStore } from './dock.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
+import { frontKindOf } from '$lib/utils/placeholder';
+import { processSuspension } from './process-suspension.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -874,5 +876,189 @@ describe('retiring what the page holds for removed blocks', () => {
 
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
     expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
+  });
+});
+
+/**
+ * "I hit Ctrl+C and exited out of claude in WSL and the command line was stuck in Connecting":
+ * a tile has no PowerShell session, so while it stays in front the input is disabled, and it
+ * used to say "Connecting..." with no connect running to ever end it. The front now goes back to
+ * a live process when the tile's program exits or the front process is backgrounded, and the
+ * input says "Connecting..." only for a session that is actually waiting on one.
+ */
+describe('the front after a tile ends', () => {
+  // Store getters are $derived, which the server build vitest resolves does not recompute, so
+  // these read the store's state; frontKindOf (CommandInput.test.ts) covers the derivation.
+  const frontProcess = () => {
+    const d = desktopStore.desktops.find((x) => x.id === 'd1')!;
+    return d.processes.find((p) => p.id === d.foregroundProcessId);
+  };
+
+  function spawnTile(tileId: string) {
+    const before = new Set(desktopStore.executionsForDesktop('d1').map((e) => e.id));
+    desktopStore.createPtyProcess('d1', 'claude', [], 'sm-tile', undefined, tileId, tileId);
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => !before.has(e.id) && e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
+    emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
+    return executionId;
+  }
+
+  const front = () => desktopStore.desktops.find((d) => d.id === 'd1')!.foregroundProcessId;
+
+  it('hands the front back to the PowerShell process when the tile\'s program exits', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    expect(front()).toBe('tile-1');
+    expect(frontKindOf(frontProcess())).toBe('terminal');
+
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 130 });
+
+    expect(front()).toBe('d1-p0');
+    expect(frontKindOf(frontProcess())).toBe('session');
+    const tile = desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile-1');
+    expect(tile?.state).toBe('exited');
+    expect(sent('desktop:setForeground')).toContainEqual(expect.objectContaining({ processId: 'd1-p0' }));
+  });
+
+  it('never hands the front to another tile that has already exited', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    spawnTile('tile-2');
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 0 });
+    desktopStore.foregroundProcess('d1', 'tile-2');
+
+    emit('process:exited', { processId: 'process:tile-2', exitCode: 0 });
+
+    expect(front()).toBe('d1-p0');
+  });
+
+  it('backgrounding the only process leaves it in front rather than leaving nothing there', () => {
+    emit('desktop:restored', { desktops: [desktop('d1', true)] });
+    emit('sm:connected', { correlationId: 'x', sessionManagerId: 'sm-d1', cwd: '/', env: {}, shell: '/bin/sh' });
+
+    desktopStore.backgroundProcess('d1', 'd1-p0');
+
+    expect(front()).toBe('d1-p0');
+    expect(frontKindOf(frontProcess())).toBe('session');
+  });
+
+  it('backgrounding the front tile brings the PowerShell process forward', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+
+    desktopStore.backgroundProcess('d1', 'tile-1');
+
+    expect(front()).toBe('d1-p0');
+  });
+});
+
+/**
+ * "Ctrl+Z isn't working with claude in WSL": the daemon now gives a Linux PTY program a job-control
+ * parent, so Ctrl+Z really stops it and the daemon says `process:suspended`. A stopped program holds
+ * its terminal and does nothing, so it goes to the dock and the prompt is the user's again;
+ * bringing it back to the front is `fg`.
+ */
+describe('a terminal Ctrl+Z suspended', () => {
+  beforeEach(() => {
+    // The suspension store subscribed at import; the file's beforeEach cleared every handler.
+    processSuspension.stop();
+    processSuspension.reset();
+    processSuspension.start();
+  });
+
+  const front = () => desktopStore.desktops.find((d) => d.id === 'd1')!.foregroundProcessId;
+
+  function restoreWslTab() {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true, foregroundProcessId: 'd1-p0',
+        processes: [{
+          id: 'd1-p0', name: 'Ubuntu', type: 'powershell', state: 'running', isForeground: true,
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }]
+      }]
+    });
+  }
+
+  it('moves a suspended inline claude to the dock and leaves the prompt in front', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:claude');
+
+    emit('process:suspended', { processId: 'process:claude', sessionManagerId: 'sm-1' });
+
+    const desktop = desktopStore.desktops[0];
+    const tile = desktop.processes.find((p) => p.type === 'pty' && p.daemonProcessId === 'process:claude')!;
+    expect(tile).toBeTruthy();
+    expect(dockStore.dockedFor('d1')).toEqual([tile.id]);
+    expect(front()).toBe('d1-p0');
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.id === executionId)).toBe(false);
+    expect(processSuspension.isSuspended('process:claude')).toBe(true);
+    // Suspending is not ending: nothing was killed.
+    expect(sent('process:kill')).toEqual([]);
+  });
+
+  it('docks a suspended tile that was in front and gives the front to the prompt', () => {
+    restoreTwoDesktops();
+    const before = new Set(desktopStore.executionsForDesktop('d1').map((e) => e.id));
+    desktopStore.createPtyProcess('d1', 'claude', [], 'sm-tile', undefined, 'tile-1', 'tile-1');
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => !before.has(e.id) && e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, 'corr-tile-1');
+    emit('process:spawned', { correlationId: 'corr-tile-1', processId: 'process:tile-1', pid: 1, sessionManagerId: 'sm-tile' });
+    expect(front()).toBe('tile-1');
+
+    emit('process:suspended', { processId: 'process:tile-1', sessionManagerId: 'sm-tile' });
+
+    expect(dockStore.dockedFor('d1')).toEqual(['tile-1']);
+    expect(front()).toBe('d1-p0');
+  });
+
+  it('bringing the suspended tile back to the front resumes it (fg)', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    startInlinePty('process:claude');
+    emit('process:suspended', { processId: 'process:claude', sessionManagerId: 'sm-1' });
+    const tileId = dockStore.dockedFor('d1')[0];
+    mockSend.mockClear();
+
+    desktopStore.foregroundProcess('d1', tileId);
+
+    const [resume] = sent('process:resume');
+    expect(resume).toMatchObject({ processId: 'process:claude', sessionManagerId: 'sm-1' });
+    expect(resume.correlationId).toBeTruthy();
+
+    emit('process:resume:result', { correlationId: resume.correlationId, processId: 'process:claude', resumed: true, suspended: false });
+    emit('process:resumed', { processId: 'process:claude', sessionManagerId: 'sm-1' });
+    await Promise.resolve();
+    expect(processSuspension.isSuspended('process:claude')).toBe(false);
+  });
+
+  it('foregrounding a terminal that is not suspended sends no resume', async () => {
+    restoreTwoDesktops();
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile-1', 'tile-1');
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    mockSend.mockClear();
+
+    desktopStore.foregroundProcess('d1', 'tile-1');
+
+    expect(sent('process:resume')).toEqual([]);
+  });
+
+  it('a suspension for a process no block holds docks nothing', () => {
+    restoreTwoDesktops();
+    emit('process:suspended', { processId: 'process:elsewhere', sessionManagerId: 'sm-9' });
+    expect(dockStore.dockedFor('d1')).toEqual([]);
+    expect(front()).toBe('d1-p0');
+  });
+
+  it('an exit clears the suspension', () => {
+    restoreTwoDesktops();
+    emit('process:suspended', { processId: 'process:x', sessionManagerId: 'sm-1' });
+    emit('process:exited', { processId: 'process:x', exitCode: 143 });
+    expect(processSuspension.isSuspended('process:x')).toBe(false);
   });
 });

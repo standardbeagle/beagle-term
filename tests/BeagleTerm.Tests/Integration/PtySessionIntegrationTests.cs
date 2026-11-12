@@ -184,12 +184,16 @@ public class PtySessionIntegrationTests : IAsyncLifetime
         }
     }
 
-    // ESC [ ... letter — covers SGR (m), CUP (H), DECTCEM (?25l/h). pwsh
-    // PSReadLine on Windows splits typed chars with highlight escapes, so
-    // a raw substring scan can miss the echoed marker until the output line
-    // arrives — strip ANSI before checking.
+    // Every escape a terminal stream carries, not just the common CSI shapes: CSI with any
+    // parameter/intermediate bytes (SGR, CUP, ?25h, ?2004h, >4;1m), OSC up to BEL or ST (window
+    // titles), and two-byte ESC sequences. pwsh PSReadLine on Windows splits typed chars with
+    // highlight escapes, so a raw substring scan can miss the echoed marker — strip before checking.
+    // A re-attach paints the serialized SCREEN, which bash's prompt ends with an OSC title after the
+    // `$`; the old `[digits;?letter` pattern left that title in place and the prompt check read its
+    // BEL as the last character, failing the Linux re-attach test with the prompt on screen.
     private static readonly System.Text.RegularExpressions.Regex AnsiCsi =
-        new("\\[[0-9;?]*[A-Za-z]", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b[@-Z\\\\-_]",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
 
     // Shell prompt terminators across everything session.create can spawn: pwsh ends '>',
     // bash/sh '$' (or '#' as root), zsh '%'. Readiness is the last visible character of the
@@ -393,10 +397,13 @@ public class PtySessionIntegrationTests : IAsyncLifetime
         var collectedData = new StringBuilder();
 
         string Stripped() => AnsiCsi.Replace(collectedData.ToString(), string.Empty);
+        // Control characters escaped: a raw ESC hides exactly the sequence that defeated the
+        // stripper, and the TAIL is where the prompt is judged.
         string Preview()
         {
             var snapshot = collectedData.ToString();
-            return snapshot.Length > 500 ? snapshot[..500] : snapshot;
+            if (snapshot.Length > 500) snapshot = snapshot[^500..];
+            return string.Concat(snapshot.Select(c => c < ' ' ? $"\\x{(int)c:x2}" : c.ToString()));
         }
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)

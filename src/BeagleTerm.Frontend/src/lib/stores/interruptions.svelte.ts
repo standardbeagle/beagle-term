@@ -276,7 +276,10 @@ function createInterruptionStore() {
         // Decide: the panes are dead and only the user can say whether that work should be
         // restarted. A five-second toast for it was how an interruption went unnoticed until
         // someone typed into a terminal that no longer existed.
-        { demand: 'Decide', groupKey: 'sessions:interrupted' }
+        { demand: 'Decide', groupKey: 'sessions:interrupted',
+          // The pane that holds the casualties, when the reporter named it: "Go to source" lands
+          // on the tombstones, where Restart and Dismiss are.
+          ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) }
       );
     },
 

@@ -712,6 +712,14 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// Which <c>.psbashrc</c> this host sourced: <c>host</c> (the machine's own ~/.psbashrc),
+    /// <c>default</c> (the GUI's configured default, sent because the machine has none), or
+    /// <c>none</c>. Set when the file is chosen, so an rc that then fails to parse or run still
+    /// says which one it was — the errors are on the daemon's stderr.
+    /// </summary>
+    public string PsBashRcSource { get; private set; } = "none";
+
+    /// <summary>
     /// Locates and sources <c>~/.psbashrc</c> into the runspace at startup. The file is
     /// bash (the same dialect ps-bash transpiles): comment/blank lines are dropped, the
     /// remainder is transpiled as one block via <see cref="BashTranspiler"/> and executed
@@ -752,11 +760,13 @@ public sealed class PowerShellHost : IDisposable
                 return;
             }
             label = "~/.psbashrc";
+            PsBashRcSource = "host";
         }
         else if (!string.IsNullOrEmpty(defaultRcContent))
         {
             content = defaultRcContent;
             label = "~/.psbashrc (default)";
+            PsBashRcSource = "default";
         }
         else
         {

@@ -57,7 +57,7 @@ public sealed class SessionManagerDisposeTests : IAsyncLifetime
         var pty = new RecordingPty();
         manager.SpawnPtyAsync = (_, _) => { entered.TrySetResult(); return provider.Task; };
 
-        var spawn = manager.SpawnProcessAsync("x", null, 80, 24, null);
+        var spawn = manager.SpawnProcessAsync("/stubbed/x", null, 80, 24, null);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));

@@ -207,7 +207,8 @@ internal static class DispatchOrdering
         Add(SpawnInto, "process.spawn", "process.list");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
-            "process.background", "process.foreground", "process.detach", "process.attach");
+            "process.background", "process.foreground", "process.detach", "process.attach",
+            "process.resume");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
         // these may sit on a manager or process chain: that would block sm.exec / process.input for as
         // long as a client chose to wait.

@@ -12,9 +12,10 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
+import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
-import { isLastUserOfSessionManager, processPresence } from './desktop-shared';
+import { isLastUserOfSessionManager, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
@@ -217,8 +218,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.
           // Grouped because starting up against several unreachable hosts is one
-          // problem, not one per host.
-          { demand: 'Decide', groupKey: 'connection:failed' });
+          // problem, not one per host. The tab stays, with its Retry — so the toast can go there.
+          { demand: 'Decide', groupKey: 'connection:failed', origin: { desktopId, processId } });
     });
     return processId;
   }
@@ -319,16 +320,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     deps.dock(desktopId, processId);
 
     if (desktop.foregroundProcessId === processId) {
-      const remaining = desktop.processes.filter(
-        (p) => p.id !== processId && p.state !== 'exited'
-      );
-      const fallback = (
-        [...remaining].reverse().find((p) => p.type === 'powershell') ??
-        remaining[remaining.length - 1]
-      ) ?? null;
-      ctx.setForeground(desktopId, fallback?.id ?? null);
-      if (fallback?.sessionId) {
-        environmentStore.refresh(fallback.sessionId);
+      // Never null: docking a tab's only process used to empty the front, and the input then
+      // read "Connecting..." for good with nothing connecting (successorForegroundProcessId).
+      const nextId = successorForegroundProcessId(desktop.processes, processId);
+      if (nextId !== processId) {
+        ctx.setForeground(desktopId, nextId);
+        const next = desktop.processes.find((p) => p.id === nextId);
+        if (next?.sessionId) environmentStore.refresh(next.sessionId);
       }
     }
 
@@ -356,6 +354,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (proc.type === 'pty' && proc.sessionId) {
       send('pty:foreground', { sessionId: proc.sessionId });
     }
+    // Bringing a Ctrl+Z-suspended terminal to the front is `fg`: a program left stopped in front
+    // would be a terminal that ignores every key. A no-op for one that is not suspended.
+    if (proc.type === 'pty') void processSuspension.resume(proc.daemonProcessId, proc.sessionManagerId);
 
     if (proc.sessionId) {
       environmentStore.refresh(proc.sessionId);

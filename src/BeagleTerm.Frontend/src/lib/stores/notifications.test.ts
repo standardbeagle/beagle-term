@@ -144,3 +144,105 @@ describe('notification toasts', () => {
     expect(notificationStore.toasts).toHaveLength(0);
   });
 });
+
+describe('going to a notification\'s source', () => {
+  type Target = import('./notification-target').NotificationTarget;
+  const focused: Target[] = [];
+  /** origin.processId or sourceId → where it is. Anything else resolves to nothing. */
+  const where = new Map<string, Target>();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    notificationStore.initialize();
+    notificationStore.dismissAll();
+    notificationStore.setBlockedRouter(null);
+    focused.length = 0;
+    where.clear();
+    notificationStore.setSourceFocus({
+      resolve: (n) => where.get(n.origin?.processId ?? n.sourceId) ?? { kind: 'none' },
+      focus: (t) => { focused.push(t); }
+    });
+  });
+
+  afterEach(() => {
+    notificationStore.setSourceFocus(null);
+    vi.useRealTimers();
+  });
+
+  it('carries the origin a frontend raiser passes, into both the toast and the drawer', () => {
+    notificationStore.showToast('Connection failed', 'host down', 'error', { origin: { desktopId: 'd1', processId: 'p1' } });
+    expect(notificationStore.toasts[0].notification.origin).toEqual({ desktopId: 'd1', processId: 'p1' });
+    expect(notificationStore.notifications[0].origin).toEqual({ desktopId: 'd1', processId: 'p1' });
+
+    const r = notificationStore.record('Waiting', 'agent', { origin: { daemonProcessId: 'dp' } });
+    expect(r.origin).toEqual({ daemonProcessId: 'dp' });
+  });
+
+  it('focuses, closes the toast and marks the entry read', () => {
+    where.set('p1', { kind: 'focus', desktopId: 'd1', processId: 'p1' });
+    notificationStore.showToast('Connection failed', 'host down', 'error', { demand: 'Decide', origin: { processId: 'p1' } });
+    const n = notificationStore.notifications[0];
+    expect(notificationStore.targetOf(n).kind).toBe('focus');
+
+    expect(notificationStore.focusSource(n.id)).toBe(true);
+
+    expect(focused).toEqual([{ kind: 'focus', desktopId: 'd1', processId: 'p1' }]);
+    expect(notificationStore.toasts).toHaveLength(0);
+    expect(notificationStore.notifications[0].read).toBe(true);
+  });
+
+  it('marks a drawer entry read when its toast has already gone', () => {
+    where.set('p1', { kind: 'focus', desktopId: 'd1', processId: 'p1' });
+    notificationStore.showToast('Reconnected', 'ok', 'success', { origin: { processId: 'p1' } });
+    vi.advanceTimersByTime(30_000);
+    expect(notificationStore.toasts).toHaveLength(0);
+
+    expect(notificationStore.focusSource(notificationStore.notifications[0].id)).toBe(true);
+    expect(notificationStore.notifications[0].read).toBe(true);
+  });
+
+  it('focuses a grouped toast by its toast id, going where the latest member points', () => {
+    where.set('p1', { kind: 'focus', desktopId: 'd1', processId: 'p1' });
+    where.set('p2', { kind: 'focus', desktopId: 'd2', processId: 'p2' });
+    notificationStore.showToast('Sessions interrupted', 'a', 'warning', { demand: 'Decide', groupKey: 'g', origin: { processId: 'p1' } });
+    notificationStore.showToast('Sessions interrupted', 'b', 'warning', { demand: 'Decide', groupKey: 'g', origin: { processId: 'p2' } });
+    const [toast] = notificationStore.toasts;
+    expect(toast.id).not.toBe(toast.notification.id);
+
+    expect(notificationStore.focusSource(toast.id)).toBe(true);
+    expect(focused[0]).toMatchObject({ desktopId: 'd2' });
+    expect(notificationStore.toasts).toHaveLength(0);
+  });
+
+  it('does nothing — toast kept, entry unread — when the source cannot be reached', () => {
+    where.set('p-away', { kind: 'detached', desktopId: 'away', desktopName: 'Away' });
+    notificationStore.showToast('Interrupted', 'x', 'warning', { demand: 'Decide', origin: { processId: 'p-away' } });
+    notificationStore.showToast('Settings saved', 'y', 'info');
+
+    for (const n of notificationStore.notifications) {
+      expect(notificationStore.focusSource(n.id)).toBe(false);
+    }
+    expect(focused).toHaveLength(0);
+    expect(notificationStore.toasts).toHaveLength(2);
+    expect(notificationStore.notifications.every((n) => !n.read)).toBe(true);
+    expect(notificationStore.targetOf(notificationStore.notifications[0]).kind).toBe('none');
+    expect(notificationStore.targetOf(notificationStore.notifications[1]).kind).toBe('detached');
+  });
+
+  it('resolves a backend notification by its sourceId', () => {
+    where.set('pty-7', { kind: 'focus', desktopId: 'd1', processId: 'tile' });
+    handlers.get('notification:new')?.({
+      id: 'b1', sourceId: 'pty-7', source: 'ptySession', severity: 'warning',
+      title: 'PTY Session Failed', message: 'exit 1', timestamp: '', demand: 'Outcome'
+    });
+    expect(notificationStore.focusSource('b1')).toBe(true);
+    expect(focused[0]).toMatchObject({ processId: 'tile' });
+  });
+
+  it('offers nothing before a resolver is registered', () => {
+    notificationStore.setSourceFocus(null);
+    notificationStore.showToast('x', 'y', 'info', { origin: { processId: 'p1' } });
+    expect(notificationStore.targetOf(notificationStore.notifications[0])).toEqual({ kind: 'none' });
+    expect(notificationStore.focusSource(notificationStore.notifications[0].id)).toBe(false);
+  });
+});

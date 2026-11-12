@@ -17,9 +17,10 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
+import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
   type PendingOverlayRestore, type DetachedDesktop, type TabState,
-  fallbackForegroundProcessId } from './desktop-shared';
+  fallbackForegroundProcessId, successorForegroundProcessId } from './desktop-shared';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
@@ -35,7 +36,10 @@ import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
 import type { DaemonProcessLocation } from './process-attention';
+import { resolveNotificationTarget as resolveTarget, type NotificationTarget, type NotificationTargetDeps } from './notification-target';
+import type { FrontendNotification } from '$lib/types/notification-types';
 import { createInlinePtyDock } from './inline-pty-dock';
+import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import type { RestartRecord } from '$lib/utils/process-resume';
@@ -151,6 +155,7 @@ function createDesktopStore() {
   const activeExecutionIds = $derived(foregroundState?.activeExecutionIds ?? []);
   const isExecuting = $derived(activeExecutionIds.length > 0);
   const isSessionReady = $derived(activeSessionId !== null);
+  const foregroundKind = $derived<FrontKind>(frontKindOf(activeForegroundProc));
   const currentExecution = $derived(
     activeExecutionIds.length > 0
       ? foregroundState?.executions.find((e) => e.id === activeExecutionIds[activeExecutionIds.length - 1]) ?? null
@@ -493,13 +498,23 @@ function createDesktopStore() {
   }
 
   /**
-   * Resolves the desktop that owns a notification's source. Watch-rule sourceIds arrive from
-   * two id-spaces — a PTY sessionId or a background process id — so both are checked here
-   * rather than making the caller guess which space the id came from.
+   * A daemon process wherever it is: a tile (on a tab or a detached desktop), or the live terminal
+   * of a running block, which belongs to the process that holds the block.
    */
-  function findDesktopForNotificationSource(sourceId: string): string | undefined {
-    const owner = membership.ownerOf(sourceId);
-    return findProcessBySessionId(sourceId)?.desktopId ?? (owner && !owner.detached ? owner.desktopId : undefined);
+  function findDaemonProcessOwner(daemonProcessId: string):
+    { desktopId: string; processId: string; detached: boolean; label: string } | undefined {
+    if (!daemonProcessId) return undefined;
+    const tile = membership.find((p) => (p.daemonProcessId ?? p.id) === daemonProcessId);
+    if (tile) return { desktopId: tile.desktopId, processId: tile.process.id, detached: tile.detached, label: tile.process.name };
+    for (const [processId, state] of processStates) {
+      const block = state.executions.find((e) => !e.endTime && (runtime.liveSession(e.id) === daemonProcessId
+        || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === daemonProcessId)));
+      if (!block) continue;
+      const owner = membership.ownerOf(processId);
+      if (!owner) return undefined;
+      return { desktopId: owner.desktopId, processId, detached: owner.detached, label: block.command || 'A terminal' };
+    }
+    return undefined;
   }
 
   /**
@@ -509,34 +524,49 @@ function createDesktopStore() {
    * tab to light.
    */
   function locateDaemonProcess(daemonProcessId: string): DaemonProcessLocation | undefined {
-    if (!daemonProcessId) return undefined;
-    for (const d of desktops) {
-      const tile = d.processes.find((p) => (p.daemonProcessId ?? p.id) === daemonProcessId);
-      if (tile) return { desktopId: d.id, desktopName: d.name, label: tile.name };
+    const found = findDaemonProcessOwner(daemonProcessId);
+    if (!found || found.detached) return undefined;
+    const d = desktops.find((x) => x.id === found.desktopId);
+    return { desktopId: found.desktopId, desktopName: d?.name, label: found.label };
+  }
+
+  const at = (owner: { desktopId: string; process?: { id: string }; processId?: string } | undefined) =>
+    owner ? { desktopId: owner.desktopId, processId: owner.process?.id ?? owner.processId } : undefined;
+
+  /**
+   * The lookups `resolveNotificationTarget` runs on (notification-target.ts — the one resolution of
+   * notification → desktop + pane). Backend `sourceId`s arrive from two id-spaces — a PTY session
+   * id or a process id — so `findSource` checks both rather than making the caller guess.
+   */
+  const notificationTargetDeps: NotificationTargetDeps = {
+    findProcess: (processId) => at(membership.ownerOf(processId)),
+    findDaemonProcess: (id) => at(findDaemonProcessOwner(id)),
+    findSessionManager: (smId) => (smId ? at(membership.find((p) => p.sessionManagerId === smId)) : undefined),
+    findSource: (sourceId) =>
+      at(membership.find((p) => p.sessionId === sourceId))
+      ?? at(membership.ownerOf(sourceId))
+      ?? at(findDaemonProcessOwner(sourceId)),
+    desktop: (id) => {
+      const tab = desktops.find((d) => d.id === id);
+      if (tab) return { name: tab.name, detached: false };
+      const away = detachedDesktops.find((d) => d.id === id);
+      return away ? { name: away.name, detached: true } : undefined;
     }
-    for (const [processId, state] of processStates) {
-      const block = state.executions.find((e) => !e.endTime && (runtime.liveSession(e.id) === daemonProcessId
-        || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === daemonProcessId)));
-      if (!block) continue;
-      const owner = membership.ownerOf(processId);
-      if (!owner || owner.detached) return undefined;
-      const d = desktops.find((x) => x.id === owner.desktopId);
-      return { desktopId: owner.desktopId, desktopName: d?.name, label: block.command || 'A terminal' };
-    }
-    return undefined;
+  };
+
+  function resolveNotificationTarget(n: FrontendNotification): NotificationTarget {
+    return resolveTarget(n, notificationTargetDeps);
   }
 
   /**
-   * Bring forward whatever raised a notification: its desktop, and its terminal when the source is
-   * one (an id from the PTY space). False when no desktop claims the source.
+   * Bring forward whatever raised a notification: switch to its desktop, and bring its process to
+   * the front the way clicking its tab or dock card does. Takes a target resolved just now —
+   * resolution happens when the action is shown, never when the notification was raised.
    */
-  function focusNotificationSource(sourceId: string): boolean {
-    const proc = findProcessBySessionId(sourceId);
-    const desktopId = proc?.desktopId ?? findDesktopForNotificationSource(sourceId);
-    if (!desktopId) return false;
-    core.setActiveDesktop(desktopId);
-    if (proc) setForeground(desktopId, proc.processId);
-    return true;
+  function focusNotificationTarget(target: Extract<NotificationTarget, { kind: 'focus' }>): void {
+    if (!desktops.some((d) => d.id === target.desktopId)) return;
+    core.setActiveDesktop(target.desktopId);
+    if (target.processId) proc.foregroundProcess(target.desktopId, target.processId);
   }
 
   // --- Build shared context for sub-stores ---
@@ -716,7 +746,8 @@ function createDesktopStore() {
       : restore.shutdownBindings(id);
     const outcome = await tryRequest('desktop:shutdown', force ? { id, bindings, force: true } : { id, bindings });
     if (!outcome.ok) {
-      notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error');
+      notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error',
+        { origin: { desktopId: id } });
       return false;
     }
     widgetPanelStore.closeDesktop(id);
@@ -1054,6 +1085,18 @@ function createDesktopStore() {
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
+      // Ctrl+Z stopped a terminal program (Linux/WSL/SSH: the daemon's job-control parent). It holds
+      // its terminal and does nothing, so it goes to the dock — promoted to a tile if it was a block
+      // in a prompt's transcript — and the prompt is the user's again. Bringing it back is `fg`.
+      processSuspension.subscribe({
+        suspended: (processId) => {
+          let docked = false;
+          for (const { executionId } of openBlocksHolding(processId)) {
+            docked = ptyDock.dockTerminal(executionId).ok || docked;
+          }
+          if (docked) flushSync();
+        }
+      }),
       // Nothing answers a spawn this page sent once the link is down: the backend that held the
       // request is gone. Waiting on it is what left a block "running" with nothing behind it.
       onConnectionChange((change) => {
@@ -1121,21 +1164,48 @@ function createDesktopStore() {
    * restore made it attach to — and forgets the session's restore record. True when it found one.
    */
   function settleExitedInlinePty(sessionId: string, exitCode: number | null): boolean {
-    const blocks: string[] = [];
-    for (const [, state] of processStates) {
-      for (const e of state.executions) {
-        if (e.endTime || e.lostSessionId) continue;
-        if (runtime.liveSession(e.id) === sessionId
-            || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)) {
-          blocks.push(e.id);
-        }
-      }
-    }
+    const held = openBlocksHolding(sessionId);
+    const blocks = held.map((b) => b.executionId);
+    const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
     if (blocks.length === 0 && !live) return false;
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
     forgetInlinePtySession(sessionId);
+    for (const ownerId of owners) retireExitedTile(ownerId);
     return true;
+  }
+
+  /** Every still-open block bound to daemon process `sessionId`: by its live spawn, or by a restore's attach. */
+  function openBlocksHolding(sessionId: string): { executionId: string; ownerId: string }[] {
+    const held: { executionId: string; ownerId: string }[] = [];
+    for (const [ownerId, state] of processStates) {
+      for (const e of state.executions) {
+        if (e.endTime || e.lostSessionId) continue;
+        if (runtime.liveSession(e.id) === sessionId
+            || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)) {
+          held.push({ executionId: e.id, ownerId });
+        }
+      }
+    }
+    return held;
+  }
+
+  /**
+   * A tile is a process whose whole content is one terminal, so when that program exits the tile
+   * is done: it is marked exited (kept, with its output) and, if it was in front, hands the front
+   * to the desktop's next live process. A tile has no PowerShell session, so one left in front
+   * after its program ended disabled the input on "Connecting..." for good — Ctrl+C out of a
+   * tiled `claude` left nothing to type into. A block inside a PowerShell process is not a tile.
+   */
+  function retireExitedTile(processId: string) {
+    for (const d of desktops) {
+      const p = d.processes.find((x) => x.id === processId);
+      if (!p || p.type !== 'pty') continue;
+      updateProcess(d.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
+      if (d.foregroundProcessId !== p.id) continue;
+      const next = successorForegroundProcessId(d.processes, p.id);
+      if (next !== p.id) setForeground(d.id, next);
+    }
   }
 
   const inlinePtyInterruption = createInlinePtyInterruption({
@@ -1257,7 +1327,7 @@ function createDesktopStore() {
           'Unknown command',
           `/${payload.name}${argsPart} — no handler registered`,
           'warning',
-          { demand: 'Outcome' }
+          { demand: 'Outcome', origin: { desktopId: payload.desktopId } }
         );
       })
     );
@@ -1486,9 +1556,11 @@ function createDesktopStore() {
             // flushSync: backgrounds a PTY from a WS handler — paint now.
             flushSync(() => {
               updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'backgrounded' }));
-              if (desktop.foregroundProcessId === p.id) {
-                setForeground(desktop.id, null);
-              }
+              // Never an empty front: null left the input on "Connecting..." for good.
+              const next = desktop.foregroundProcessId === p.id
+                ? successorForegroundProcessId(desktop.processes, p.id)
+                : null;
+              if (next && next !== p.id) setForeground(desktop.id, next);
             });
             return;
           }
@@ -1579,6 +1651,8 @@ function createDesktopStore() {
     get activeForegroundProcess() { return activeForegroundProc; },
     get ptyProcesses() { return ptyProcesses; },
     get activePtyProcess() { return activePtyProcess; },
+    /** What is in front — a session, a terminal tile, or nothing (placeholder.ts). */
+    get foregroundKind() { return foregroundKind; },
     get activePtySessionId() { return activePtySessionId; },
     get backgroundedPtyProcesses() { return backgroundedPtyProcesses; },
     get detachedPtyProcesses() { return detachedPtyProcesses; },
@@ -1721,9 +1795,9 @@ function createDesktopStore() {
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,
-    findDesktopForNotificationSource,
     locateDaemonProcess,
-    focusNotificationSource
+    resolveNotificationTarget,
+    focusNotificationTarget
   };
 }
 

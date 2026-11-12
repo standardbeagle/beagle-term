@@ -409,8 +409,9 @@ describe('a Blocked notification from terminal output', () => {
   } as FrontendNotification;
   let desktopFor: string | undefined;
   const deps = {
-    findDesktop: () => desktopFor,
-    desktopName: () => 'Main',
+    resolve: () => (desktopFor
+      ? { kind: 'focus' as const, desktopId: desktopFor, desktopName: 'Main' }
+      : { kind: 'none' as const }),
     request: attentionStore.request
   };
 
@@ -450,6 +451,15 @@ describe('a Blocked notification from terminal output', () => {
   it('leaves the notification to a toast when no desktop claims its source', () => {
     desktopFor = undefined;
     expect(routeBlockedNotification(blocked, deps)).toBe(false);
+    expect(requests()).toHaveLength(0);
+  });
+
+  it('leaves it to a toast when the source is on a detached desktop — there is no tab to light', () => {
+    const detached = {
+      resolve: () => ({ kind: 'detached' as const, desktopId: 'd9', desktopName: 'Away' }),
+      request: attentionStore.request
+    };
+    expect(routeBlockedNotification(blocked, detached)).toBe(false);
     expect(requests()).toHaveLength(0);
   });
 });

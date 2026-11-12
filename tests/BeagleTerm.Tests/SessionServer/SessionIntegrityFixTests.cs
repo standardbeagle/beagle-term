@@ -71,8 +71,10 @@ public sealed class SessionIntegrityFixTests : IDisposable
     {
         using var sm = new SessionManagerInstance("integrity-path", "test");
         var empty = Directory.CreateDirectory(Path.Combine(_root, "empty-path")).FullName;
-        // Not whoami/uname: ps-bash defines those as functions, which never reach native lookup.
-        var tool = OperatingSystem.IsWindows() ? "hostname.exe" : "printenv";
+        // Not whoami/uname/printenv: ps-bash defines or aliases those (printenv -> Invoke-BashEnv),
+        // so they never reach native lookup — and their rows arrive as objects, not text, so this
+        // test failed on Linux at "before" for a reason unrelated to PATH. getconf is not shadowed.
+        var tool = OperatingSystem.IsWindows() ? "hostname.exe" : "getconf PAGESIZE";
 
         var before = await RunAsync(sm, tool);
         Assert.Empty(before.Errors);

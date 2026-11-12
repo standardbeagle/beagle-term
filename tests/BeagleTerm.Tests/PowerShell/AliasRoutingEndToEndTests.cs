@@ -92,6 +92,21 @@ public class AliasRoutingEndToEndTests
         finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
     }
 
+    // `alias sudo='sudo '` is how bash users get their aliases under sudo: a body ending in a blank
+    // makes the next word an alias position too. The trailing blank was trimmed away, so `sudo zz`
+    // handed sudo a program called `zz`.
+    [Fact]
+    public void ResolveLaunch_AnAliasEndingInABlank_ExpandsTheNextWord()
+    {
+        var (host, home) = HostWithRc("alias sudo='sudo '\nalias zz='definitely-not-installed-tui --flag'\n");
+        try
+        {
+            var argv = CommandAliasResolver.ResolveLaunch("sudo zz ~/x", host.GetRunspace(), Launch());
+            Assert.Equal(new[] { "sudo", "definitely-not-installed-tui", "--flag", "/home/u/x" }, argv);
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
     [Fact]
     public void ResolveLaunch_WithoutARunspace_IsWordExpansionAlone()
         => Assert.Equal(new[] { "vim", "/home/u/n.md" },

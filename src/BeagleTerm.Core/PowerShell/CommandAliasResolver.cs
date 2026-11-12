@@ -463,8 +463,10 @@ public static class CommandAliasResolver
                 case System.Management.Automation.FunctionInfo fn:
                 {
                     var (head, wrapperArgs, wrapperEnv) = ParseWrapperBody(fn.Definition);
+                    // The inner wrapper sets its variables after the outer one did, so they win:
+                    // env(1) applies assignments left to right.
                     if (wrapperEnv.Length > 0)
-                        pinnedEnv = pinnedEnv.Length == 0 ? wrapperEnv : $"{wrapperEnv} {pinnedEnv}";
+                        pinnedEnv = pinnedEnv.Length == 0 ? wrapperEnv : $"{pinnedEnv} {wrapperEnv}";
                     if (head is null ||
                         string.Equals(head, fn.Name, StringComparison.OrdinalIgnoreCase))
                     {
@@ -500,9 +502,11 @@ public static class CommandAliasResolver
 
         // A PTY spawns an executable directly, so `VAR=1 cmd` has to go through env(1) to
         // reach the child; the alias's `VAR=1` prefix is otherwise silently dropped.
+        // Bash text throughout (see ParseWrapperBody): the pinned words are already quoted, and
+        // the user's own arguments were typed as bash.
         var parts = new List<string>();
         if (pinnedEnv.Length > 0) { parts.Add("env"); parts.Add(pinnedEnv); }
-        parts.Add(info.Name);
+        parts.Add(BashAliasExpansion.Quote(info.Name));
         if (pinnedArgs.Length > 0) parts.Add(pinnedArgs);
         if (userArgs.Length > 0) parts.Add(userArgs);
         return string.Join(' ', parts);
@@ -715,12 +719,42 @@ public static class CommandAliasResolver
         // ps-bash wraps `alias x='VAR=1 cmd'` as `& VAR=1 cmd @args`. PowerShell cannot run that
         // (VAR=1 is not a command), but it is the user's bash intent: leading NAME=value words are
         // an environment prefix for the command that follows.
+        //
+        // Everything returned is BASH text — ExpandCommand's line is read back by
+        // BashWordExpansion.ExpandLine — built from the AST's own values. The element's source text
+        // is PowerShell (`'it''s'`, backtick escapes), and re-reading it as bash turned
+        // `'it''s'` into `its` and a backtick into a command substitution.
         var elements = command.CommandElements.ToList();
         var env = new List<string>();
-        while (elements.Count > 1 && elements[0] is SmaLang.StringConstantExpressionAst envWord
+
+        // `$env:NAME = 'value'` before the command is the PowerShell way to pin a variable for it.
+        // Dropping it spawned the program without the variable the wrapper exists to set.
+        foreach (var statement in ast.EndBlock?.Statements ?? [])
+        {
+            if (statement.Extent.StartOffset >= command.Extent.StartOffset) break;
+            if (statement is SmaLang.AssignmentStatementAst
+                {
+                    Operator: SmaLang.TokenKind.Equals,
+                    Left: SmaLang.VariableExpressionAst { VariablePath: { IsDriveQualified: true } path },
+                } assignment
+                && string.Equals(path.DriveName, "env", StringComparison.OrdinalIgnoreCase)
+                && ConstantValue(assignment.Right) is { } pinnedValue)
+            {
+                var name = path.UserPath[(path.DriveName.Length + 1)..];
+                if (!EnvAssignment.IsMatch(name + "=")) return (null, "", "");
+                env.Add($"{name}={(pinnedValue.Length == 0 ? "" : BashAliasExpansion.Quote(pinnedValue))}");
+            }
+        }
+
+        while (elements.Count > 1 && elements[0] is SmaLang.StringConstantExpressionAst
+               {
+                   StringConstantType: SmaLang.StringConstantType.BareWord
+               } envWord
                && EnvAssignment.IsMatch(envWord.Extent.Text))
         {
-            env.Add(envWord.Extent.Text);
+            var eq = envWord.Value.IndexOf('=');
+            var value = envWord.Value[(eq + 1)..];
+            env.Add(envWord.Value[..(eq + 1)] + (value.Length == 0 ? "" : BashAliasExpansion.Quote(value)));
             elements.RemoveAt(0);
         }
 
@@ -742,16 +776,59 @@ public static class CommandAliasResolver
 
             // Any other variable or subexpression is computed at run time and cannot be
             // reproduced by a literal spawn.
-            if (element is not SmaLang.StringConstantExpressionAst
-                and not SmaLang.CommandParameterAst)
-            {
-                return (null, "", "");
-            }
-
-            pinned.Add(text);
+            if (BashWordFor(element) is not { } word) return (null, "", "");
+            pinned.Add(word);
         }
 
         return (head, string.Join(' ', pinned), string.Join(' ', env));
+    }
+
+    /// <summary>The string a statement is when it is exactly one constant (<c>'v'</c>, <c>"v"</c>, <c>1</c> as written), else null.</summary>
+    private static string? ConstantValue(SmaLang.StatementAst statement)
+    {
+        var expression = statement switch
+        {
+            SmaLang.CommandExpressionAst ce => ce.Expression,
+            SmaLang.PipelineAst { PipelineElements: [SmaLang.CommandExpressionAst ce] } => ce.Expression,
+            _ => null,
+        };
+        return expression switch
+        {
+            SmaLang.StringConstantExpressionAst s => s.Value,
+            SmaLang.ConstantExpressionAst { Value: { } v } => Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// One argument of a wrapper body as the bash word that passes the same value; null when the
+    /// value is computed at run time.
+    ///
+    /// <para>
+    /// A bareword written plainly (<c>--flag</c>, <c>~/notes.md</c>, <c>*.md</c>) stays bare, so the
+    /// host's word expansion treats its <c>~</c> and globs as it always did. Anything else — a quoted
+    /// string, a bareword with a backtick escape or embedded quotes — is quoted from its VALUE.
+    /// </para>
+    /// </summary>
+    private static string? BashWordFor(SmaLang.CommandElementAst element)
+    {
+        switch (element)
+        {
+            case SmaLang.StringConstantExpressionAst
+            {
+                StringConstantType: SmaLang.StringConstantType.BareWord
+            } bare when bare.Extent.Text == bare.Value && bare.Value.All(c => BashAliasExpansion.IsInert(c) || c is '~' or '*' or '?' or '[' or ']'):
+                return bare.Value;
+            case SmaLang.StringConstantExpressionAst constant:
+                return BashAliasExpansion.Quote(constant.Value);
+            // `-flag` is passed to a native program as written; `-flag:value` as `-flag:value`.
+            case SmaLang.CommandParameterAst { Argument: null } parameter:
+                return BashAliasExpansion.Quote(parameter.Extent.Text);
+            case SmaLang.CommandParameterAst { Argument: SmaLang.StringConstantExpressionAst argument } parameter:
+                return BashAliasExpansion.Quote($"-{parameter.ParameterName}:{argument.Value}");
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -760,6 +837,12 @@ public static class CommandAliasResolver
     /// </summary>
     private static string? FirstCommandToken(string? body) => ParseWrapperBody(body).Head;
 
+    /// <summary>
+    /// A <c>NAME=value</c> assignment word: NAME a shell identifier, the value anything (empty
+    /// included, and quoted — <c>X='a b'</c> — which the value is then read from). The same
+    /// grammar as the frontend's <c>ASSIGNMENT</c> in <c>process-resume.ts</c>, which finds the
+    /// program behind such a prefix in a recorded argv.
+    /// </summary>
     private static readonly System.Text.RegularExpressions.Regex EnvAssignment =
-        new(@"^[A-Za-z_][A-Za-z0-9_]*=\S*$", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"^[A-Za-z_][A-Za-z0-9_]*=", System.Text.RegularExpressions.RegexOptions.Compiled);
 }

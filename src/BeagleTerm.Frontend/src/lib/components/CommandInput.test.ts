@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { getPlaceholder } from '$lib/utils/placeholder';
+import { getPlaceholder, frontKindOf } from '$lib/utils/placeholder';
+
+describe('frontKindOf', () => {
+  it('names a tile a terminal, a PowerShell process a session, and nothing as none', () => {
+    expect(frontKindOf({ type: 'pty' })).toBe('terminal');
+    expect(frontKindOf({ type: 'powershell' })).toBe('session');
+    expect(frontKindOf(null)).toBe('none');
+    expect(frontKindOf(undefined)).toBe('none');
+  });
+});
 
 describe('getPlaceholder', () => {
   it('returns "Connecting..." when not ready and no connectionStatus', () => {
@@ -26,6 +35,16 @@ describe('getPlaceholder', () => {
     expect(getPlaceholder(true, null, 3)).toBe(
       'Running 3 commands... (type to queue more)',
     );
+  });
+
+  it('never says "Connecting..." for a front that is not a session waiting to connect', () => {
+    // A tile in front, or nothing in front, has no connect to end the state: saying
+    // "Connecting..." there left the input disabled on it for good.
+    expect(getPlaceholder(false, null, 0, 'terminal')).not.toContain('Connecting');
+    expect(getPlaceholder(false, null, 0, 'none')).not.toContain('Connecting');
+    expect(getPlaceholder(false, null, 0, 'session')).toBe('Connecting...');
+    // A real connect's own stage message still wins.
+    expect(getPlaceholder(false, 'Deploying session server...', 0, 'terminal')).toBe('Deploying session server...');
   });
 
   it('ignores connectionStatus when session is ready', () => {

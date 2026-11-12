@@ -17,7 +17,7 @@
  */
 
 import { tileArgv } from './desktop-pty-tile';
-import { parseCommandLine } from './command-line';
+import { parseCommandLine, stripShellPrefix } from './command-line';
 
 export interface ResumeRule {
   /** Stable key. A user rule with a built-in's id overrides it. */
@@ -29,13 +29,18 @@ export interface ResumeRule {
    * arguments. Empty means: run the original line unchanged (the rule then only documents a program).
    */
   resume: string;
-  /** Leave the line alone when the original arguments already contain any of these (the user chose). */
+  /**
+   * Leave the line alone when the original arguments already contain any of these (the user chose).
+   * Matched as an option parser would see them ({@link hasOption}): `--resume` also matches
+   * `--resume=abc`, and `-c` also matches inside a cluster such as `-pc`.
+   */
   unlessArgs?: string[];
   enabled?: boolean;
 }
 
 export const DEFAULT_RESUME_RULES: readonly ResumeRule[] = [
-  { id: 'claude', match: 'claude', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--resume', '-r'] },
+  // `-p`/`--print` is a one-shot: it answers and exits, there is no session to continue.
+  { id: 'claude', match: 'claude', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--resume', '-r', '--print', '-p'] },
   { id: 'opencode', match: 'opencode', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--session', '-s', '--prompt'] },
 ];
 
@@ -75,29 +80,122 @@ export function mergeRules(user: readonly ResumeRule[] | undefined): ResumeRule[
  * `terse'`.
  */
 export function splitCommandLine(commandLine: string): string[] {
-  const line = commandLine.replace(/^\/x\s*/, '').trim();
+  const line = stripShellPrefix(commandLine);
   return line.length > 0 ? parseCommandLine(line) : [];
 }
 
 /**
- * Where the program starts in a line that may be prefixed by `env` and `NAME=value` assignments
- * (`env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 claude --dangerously-skip-permissions`). The
- * prefix is kept verbatim on a restart, so the environment the user chose comes back with it; only
- * the program after it is matched against a resume rule.
+ * A `NAME=value` assignment word: NAME a shell identifier, the value anything, empty included. The
+ * same grammar as the host's `CommandAliasResolver.EnvAssignment`, which reads such a prefix out of
+ * a wrapper function.
  */
-function programIndex(parts: readonly string[]): number {
-  let i = 0;
-  if (programName(parts[0] ?? '') === 'env') {
-    i = 1;
-    while (i < parts.length) {
-      if (/^(-u|-C|-S|--unset|--chdir|--split-string)$/.test(parts[i])) i += 2; // option plus its value
-      else if (/^-\S*$/.test(parts[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
-      else break;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/**
+ * Options of a program that runs another program: which are flags, which take the next word as
+ * their value, and which mean the program after it is not run at all (`command -v`) or cannot be
+ * found in the argv (`env -S` splits a string of its own). Read the way getopt reads them: a short
+ * cluster (`-iu NAME`, `-uNAME`), `--long=value` or `--long value`, and `--` ends the options.
+ */
+interface PrefixOptions {
+  /** Short options that take a value (the rest of the cluster, else the next word). */
+  shortValued?: string;
+  /** Long options that take a value. */
+  longValued?: readonly string[];
+  /** Options after which there is no program to find. */
+  stop?: readonly string[];
+  /** A bare `-N` / `-+N` is a value, not a flag (nice's legacy adjustment). */
+  numeric?: boolean;
+  /** NAME=value words follow the options (env). */
+  assignments?: boolean;
+}
+
+/**
+ * Programs whose job is to run the program after them. A restart keeps them verbatim; the resume
+ * rule is matched against the program they run. `exec`, `command` and `time` are shell words, but
+ * a recorded line is a line, and `nohup`, `nice`, `env` and `time` are programs on every host.
+ */
+const PREFIX_PROGRAMS: Record<string, PrefixOptions> = {
+  env: { shortValued: 'uCS', longValued: ['--unset', '--chdir', '--split-string'], stop: ['-S', '--split-string'], assignments: true },
+  nohup: {},
+  exec: { shortValued: 'a' },
+  command: { stop: ['-v', '-V'] },
+  time: { shortValued: 'fo', longValued: ['--format', '--output'] },
+  nice: { shortValued: 'n', longValued: ['--adjustment'], numeric: true },
+};
+
+/**
+ * Where the program behind `spec`'s options starts, from `start`; -1 when there is none to find.
+ */
+function skipPrefixOptions(parts: readonly string[], start: number, spec: PrefixOptions): number {
+  let i = start;
+  while (i < parts.length) {
+    const p = parts[i];
+    if (p === '--') { i++; break; }
+    if (p === '-') { i++; continue; } // env's synonym for -i; a no-op elsewhere
+    if (!p.startsWith('-')) break;
+    if (spec.numeric && /^-\+?\d+$/.test(p)) { i++; continue; }
+
+    if (p.startsWith('--')) {
+      const name = p.split('=', 1)[0];
+      if (spec.stop?.includes(name)) return -1;
+      i += spec.longValued?.includes(name) && !p.includes('=') ? 2 : 1;
+      continue;
     }
-  } else {
-    while (i < parts.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
+
+    // A short cluster: flags, until one that takes a value (the rest of the word, else the next).
+    let consumedNext = false;
+    for (let k = 1; k < p.length; k++) {
+      if (spec.stop?.includes('-' + p[k])) return -1;
+      if (spec.shortValued?.includes(p[k])) {
+        consumedNext = k === p.length - 1;
+        break;
+      }
+    }
+    i += consumedNext ? 2 : 1;
   }
-  return Math.min(i, Math.max(parts.length - 1, 0));
+  if (spec.assignments) while (i < parts.length && ASSIGNMENT.test(parts[i])) i++;
+  return i < parts.length ? i : -1;
+}
+
+/**
+ * Where the program starts in an argv that may be prefixed by `NAME=value` assignments and by
+ * programs that run another one — `env` with its options, `nohup`, `exec`, `command`, `time`,
+ * `nice` — in any combination
+ * (`env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 nohup claude --dangerously-skip-permissions`).
+ * The prefix is kept verbatim on a restart, so the environment and wrapping the user chose come
+ * back with it; only the program after it is matched against a resume rule. -1 when the argv runs
+ * no program that can be found (`env` alone, `command -v claude`, `env -S '...'`).
+ *
+ * The frontend owns this because what it reads is the RECORDED argv (`RestartRecord.argv`, the
+ * host's own answer) — asking the host again would add a round trip to a restart for a question
+ * the record already answers.
+ */
+export function programIndex(parts: readonly string[]): number {
+  let i = 0;
+  while (i < parts.length && ASSIGNMENT.test(parts[i])) i++;
+  for (let guard = 0; guard < 16 && i >= 0 && i < parts.length; guard++) {
+    const spec = PREFIX_PROGRAMS[programName(parts[i])];
+    if (!spec) return i;
+    i = skipPrefixOptions(parts, i + 1, spec);
+  }
+  return i >= 0 && i < parts.length ? i : -1;
+}
+
+/**
+ * Whether `args` already carry `option`, as an option parser would see them: the word itself,
+ * `--long=value` for a long option, or a short option inside a cluster (`-c` in `-pc`). Words
+ * after `--` are operands, not options.
+ */
+export function hasOption(args: readonly string[], option: string): boolean {
+  const short = /^-[A-Za-z0-9]$/.test(option) ? option[1] : undefined;
+  for (const a of args) {
+    if (a === '--') return false;
+    if (a === option) return true;
+    if (option.startsWith('--') && a.startsWith(option + '=')) return true;
+    if (short && /^-[A-Za-z0-9]{2,}$/.test(a) && a.includes(short)) return true;
+  }
+  return false;
 }
 
 export function restartInvocation(
@@ -122,6 +220,7 @@ function restartParts(
   if (parts.length === 0) return plain;
 
   const at = programIndex(parts);
+  if (at < 0) return plain;
   const prefix = parts.slice(0, at);
   const program = parts[at];
   const name = programName(program);
@@ -129,7 +228,7 @@ function restartParts(
   if (!rule) return plain;
 
   const original = parts.slice(at + 1);
-  if (rule.unlessArgs?.some((a) => original.includes(a))) return { ...plain, ruleId: rule.id };
+  if (rule.unlessArgs?.some((a) => hasOption(original, a))) return { ...plain, ruleId: rule.id };
 
   const argv = [...prefix, ...rule.resume.trim().split(/\s+/).flatMap((tok) =>
     tok === '{command}' ? [program] : tok === '{args}' ? original : [tok])];

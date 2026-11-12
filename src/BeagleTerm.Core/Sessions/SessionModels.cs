@@ -71,16 +71,22 @@ public sealed class ShellConfig
     public required string LoginShell { get; init; }
 
     /// <summary>
-    /// PATH extracted from the login shell via -lic (Unix) or registry (Windows).
-    /// Null if extraction failed; callers fall back to the process PATH.
+    /// PATH the user's interactive login shell reported (<see cref="BeagleTerm.Utilities.UserShellEnvironment"/>).
+    /// Null on Windows or when the shell has not reported; the process PATH is used either way.
     /// </summary>
     public string? ExtractedPath { get; init; }
 
     /// <summary>
-    /// Whether the login shell profile was successfully sourced to extract PATH.
-    /// False on Windows or when GetLoginShellPath() returns null.
+    /// Whether the user's shell reported its environment by the time this session was built.
+    /// False on Windows, or while the probe is still running or has failed.
     /// </summary>
     public bool ProfileSourced { get; init; }
+
+    /// <summary>Where the user-shell probe stood when this session was built.</summary>
+    public BeagleTerm.Utilities.UserShellEnvironment.Status ShellEnvironmentStatus { get; init; }
+
+    /// <summary>Why the probe failed (fixed text and numbers), when <see cref="ShellEnvironmentStatus"/> is Failed.</summary>
+    public string? ShellEnvironmentFailure { get; init; }
 
     /// <summary>
     /// The $LANG locale from the server environment, or null if not set.

@@ -49,12 +49,12 @@ internal sealed class SmConnectHandler : IMessageHandler
     /// Reads the user's default-.psbashrc setting from the store and resolves its content on
     /// this (GUI) host. Returns null when no store is wired or no default is configured.
     /// </summary>
-    private string? ResolveDefaultPsBashRc()
+    private (string? Content, string? Mode) ResolveDefaultPsBashRc()
     {
-        if (_store is null) return null;
+        if (_store is null) return (null, null);
         var mode = _store.GetUiPreference(PsBashRcDefaults.ModeKey);
         var path = _store.GetUiPreference(PsBashRcDefaults.PathKey);
-        return PsBashRcDefaults.ResolveContent(mode, path);
+        return (PsBashRcDefaults.ResolveContent(mode, path), mode);
     }
 
     private async Task HandleSmConnectAsync(JsonElement payload)
@@ -208,8 +208,15 @@ internal sealed class SmConnectHandler : IMessageHandler
         // has no ~/.psbashrc of its own still gets the user's default. Resolved here on the GUI
         // host (the only place the config + the source file live); the target machine's own
         // file always wins on the far side. Null when no default is configured.
-        var defaultRc = ResolveDefaultPsBashRc();
-        if (defaultRc is not null) rpcParams["defaultPsBashRc"] = defaultRc;
+        var (defaultRc, defaultRcMode) = ResolveDefaultPsBashRc();
+        if (defaultRc is not null)
+        {
+            rpcParams["defaultPsBashRc"] = defaultRc;
+            // Where it came from, so the HOST decides whether it applies there
+            // (PsBashRcDefaults.ForHost): this machine's own rc is not run on a different platform.
+            rpcParams["defaultPsBashRcOrigin"] = defaultRcMode;
+            rpcParams["defaultPsBashRcPlatform"] = PsBashRcDefaults.CurrentPlatform;
+        }
 
         JsonRpcResponse response;
         try

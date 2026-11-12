@@ -17,6 +17,11 @@ describe('tileArgv', () => {
     expect(tileArgv({ command: 'htop', args: null })).toEqual({ command: 'htop', args: [] });
   });
 
+  it('splits a legacy line with the tokenizer /x uses, so a quoted argument stays whole', () => {
+    expect(tileArgv({ command: "/x claude --append-system-prompt 'be terse'" }))
+      .toEqual({ command: 'claude', args: ['--append-system-prompt', 'be terse'] });
+  });
+
   it('leaves the command undefined (the host default shell) when there is none', () => {
     expect(tileArgv({ command: '', args: [] })).toEqual({ command: undefined, args: [] });
     expect(tileArgv({ command: '/x' })).toEqual({ command: undefined, args: [] });

@@ -391,8 +391,9 @@
                 <span class="radio-text">
                   <span>Use my <code>~/.psbashrc</code> from this machine</span>
                   <span class="radio-hint">
-                    May include machine-specific settings (hardcoded paths, version-manager shims)
-                    that won't apply on another host. Prefer a curated file for a portable default.
+                    Applied only to hosts of the same kind: a Windows <code>~/.psbashrc</code> is not
+                    run on a Linux host (WSL, SSH), whose paths and tools differ. Choose a specific
+                    file for a default that remote hosts should use too.
                   </span>
                 </span>
               </label>

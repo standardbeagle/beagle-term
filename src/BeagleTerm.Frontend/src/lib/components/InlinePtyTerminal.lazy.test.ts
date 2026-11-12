@@ -39,7 +39,9 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       FakeTerminal.instances.push(this);
     }
     loadAddon(addon: { terminal?: FakeTerminal }) { addon.terminal = this; }
-    attachCustomKeyEventHandler() {}
+    keyHandler: ((event: KeyboardEvent) => boolean) | undefined;
+    blurred = 0;
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) { this.keyHandler = handler; }
     parser = { registerOscHandler() { return { dispose() {} }; } };
     registerMarker() { return undefined; }
     scrollToLine() {}
@@ -55,7 +57,7 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     writeln(text: string) { this.written.push(`${text}\n`); }
     onData() { return { dispose() {} }; }
     focus() {}
-    blur() {}
+    blur() { this.blurred++; }
     resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
     refresh() {}
     scrollToTop() {}
@@ -204,6 +206,32 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     expect(sent('process:spawn')).toHaveLength(0);
     expect(sent('process:attach')[0]).toMatchObject({ processId: 'proc-2', cols: 99, rows: 18 });
     expect(FakeTerminal.instances[0].written.join('')).toBe('screen');
+  });
+
+  /**
+   * Escape reached no program: the key handler this block gives xterm returned false for it and
+   * blurred the terminal, so Claude Code could not be interrupted and vim never left insert mode
+   * — in every live terminal, since every one is this component. The global bindings were
+   * refused here too, after App's dispatcher had already yielded them, so they reached nobody.
+   */
+  it('lets Escape and the yielded global bindings through to the program; only the way-out chord is refused', async () => {
+    const onBlur = vi.fn();
+    mountBlock({ executionId: 'exec-keys', onBlur });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const term = FakeTerminal.instances[0];
+    expect(term.keyHandler).toBeTypeOf('function');
+
+    const press = (key: string, mods: Partial<KeyboardEventInit> = {}) =>
+      term.keyHandler!(new KeyboardEvent('keydown', { key, ...mods }));
+
+    expect(press('Escape')).toBe(true);
+    expect(term.blurred).toBe(0);
+    expect(onBlur).not.toHaveBeenCalled();
+
+    expect(press('b', { ctrlKey: true })).toBe(true);
+    expect(press('w', { ctrlKey: true })).toBe(true);
+    expect(press('ArrowLeft', { ctrlKey: true })).toBe(true);
+    expect(press('Tab', { ctrlKey: true, shiftKey: true })).toBe(false);
   });
 });
 

@@ -206,7 +206,8 @@ function createPortForwardStore() {
       on<{ sessionManagerId: string; remotePort?: number; error: string }>('forward:error', (p) => {
         const what = p.remotePort !== undefined ? `Port ${p.remotePort} could not be forwarded` : 'Port forwarding is unavailable';
         notificationStore.showToast('Port forward refused', `${what}: ${p.error}`, 'warning', {
-          groupKey: `forward:error:${p.sessionManagerId}:${p.remotePort ?? ''}`
+          groupKey: `forward:error:${p.sessionManagerId}:${p.remotePort ?? ''}`,
+          origin: { sessionManagerId: p.sessionManagerId }
         });
       })
     );

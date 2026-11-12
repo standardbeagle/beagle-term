@@ -1,7 +1,27 @@
 import { on, send } from '$lib/stores/messages';
 import type {
-  FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand
+  FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand,
+  NotificationOrigin
 } from '$lib/types';
+import type { NotificationTarget } from '$lib/stores/notification-target';
+
+/**
+ * Resolving and going to a notification's source. Registered from App.svelte for the same reason
+ * as the Blocked router: it needs the desktop store, which already imports this one.
+ */
+export interface SourceFocus {
+  resolve(n: FrontendNotification): NotificationTarget;
+  focus(target: Extract<NotificationTarget, { kind: 'focus' }>): void;
+}
+
+/** Options every frontend raiser can pass. */
+export interface RaiseOptions {
+  severity?: FrontendNotification['severity'];
+  demand?: NotificationDemand;
+  groupKey?: string;
+  /** What this is about, when the raiser knows — gives the toast and drawer entry a "Go to". */
+  origin?: NotificationOrigin;
+}
 
 const MAX_NOTIFICATIONS = 200;
 const MAX_TOASTS = 3;
@@ -76,6 +96,38 @@ class NotificationStore {
 
   setBlockedRouter(fn: ((n: FrontendNotification) => boolean) | null) {
     this.blockedRouter = fn;
+  }
+
+  private sourceFocus: SourceFocus | null = null;
+
+  setSourceFocus(f: SourceFocus | null) {
+    this.sourceFocus = f;
+  }
+
+  /**
+   * Where this notification's source is NOW. Called from the toast and drawer templates, so it
+   * re-resolves as desktops switch, detach and close; `none` until a resolver is registered.
+   */
+  targetOf(n: FrontendNotification): NotificationTarget {
+    return this.sourceFocus?.resolve(n) ?? { kind: 'none' };
+  }
+
+  /**
+   * Goes to the source of a notification — named by notification id or by the id of the toast
+   * showing it — then closes its toast and marks it read: having gone to look is the
+   * acknowledgement. Returns false, and changes nothing, when the source cannot be reached; the
+   * UI offers no action in that case, so this is the guard against a stale click, not a path.
+   */
+  focusSource(id: string): boolean {
+    const toast = this.toasts.find((t) => t.id === id || t.notification.id === id);
+    const n = toast?.notification ?? this.notifications.find((x) => x.id === id);
+    if (!n) return false;
+    const target = this.targetOf(n);
+    if (target.kind !== 'focus') return false;
+    this.sourceFocus?.focus(target);
+    if (toast) this.dismissToast(toast.id);
+    this.markRead(n.id);
+    return true;
   }
 
   private addToast(notification: FrontendNotification) {
@@ -182,6 +234,11 @@ class NotificationStore {
     this.notifications = this.notifications.map((n) => ({ ...n, read: true }));
   }
 
+  markRead(id: string) {
+    if (!this.notifications.some((n) => n.id === id && !n.read)) return;
+    this.notifications = this.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+  }
+
   /**
    * Closes a toast, named by its own id or by the id of the notification it shows. The two part
    * when a group collapses: the toast keeps the id it opened with and shows the LATEST
@@ -222,12 +279,14 @@ class NotificationStore {
    * @param opts.groupKey Collapses a burst into one entry with a count. Set it whenever a
    * single user action can produce several of these — a startup that reconnects six hosts is
    * one event to the user, however many it is to us.
+   * @param opts.origin What it is about — a desktop, a process — when the caller knows. The toast
+   * and the drawer entry then offer to go there (`notification-target.ts`).
    */
   showToast(
     title: string,
     message: string,
     severity: FrontendNotification['severity'] = 'info',
-    opts: { demand?: NotificationDemand; groupKey?: string } = {}
+    opts: Omit<RaiseOptions, 'severity'> = {}
   ) {
     this.addToast(this.record(title, message, { severity, ...opts }));
   }
@@ -237,11 +296,7 @@ class NotificationStore {
    * attention path (tab flash, OS notification) records what it raised here, so the drawer is the
    * one history of everything the app told the user, whichever way it was told.
    */
-  record(
-    title: string,
-    message: string,
-    opts: { severity?: FrontendNotification['severity']; demand?: NotificationDemand; groupKey?: string } = {}
-  ): FrontendNotification {
+  record(title: string, message: string, opts: RaiseOptions = {}): FrontendNotification {
     const notification: FrontendNotification = {
       id: crypto.randomUUID(),
       sourceId: 'frontend',
@@ -252,7 +307,8 @@ class NotificationStore {
       timestamp: new Date().toISOString(),
       read: false,
       demand: opts.demand ?? 'Outcome',
-      groupKey: opts.groupKey
+      groupKey: opts.groupKey,
+      ...(opts.origin ? { origin: opts.origin } : {})
     };
     this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
     return notification;
@@ -262,6 +318,7 @@ class NotificationStore {
     this._unsubs.forEach((u) => u());
     this._unsubs = [];
     this.blockedRouter = null;
+    this.sourceFocus = null;
     this.toasts.forEach((t) => clearTimeout(t.timeoutId));
     this._initialized = false;
   }

@@ -32,6 +32,7 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { playAttentionChime } from '$lib/utils/attention-sound';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { attentionTitle, type AttentionKind } from '$lib/utils/attention-message';
+import type { NotificationOrigin } from '$lib/types/notification-types';
 
 export interface AttentionRequest {
   /** What is waiting. One entry per agent session, whatever kind of input it wants. */
@@ -70,6 +71,11 @@ export interface AttentionOptions {
   kind?: AttentionKind;
   /** The caller already put this in the notification drawer (a backend notification), so don't add it twice. */
   logged?: boolean;
+  /**
+   * What on the desktop is waiting — a daemon process, a desktop process — so the drawer entry
+   * this records can go to the pane, not only the tab. The desktop is always added.
+   */
+  origin?: Omit<NotificationOrigin, 'desktopId'>;
 }
 
 function createAttentionStore() {
@@ -193,7 +199,8 @@ function createAttentionStore() {
     if (light(desktopId, source, entry) && !opts.logged) {
       notificationStore.record(attentionTitle(entry.kind, entry.desktopName), reason, {
         severity: entry.kind === 'needs-input' ? 'warning' : 'info',
-        demand: entry.kind === 'needs-input' ? 'Blocked' : 'Outcome'
+        demand: entry.kind === 'needs-input' ? 'Blocked' : 'Outcome',
+        origin: { ...opts.origin, desktopId }
       });
     }
   }

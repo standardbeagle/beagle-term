@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import NotificationSourceAction from './NotificationSourceAction.svelte';
   import type { FrontendNotification } from '$lib/types';
 
   function severityColor(severity: FrontendNotification['severity']): string {
@@ -33,13 +33,8 @@
     }
   }
 
-  function handleClick(toastId: string, notification: FrontendNotification) {
-    if (notification.payload?.$type === 'serverReady') {
-      const url = notification.payload.url;
-      if (url) window.open(url, '_blank');
-    }
-    // A toast about a terminal takes you to that terminal.
-    desktopStore.focusNotificationSource(notification.sourceId);
+  function openServer(toastId: string, url: string) {
+    window.open(url, '_blank');
     notificationStore.dismissToast(toastId);
   }
 </script>
@@ -54,19 +49,31 @@
         role="alert"
       >
         <div class="toast-accent"></div>
-        <div class="toast-content" role="button" tabindex="0" onclick={() => handleClick(toast.id, n)} onkeydown={(e) => e.key === 'Enter' && handleClick(toast.id, n)}>
+        <!-- The actions are real buttons, not a clickable card: a card that was itself a button
+             could not also hold "Go to source" and "Dismiss" without nesting buttons. -->
+        <div class="toast-content">
           <div class="toast-header">
             <span class="toast-icon">{severityIcon(n.severity)}</span>
             <span class="toast-title">{n.title}</span>
             <button
+              type="button"
               class="toast-close"
-              onclick={(e) => { e.stopPropagation(); notificationStore.dismissToast(toast.id); }}
+              onclick={() => notificationStore.dismissToast(toast.id)}
               title="Dismiss"
+              aria-label="Dismiss notification"
             >
               &times;
             </button>
           </div>
           <div class="toast-message">{n.message}</div>
+          <div class="toast-actions">
+            {#if n.payload?.$type === 'serverReady' && n.payload.url}
+              {@const url = n.payload.url}
+              <button type="button" class="toast-action" onclick={() => openServer(toast.id, url)}
+                aria-label="Open {url}" title="Open {url}">Open</button>
+            {/if}
+            <NotificationSourceAction notification={n} />
+          </div>
         </div>
       </div>
     {/each}
@@ -117,11 +124,33 @@
   .toast-content {
     flex: 1;
     padding: 8px 10px;
-    cursor: pointer;
     min-width: 0;
   }
 
-  .toast-content:hover {
+  .toast-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* Spacing on the children, not the row: the row is always there, and when the notification
+     offers nothing it must take no room. */
+  .toast-actions > :global(*) {
+    margin-top: 6px;
+  }
+
+  .toast-action {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-size: 0.75em;
+    padding: 1px 8px;
+    cursor: pointer;
+  }
+
+  .toast-action:hover {
     background-color: var(--surface-hover);
   }
 

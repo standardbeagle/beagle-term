@@ -319,3 +319,77 @@ describe('shutting a desktop down ends its work', () => {
     expect(sent('sm:disconnect')).toHaveLength(0);
   });
 });
+
+/**
+ * A notification's "Go to source" is resolved against the store's own desktops — tabs, detached
+ * desktops this page remembers, and shut-down ones it does not — and focusing switches the tab
+ * and brings the process forward.
+ */
+describe('notification sources', () => {
+  const twoTabs = () => restore([
+    attachedDesktop(),
+    attachedDesktop({
+      id: 'd-two', name: 'Two', isActive: false, foregroundProcessId: 'proc-a',
+      processes: [
+        { id: 'proc-a', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' },
+        { id: 'proc-b', name: 'htop', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local' }
+      ]
+    })
+  ]);
+
+  it('resolves a process on another tab, and focusing switches to it and brings the process forward', () => {
+    twoTabs();
+    const target = desktopStore.resolveNotificationTarget({
+      id: 'n', sourceId: 'frontend', source: 'frontend', severity: 'error', title: '', message: '', timestamp: '',
+      origin: { processId: 'proc-b' }
+    });
+    expect(target).toEqual({ kind: 'focus', desktopId: 'd-two', desktopName: 'Two', processId: 'proc-b' });
+
+    desktopStore.focusNotificationTarget(target as Extract<typeof target, { kind: 'focus' }>);
+
+    expect(desktopStore.activeDesktopId).toBe('d-two');
+    expect(desktopStore.desktops.find((d) => d.id === 'd-two')!.foregroundProcessId).toBe('proc-b');
+    expect(sent('desktop:setActive')).toEqual([expect.objectContaining({ id: 'd-two' })]);
+  });
+
+  it('resolves a backend PTY session id to the tile that holds it', () => {
+    twoTabs();
+    desktopStore.desktops.find((d) => d.id === 'd-two')!.processes[1].sessionId = 'pty-session-9';
+    expect(desktopStore.resolveNotificationTarget({
+      id: 'n', sourceId: 'pty-session-9', source: 'ptySession', severity: 'warning', title: '', message: '', timestamp: ''
+    })).toMatchObject({ kind: 'focus', desktopId: 'd-two', processId: 'proc-b' });
+  });
+
+  it('reports a process on a desktop closed in this page as detached, and a shut-down one as gone', async () => {
+    twoTabs();
+    const about = { id: 'n', sourceId: 'frontend', source: 'frontend' as const, severity: 'error' as const,
+      title: '', message: '', timestamp: '', origin: { processId: 'proc-b', desktopId: 'd-two' } };
+
+    desktopStore.closeDesktop('d-two');
+    expect(desktopStore.resolveNotificationTarget(about)).toEqual({ kind: 'detached', desktopId: 'd-two', desktopName: 'Two' });
+
+    const shutdown = desktopStore.shutdownDesktop('d-two');
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+    expect(desktopStore.resolveNotificationTarget(about)).toEqual({ kind: 'gone' });
+  });
+
+  it('offers nothing for a source no desktop holds', () => {
+    twoTabs();
+    expect(desktopStore.resolveNotificationTarget({
+      id: 'n', sourceId: 'job-17', source: 'powerShellJob', severity: 'error', title: '', message: '', timestamp: ''
+    })).toEqual({ kind: 'none' });
+  });
+
+  it('gives a failed shutdown toast a way back to the desktop it is about', async () => {
+    twoTabs();
+    notificationStore.dismissAll();
+    const shutdown = desktopStore.shutdownDesktop('d-two');
+    emit('desktop:shutdown:error', { ...sent('desktop:shutdown')[0], error: 'Host unavailable' });
+    await shutdown;
+
+    const toast = notificationStore.toasts.find((t) => t.notification.title === 'Could not shut down desktop');
+    expect(toast?.notification.origin).toEqual({ desktopId: 'd-two' });
+    expect(desktopStore.resolveNotificationTarget(toast!.notification)).toMatchObject({ kind: 'focus', desktopId: 'd-two' });
+  });
+});

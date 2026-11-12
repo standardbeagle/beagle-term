@@ -68,7 +68,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       raised.set(id, where.desktopId);
       // Durable: a question stays asked until it is answered, however often the user glances.
       deps.request(where.desktopId, waitingSource(id), attentionReason('needs-input', where.label, next?.evidence),
-        { desktopName: where.desktopName, kind: 'needs-input' });
+        { desktopName: where.desktopName, kind: 'needs-input', origin: { daemonProcessId: id } });
       return;
     }
 
@@ -77,7 +77,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       if (!where) return;
       // Non-durable: looking at it is the only acknowledgement "it finished" ever gets.
       deps.request(where.desktopId, `process-done:${id}`, attentionReason('finished', where.label),
-        { desktopName: where.desktopName, durable: false, kind: 'finished' });
+        { desktopName: where.desktopName, durable: false, kind: 'finished', origin: { daemonProcessId: id } });
     }
   }
 

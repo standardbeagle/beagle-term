@@ -3,6 +3,7 @@ import {
   isTerminalFocused,
   isTerminalEscapeChord,
   shouldYieldToTerminal,
+  terminalTakesKey,
   TERMINAL_ESCAPE_CHORD
 } from './terminal-focus';
 
@@ -93,5 +94,46 @@ describe('shouldYieldToTerminal', () => {
   it('never yields when no terminal is focused', () => {
     expect(shouldYieldToTerminal(key('w', { ctrlKey: true }), outside)).toBe(false);
     expect(shouldYieldToTerminal(key('Escape'), outside)).toBe(false);
+  });
+});
+
+/**
+ * The terminal's own key filter (xterm's custom key handler). The inline terminal used to refuse
+ * Escape here — taking it as "leave the terminal" — so no program ever received ESC: Claude Code
+ * could not be interrupted and vim could not leave insert mode. It also refused every global
+ * binding, which App's dispatcher had already yielded, so those keys reached nobody.
+ */
+describe('terminalTakesKey', () => {
+  it('takes Escape: it is program input (vim, Claude Code), not a way out of the terminal', () => {
+    expect(terminalTakesKey(key('Escape'))).toBe(true);
+  });
+
+  it.each([
+    ['c', { ctrlKey: true }],
+    ['w', { ctrlKey: true }],
+    ['b', { ctrlKey: true }],
+    ['t', { ctrlKey: true }],
+    ['/', { ctrlKey: true }],
+    ['1', { ctrlKey: true }],
+    ['Tab', { ctrlKey: true }],
+    ['ArrowLeft', { ctrlKey: true }],
+    ['F1', {}]
+  ])('takes %s, which the app yields to a focused terminal', (k, mods) => {
+    expect(terminalTakesKey(key(k, mods))).toBe(true);
+  });
+
+  it(`refuses only ${TERMINAL_ESCAPE_CHORD}, the app's way out`, () => {
+    expect(terminalTakesKey(key('Tab', { ctrlKey: true, shiftKey: true }))).toBe(false);
+  });
+
+  // The two halves of one rule: whatever the window yields to a focused terminal, the terminal
+  // takes. A key in neither set is a dead key.
+  it.each([
+    ['Escape', {}],
+    ['b', { ctrlKey: true }],
+    ['Tab', { ctrlKey: true, shiftKey: true }]
+  ])('agrees with shouldYieldToTerminal for %s', (k, mods) => {
+    const ev = key(k, mods);
+    expect(terminalTakesKey(ev)).toBe(shouldYieldToTerminal(ev, docWithFocus(true)));
   });
 });

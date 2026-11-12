@@ -26,6 +26,10 @@ interface SmConnectedPayload {
   warning?: string;
   /** The daemon process serving this session manager; changes on every daemon restart. */
   daemonInstanceId?: string;
+  /** Whether the host's daemon got the user's shell environment (rc-file PATH). */
+  shellEnvironment?: { status: 'ready' | 'pending' | 'failed' | 'not-applicable'; shell?: string; failure?: string | null };
+  /** Which .psbashrc the session sourced, and why a configured default was withheld. */
+  psBashRc?: { source: 'host' | 'default' | 'none'; skippedDefault?: string | null };
 }
 
 interface SmStateChangedPayload {
@@ -40,6 +44,50 @@ interface SmCompletePayload {
   executionId: string;
   exitCode: number;
   cwd?: string;
+}
+
+/** Hosts already told about each setup gap in this page, so a desktop per connect is not a toast per connect. */
+const toldSetupGaps = new Set<string>();
+
+/** Test seam: forget which hosts were told. */
+export function resetSessionSetupReportsForTest() {
+  toldSetupGaps.clear();
+}
+
+/**
+ * Says what a new session did NOT get from the host's shell setup, once per host per page (a
+ * shell-environment failure again once the host has since reported successfully).
+ * Both are silent otherwise, and both change what a terminal can run: without the shell
+ * environment the daemon's children have the bare non-interactive PATH (tools installed from
+ * ~/.bashrc are "not found"); a withheld default .psbashrc means its aliases are absent there.
+ */
+export function reportSessionSetup(
+  payload: Pick<SmConnectedPayload, 'shellEnvironment' | 'psBashRc'> & { sessionManagerId?: string },
+  hostKey: string
+) {
+  // Points the toast at the tab that connected, so it can be gone to (notification-target.ts).
+  const origin = payload.sessionManagerId ? { sessionManagerId: payload.sessionManagerId } : undefined;
+  const env = payload.shellEnvironment;
+  if (env?.status === 'ready') toldSetupGaps.delete(`shell-env:${hostKey}`);
+  if (env?.status === 'failed' && !toldSetupGaps.has(`shell-env:${hostKey}`)) {
+    toldSetupGaps.add(`shell-env:${hostKey}`);
+    notificationStore.showToast(
+      'Shell profile not loaded',
+      `${env.shell ?? 'The login shell'} did not report its environment (${env.failure ?? 'no answer'}), ` +
+        'so programs started here use the host\'s default PATH. Tools added to PATH in ~/.bashrc may not be found. ' +
+        'The host asks again on a later session.',
+      'warning',
+      { groupKey: `shell-env:${hostKey}`, origin }
+    );
+  }
+  const skipped = payload.psBashRc?.skippedDefault;
+  if (skipped && !toldSetupGaps.has(`psbashrc-skipped:${hostKey}`)) {
+    toldSetupGaps.add(`psbashrc-skipped:${hostKey}`);
+    notificationStore.showToast('Default .psbashrc not applied', skipped, 'info', {
+      groupKey: `psbashrc-skipped:${hostKey}`,
+      origin
+    });
+  }
 }
 
 export interface CreateSessionManagerResult {
@@ -192,8 +240,10 @@ function createSessionManagerStore() {
       // The shell is up, but not where the caller asked: say so rather than let the next relative
       // path land somewhere unexpected. Callers get the text too, for their own placement.
       if (payload.warning) {
-        notificationStore.showToast('Working directory not restored', payload.warning, 'warning');
+        notificationStore.showToast('Working directory not restored', payload.warning, 'warning',
+          { origin: { sessionManagerId: payload.sessionManagerId } });
       }
+      reportSessionSetup(payload, model.connectionKey ?? uri ?? 'local');
 
       return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
     } catch (error) {

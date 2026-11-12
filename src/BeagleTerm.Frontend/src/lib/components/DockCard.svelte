@@ -14,6 +14,7 @@
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
@@ -65,6 +66,14 @@
    */
   const daemonActivity = $derived(processActivity.get(process.daemonProcessId ?? process.id));
   const waitingOnUser = $derived(daemonActivity?.state === 'needs-input');
+
+  /**
+   * Ctrl+Z stopped it (the daemon's job-control parent saw the stop). It is not working and not
+   * asking anything — it is waiting to be brought back, which Restore does (`fg`).
+   */
+  const suspended = $derived(
+    process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId)
+  );
 
   /**
    * What the program itself says (OSC / hook): a status line and progress. Shown instead of the cwd,
@@ -120,7 +129,7 @@
         ? 'needs-input'
         : resolveActivityState({
             connected: process.state !== 'exited',
-            busy: executing || daemonActivity?.state === 'working',
+            busy: !suspended && (executing || daemonActivity?.state === 'working'),
             blockedOnUser: waitingOnUser,
             lastActivityAt: Date.now(),
             now: Date.now()
@@ -147,6 +156,7 @@
     `${process.name}${process.command ? ` — ${process.command}` : ''}` +
       `\n${ACTIVITY_STATE_LABEL[state]}` +
       (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
+      (suspended ? ' — suspended (Ctrl+Z); restore to resume' : '') +
       (waitingOnUser && daemonActivity?.evidence ? `\n${daemonActivity.evidence}` : '') +
       (process.state === 'exited' && process.exitCode !== undefined
         ? ` (exit ${process.exitCode})`
@@ -186,6 +196,8 @@
         <span class="dock-detail interrupted">{INTERRUPTION_LABEL[interrupted] ?? interrupted}</span>
       {:else if waitingOnUser && daemonActivity?.evidence}
         <span class="dock-detail waiting" title={daemonActivity.evidence}>{daemonActivity.evidence}</span>
+      {:else if suspended}
+        <span class="dock-detail suspended" data-testid="dock-suspended">suspended — restore to resume</span>
       {:else if process.state === 'exited'}
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if status}
@@ -203,8 +215,9 @@
     <button
       type="button"
       class="dock-restore"
-      title="Restore to desktop"
-      aria-label={`Restore ${process.name} to desktop`}
+      class:suspended
+      title={suspended ? 'Resume (fg) and restore to desktop' : 'Restore to desktop'}
+      aria-label={suspended ? `Resume ${process.name}` : `Restore ${process.name} to desktop`}
       onclick={(e) => {
         e.stopPropagation();
         onRestore();
@@ -424,8 +437,14 @@
   }
 
   .dock-card:hover .dock-restore,
-  .dock-restore:focus-visible {
+  .dock-restore:focus-visible,
+  .dock-restore.suspended {
     opacity: 0.8;
+  }
+
+  .dock-detail.suspended {
+    opacity: 0.9;
+    font-style: italic;
   }
 
   .sr-only {

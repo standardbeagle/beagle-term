@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount, untrack } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type {
@@ -231,6 +232,9 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
+    // A side panel sits beside a live terminal that can keep focus; Escape typed there is the
+    // program's (vim, Claude Code), not a request to close this panel.
+    if (shouldYieldToTerminal(event)) return;
     if (event.key === 'Escape') {
       onClose();
     }

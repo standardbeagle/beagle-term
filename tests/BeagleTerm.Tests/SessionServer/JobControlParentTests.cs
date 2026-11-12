@@ -1,0 +1,227 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.JobControl;
+
+/// <summary>
+/// Ctrl+Z under the daemon's job-control parent: the launch line, the stop detection, and the
+/// suspended/resumed notifications a GUI docks on. The wrapper itself runs in the Linux tier
+/// (<see cref="JobControlParentLinuxTests"/>); everything here is pure or seam-driven.
+/// </summary>
+public class JobControlParentTests
+{
+    [Fact]
+    public void Wrap_RunsTheProgramAsAJobOfAMonitorModeBash_WithItsOwnArguments()
+    {
+        var env = new Dictionary<string, string>();
+        var (app, args) = JobControlParent.Wrap("/bin/bash", "claude", ["--resume", "a b"], env);
+
+        Assert.Equal("/bin/bash", app);
+        Assert.Equal(["--norc", "--noprofile", "-m", "-c", JobControlParent.Script, JobControlParent.ArgZero,
+            "claude", "--resume", "a b"], args);
+        Assert.Empty(env);
+    }
+
+    [Fact]
+    public void Wrap_MovesBashEnvAside_SoTheWrapperSkipsIt_AndTheProgramStillGetsIt()
+    {
+        var env = new Dictionary<string, string> { ["BASH_ENV"] = "/home/u/.beagle-env", ["X"] = "1" };
+        JobControlParent.Wrap("/bin/bash", "vim", null, env);
+
+        Assert.False(env.ContainsKey("BASH_ENV"));
+        Assert.Equal("/home/u/.beagle-env", env[JobControlParent.BashEnvHandOff]);
+        Assert.Equal("1", env["X"]);
+        // The script restores it before the job starts.
+        Assert.StartsWith($"if [ -n \"${{{JobControlParent.BashEnvHandOff}+x}}\" ]; then export BASH_ENV=", JobControlParent.Script);
+    }
+
+    [Theory]
+    [InlineData("4242 (claude) T 100 4242 4242 0", 100, true)]
+    [InlineData("4242 (claude) S 100 4242 4242 0", 100, false)]   // running/sleeping: not stopped
+    [InlineData("4242 (claude) T 999 4242 4242 0", 100, false)]   // stopped but not OUR child
+    [InlineData("4242 (a ) T (b) T 100 1 1 0", 100, true)]         // comm with spaces and parens
+    [InlineData("garbage", 100, false)]
+    public void IsStopped_ReadsStateAndParent_AfterTheLastParenthesis(string stat, int parent, bool expected)
+        => Assert.Equal(expected, JobControlParent.IsStopped(stat, parent));
+
+    [Fact]
+    public void FindBash_IsOffOutsideLinux_AndWhenSwitchedOff()
+    {
+        Assert.Null(JobControlParent.FindBash(_ => true, switchValue: "off"));
+        Assert.Null(JobControlParent.FindBash(_ => true, switchValue: "OFF"));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Equal("/usr/bin/bash", JobControlParent.FindBash(p => p == "/usr/bin/bash", switchValue: ""));
+            Assert.Null(JobControlParent.FindBash(_ => false, switchValue: ""));
+        }
+        else
+        {
+            Assert.Null(JobControlParent.FindBash(_ => true, switchValue: ""));
+        }
+    }
+
+    // --- ManagedProcess + ProcessRpcHandler, driven through the stop/resume seams ---
+
+    private sealed class QuietPty : IPtyConnection
+    {
+        private readonly TaskCompletionSource _never = new();
+        public Stream ReaderStream { get; }
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4242;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public QuietPty() => ReaderStream = new Reader(this);
+        public bool WaitForExit(int ms) => false;
+        public void Kill() { }
+        public void Resize(int c, int r) { }
+        public void Dispose() { }
+
+        private sealed class Reader(QuietPty p) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await p._never.Task.WaitAsync(ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => 0;
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    private sealed class Rig
+    {
+        public readonly ConcurrentDictionary<string, ServerClient> Clients = new();
+        public readonly ProcessRpcHandler Handler;
+        public readonly ManagedProcess Proc;
+        public readonly MemoryStream Sink = new();
+        public readonly ServerClient Owner;
+        public volatile bool Stopped;
+        public readonly List<int> Continued = [];
+
+        public Rig()
+        {
+            Handler = new ProcessRpcHandler(new(), Clients);
+            Owner = NewClient(Sink);
+            var model = new ProcessModel
+            {
+                Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+                StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+            };
+            Proc = new ManagedProcess(model, new QuietPty(), onExited: null)
+            {
+                UnderJobParent = true,
+                StoppedProbe = _ => Stopped,
+                ResumeSignal = pid => { lock (Continued) Continued.Add(pid); Stopped = false; return true; },
+            };
+            Proc.SuspensionChanged = Handler.PublishSuspension;
+            Handler.SeedProcessForTest(Proc);
+            Handler.SeedOwnerForTest("p1", Owner.Id);
+        }
+
+        public ServerClient NewClient(MemoryStream sink)
+        {
+            var c = new ServerClient(new StreamReader(Stream.Null),
+                new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+            Clients[c.Id] = c;
+            return c;
+        }
+    }
+
+    private static List<string> Told(MemoryStream sink) =>
+        Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement)
+            .Where(e => e.TryGetProperty("method", out _))
+            .Select(e => e.GetProperty("method").GetString()!)
+            .Where(m => m is "process.suspended" or "process.resumed")
+            .ToList();
+
+    private static async Task<List<string>> ToldEventually(MemoryStream sink, int count)
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var t = Told(sink);
+            if (t.Count >= count) return t;
+            await Task.Delay(10);
+        }
+        return Told(sink);
+    }
+
+    [Fact]
+    public async Task CtrlZ_ThatStopsTheProgram_IsReportedToTheOwner_Once()
+    {
+        var rig = new Rig();
+        rig.Stopped = true; // the parent stops itself as the key lands
+        rig.Proc.WriteInput(Convert.ToBase64String([0x1A]));
+
+        Assert.Equal(["process.suspended"], await ToldEventually(rig.Sink, 1));
+        Assert.True(rig.Proc.IsSuspended);
+
+        // The publisher's tick finds nothing new: no second notice.
+        Assert.False(rig.Proc.RefreshSuspended());
+        rig.Handler.PublishSuspension(rig.Proc);
+        Assert.Equal(["process.suspended"], Told(rig.Sink));
+        // No SIGCONT was sent behind the user's back (ShelllessSuspend would have undone the stop).
+        Assert.Empty(rig.Continued);
+    }
+
+    [Fact]
+    public async Task Resume_ContinuesTheParent_AndReportsResumed()
+    {
+        var rig = new Rig();
+        rig.Stopped = true;
+        Assert.True(rig.Proc.RefreshSuspended());
+
+        Assert.True(await rig.Proc.ResumeAsync(CancellationToken.None));
+
+        Assert.Equal([4242], rig.Continued);
+        Assert.False(rig.Proc.IsSuspended);
+        Assert.Equal(["process.suspended", "process.resumed"], await ToldEventually(rig.Sink, 2));
+    }
+
+    [Fact]
+    public async Task Resume_OfAProgramThatIsNotSuspended_SignalsNothing()
+    {
+        var rig = new Rig();
+        Assert.False(await rig.Proc.ResumeAsync(CancellationToken.None));
+        Assert.Empty(rig.Continued);
+        Assert.Empty(Told(rig.Sink));
+    }
+
+    [Fact]
+    public async Task ANewOwner_IsToldOfAStandingSuspension_ItMissedWhileTheGuiWasAway()
+    {
+        var rig = new Rig();
+        rig.Stopped = true;
+        rig.Proc.RefreshSuspended();
+        await ToldEventually(rig.Sink, 1);
+
+        var sink2 = new MemoryStream();
+        var gui2 = rig.NewClient(sink2);
+        rig.Handler.SeedOwnerForTest("p1", gui2.Id);
+        rig.Handler.PublishSuspension(rig.Proc); // the activity tick
+
+        Assert.Equal(["process.suspended"], await ToldEventually(sink2, 1));
+    }
+
+    [Fact]
+    public void AProgramWithoutAJobParent_IsNeverReportedSuspended()
+    {
+        var rig = new Rig();
+        rig.Proc.UnderJobParent = false;
+        rig.Stopped = true;
+        Assert.False(rig.Proc.RefreshSuspended());
+        rig.Handler.PublishSuspension(rig.Proc);
+        Assert.False(rig.Proc.IsSuspended);
+        Assert.Empty(Told(rig.Sink));
+    }
+}

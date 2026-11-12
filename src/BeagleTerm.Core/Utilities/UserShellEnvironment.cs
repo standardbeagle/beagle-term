@@ -1,0 +1,427 @@
+using System.Text.RegularExpressions;
+
+namespace BeagleTerm.Utilities;
+
+/// <summary>
+/// The environment the user's own interactive shell has: the one owner of "what PATH (and what
+/// rc-file exports) does this user's terminal see", for every consumer in this process.
+///
+/// <para>
+/// A session server is a daemon started non-interactively: on WSL through
+/// <c>wsl.exe -e sh -c</c>, which reads no rc file at all, and on SSH inside whatever sshd's
+/// login shell happened to source. CLI installers put their bin directory on PATH from
+/// <c>~/.bashrc</c>, which bash reads for INTERACTIVE shells only, so the daemon's PATH lacks
+/// exactly the tools the user runs daily — <c>~/.local/bin/claude</c>, nvm/fnm's node, cargo,
+/// bun, pnpm. Everything the daemon starts inherits that bare PATH: a PTY's <c>env claude</c>
+/// failed with <c>/usr/bin/env: 'claude': No such file or directory</c>, and a terminal got the
+/// distro's node instead of the user's.
+/// </para>
+/// <para>
+/// There used to be two probes for this, and they disagreed. <c>ShellResolver.GetLoginShellPath</c>
+/// fed the session hosts; it gave up after 5s and its caller cached the null for the daemon's
+/// lifetime. On a cold WSL daemon it ran beside the PowerShell prewarm and measured 5.8s, so every
+/// session on that daemon ran with the bare PATH, silently. <c>AgentExecutableResolver</c> had a
+/// better one (no cached failure, a backoff, bounded pipe drain) but used it only to find
+/// argv[0], so the program started and its children still could not see the PATH. This replaces
+/// both: one probe, run once and early, retried after a failure rather than pinned, and — in the
+/// daemon — applied to the process environment, which every child is built from.
+/// </para>
+/// <para>
+/// The probe never makes the daemon's own launch interactive. An interactive shell as the
+/// daemon's parent would read the tty, take job control, and print rc noise into the bootstrap
+/// handshake; asking a throwaway shell once, with stdin closed, has none of those problems.
+/// </para>
+/// </summary>
+public static class UserShellEnvironment
+{
+    /// <summary>Where the probe stands. <see cref="NotApplicable"/> on Windows, which has no rc files.</summary>
+    public enum Status { NotApplicable, Pending, Ready, Failed }
+
+    /// <summary>What the user's shell reported: every exported variable, by name.</summary>
+    public sealed record Snapshot(IReadOnlyDictionary<string, string> Variables, string Shell, TimeSpan Elapsed)
+    {
+        public string? Path => Variables.TryGetValue("PATH", out var path) ? path : null;
+
+        public string[] PathEntries => SplitPath(Path);
+    }
+
+    /// <summary>
+    /// One probe's outcome. <see cref="Variables"/> is non-null exactly when the shell reported;
+    /// <see cref="Failure"/> says why it did not, in fixed text plus numbers (it is logged and shown).
+    /// </summary>
+    internal readonly record struct ProbeResult(IReadOnlyDictionary<string, string>? Variables, string? Failure);
+
+    /// <summary>
+    /// How long the shell gets to report. Generous on purpose: the probe runs in the background,
+    /// and each caller waits only as long as it can afford (<see cref="WaitFor"/>), so a slow rc
+    /// file delays nothing that does not need the answer — while a short deadline is what turned
+    /// one cold start into a whole daemon lifetime of the wrong PATH.
+    /// </summary>
+    internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a failed probe is trusted as "no answer" before the shell is asked again.</summary>
+    internal static readonly TimeSpan FailedProbeBackoff = TimeSpan.FromSeconds(60);
+
+    private const string Marker = "__BEAGLE_SHELL_ENV__";
+
+    /// <summary>This process's one prober. Tests build their own (<see cref="Prober"/>) rather than share it.</summary>
+    internal static Prober Shared { get; private set; } = new();
+
+    /// <summary>The last successful report, or null.</summary>
+    public static Snapshot? Current => Shared.Current;
+
+    /// <summary>Why the last probe failed, while it stands as the latest outcome; null otherwise.</summary>
+    public static string? LastFailure => Shared.LastFailure;
+
+    public static Status CurrentStatus => Shared.CurrentStatus;
+
+    /// <summary>
+    /// Starts a probe unless one is known, running, or recently failed. Never blocks. The task
+    /// completes with the snapshot, or null when there is none to give.
+    /// </summary>
+    public static Task<Snapshot?> StartProbe(Action<string>? log = null) => Shared.StartProbe(log);
+
+    /// <summary>
+    /// The snapshot, waiting up to <paramref name="budget"/> for a probe (starting one if needed).
+    /// A probe that outlives the budget keeps running; its answer lands for the next caller —
+    /// and, in the daemon, in the process environment (<see cref="ApplyToProcessWhenReady"/>).
+    /// </summary>
+    public static Snapshot? WaitFor(TimeSpan budget, Action<string>? log = null) => Shared.WaitFor(budget, log);
+
+    /// <summary>
+    /// Makes every successful report also update THIS process's environment, so every child it
+    /// starts — PTYs, pipes, runspaces, agents — sees the user's PATH without each spawn site
+    /// having to ask. For the session-server daemon only: the GUI's own environment is the
+    /// desktop's, and it hands nothing to a child without a session server in between.
+    /// </summary>
+    public static void ApplyToProcessWhenReady(Action<string>? log = null) =>
+        Shared.OnReady(snapshot => ApplyToProcess(snapshot, log));
+
+    /// <summary>
+    /// The probe's state: the last answer, the one in flight, and when it last failed. One per
+    /// process in production (<see cref="Shared"/>); an instance per test, so a test's fake shell
+    /// and clock can never be consulted by a session some parallel test is building.
+    /// </summary>
+    internal sealed class Prober
+    {
+        private readonly object _gate = new();
+        private readonly Func<string, ProbeResult> _probe;
+        private readonly Func<DateTime> _clock;
+        private readonly bool _applicable;
+        private Snapshot? _snapshot;
+        private Task<Snapshot?>? _inflight;
+        private DateTime? _failedAt;
+        private string? _lastFailure;
+        private Action<Snapshot>? _onReady;
+
+        /// <param name="probe">Asks a shell; defaults to running the user's real one.</param>
+        /// <param name="clock">The backoff's clock; defaults to <see cref="DateTime.UtcNow"/>.</param>
+        /// <param name="applicable">False makes every probe a no-op; defaults to "not Windows".</param>
+        public Prober(Func<string, ProbeResult>? probe = null, Func<DateTime>? clock = null, bool? applicable = null)
+        {
+            _probe = probe ?? (shell => RunProbe(shell, ProbeTimeout));
+            _clock = clock ?? (() => DateTime.UtcNow);
+            _applicable = applicable ?? !OperatingSystem.IsWindows();
+        }
+
+        public Snapshot? Current
+        {
+            get { lock (_gate) return _snapshot; }
+        }
+
+        public string? LastFailure
+        {
+            get { lock (_gate) return _snapshot is null ? _lastFailure : null; }
+        }
+
+        public Status CurrentStatus
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    if (_snapshot is not null) return Status.Ready;
+                    if (!_applicable) return Status.NotApplicable;
+                    if (_inflight is not null) return Status.Pending;
+                    return _failedAt is not null ? Status.Failed : Status.Pending;
+                }
+            }
+        }
+
+        public Task<Snapshot?> StartProbe(Action<string>? log)
+        {
+            lock (_gate)
+            {
+                if (_snapshot is not null) return Task.FromResult<Snapshot?>(_snapshot);
+                // Windows has no rc files to ask: its User/Machine PATH is read from the registry
+                // by the callers that need it (AgentExecutableResolver, ShellResolver.GetCurrentPath).
+                if (!_applicable) return Task.FromResult<Snapshot?>(null);
+                if (_inflight is not null) return _inflight;
+                if (_failedAt is { } failedAt && _clock() - failedAt < FailedProbeBackoff)
+                    return Task.FromResult<Snapshot?>(null);
+
+                // A dedicated thread, never the pool: the probe blocks for as long as the shell
+                // takes, and on a cold daemon the pool is exactly what everything else waits on.
+                _inflight = Task.Factory.StartNew(() => RunAndRecord(log), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                return _inflight;
+            }
+        }
+
+        public Snapshot? WaitFor(TimeSpan budget, Action<string>? log)
+        {
+            var task = StartProbe(log);
+            try
+            {
+                return task.Wait(budget) ? task.Result : null;
+            }
+            catch (AggregateException)
+            {
+                return null; // RunAndRecord catches everything; this is belt and braces
+            }
+        }
+
+        /// <summary>Runs <paramref name="onReady"/> with the report now if there is one, and on every later one.</summary>
+        public void OnReady(Action<Snapshot> onReady)
+        {
+            Snapshot? ready;
+            lock (_gate)
+            {
+                _onReady = onReady;
+                ready = _snapshot;
+            }
+            if (ready is not null) onReady(ready);
+        }
+
+        private Snapshot? RunAndRecord(Action<string>? log)
+        {
+            var started = DateTime.UtcNow;
+            var shell = ResolveShell();
+            ProbeResult result;
+            try
+            {
+                result = _probe(shell);
+            }
+            catch (Exception ex)
+            {
+                result = new ProbeResult(null, $"the shell could not be run ({ex.GetType().Name})");
+            }
+            var elapsed = DateTime.UtcNow - started;
+
+            Snapshot? snapshot = null;
+            Action<Snapshot>? onReady;
+            lock (_gate)
+            {
+                _inflight = null;
+                if (result.Variables is { } variables)
+                {
+                    snapshot = _snapshot = new Snapshot(variables, shell, elapsed);
+                    _failedAt = null;
+                    _lastFailure = null;
+                }
+                else
+                {
+                    _failedAt = _clock();
+                    _lastFailure = result.Failure ?? "the shell did not report its environment";
+                }
+                onReady = _onReady;
+            }
+
+            if (snapshot is null)
+            {
+                log?.Invoke($"user shell environment probe ({shell}) failed after {elapsed.TotalMilliseconds:F0}ms: " +
+                    $"{result.Failure}; asking again in {FailedProbeBackoff.TotalSeconds:F0}s at the earliest");
+                return null;
+            }
+
+            log?.Invoke($"user shell environment probe ({shell}) reported {snapshot.Variables.Count} variables " +
+                $"in {elapsed.TotalMilliseconds:F0}ms");
+            try { onReady?.Invoke(snapshot); }
+            catch (Exception ex) { log?.Invoke($"user shell environment could not be applied: {ex.GetType().Name}"); }
+            return snapshot;
+        }
+
+        /// <summary>Installs a report as if the shell had made it. Test seam.</summary>
+        internal void Set(IReadOnlyDictionary<string, string> variables)
+        {
+            lock (_gate)
+            {
+                _snapshot = new Snapshot(variables, "test-shell", TimeSpan.Zero);
+                _failedAt = null;
+                _lastFailure = null;
+            }
+        }
+    }
+
+    private static void ApplyToProcess(Snapshot snapshot, Action<string>? log)
+    {
+        var applied = ApplyTo(snapshot, Environment.GetEnvironmentVariable, Environment.SetEnvironmentVariable);
+        log?.Invoke(applied.Count == 0
+            ? "user shell environment: nothing to add to the process environment"
+            : $"user shell environment applied to the process: {string.Join(", ", applied)}");
+    }
+
+    /// <summary>
+    /// Writes <paramref name="snapshot"/> over an environment, returning the names it changed.
+    /// <list type="bullet">
+    /// <item>PATH is the shell's, followed by any entry of the current PATH the shell dropped —
+    /// the shell inherited the current PATH, so it normally contains it already, and an entry
+    /// the daemon was started with (WSL's <c>/usr/lib/wsl/lib</c>) is never lost.</item>
+    /// <item>Any other variable is ADDED only when the environment does not have it. What the
+    /// daemon was started with — its instance, its socket directory, the transport's own
+    /// variables — is never overridden by an rc file.</item>
+    /// <item>Shell-session state (<see cref="IsShellSessionState"/>) is never copied: a prompt,
+    /// SHLVL, the probe's own PWD and terminal size describe the throwaway shell, not the user.</item>
+    /// </list>
+    /// </summary>
+    internal static IReadOnlyList<string> ApplyTo(Snapshot snapshot,
+        Func<string, string?> get, Action<string, string?> set)
+    {
+        var changed = new List<string>();
+        foreach (var (name, value) in snapshot.Variables)
+        {
+            if (name == "PATH")
+            {
+                var merged = MergePath(value, get("PATH"));
+                if (!string.Equals(merged, get("PATH"), StringComparison.Ordinal))
+                {
+                    set("PATH", merged);
+                    changed.Add("PATH");
+                }
+                continue;
+            }
+
+            if (IsShellSessionState(name) || get(name) is not null) continue;
+            set(name, value);
+            changed.Add(name);
+        }
+        return changed;
+    }
+
+    /// <summary>The shell's PATH, then any entry of <paramref name="current"/> it does not already list.</summary>
+    internal static string MergePath(string shellPath, string? current)
+    {
+        var entries = new List<string>(SplitPath(shellPath));
+        var seen = new HashSet<string>(entries, StringComparer.Ordinal);
+        foreach (var entry in SplitPath(current))
+            if (seen.Add(entry)) entries.Add(entry);
+        return string.Join(System.IO.Path.PathSeparator, entries);
+    }
+
+    private static readonly HashSet<string> SessionStateNames = new(StringComparer.Ordinal)
+    {
+        "_", "PWD", "OLDPWD", "SHLVL", "PS1", "PS2", "PS3", "PS4", "PROMPT", "RPROMPT", "PROMPT_COMMAND",
+        "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "COLUMNS", "LINES",
+        "HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE", "HISTTIMEFORMAT",
+        "BASHOPTS", "SHELLOPTS", "MAIL", "MAILCHECK", "TMUX", "TMUX_PANE", "STY", "WINDOW",
+        "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "SSH_ORIGINAL_COMMAND",
+        "XDG_RUNTIME_DIR", "XDG_SESSION_ID", "XDG_SESSION_TYPE", "XDG_SESSION_CLASS",
+        // The PowerShell engine reads this from the process to find its modules; an rc file's
+        // value would point the embedded SDK at a different module tree.
+        "PSModulePath",
+    };
+
+    /// <summary>
+    /// A variable that describes the probing shell itself or the daemon's own wiring, never the
+    /// user's environment. <c>XDG_RUNTIME_DIR</c> and <c>BEAGLETERM_*</c> decide where the daemon's
+    /// socket lives: one an rc file set must never move it.
+    /// </summary>
+    internal static bool IsShellSessionState(string name) =>
+        SessionStateNames.Contains(name)
+        || name.StartsWith("BASH_", StringComparison.Ordinal)
+        || name.StartsWith("BEAGLE", StringComparison.Ordinal);
+
+    internal static string[] SplitPath(string? path) =>
+        string.IsNullOrEmpty(path)
+            ? []
+            : path.Split(System.IO.Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>
+    /// The user's shell: <c>$SHELL</c> when it exists, else the passwd entry's, else bash, else sh.
+    /// A daemon started through <c>wsl.exe -e</c> may have no <c>$SHELL</c> at all.
+    /// </summary>
+    internal static string ResolveShell()
+    {
+        var shell = Environment.GetEnvironmentVariable("SHELL");
+        if (!string.IsNullOrWhiteSpace(shell) && File.Exists(shell)) return shell;
+        if (PasswdShell(Environment.UserName) is { } fromPasswd && File.Exists(fromPasswd)) return fromPasswd;
+        return File.Exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
+    }
+
+    private static string? PasswdShell(string user)
+    {
+        try
+        {
+            foreach (var line in File.ReadLines("/etc/passwd"))
+            {
+                var fields = line.Split(':');
+                if (fields.Length >= 7 && fields[0] == user) return fields[6].Trim();
+            }
+        }
+        catch { /* no passwd file to read: not an error, just no answer */ }
+        return null;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="shell"/> interactively (rc files) as a login shell (profile files),
+    /// stdin closed so it cannot stop on the tty, and reads its exported environment after a
+    /// marker — an rc file may print anything before it.
+    /// </summary>
+    internal static ProbeResult RunProbe(string shell, TimeSpan timeout)
+    {
+        var script = $"printf '\\n%s\\n' {Marker}; env -0 2>/dev/null || env";
+        var result = ProcessRunner.RunCappedAsync(shell, ["-ilc", script], CancellationToken.None,
+            new ProcessRunner.Options
+            {
+                Timeout = timeout,
+                NullStandardInput = true,
+                MaxOutputBytes = 4 * 1024 * 1024,
+            }).GetAwaiter().GetResult();
+
+        if (ParseReport(result.Stdout) is { } variables)
+            return new ProbeResult(variables, null);
+
+        return new ProbeResult(null, result.TimedOut
+            ? $"the shell did not answer within {timeout.TotalSeconds:F0}s"
+            : $"the shell exited ({result.ExitCode}) without reporting its environment");
+    }
+
+    private static readonly Regex VariableName = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The variables after the LAST marker line, or null when there is no marker or no PATH. NUL
+    /// separated when the host's <c>env</c> has <c>-0</c>, else one per line (a multi-line value is
+    /// then cut short, which is the most a plain <c>env</c> can say). Exported bash functions
+    /// (<c>BASH_FUNC_x%%</c>) and any other name that is not a variable name are dropped.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? ParseReport(string stdout)
+    {
+        var at = stdout.LastIndexOf(Marker + "\n", StringComparison.Ordinal);
+        if (at < 0) return null;
+        var body = stdout[(at + Marker.Length + 1)..];
+
+        var records = body.Contains('\0') ? body.Split('\0') : body.Split('\n');
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var record in records)
+        {
+            var eq = record.IndexOf('=');
+            if (eq <= 0) continue;
+            var name = record[..eq];
+            if (!VariableName.IsMatch(name)) continue;
+            variables[name] = record[(eq + 1)..];
+        }
+        return variables.ContainsKey("PATH") ? variables : null;
+    }
+
+    /// <summary>Replaces the shared prober with a fresh one. Test seam.</summary>
+    internal static void ResetForTest() => Shared = new Prober();
+
+    /// <summary>Installs a report in the shared prober as if the shell had made it. Test seam.</summary>
+    internal static void SetForTest(IReadOnlyDictionary<string, string> variables)
+    {
+        // Applicable regardless of platform, so a test can stand in for a Unix host on Windows.
+        var prober = new Prober(applicable: true);
+        prober.Set(variables);
+        Shared = prober;
+    }
+}

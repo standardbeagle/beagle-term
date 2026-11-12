@@ -18,7 +18,7 @@ import { send } from '$lib/stores/messages';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
-import { fallbackForegroundProcessId } from './desktop-shared';
+import { successorForegroundProcessId } from './desktop-shared';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
 export interface InlinePtyDockDeps {
@@ -114,9 +114,9 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
   function moveForegroundOff(desktopId: string, processId: string) {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop || desktop.foregroundProcessId !== processId) return;
-    const others = desktop.processes.filter((p) => p.id !== processId);
-    const fallback = fallbackForegroundProcessId(others);
-    if (fallback) ctx.setForeground(desktopId, fallback);
+    // A LIVE successor: an exited tile beside it would take the front and leave nothing to type into.
+    const next = successorForegroundProcessId(desktop.processes, processId);
+    if (next !== processId) ctx.setForeground(desktopId, next);
   }
 
   return { dockTerminal };

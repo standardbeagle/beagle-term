@@ -90,6 +90,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.resize", HandleProcessResize);
         Register("process.background", HandleProcessBackground);
         Register("process.foreground", HandleProcessForeground);
+        Register("process.resume", HandleProcessResume);
         Register("process.detach", HandleProcessDetach);
         Register("process.attach", HandleProcessAttach);
         Register("process.reportActivity", HandleReportActivity);
@@ -187,6 +188,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
+            managed.SuspensionChanged = PublishSuspension;
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
@@ -301,7 +303,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                 startedAt = m.StartedAt.ToString("O"),
                 exitedAt = m.ExitedAt?.ToString("O"),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
-                activity = ActivityWire(managed, now)
+                activity = ActivityWire(managed, now),
+                suspended = managed.IsSuspended
             });
         }
 
@@ -691,6 +694,77 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>
+    /// <c>process.resume</c>: continues a program that Ctrl+Z suspended (see <see cref="JobControlParent"/>).
+    /// Answers <c>resumed: false</c>, not an error, for one that was not suspended: a second click on
+    /// Resume, or a resume racing the program's own, is not a failure the user has to read.
+    /// </summary>
+    private async Task HandleProcessResume(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
+            return;
+        }
+
+        if (!_processIndex.TryGetValue(processId, out var managed))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
+        var resumed = await managed.ResumeAsync(cancellationToken);
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                processId,
+                resumed,
+                suspended = managed.IsSuspended
+            }, cancellationToken);
+        }
+    }
+
+    // processId -> (suspended, owner) last told. Per owner, like ActivityPublisher's record: a GUI that
+    // reconnects has heard nothing, and a program suspended while it was away must still come back docked.
+    private readonly Dictionary<string, (bool Suspended, string? Owner)> _suspensionSent = new();
+
+    /// <summary>
+    /// Tells a process's owner that it was suspended or resumed — when that changed, or when the owner
+    /// changed while it is suspended. Called on every change and by the activity publisher's tick.
+    /// </summary>
+    internal void PublishSuspension(ManagedProcess process)
+    {
+        if (!process.UnderJobParent) return;
+        var id = process.Model.Id;
+        var suspended = process.IsSuspended;
+        TryGetOwnerClient(id, out var owner);
+        var ownerId = owner?.Id;
+        lock (_suspensionSent)
+        {
+            var had = _suspensionSent.TryGetValue(id, out var previous);
+            if (had ? previous == (suspended, ownerId) : !suspended) return;
+            _suspensionSent[id] = (suspended, ownerId);
+        }
+        if (owner is null) return;
+        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+            suspended ? "process.suspended" : "process.resumed", new
+            {
+                processId = id,
+                sessionManagerId = process.Model.SessionManagerId,
+            }), CancellationToken.None);
+    }
+
     private async Task HandleProcessBackground(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -903,6 +977,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         _processIndex.TryRemove(processId, out _);
+        lock (_suspensionSent) _suspensionSent.Remove(processId);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
         var notification = JsonRpcProtocol.SerializeNotification("process.exited", new

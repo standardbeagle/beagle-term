@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, mergeRules, planRecordedRestart, planRestart, planTileRestart, programName, restartInvocation
+  DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, hasOption, mergeRules, planRecordedRestart, planRestart, planTileRestart, programIndex,
+  programName, restartInvocation
 } from './process-resume';
 
 const rules = mergeRules(undefined);
@@ -72,6 +73,106 @@ describe('restartInvocation', () => {
 
   it('ships rules for claude and opencode', () => {
     expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode']);
+  });
+});
+
+describe('a chosen option is recognised the way an option parser reads it', () => {
+  const args = (line: string) => restartInvocation(line, '/p', DEFAULT_RESUME_RULES).args;
+
+  it.each([
+    ['claude --resume=abc123', ['--resume=abc123']],
+    ['claude --continue=yes', ['--continue=yes']],
+    ['claude -vc', ['-vc']],
+    ['claude -rabc', ['-rabc']],
+    ['opencode --session=ses_1', ['--session=ses_1']],
+    ['opencode --prompt=hi', ['--prompt=hi']],
+  ])('%s is left alone', (line, expected) => {
+    expect(args(line)).toEqual(expected);
+  });
+
+  it('a claude one-shot (-p / --print) gets no --continue', () => {
+    expect(args('claude -p "what is 2+2"')).toEqual(['-p', 'what is 2+2']);
+    expect(args('claude --print hi')).toEqual(['--print', 'hi']);
+    expect(args('env A=1 claude -p hi')).toEqual(['A=1', 'claude', '-p', 'hi']);
+  });
+
+  it('a longer option that merely starts the same is not the option', () => {
+    expect(args('claude --resume-later')).toEqual(['--continue', '--resume-later']);
+    expect(args('claude --model opus')).toEqual(['--continue', '--model', 'opus']);
+  });
+
+  it('words after -- are operands, not options', () => {
+    expect(args('claude -- -c')).toEqual(['--continue', '--', '-c']);
+    expect(hasOption(['--', '-c'], '-c')).toBe(false);
+  });
+});
+
+describe('programIndex sees the program behind what runs it', () => {
+  it.each([
+    [['claude'], 0],
+    [['A=1', 'claude'], 1],
+    [['A=', 'claude'], 1],
+    [['nohup', 'claude'], 1],
+    [['nohup', '--', 'claude'], 2],
+    [['exec', 'claude'], 1],
+    [['exec', '-cl', '-a', 'name', 'claude'], 4],
+    [['command', 'claude'], 1],
+    [['command', '-p', 'claude'], 2],
+    [['time', 'claude'], 1],
+    [['time', '-p', 'claude'], 2],
+    [['time', '-f', '%e', '-o', 'out', 'claude'], 5],
+    [['time', '--format=%e', 'claude'], 2],
+    [['nice', 'claude'], 1],
+    [['nice', '-n', '5', 'claude'], 3],
+    [['nice', '-n5', 'claude'], 2],
+    [['nice', '-10', 'claude'], 2],
+    [['nice', '--adjustment=5', 'claude'], 2],
+    [['nice', '--adjustment', '5', 'claude'], 3],
+    [['env', 'claude'], 1],
+    [['env', 'A=1', 'B=', 'claude'], 3],
+    [['env', '-i', 'claude'], 2],
+    [['env', '-', 'A=1', 'claude'], 3],
+    [['env', '-0', '-v', 'claude'], 3],
+    [['env', '-u', 'FOO', 'claude'], 3],
+    [['env', '-uFOO', 'claude'], 2],
+    [['env', '-iu', 'FOO', 'claude'], 3],
+    [['env', '--unset=FOO', 'claude'], 2],
+    [['env', '--unset', 'FOO', 'claude'], 3],
+    [['env', '-C', '/x', 'claude'], 3],
+    [['env', '--chdir=/x', 'claude'], 2],
+    [['env', '--', 'A=1', 'claude'], 3],
+    [['/usr/bin/env', 'A=1', '/usr/bin/nohup', 'nice', '-n', '5', 'claude'], 6],
+    [['A=1', 'env', 'B=2', 'nohup', 'claude'], 4],
+  ])('%j -> %i', (parts, at) => {
+    expect(programIndex(parts)).toBe(at);
+  });
+
+  it.each([
+    [[]],
+    [['env']],
+    [['env', 'A=1']],
+    [['A=1']],
+    [['nohup']],
+    [['nice', '-n', '5']],
+    [['command', '-v', 'claude']],
+    [['command', '-pV', 'claude']],
+    [['env', '-S', 'claude --x']],
+    [['env', '--split-string=claude --x']],
+    [['env', '-iS', 'claude']],
+  ])('%j runs no program to find', (parts) => {
+    expect(programIndex(parts)).toBe(-1);
+  });
+
+  it('keeps the whole prefix on a restart and resumes the program behind it', () => {
+    const r = restartInvocation('nice -n 5 nohup claude --model opus', '/p', DEFAULT_RESUME_RULES);
+    expect([r.command, ...r.args]).toEqual(['nice', '-n', '5', 'nohup', 'claude', '--continue', '--model', 'opus']);
+    expect(r.ruleId).toBe('claude');
+  });
+
+  it('a line whose program cannot be found is run as recorded', () => {
+    const r = restartInvocation('command -v claude', '/p', DEFAULT_RESUME_RULES);
+    expect([r.command, ...r.args]).toEqual(['command', '-v', 'claude']);
+    expect(r.ruleId).toBeUndefined();
   });
 });
 

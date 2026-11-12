@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Utilities;
 
 // Launcher mode first, before anything else runs: a session runspace started this executable in
 // place of a native command so that command gets the session's environment
@@ -487,10 +488,23 @@ static async Task<int> RunScriptAsync(string[] args)
 /// </summary>
 static void WarmPowerShellInBackground()
 {
+    // The user's shell environment first, and alone. Every child this daemon starts is built from
+    // the process environment, so the rc files' PATH has to be in it: applied here once, for the
+    // daemon's life (UserShellEnvironment). It is asked BEFORE the prewarm, not beside it: on a
+    // cold WSL daemon the two together stretched the shell's answer past its old 5s deadline, the
+    // failure was cached, and every session on that daemon ran with the bare
+    // `wsl.exe -e sh -c` PATH — `env claude` not found, the distro's node instead of the user's.
+    UserShellEnvironment.ApplyToProcessWhenReady(m => ServerLog.Log(m, "shell-env"));
+    var shellEnvironment = UserShellEnvironment.StartProbe(m => ServerLog.Log(m, "shell-env"));
+
     var thread = new Thread(() =>
     {
         try
         {
+            // Bounded: a shell that never answers must not leave the daemon cold for good. The
+            // probe keeps running past this and applies its answer whenever it lands.
+            shellEnvironment.Wait(TimeSpan.FromSeconds(15));
+
             var sw = System.Diagnostics.Stopwatch.StartNew();
             using var jobs = new BeagleJobManager(() => Environment.CurrentDirectory);
             using var host = PowerShellWarmup.Serialize("prewarm", () =>
