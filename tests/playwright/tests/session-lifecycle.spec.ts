@@ -132,7 +132,7 @@ test('Ctrl+C before the daemon has started the command still cancels it', async 
 
     // Stopped where it stood: the cancel is sent the moment the daemon names the command, and the
     // block settles as cancelled long before Start-Sleep 60 could have finished.
-    const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+    const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
     await expect(block.locator('.badge.cancelled')).toBeVisible({ timeout: 20_000 });
     await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
   } finally {

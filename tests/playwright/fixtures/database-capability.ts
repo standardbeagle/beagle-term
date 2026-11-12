@@ -65,7 +65,7 @@ export async function seedSqliteDatabase(
     `Write-Output ('__BEAGLE_DB__' + $db)`,
   ].join('; ');
   await runCommand(page, command);
-  const output = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const output = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(output).toContainText(/__BEAGLE_DB__|__BEAGLE_NO_SQLITE3__/);
   const text = await output.locator('.output-block').last().innerText();
   if (text.includes('__BEAGLE_NO_SQLITE3__')) return null;

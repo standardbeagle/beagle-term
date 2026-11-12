@@ -110,7 +110,7 @@ test.describe('Command execution during desktop switch', () => {
     }
 
     // All 5 execution blocks should be present
-    const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+    const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
     await expect(blocks).toHaveCount(5, { timeout: 15_000 });
 
     // All outputs should be visible.

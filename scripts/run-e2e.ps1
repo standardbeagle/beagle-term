@@ -342,7 +342,20 @@ if ($forward.Count -gt 0) {
     # them. What it does get is the one check that saves the most time: a dead server makes
     # every test fail in a way that reads as a product bug, so say so before running any.
     $down = @()
-    if (-not (Test-Url $backendHealth)) { $down += "backend (:5280) is not answering. Start it with:`n    $backendCommand" }
+    # The specs need the E2E backend, not just A backend: the plain dev one answers /health the
+    # same, but has no mock agents (the /ai specs then talked to the real Copilot and timed out on
+    # its answer), runs the `dev` instance's database, and cannot approve a server replacement
+    # headless. Both are named `backend` and the port's owner is System, so ask the processes.
+    $e2eBackend = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*start-backend-e2e.ps1*' }).Count -gt 0
+    if (-not $e2eBackend -or -not (Test-Url $backendHealth)) {
+        $why = if (Test-Url $backendHealth) { 'the backend on :5280 is the dev one, not backend-e2e' } else { 'backend (:5280) is not answering' }
+        if (Restart-Backend $why) {
+            Clear-OrphanedDeployLocks
+        } else {
+            $down += "backend-e2e did not come up healthy. Start it with:`n    $backendCommand"
+        }
+    }
     # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
     # the same specs on every targeted rerun, which is exactly when nobody suspects the server.
     if ($why = Confirm-Frontend)        { $down += $why }

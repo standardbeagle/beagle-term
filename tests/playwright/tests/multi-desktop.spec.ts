@@ -51,7 +51,7 @@ test.describe('Multi-desktop output isolation', () => {
     await startSessionOnNewDesktop(page);
 
     // Desktop 2 should have no execution output
-    const activeExecs = page.locator('.desktop-content:not(.hidden) .execution-block');
+    const activeExecs = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
     await expect(activeExecs).toHaveCount(0);
 
     // Run a different command on Desktop 2
@@ -91,7 +91,7 @@ test.describe('Multi-desktop output isolation', () => {
     await expect(tabs(page).nth(1)).toHaveClass(/active/);
 
     // Desktop 2 should have no execution output from Desktop 1's command
-    const d2Execs = page.locator('.desktop-content:not(.hidden) .execution-block');
+    const d2Execs = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
     await expect(d2Execs).toHaveCount(0);
 
     // Switch back to Desktop 1 after the command completes

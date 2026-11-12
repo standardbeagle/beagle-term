@@ -43,7 +43,7 @@ test('Ctrl+C when idle does not crash and textarea stays enabled', async ({ loca
 // escalates to Dismiss, which ends the block in the page alone.
 
 const activeBlocks = (page: import('@playwright/test').Page) =>
-  page.locator('.desktop-content:not(.hidden) .execution-block');
+  page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
 
 /** Drop the page's outbound `sm:cancel` frames, so the server never hears the stop. */
 async function swallowCancels(page: import('@playwright/test').Page, on: boolean): Promise<void> {

@@ -33,7 +33,7 @@ import {
 async function runCleanup(p: Page, command: string): Promise<void> {
   await textarea(p).fill(command);
   await textarea(p).press('Enter');
-  const block = p.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const block = p.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(block).toContainText('Remove-Item', { timeout: 30_000 });
   await expect(block.locator('.badge.success')).toBeVisible({ timeout: 30_000 });
 }
@@ -179,7 +179,7 @@ test.describe('slash commands from WSL session', () => {
     // restart in the full run) /edit opened the file before Set-Content had run and showed it empty.
     // The read is a daemon file op, not a pipeline queued behind the command.
     await runCommand(wslPage, `Set-Content -Path "/tmp/beagle-e2e-read.txt" -Value "${testContent}"`);
-    await expect(wslPage.locator('.desktop-content:not(.hidden) .execution-block').last().locator('.badge.success'))
+    await expect(wslPage.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last().locator('.badge.success'))
       .toBeVisible({ timeout: 30_000 });
 
     await textarea(wslPage).fill('/edit /tmp/beagle-e2e-read.txt');

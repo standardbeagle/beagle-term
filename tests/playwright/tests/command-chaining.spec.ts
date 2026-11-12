@@ -17,7 +17,7 @@ test('queued commands run sequentially on the same session', async ({ localPage:
   await ta.fill('Write-Output "queue-second"');
   await ta.press('Enter');
 
-  await expect(page.locator('.desktop-content:not(.hidden) .execution-block')).toHaveCount(2, {
+  await expect(page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block')).toHaveCount(2, {
     timeout: 10_000,
   });
   await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });

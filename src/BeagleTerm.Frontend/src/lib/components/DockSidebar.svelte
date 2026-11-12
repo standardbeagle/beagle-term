@@ -86,7 +86,7 @@
 
   // The store decides visibility from this, and the status bar reads it for its indicator.
   $effect(() => {
-    dockStore.setContentCount(contentCount);
+    dockStore.setContentCount(contentCount, desktop.id);
   });
 
   function stopAll() {

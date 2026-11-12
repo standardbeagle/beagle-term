@@ -848,6 +848,31 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
   }
 }
 
+/**
+ * End every process docked on the active desktop: bring each one back (↗, which also puts it in
+ * front) and close its tab. A docked process is a desktop process that resetAppState leaves
+ * running on purpose, and the worker page is shared — so a spec that docks a terminal and stops
+ * there hands the next spec an extra card (dock-app-surface's `sleep 300` pwsh did exactly that).
+ */
+export async function closeDockedProcesses(page: Page): Promise<void> {
+  const rail = page.locator("aside.dock-sidebar");
+  const cards = rail.locator(".dock-card");
+  for (let i = 0; i < 10; i++) {
+    const count = await cards.count();
+    if (count === 0) return;
+    // Cards on a put-away rail are still docked, just not visible.
+    if (!(await rail.isVisible().catch(() => false))) {
+      await page.locator(".status-btn.dock-toggle").click();
+      await expect(rail).toBeVisible({ timeout: 5_000 });
+    }
+    await cards.first().locator(".dock-restore").click();
+    const tab = page.locator(".process-taskbar .process-tab.active");
+    await tab.click({ button: "right" });
+    await page.locator(".context-menu .context-menu-item", { hasText: /^Close$/ }).click();
+    await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
+  }
+}
+
 export async function resetAppState(page: Page): Promise<void> {
   // ── Step -1: a session an earlier spec's closeAllSessions() ended ───────────
   // The worker-scoped localPage outlives spec files, and a spec that resets the backend in its

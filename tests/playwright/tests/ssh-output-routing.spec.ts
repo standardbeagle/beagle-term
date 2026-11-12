@@ -91,7 +91,7 @@ test.describe('FgLz19G0No8N — SSH output routes by emitting session, not focus
     // and zero output blocks containing the marker.
     await switchTo(page, 0);
     await page.waitForTimeout(500); // allow any stale renders to flush
-    const aExecCount = await page.locator('.desktop-content:not(.hidden) .execution-block').count();
+    const aExecCount = await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').count();
     expect(aExecCount, 'local desktop A should have no executions').toBe(0);
 
     const aTexts = await executionOutput(page).allInnerTexts().catch(() => []);

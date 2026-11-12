@@ -261,7 +261,7 @@ export type TerminalOutput =
   | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string }
   | { type: 'ai-response'; content: string; done: boolean };
 
-// Extended TerminalOutput with widget support (used in BackgroundSidebar)
+// Extended TerminalOutput with widget support (used by the dock's background lists)
 export type RichTerminalOutput =
   | TerminalOutput
   | { type: 'widget'; widget: WidgetData };

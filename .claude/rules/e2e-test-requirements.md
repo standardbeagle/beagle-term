@@ -105,5 +105,7 @@ FD 路需遠端有 .NET 10+。SC 路自足，無需 dotnet。連時後端探針�
 ## 選擇器陷阱
 
 - 背景板已併入 dock。右欄用 `aside.dock-sidebar`。恆在 DOM。空或收則以 CSS 隱。`.sidebar` 唯桌之 `nav.sidebar`。
+- 錄中之塊用 `.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block`。dock 之終端、背景籤之活終端。其塊不卸。藏於 `.exec-slot.parked`（display:none）以存其屏。工作頁跨 spec 共用。故 `.last()` 或得他 spec 所遺之藏塊。數亦多一。
+- `.xterm` 勿點其中。行中之塊唯示有出之行。`.xterm` 仍全高。其中被裁。點落 `.output-container`。點左上（`{ position: { x: 20, y: 6 } }`）。如 `focusXterm`。
 - `.execution-block` 乃真。非 `.execution`。Svelte 混組件樣式。然類名存於 DOM。
 - `.tab-new` 鈕居 DesktopSidebar。非 TabBar。

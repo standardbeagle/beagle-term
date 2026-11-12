@@ -56,6 +56,8 @@ function createDockStore() {
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
   let openedEmpty = $state(false);
+  /** Which desktop `contentCount` was last reported for (plain: only compared, never rendered). */
+  let countScope: string | undefined;
 
   /** Aborts the in-flight pref reads on cleanup, so a late reply cannot land in a reset store. */
   let lifetime: AbortController | null = null;
@@ -106,9 +108,13 @@ function createDockStore() {
    * More than before means new work arrived (a task, a job, a docked process): it brings a
    * put-away rail back, whichever path added it. Less never does.
    */
-  function setContentCount(next: number): void {
+  function setContentCount(next: number, scope?: string): void {
+    // The count is the ACTIVE desktop's: switching to a fuller desktop raises it without
+    // anything new arriving, and must not undo the user putting the rail away.
+    const sameScope = scope === countScope;
+    countScope = scope;
     if (next === contentCount) return;
-    if (next > contentCount) hidden = false;
+    if (next > contentCount && sameScope) hidden = false;
     contentCount = next;
   }
 
@@ -271,6 +277,7 @@ function createDockStore() {
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
+    countScope = undefined;
     hidden = false;
     openedEmpty = false;
   }

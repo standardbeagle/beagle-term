@@ -68,7 +68,7 @@ test.describe('Remote session persistence across restart', () => {
 
       // The reconnected session is live — a command round-trips on the remote host.
       await runCommand(page, 'Write-Output "reattached-and-alive"');
-      await expect(page.locator('.desktop-content:not(.hidden) .execution-block').last())
+      await expect(page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last())
         .toContainText('reattached-and-alive', { timeout: 20_000 });
     } finally {
       await ctx.close();

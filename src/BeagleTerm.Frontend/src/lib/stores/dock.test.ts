@@ -270,6 +270,18 @@ describe('dockStore visibility', () => {
     expect(dockStore.visible).toBe(true);
   });
 
+  it('switching to a fuller desktop does not bring a put-away rail back', () => {
+    dockStore.setContentCount(1, 'd1');
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(false);
+    // Desktop d2 holds more: that is not new work arriving.
+    dockStore.setContentCount(3, 'd2');
+    expect(dockStore.visible).toBe(false);
+    // Something new on d2 is.
+    dockStore.setContentCount(4, 'd2');
+    expect(dockStore.visible).toBe(true);
+  });
+
   it('reveal() takes a put-away rail out of hiding', () => {
     dockStore.setContentCount(1);
     dockStore.toggleVisible();

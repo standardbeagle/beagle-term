@@ -44,7 +44,7 @@ export async function seedGitRepository(page: Page, channel: GitChannel): Promis
     `Write-Output ('__BEAGLE_CWD__' + $repo)`,
   ].join('; ');
   await runCommand(page, command);
-  const output = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const output = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(output).toContainText(`__BEAGLE_CWD__`);
   const text = await output.locator('.output-block').last().innerText();
   const marker = text.match(/__BEAGLE_CWD__(.+)/);

@@ -233,7 +233,7 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     await page.keyboard.press('Enter');
     await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 15_000 });
 
-    const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+    const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
     await block.locator('[data-testid="execution-dock"]').click();
 
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });

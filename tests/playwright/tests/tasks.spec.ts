@@ -35,7 +35,7 @@ test.describe('tasks', () => {
     await expect(page.locator('[data-testid="task-card"]')).toHaveCount(0, { timeout: 30_000 });
 
     await runCommand(page, `git -C '${repo}' worktree list`);
-    const out = await page.locator('.desktop-content:not(.hidden) .execution-block').last().innerText();
+    const out = await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last().innerText();
     expect(out).not.toContain('.task-');
   });
 });

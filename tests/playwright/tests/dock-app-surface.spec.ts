@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand } from '../fixtures/index';
+import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
 
 /**
  * A docked terminal is hidden, so its card is all you see. A program can say what it is doing in-band
@@ -14,6 +14,12 @@ test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
+  await closeDockedProcesses(localPage);
+});
+
+// The program sleeps for five minutes on the dock; the next spec on this worker page must not inherit it.
+test.afterEach(async ({ localPage }) => {
+  await closeDockedProcesses(localPage);
 });
 
 function encodedPwsh(script: string): string {
@@ -33,7 +39,7 @@ test('a docked program\'s status, progress and last lines show on its card', asy
   await textarea(page).fill(`/x pwsh -NoProfile -NoLogo -EncodedCommand ${encodedPwsh(script)}`);
   await textarea(page).press('Enter');
 
-  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   // By name, never `.last()`: until the /x block renders, the last block is `git --version`, itself
   // an inline terminal that stays live (and dockable) for the ~2s ConPTY drain after it exits —
   // and the git block was what got docked.

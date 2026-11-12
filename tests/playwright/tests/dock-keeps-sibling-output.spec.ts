@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand } from '../fixtures/index';
+import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
 
 /**
  * Docking a terminal takes its block out of the transcript. The blocks around it — a `git --version`
@@ -15,6 +15,12 @@ test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
+  // The worker page is shared: a terminal another spec left docked would be a second card here.
+  await closeDockedProcesses(localPage);
+});
+
+test.afterEach(async ({ localPage }) => {
+  await closeDockedProcesses(localPage);
 });
 
 test('a block run before a dock still shows its output after docking, scrolling and switching tabs', async ({
@@ -23,7 +29,9 @@ test('a block run before a dock still shows its output after docking, scrolling 
   test.setTimeout(120_000);
 
   await runCommand(page, 'git --version');
-  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  // The transcript's blocks: a docked terminal's block stays mounted (parked, display:none) so its
+  // screen survives, and is not part of the transcript the user sees.
+  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   const gitBlock = blocks.first();
   // Done, as the user's was: on Windows the daemon reports a ConPTY child's exit after a drain of
   // up to ~2s, and until then the block is (correctly) still a live terminal.
@@ -64,7 +72,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await tabs.filter({ hasText: 'PowerShell' }).click();
   await expect(tabs.filter({ hasText: 'PowerShell' })).toHaveClass(/active/);
 
-  const gitAgain = page.locator('.desktop-content:not(.hidden) .execution-block').filter({ hasText: 'git --version' });
+  const gitAgain = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').filter({ hasText: 'git --version' });
   await expect(gitAgain).toHaveCount(1);
   await expect(gitAgain).toContainText('git version', { timeout: 10_000 });
   await expect(gitAgain).not.toContainText('Could not attach');

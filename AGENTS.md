@@ -96,7 +96,9 @@ name if down, restarted if it started before the newest file under `src/` — a 
 serves a spec's `import('/src/lib/stores/…')` a different module instance than the page's after
 a store edit, which failed the same two specs on every run; another checkout's server on :5273
 stops the run instead), backend restarted and healthy. Targeted runs (`e2e1`) get the same
-frontend check. It sets the fixtures up **once**, before batch 1, and a setup
+frontend check, and replace a backend that is down or is the plain dev one with `backend-e2e`:
+the dev backend answers `/health` identically but has no mock agents, so the `/ai` specs reached
+the real Copilot and timed out on its answer. It sets the fixtures up **once**, before batch 1, and a setup
 failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
 under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
 every failing batch, and its page snapshots in `batch-<n>-artifacts/` — the next playwright

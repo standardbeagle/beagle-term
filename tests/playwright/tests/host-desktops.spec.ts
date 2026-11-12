@@ -149,21 +149,21 @@ test.describe('Desktops owned by a host daemon', () => {
       // The attached desktop is the active tab: its transcript came back, and it is the same
       // runspace (still in /tmp), not a new one.
       await expect(connLabel(b)).toContainText(fragment, { timeout: 120_000 });
-      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').filter({ hasText: 'host-desktop-marker' }))
+      await expect(b.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').filter({ hasText: 'host-desktop-marker' }))
         .not.toHaveCount(0, { timeout: 60_000 });
       await runCommand(b, 'Get-Location | Select-Object -ExpandProperty Path');
-      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('/tmp', { timeout: 30_000 });
+      await expect(b.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last()).toContainText('/tmp', { timeout: 30_000 });
 
       // Two pages are attached to one shell now. B's work lands in the shell A also holds, and A is
       // neither dropped nor blank: it still runs commands, in the same cwd, on the same runspace.
       await runCommand(b, 'Write-Output "from-b"');
       await runCommand(a, 'Get-Location | Select-Object -ExpandProperty Path');
-      await expect(a.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('/tmp', { timeout: 60_000 });
+      await expect(a.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last()).toContainText('/tmp', { timeout: 60_000 });
       await runCommand(a, 'Write-Output "from-a"');
-      await expect(a.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('from-a', { timeout: 30_000 });
+      await expect(a.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last()).toContainText('from-a', { timeout: 30_000 });
       // The daemon serialises them: a third look from B still shows its own command and a live shell.
       await runCommand(b, 'Write-Output "b-again"');
-      await expect(b.locator('.desktop-content:not(.hidden) .execution-block').last()).toContainText('b-again', { timeout: 30_000 });
+      await expect(b.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last()).toContainText('b-again', { timeout: 30_000 });
     } finally {
       if (a) await shutdownActiveDesktop(a);
       await ctxA.close();

@@ -311,7 +311,7 @@ async function registerPageSession(page: Page): Promise<void> {
 
 test('a terminal whose start gets no answer ends in an error instead of running for good', async ({ localPage: page }) => {
   test.setTimeout(120_000);
-  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   const before = await blocks.count();
   // The spawn never reaches the backend, so nothing will ever answer it or heartbeat for it.
   await dropOutbound(page, ['process:spawn']);
@@ -345,14 +345,17 @@ test('stopping a terminal ends what was running in it, not just its shell (Windo
   // command rebinds it (a `/x` spawn would be refused with "Session manager not found").
   await registerPageSession(page);
 
-  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   const before = await blocks.count();
   await textarea(page).fill('/x cmd');
   await textarea(page).press('Enter');
   await expect(blocks).toHaveCount(before + 1, { timeout: 10_000 });
   const block = blocks.last();
   await expect(block.locator('.xterm')).toBeVisible({ timeout: 20_000 });
-  await block.locator('.xterm').click();
+  // Near the top-left, where the rows are: a running block shows only the rows with output while
+  // `.xterm` keeps its full height, so its centre can be clipped and the click lands on the
+  // transcript instead (focusXterm does the same).
+  await block.locator('.xterm').click({ position: { x: 20, y: 6 } });
   // This block's own terminal: the worker page holds earlier tests' terminals too.
   await expect.poll(() => block.locator('.xterm-rows').innerText(), { timeout: 15_000 }).toMatch(/>\s*$/m);
   // Typed into THIS terminal's own input, and echoed before Enter: in the batch, page-level keys
@@ -434,7 +437,7 @@ test('/ai Stop ends an answer whose agent never finishes, and its session is gon
   // "[hang]": the mock agent answers and never finishes its turn.
   await textarea(page).fill('/explain [hang] e2e-ai-stop');
   await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(block, 'the /ai answer never streamed').toContainText('Echo:', { timeout: 60_000 });
   await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
 
@@ -452,7 +455,7 @@ test('a page reloaded mid-answer leaves no /ai session behind', async ({ localPa
   // "[slow]": the turn ends 8s after it starts — after this page has gone.
   await textarea(page).fill('/explain [slow] e2e-ai-reload');
   await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(block).toContainText('Echo:', { timeout: 60_000 });
 
   // The reload drops the only reader. The GUI's bridge to the daemon survives it, so the daemon
@@ -472,7 +475,7 @@ test('an abandoned /ai answer whose agent never finishes is ended by its lifetim
   // E2E backend, BEAGLE_COPILOT_ONESHOT_MAX_SECONDS; 15 min otherwise).
   await textarea(page).fill('/explain [hang] e2e-ai-cap');
   await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await expect(block).toContainText('Echo:', { timeout: 60_000 });
   await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
 
@@ -488,7 +491,7 @@ async function clearBlocks(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));
   });
-  await expect(page.locator('.desktop-content:not(.hidden) .execution-block')).toHaveCount(0, { timeout: 5_000 });
+  await expect(page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block')).toHaveCount(0, { timeout: 5_000 });
 }
 
 // One SSH session for everything that needs a live remote. Each of these used to be its own test
@@ -551,7 +554,7 @@ test('on an SSH host: the attach dialog, a named pipe, real downloads and silent
         await runCommand(page, `Set-Content -NoNewline -Path /tmp/beagle-e2e-ok.json -Value '{"e2e":"after-fifo-ok"}'`);
         // Both must exist, the pipe AS a pipe — or the refusal below proves nothing.
         await runCommand(page, "Get-Item /tmp/beagle-e2e-fifo.json, /tmp/beagle-e2e-ok.json | ForEach-Object { 'e2e-kind ' + $_.Name + ' ' + $_.UnixMode }");
-        const listing = await page.locator('.desktop-content:not(.hidden) .execution-block').last().innerText();
+        const listing = await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last().innerText();
         expect.soft(listing, 'the named pipe was not created on the host').toMatch(/beagle-e2e-fifo\.json p/);
         expect.soft(listing).toContain('beagle-e2e-ok.json');
 
