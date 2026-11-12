@@ -46,6 +46,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { routeBlockedNotification } from '$lib/stores/blocked-notification-route';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -437,19 +438,14 @@
     // flash and OS signal that persist until the user looks — not to a toast that fades while
     // the process sits there waiting. Registered here because routing needs the desktop and
     // attention stores, and the notification store cannot import the desktop store (which
-    // already imports it back). Returning false means "no desktop claims this source", and the
-    // store then falls back to a toast that never auto-dismisses.
-    notificationStore.setBlockedRouter((n) => {
-      const desktopId = desktopStore.findDesktopForNotificationSource(n.sourceId);
-      if (!desktopId) return false;
-      attentionStore.request(desktopId, `notification:${n.groupKey ?? n.sourceId}`, n.title, {
-        desktopName: desktopStore.desktops.find((d) => d.id === desktopId)?.name,
-        kind: 'needs-input',
-        // Already in the drawer: the notification store records every backend notification.
-        logged: true
-      });
-      return true;
-    });
+    // already imports it back). See routeBlockedNotification for why the signal is not durable.
+    notificationStore.setBlockedRouter((n) =>
+      routeBlockedNotification(n, {
+        findDesktop: (sourceId) => desktopStore.findDesktopForNotificationSource(sourceId),
+        desktopName: (id) => desktopStore.desktops.find((d) => d.id === id)?.name,
+        request: attentionStore.request
+      })
+    );
     notificationStore.initialize();
     modelHistoryStore.initialize();
     dockStore.initialize();

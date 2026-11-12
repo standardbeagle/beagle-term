@@ -11,6 +11,8 @@ const chimes = vi.fn();
 vi.mock('$lib/utils/attention-sound', () => ({ playAttentionChime: () => chimes() }));
 
 const { attentionStore } = await import('./attention.svelte');
+const { routeBlockedNotification } = await import('./blocked-notification-route');
+import type { FrontendNotification } from '$lib/types/notification-types';
 
 function requests() {
   return sent.filter((m) => m.type === 'attention:request');
@@ -392,5 +394,62 @@ describe('attention: one wording, one history', () => {
     attentionStore.request('d2', 'chat', 'Claude finished', { durable: false });
     expect(titles()).toEqual(['Something needs your input', 'Finished']);
     expect(attentionStore.reasonsFor('d2').map((r) => r.reason)).toEqual(['Claude finished']);
+  });
+});
+
+/**
+ * A Blocked notification is inferred from terminal output ("Continue? [y/n]"), and nothing reports
+ * when it is answered. As a durable source it was never cleared: every blur re-lit it and flashed
+ * the taskbar, and coming back put the light straight down — a flash with nothing to explain it.
+ */
+describe('a Blocked notification from terminal output', () => {
+  const blocked = {
+    id: 'n1', sourceId: 'pty-1', source: 'ptySession', severity: 'inputRequired',
+    title: 'Waiting for input', message: 'Continue? [y/n]', timestamp: '', demand: 'Blocked'
+  } as FrontendNotification;
+  let desktopFor: string | undefined;
+  const deps = {
+    findDesktop: () => desktopFor,
+    desktopName: () => 'Main',
+    request: attentionStore.request
+  };
+
+  beforeEach(() => {
+    attentionStore.reset();
+    sent.length = 0;
+    desktopFor = 'd1';
+    attentionStore.noteActiveDesktop('d1');
+  });
+
+  it('flashes once, not again on every blur after the user has looked', () => {
+    attentionStore.noteWindowFocus(false, null);
+    expect(routeBlockedNotification(blocked, deps)).toBe(true);
+    expect(requests()).toHaveLength(1);
+
+    attentionStore.noteWindowFocus(true, 'd1');
+    expect(attentionStore.isWaiting('d1')).toBe(false);
+
+    attentionStore.noteWindowFocus(false, null);
+    attentionStore.noteWindowFocus(true, 'd1');
+    attentionStore.noteWindowFocus(false, null);
+    expect(requests()).toHaveLength(1);
+    expect(attentionStore.anyWaiting).toBe(false);
+  });
+
+  it('lights a background desktop as a question until the user opens it', () => {
+    desktopFor = 'd2';
+    routeBlockedNotification(blocked, deps);
+    expect(attentionStore.urgencyFor('d2')).toBe('needs-input');
+
+    attentionStore.noteActiveDesktop('d2');
+    attentionStore.noteActiveDesktop('d1');
+    expect(attentionStore.isWaiting('d2')).toBe(false);
+    expect(requests()).toHaveLength(1);
+  });
+
+  it('leaves the notification to a toast when no desktop claims its source', () => {
+    desktopFor = undefined;
+    expect(routeBlockedNotification(blocked, deps)).toBe(false);
+    expect(requests()).toHaveLength(0);
   });
 });
