@@ -4,6 +4,9 @@ import {
   isTerminalEscapeChord,
   shouldYieldToTerminal,
   terminalTakesKey,
+  unclaimedTerminalKey,
+  isTerminalPasteChord,
+  isTerminalCopyChord,
   TERMINAL_ESCAPE_CHORD
 } from './terminal-focus';
 
@@ -135,5 +138,77 @@ describe('terminalTakesKey', () => {
   ])('agrees with shouldYieldToTerminal for %s', (k, mods) => {
     const ev = key(k, mods);
     expect(terminalTakesKey(ev)).toBe(shouldYieldToTerminal(ev, docWithFocus(true)));
+  });
+});
+
+/**
+ * What happens to a key xterm did NOT turn into program input. It used to fall through to the page
+ * and then to WebView2's accelerators: Ctrl+Shift+R reloaded the app out from under a running
+ * program, Ctrl+Shift+I/C opened DevTools, Ctrl+= zoomed. A focused terminal keeps those; it must
+ * still let through everything that types text, or AltGr and IME input would break.
+ */
+describe('unclaimedTerminalKey', () => {
+  it.each([
+    ['r', { ctrlKey: true, shiftKey: true }],   // hard reload
+    ['R', { ctrlKey: true, shiftKey: true }],
+    ['I', { ctrlKey: true, shiftKey: true }],   // DevTools
+    ['J', { ctrlKey: true, shiftKey: true }],
+    ['=', { ctrlKey: true }],                   // zoom
+    ['-', { ctrlKey: true }],
+    ['0', { ctrlKey: true }],
+    ['p', { ctrlKey: true, shiftKey: true }],
+    ['1', { ctrlKey: true }],
+    ['F13', {}],
+    ['ArrowUp', { ctrlKey: true, shiftKey: true }]
+  ])('keeps %s from the browser', (k, mods) => {
+    expect(unclaimedTerminalKey(key(k, mods), true)).toBe('swallow');
+  });
+
+  it.each([
+    ['v', { ctrlKey: true }],
+    ['V', { ctrlKey: true, shiftKey: true }],
+    ['Insert', { shiftKey: true }]
+  ])('leaves %s to the browser so its native paste event reaches the program', (k, mods) => {
+    expect(unclaimedTerminalKey(key(k, mods), true)).toBe('paste');
+  });
+
+  it.each([
+    ['C', { ctrlKey: true, shiftKey: true }],
+    ['Insert', { ctrlKey: true }]
+  ])('copies the selection on %s (Ctrl+Shift+C used to open the DevTools inspector)', (k, mods) => {
+    expect(unclaimedTerminalKey(key(k, mods), true)).toBe('copy');
+  });
+
+  it('does not take Ctrl+C as copy: it is the program\'s interrupt', () => {
+    expect(isTerminalCopyChord(key('c', { ctrlKey: true }))).toBe(false);
+  });
+
+  it('does not take Win/Meta+V (OS clipboard history) as a paste', () => {
+    expect(isTerminalPasteChord(key('v', { metaKey: true }))).toBe(false);
+  });
+
+  it.each([
+    ['a', {}],
+    ['A', { shiftKey: true }],
+    ['Control', { ctrlKey: true }],
+    ['Shift', { shiftKey: true }],
+    ['Dead', {}],
+    ['Process', {}]
+  ])('passes %s, which may still type text', (k, mods) => {
+    expect(unclaimedTerminalKey(key(k, mods), true)).toBe('pass');
+  });
+
+  it('passes AltGr (Ctrl+Alt on Windows), which types @, \u20ac and { on many layouts', () => {
+    expect(unclaimedTerminalKey(key('q', { ctrlKey: true, altKey: true }), true)).toBe('pass');
+    // Off Windows Ctrl+Alt is a real chord, kept from the browser like any other.
+    expect(unclaimedTerminalKey(key('q', { ctrlKey: true, altKey: true }), false)).toBe('swallow');
+  });
+
+  it('passes an IME composition', () => {
+    expect(unclaimedTerminalKey(key('a', { isComposing: true } as Partial<KeyboardEvent>), true)).toBe('pass');
+  });
+
+  it(`passes ${TERMINAL_ESCAPE_CHORD}, which is the app's (App.svelte) and never reaches the terminal`, () => {
+    expect(unclaimedTerminalKey(key('Tab', { ctrlKey: true, shiftKey: true }), true)).toBe('pass');
   });
 });

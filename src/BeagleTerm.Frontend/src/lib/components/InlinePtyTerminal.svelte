@@ -96,6 +96,35 @@
   let ignoreResizeUntil = 0;
   let pendingWrites = 0;
   let maxCursorY = 0;
+  /**
+   * The directory/title the program last reported in-band, waiting to be written to the block's
+   * render state. Throttled: a busy program (Claude Code animates its title) reports many times a
+   * second, and each write is a store mutation the header re-renders on.
+   */
+  let pendingContext: { cwd?: string; title?: string } = {};
+  let contextTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  const CONTEXT_REPORT_MS = 500;
+  function reportContext(update: { cwd?: string; title?: string }) {
+    if (destroyed) return;
+    pendingContext = { ...pendingContext, ...update };
+    if (contextTimeoutId !== null) return;
+    contextTimeoutId = setTimeout(() => {
+      contextTimeoutId = null;
+      if (destroyed) return;
+      flushContext(_executionId);
+    }, CONTEXT_REPORT_MS);
+  }
+  function flushContext(executionId: string) {
+    const update = pendingContext;
+    pendingContext = {};
+    const current = desktopStore.getExecutionRenderState(executionId);
+    const changed: { cwd?: string; title?: string } = {};
+    if (update.cwd !== undefined && update.cwd !== current?.cwd) changed.cwd = update.cwd;
+    if (update.title !== undefined && update.title !== current?.title) changed.title = update.title;
+    if (changed.cwd !== undefined || changed.title !== undefined) {
+      desktopStore.updateExecutionRenderState(executionId, changed);
+    }
+  }
   /** The store already holds this terminal's final screen (shrinkToContent, or a replay of it). */
   let screenSaved = false;
 
@@ -369,6 +398,8 @@
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
+      if (contextTimeoutId !== null) clearTimeout(contextTimeoutId);
+      contextTimeoutId = null;
       unsubProcessSpawned?.();
       unsubProcessExited?.();
       unsubProcessError?.();
@@ -390,6 +421,12 @@
         const screen = captureScreen();
         const executionId = _executionId;
         if (screen) queueMicrotask(() => desktopStore.updateExecutionRenderState(executionId, { screen }));
+      }
+      // A directory/title reported inside the throttle window: written after the batch for the
+      // same reason as the screen above.
+      if (pendingContext.cwd !== undefined || pendingContext.title !== undefined) {
+        const executionId = _executionId;
+        queueMicrotask(() => flushContext(executionId));
       }
       // Deliberately no kill here: an unmount is a detach, never a close. See the header —
       // the process is server-owned and the next mount re-attaches to it. The kill happens
@@ -450,21 +487,12 @@
         // A focused terminal is a keyboard sink; the one chord that is still the app's is refused
         // here (terminal-focus.ts). Escape in particular is the program's — vim's normal mode,
         // Claude Code's interrupt — and must never be taken as "leave the terminal".
-        if (!terminalTakesKey(event)) return false;
-        // Paste (Ctrl+V only): xterm would otherwise emit the \x16 (SYN) control
-        // char AND preventDefault the keydown, which kills the browser's native
-        // paste. Returning false stops xterm's \x16 handling WITHOUT calling
-        // preventDefault, so the browser's native `paste` event still fires on the
-        // helper textarea and xterm's own paste listener routes it to onData —
-        // multiline included. We do NOT read the clipboard ourselves (that path is
-        // gesture/permission-gated in WebView2 and pops an OS clipboard indicator),
-        // and we do NOT match Meta/Win+V (that is the OS clipboard-history shortcut,
-        // left to the OS). AltGr (ctrl+alt) is excluded.
-        if (event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey
-            && (event.key === 'v' || event.key === 'V')) {
-          return false;
-        }
-        return true;
+        // Copy/paste chords and keys xterm leaves unclaimed are handled for every terminal in
+        // createPtyInstance (pty-setup.ts).
+        return terminalTakesKey(event);
+      }, {
+        onCwd: (cwd) => reportContext({ cwd }),
+        onTitle: (title) => reportContext({ title }),
       });
 
       let spawnCorrelationId: string | null = null;

@@ -12,7 +12,12 @@
  * pane must still be able to leave it. Hence one reserved chord, and only one.
  */
 
-/** The single app shortcut that still wins while a terminal has focus. */
+/**
+ * The single app shortcut that still wins while a terminal has focus: it ejects the keyboard from
+ * the terminal to the command input of the same desktop (App.svelte). Pressed again — focus is no
+ * longer in a terminal — it is its ordinary binding, cycling to the previous desktop. Ejecting to
+ * the command bar rather than to another desktop keeps the user where they were.
+ */
 export const TERMINAL_ESCAPE_CHORD = 'Ctrl+Shift+Tab';
 
 /**
@@ -72,4 +77,53 @@ export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = docu
  */
 export function terminalTakesKey(event: KeyboardEvent): boolean {
   return !isTerminalEscapeChord(event);
+}
+
+/** Paste into a terminal: Ctrl+V, Ctrl+Shift+V, Shift+Insert. AltGr (Ctrl+Alt) and Meta are not. */
+export function isTerminalPasteChord(event: KeyboardEvent): boolean {
+  if (event.altKey || event.metaKey) return false;
+  if (event.ctrlKey && (event.key === 'v' || event.key === 'V')) return true;
+  return event.shiftKey && !event.ctrlKey && event.key === 'Insert';
+}
+
+/** Copy a terminal's selection: Ctrl+Shift+C, Ctrl+Insert (Ctrl+C is the program's interrupt). */
+export function isTerminalCopyChord(event: KeyboardEvent): boolean {
+  if (event.altKey || event.metaKey || !event.ctrlKey) return false;
+  if (event.shiftKey && (event.key === 'c' || event.key === 'C')) return true;
+  return !event.shiftKey && event.key === 'Insert';
+}
+
+/**
+ * What a focused terminal does with a keydown that xterm did NOT turn into program input. xterm
+ * cancels (preventDefault + stopPropagation) every key it sends, so these are the keys that would
+ * otherwise fall through to the page and then to WebView2's own accelerators: Ctrl+Shift+R reloaded
+ * the whole app, Ctrl+Shift+I/J/C opened DevTools, Ctrl+= / Ctrl+- / Ctrl+0 zoomed, Ctrl+P printed.
+ * None of those is something a user typing into a program means.
+ *
+ *  - `paste` — leave the default alone: the browser's native `paste` event on xterm's textarea is
+ *    how a paste reaches the program (reading the clipboard ourselves is permission-gated).
+ *  - `copy`  — copy the terminal's selection.
+ *  - `swallow` — a modified key the program did not take: keep it from the browser and the page.
+ *  - `pass`  — anything that may still produce text (a plain key, AltGr, a dead key, an IME
+ *    composition) or a lone modifier. Cancelling those would break typing, not protect it.
+ */
+export type UnclaimedTerminalKey = 'paste' | 'copy' | 'swallow' | 'pass';
+
+const LONE_MODIFIERS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn']);
+
+export function unclaimedTerminalKey(event: KeyboardEvent, isWindows: boolean = isWindowsPlatform()): UnclaimedTerminalKey {
+  if (isTerminalEscapeChord(event)) return 'pass';
+  if (isTerminalPasteChord(event)) return 'paste';
+  if (isTerminalCopyChord(event)) return 'copy';
+  if (event.isComposing || event.key === 'Process' || event.key === 'Dead' || LONE_MODIFIERS.has(event.key)) return 'pass';
+  // AltGr: Windows reports it as Ctrl+Alt; it types characters (@, €, { on many layouts).
+  if (event.getModifierState?.('AltGraph') || (isWindows && event.ctrlKey && event.altKey && !event.metaKey)) return 'pass';
+  if (event.ctrlKey || event.altKey || event.metaKey) return 'swallow';
+  // An unmodified function key xterm has no sequence for (F13+): nothing in the page wants it either.
+  if (/^F\d+$/.test(event.key)) return 'swallow';
+  return 'pass';
+}
+
+function isWindowsPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Win/i.test(navigator.platform ?? '');
 }

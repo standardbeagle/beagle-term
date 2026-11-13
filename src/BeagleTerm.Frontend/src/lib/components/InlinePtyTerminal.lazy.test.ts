@@ -43,6 +43,7 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     blurred = 0;
     attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) { this.keyHandler = handler; }
     parser = { registerOscHandler() { return { dispose() {} }; } };
+    onTitleChange() { return { dispose() {} }; }
     registerMarker() { return undefined; }
     scrollToLine() {}
     open(container: HTMLElement) {

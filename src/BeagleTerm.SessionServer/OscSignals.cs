@@ -146,6 +146,15 @@ internal static class OscSignals
         return new State(mapped, evidence);
     }
 
+    private static bool IsConEmuCommand(string rest)
+    {
+        var end = rest.IndexOf(';');
+        var head = end < 0 ? rest : rest[..end];
+        return int.TryParse(head, System.Globalization.NumberStyles.None,
+                   System.Globalization.CultureInfo.InvariantCulture, out var n)
+               && n is >= 1 and <= 12;
+    }
+
     private static Signal? ParseOsc9(string rest)
     {
         // 9;4;st;pct is ConEmu/Windows Terminal progress. A notification whose text happens to start
@@ -169,6 +178,13 @@ internal static class OscSignals
                 pct = Math.Clamp(p, 0, 100);
             return new Progress(state, pct);
         }
+
+        // Every other numbered 9;N[;...] is a ConEmu command, not text: 9;9;"path" is the working
+        // directory a prompt reports (oh-my-posh, starship, Windows Terminal's shell integration),
+        // sent on EVERY prompt, and was raised as a notification each time. 9;1..9;12 are ConEmu's
+        // (sleep, message box, tab title, progress, wait, macro, run, env, cwd, ...). Same ambiguity
+        // as 9;4: a notification whose text is a bare number then ';' is not told apart.
+        if (IsConEmuCommand(rest)) return null;
 
         var text = Clean(rest, MaxTextChars);
         return text.Length == 0 ? null : new Notify("", text);

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
-  import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
+  import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
@@ -482,6 +482,16 @@
       // Ctrl+/ and Ctrl+1..9 are bound here and every one of them means something to a terminal.
       // TERMINAL_ESCAPE_CHORD is the deliberate exception so focus is never a keyboard trap.
       if (shouldYieldToTerminal(event)) return;
+      // The eject: from inside a terminal the chord releases the keyboard to this desktop's command
+      // input. Only from there does it mean its binding (previous desktop) — so the way out of a
+      // terminal never also throws the user onto another desktop.
+      if (isTerminalEscapeChord(event) && isTerminalFocused() && terminalRef) {
+        event.preventDefault();
+        event.stopPropagation();
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        terminalRef.focusInput();
+        return;
+      }
 
       const action = keybindingsStore.processKeyEvent(event);
       if (action !== null) {

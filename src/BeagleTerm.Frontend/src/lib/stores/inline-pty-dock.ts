@@ -26,7 +26,7 @@ export interface InlinePtyDockDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
   dock(desktopId: string, processId: string): void;
 }
@@ -77,6 +77,10 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       daemonProcessId,
       daemonInstanceId: sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
       sessionKey: owner.process.sessionKey ?? ownerId,
+      // Where the program started (stamped from its spawn): what a restart of the tile spawns in,
+      // and what its header shows. Without it a docked terminal lost by a daemon restart could not
+      // be restarted at all (planTileRestart refuses a tile with no recorded directory).
+      ...(pty.cwd ? { startCwd: pty.cwd } : {}),
       // On the host the prompt ran on: a WSL or SSH terminal stays a WSL or SSH tile.
       ...(owner.process.source ? { source: { ...owner.process.source } } : {})
     };
@@ -104,7 +108,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     ctx.setForeground(desktopId, ownerId);
     deps.createDesktopPtyTerminal(tileId, { command: tile.command, args: tile.args }, {
       sessionManagerId,
-      attachSessionId: daemonProcessId
+      attachSessionId: daemonProcessId,
+      ...(pty.cwd ? { cwd: pty.cwd } : {})
     });
     deps.dock(desktopId, tileId);
     return { ok: true, processId: tileId };

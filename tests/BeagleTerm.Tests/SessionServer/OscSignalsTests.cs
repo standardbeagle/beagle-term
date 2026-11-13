@@ -104,6 +104,10 @@ public class OscSignalsTests
     [InlineData("777;nope;a;b")]                   // not 'notify'
     [InlineData("9;")]                             // empty text
     [InlineData("9;4;9;1")]                        // unknown progress state
+    [InlineData("9;9;\"C:\\Users\\me\\src\"")]        // ConEmu cwd report, sent on every prompt
+    [InlineData("9;9;/home/me/src")]
+    [InlineData("9;1;500")]                        // ConEmu sleep
+    [InlineData("9;12")]                           // ConEmu prompt start
     [InlineData("0;window title")]                 // not ours
     [InlineData("")]
     [InlineData(null)]

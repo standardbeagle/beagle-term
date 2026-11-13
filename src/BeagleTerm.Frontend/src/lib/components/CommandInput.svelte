@@ -16,6 +16,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
   import { isTypingElsewhere } from '$lib/utils/focus-guard';
+  import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
 
   interface Props {
     /**
@@ -27,8 +28,12 @@
 
   let { desktopId }: Props = $props();
 
-  // Key combo that focuses the command input (shown as a hint when unfocused).
+  // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
+  // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
+  // the eject chord instead: the one key a focused terminal gives back (terminal-focus.ts).
   const focusCombo = keybindingsStore.getKeysForAction('command:focus');
+  let terminalHasKeyboard = $state(false);
+  const hintCombo = $derived(terminalHasKeyboard ? TERMINAL_ESCAPE_CHORD : focusCombo);
 
   // Prompt context (cwd + git branch). This lives with the input because it IS
   // the prompt — it's per-session/per-desktop, not global. The status bar used
@@ -245,7 +250,16 @@
   onMount(() => {
     autoFocus();
 
+    // focusin/focusout bubble, so the document sees focus enter and leave every terminal. A
+    // focusout runs before the next element has focus; read activeElement once it has.
+    const trackTerminalFocus = () => { terminalHasKeyboard = isTerminalFocused(); };
+    const trackTerminalBlur = () => { queueMicrotask(trackTerminalFocus); };
+    document.addEventListener('focusin', trackTerminalFocus);
+    document.addEventListener('focusout', trackTerminalBlur);
+
     return () => {
+      document.removeEventListener('focusin', trackTerminalFocus);
+      document.removeEventListener('focusout', trackTerminalBlur);
       if (debounceTimer) clearTimeout(debounceTimer);
       if (blurTimer) clearTimeout(blurTimer);
       // Settle an in-flight completion rather than leaving it attached to a destroyed input.
@@ -790,15 +804,16 @@
     </button>
   {/if}
 
-  {#if !inputFocused && focusCombo && desktopStore.isSessionReady}
+  {#if !inputFocused && hintCombo && desktopStore.isSessionReady}
     <button
       type="button"
       class="focus-hint"
-      title="Focus command input"
+      data-testid="focus-hint"
+      title={terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'}
       onclick={() => inputElement?.focus()}
     >
-      <kbd>{focusCombo}</kbd>
-      <span class="focus-hint-label">to focus</span>
+      <kbd>{hintCombo}</kbd>
+      <span class="focus-hint-label">{terminalHasKeyboard ? 'to leave the terminal' : 'to focus'}</span>
     </button>
   {/if}
 

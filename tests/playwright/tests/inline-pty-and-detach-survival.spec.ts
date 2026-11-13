@@ -65,14 +65,20 @@ test('inline PTY survives switching PowerShell tabs within the same desktop', as
   await page.keyboard.press('Enter');
   await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain(marker);
 
+  // Which process tab holds this terminal. Not necessarily the first: resetAppState prunes extra
+  // desktops, not extra processes, so a spec run before this one (dock.spec) can leave its own
+  // PowerShell processes ahead of ours. The taskbar is absent while there is only one process.
+  const ownTab = await processTabs(page).evaluateAll((els) =>
+    Math.max(0, els.findIndex((el) => el.classList.contains('active'))));
+
   // A second PowerShell process on the SAME desktop takes the foreground.
   await addSecondProcess(page);
   const count = await processTabs(page).count();
   await expect(processTabs(page).nth(count - 1)).toHaveClass(/active/);
 
   // Back to the first process tab: the terminal must come back with its buffer intact.
-  await processTabs(page).nth(0).click();
-  await expect(processTabs(page).nth(0)).toHaveClass(/active/, { timeout: 5_000 });
+  await processTabs(page).nth(ownTab).click();
+  await expect(processTabs(page).nth(ownTab)).toHaveClass(/active/, { timeout: 5_000 });
   await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
 
   // A killed+respawned pwsh would have a fresh buffer — a new prompt and no marker.

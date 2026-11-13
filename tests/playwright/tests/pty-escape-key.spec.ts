@@ -187,3 +187,93 @@ test('a side panel beside a focused terminal leaves Escape to the program, and s
     await quit(p);
   }
 });
+
+/**
+ * A focused terminal holds the whole keyboard. xterm cancels every key it sends to the program,
+ * but a modified key it has no sequence for (Ctrl+=, Ctrl+-, Ctrl+Shift+R/I/J once xterm declines them)
+ * used to fall through to the page and then to WebView2's accelerators — zoom, reload, DevTools.
+ * The one key that still leaves is Ctrl+Shift+Tab, and it goes to the command input of the same
+ * desktop, which the hint under the terminal says while the terminal has the keyboard.
+ */
+test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands the keyboard back to the command input', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const token = randomUUID().slice(0, 8);
+  const p = await openInlineKeyEcho(page, token);
+  try {
+    // Record, for every keydown, whether it reached the window's bubble phase and whether anything
+    // cancelled its default (read after dispatch, so the cancellation is visible).
+    await page.evaluate((marker) => {
+      const w = window as unknown as { __kb: { key: string; bubbled: boolean; prevented: boolean }[]; __marker: string };
+      w.__kb = [];
+      w.__marker = marker;
+      const reached = new WeakSet<Event>();
+      window.addEventListener('keydown', (e) => { reached.add(e); });
+      window.addEventListener('keydown', (e) => {
+        // A lone modifier's own keydown passes through by design: it types nothing and does nothing.
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+        setTimeout(() => w.__kb.push({ key: `${e.ctrlKey ? 'C+' : ''}${e.shiftKey ? 'S+' : ''}${e.key}`, bubbled: reached.has(e), prevented: e.defaultPrevented }), 0);
+      }, true);
+    }, token);
+    const probe = () => page.evaluate(() => (window as unknown as { __kb: unknown[] }).__kb);
+
+    await focusPane(p);
+    await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`), 'the hint does not name the way out of the terminal')
+      .toHaveText('Ctrl+Shift+Tab', { timeout: 5_000 });
+
+    for (const chord of ['Control+Equal', 'Control+Minus', 'Control+Shift+R', 'Control+Shift+I', 'Control+Shift+J']) {
+      await page.keyboard.press(chord);
+    }
+    await expect.poll(async () => (await probe()).length, { timeout: 5_000 }).toBeGreaterThanOrEqual(5);
+    const seen = (await probe()) as { key: string; bubbled: boolean; prevented: boolean }[];
+    for (const k of seen) {
+      expect(k.bubbled, `${k.key} escaped the terminal to the page`).toBe(false);
+      expect(k.prevented, `${k.key} was left to the browser's own shortcuts`).toBe(true);
+    }
+    expect(await page.evaluate(() => (window as unknown as { __marker?: string }).__marker), 'the page reloaded').toBe(token);
+    await expect(p.locator('.xterm-helper-textarea'), 'a swallowed chord took focus from the terminal').toBeFocused();
+
+    // Ordinary typing still reaches the program.
+    await page.keyboard.press('a');
+    await expect(p).toContainText('got-97-A', { timeout: 10_000 });
+
+    // The way out: the command input of this desktop, not another desktop.
+    const activeDesktop = () => page.locator('#store-debug').getAttribute('data-active-id');
+    const desktopBefore = await activeDesktop();
+    await page.keyboard.press('Control+Shift+Tab');
+    await expect(textarea(page), 'Ctrl+Shift+Tab did not release the keyboard to the command input').toBeFocused({ timeout: 5_000 });
+    expect(await activeDesktop(), 'Ctrl+Shift+Tab switched desktops instead of releasing the terminal').toBe(desktopBefore);
+    await expect(p, 'the eject chord was sent to the program').not.toContainText('got-9-Tab');
+  } finally {
+    await quit(p);
+  }
+});
+
+/**
+ * A terminal block's header says where it runs and where it is: the host, the directory the
+ * program was started in, then whatever directory and title the program reports in-band
+ * (OSC 9;9 / OSC 7 for the directory, OSC 0/2 for the title).
+ */
+test('a terminal block header shows its host and directory, and follows what the program reports', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const token = randomUUID().slice(0, 8);
+  const reportedDir = 'C:\\Windows\\System32';
+  const script =
+    `Write-Output ('esc-ready-' + '${token}');` +
+    "[Console]::Out.Write([char]27 + ']9;9;\"" + reportedDir + "\"' + [char]7);" +
+    `[Console]::Out.Write([char]27 + ']2;beagle-title-${token}' + [char]7);` +
+    "while ($true) { $k = [Console]::ReadKey($true); if ($k.KeyChar -eq 'q') { break } }";
+  await textarea(page).fill(`/x pwsh -NoLogo -NoProfile -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+  await textarea(page).press('Enter');
+  const p = pane(page, token);
+  await expect(p).toHaveCount(1, { timeout: 45_000 });
+  try {
+    const header = blockOf(page, token).locator('.command-header');
+    await expect(header.locator('[data-testid="pty-host"]')).toHaveText('local', { timeout: 10_000 });
+    await expect(header.locator('[data-testid="pty-title"]'), 'the program\'s title never reached the header')
+      .toHaveText(`beagle-title-${token}`, { timeout: 10_000 });
+    await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')
+      .toHaveAttribute('title', reportedDir, { timeout: 10_000 });
+  } finally {
+    await quit(p);
+  }
+});

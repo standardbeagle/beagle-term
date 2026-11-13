@@ -354,7 +354,9 @@ function createDesktopStore() {
       connectionProfileId: p.connectionProfileId,
       sourceKind: p.source?.kind,
       sourceUri: p.source?.uri,
-      cwd: p.source?.cwd,
+      // A desktop-level PTY's row `cwd` is where its program started (restore reads it back as
+      // `startCwd`); any other process's is its session's source directory.
+      cwd: p.type === 'pty' ? (p.startCwd ?? p.source?.cwd) : p.source?.cwd,
       state: p.state,
       isForeground: true,
       // Desktop-level PTY daemon linkage, when known (see bindDesktopPtyDaemon). Omitted fields
@@ -838,6 +840,9 @@ function createDesktopStore() {
       ctx.updateProcessState(processId, (s) => {
         const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
         if (pty && pty.type === 'pty' && pty.attachSessionId !== sessionId) pty.attachSessionId = sessionId;
+        // Where it started, for the block's header. `cwd` is otherwise only a spawn REQUEST (absent
+        // for every typed line); InlinePtyTerminal reads it on mount only, so stamping is inert.
+        if (pty && pty.type === 'pty' && launch?.cwd && !pty.cwd) pty.cwd = launch.cwd;
       });
       bindDesktopPtyDaemon(processId, sessionId, undefined, launch?.cwd);
       return;
@@ -873,6 +878,15 @@ function createDesktopStore() {
       : ptyOut && ptyOut.type === 'pty' && ptyOut.command
         ? [ptyOut.command, ...ptyOut.args]
         : recorded?.argv ?? undefined;
+
+    // The block's header says where the terminal runs (ExecutionBlock); the spawn request named no
+    // directory for a typed line, so the answer is stamped on now.
+    if (cwd && ptyOut && ptyOut.type === 'pty' && !ptyOut.cwd) {
+      ctx.updateProcessState(processId, (s) => {
+        const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
+        if (pty && pty.type === 'pty' && !pty.cwd) pty.cwd = cwd;
+      });
+    }
 
     send('desktop:recordAttachment', {
       desktopId,

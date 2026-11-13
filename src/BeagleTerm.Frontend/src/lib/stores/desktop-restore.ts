@@ -1701,7 +1701,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
         ownerProcessId, rec.command || '(reattached)', {
           args: [],
           attachSessionId: rec.sessionId,
-          sessionManagerId
+          sessionManagerId,
+          // Where it started, recorded with it: the block's header shows it (an attach spawns nothing).
+          ...(rec.cwd ? { cwd: rec.cwd } : {})
         });
       if (executionId) restoredPtyExecutionIds.add(executionId);
     }
@@ -2005,7 +2007,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Idempotent on attachSessionId, so a re-verify after a reconnect rebinds, never doubles.
           const executionId = exec.createDesktopPtyTerminal(processId, tileCommand, {
             attachSessionId: daemonProcessId,
-            sessionManagerId
+            sessionManagerId,
+            ...(current.startCwd ? { cwd: current.startCwd } : {})
           });
           if (executionId) restoredPtyExecutionIds.add(executionId);
           flushSync();

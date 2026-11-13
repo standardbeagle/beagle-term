@@ -193,6 +193,14 @@ export interface ExecutionRenderState {
    * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark).
    */
   screen?: { data: string; cols: number; marks?: { line: number; code?: number }[] };
+  /**
+   * Where the program says it is now (OSC 7 / OSC 9;9), over the directory it was started in
+   * (the pty output's `cwd`). Shown in the block header and kept here so a remount, a dock or a
+   * desktop switch shows the same directory rather than falling back to the start one.
+   */
+  cwd?: string;
+  /** The program's own window title (OSC 0/2), last reported. */
+  title?: string;
 }
 
 export interface Execution {

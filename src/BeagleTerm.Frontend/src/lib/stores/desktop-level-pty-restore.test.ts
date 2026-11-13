@@ -568,10 +568,13 @@ describe('recording a desktop-level PTY', () => {
     const restored = tileBlock().first;
 
     expect(restored.command).toBe(created.command);
-    const { attachSessionId, ...restoredRest } = restored.outputs[0] as any;
+    // The restored block also knows the directory the tile was started in (the process row's
+    // cwd), which a created block only learns from its spawn reply — shown in the header.
+    const { attachSessionId, cwd, ...restoredRest } = restored.outputs[0] as any;
     expect(attachSessionId).toBe('p-pwsh');
+    expect(cwd).toBe('/work/proj');
     expect(restoredRest).toEqual(
-      Object.fromEntries(Object.entries(created.outputs[0]).filter(([k]) => k !== 'attachSessionId')));
+      Object.fromEntries(Object.entries(created.outputs[0]).filter(([k]) => k !== 'attachSessionId' && k !== 'cwd')));
   });
 
   it('stamps the daemon process, daemon instance and session key once the block\'s spawn is named', () => {

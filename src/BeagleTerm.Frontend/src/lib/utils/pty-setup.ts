@@ -11,6 +11,8 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
+import { isTerminalCopyChord, isTerminalPasteChord, unclaimedTerminalKey } from './terminal-focus';
+import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
@@ -61,10 +63,19 @@ export function exposeTerminalForTests(terminal: Terminal): () => void {
   };
 }
 
+/** What the program in a terminal says about where it is and what it is called (terminal-context.ts). */
+export interface PtyContextListener {
+  /** A directory the program reported (OSC 7 / OSC 9;9). */
+  onCwd?: (path: string) => void;
+  /** The window title the program set (OSC 0 / OSC 2). */
+  onTitle?: (title: string) => void;
+}
+
 export function createPtyInstance(
   xterm: XtermModule,
   container: HTMLElement,
-  keyEventHandler?: (event: KeyboardEvent) => boolean
+  keyEventHandler?: (event: KeyboardEvent) => boolean,
+  context?: PtyContextListener
 ): PtyInstance {
   const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon } = xterm;
   const terminal = new Terminal({
@@ -123,6 +134,20 @@ export function createPtyInstance(
       el.title = code === 0 ? 'Succeeded' : `Exit status ${code}`;
     });
   };
+  // Where the program is now, for the window's header. Handled (true) when it is a directory
+  // report; xterm has no default for either, so nothing else is lost.
+  terminal.parser.registerOscHandler(7, (data) => {
+    const path = parseOsc7Cwd(data);
+    if (path) context?.onCwd?.(path);
+    return true;
+  });
+  terminal.parser.registerOscHandler(9, (data) => {
+    const path = parseOsc9Cwd(data);
+    if (!path) return false;
+    context?.onCwd?.(path);
+    return true;
+  });
+  terminal.onTitleChange((title) => context?.onTitle?.(title));
   terminal.parser.registerOscHandler(133, (data) => {
     const kind = osc133Kind(data);
     if (kind === 'A') {
@@ -162,15 +187,54 @@ export function createPtyInstance(
   };
 
   terminal.attachCustomKeyEventHandler((event) => {
-    if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && !event.altKey &&
-        (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    if (keyEventHandler && keyEventHandler(event) === false) return false;
+    // Copy and paste are the terminal's, not the program's. Returning false keeps xterm from
+    // sending them (Ctrl+V would be \x16, Ctrl/Shift+Insert an escape sequence) WITHOUT cancelling
+    // the event: a paste then arrives through the browser's native `paste` event on xterm's
+    // textarea, multiline included, and a copy is done by the listener below.
+    if (isTerminalPasteChord(event) || isTerminalCopyChord(event)) return false;
+    // Prompt jump scrolls the shell's own scrollback. A full-screen program (alternate screen) has
+    // none to jump through and may bind the chord itself, so there it is the program's key.
+    if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+        terminal.buffer.active.type === 'normal') {
       jumpPrompt(event.key === 'ArrowUp' ? 'up' : 'down');
       return false;
     }
-    return keyEventHandler ? keyEventHandler(event) : true;
+    return true;
   });
 
   terminal.open(container);
+
+  // A focused terminal takes the whole keyboard. xterm cancels every key it turns into input, so
+  // what bubbles up to here is what it did not take — and that would otherwise reach the page's
+  // own listeners and then WebView2's accelerators (reload, zoom, DevTools, print). See
+  // unclaimedTerminalKey. Only the app's eject chord is handled before this (App.svelte).
+  const onUnclaimedKey = (event: KeyboardEvent) => {
+    switch (unclaimedTerminalKey(event)) {
+      case 'paste':
+        event.stopPropagation();
+        return;
+      case 'copy': {
+        event.preventDefault();
+        event.stopPropagation();
+        const selection = terminal.getSelection();
+        if (selection) {
+          navigator.clipboard?.writeText(selection).catch((err: unknown) => {
+            console.warn('[pty] copy to clipboard failed', err);
+          });
+        }
+        return;
+      }
+      case 'swallow':
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      case 'pass':
+        return;
+    }
+  };
+  container.addEventListener('keydown', onUnclaimedKey);
   const disposeTestExposure = exposeTerminalForTests(terminal);
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
@@ -180,6 +244,7 @@ export function createPtyInstance(
     promptMarks,
     restorePromptMarks,
     dispose: () => {
+      container.removeEventListener('keydown', onUnclaimedKey);
       unregisterTheme();
       disposeTestExposure();
       terminal.dispose();

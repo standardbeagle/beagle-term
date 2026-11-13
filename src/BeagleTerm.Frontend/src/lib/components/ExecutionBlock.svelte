@@ -6,6 +6,9 @@
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution, TerminalOutput, ObjectData } from '$lib/types';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import { titleWorthShowing } from '$lib/utils/terminal-context';
 
   /**
    * `key` is the group's identity for the keyed {#each}: its type plus the index of the
@@ -65,6 +68,27 @@
   const stopControl = $derived(onStop ? stopControlFor(execution) : null);
 
   const hasPty = $derived(execution.outputs.some(o => o.type === 'pty'));
+
+  /**
+   * Where a terminal block runs and what it is doing, for its header: the host (every kind alike —
+   * "local" included, so the header reads the same on every transport), the directory (the one the
+   * program last reported over OSC 7 / 9;9, else the one it was started in, home collapsed by the
+   * session's own platform rules) and the program's title when it says more than the command does.
+   * All read off the execution, so a dock, a remount or a desktop switch shows the same thing.
+   */
+  const ptyContext = $derived.by(() => {
+    const pty = execution.outputs.find(o => o.type === 'pty');
+    if (!pty || pty.type !== 'pty') return null;
+    const sm = sessionManagerStore.getSessionManager(pty.sessionManagerId ?? execution.sessionManagerId ?? '');
+    const rawCwd = execution.renderState?.cwd ?? pty.cwd;
+    const cwd = rawCwd
+      ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
+      : undefined;
+    const host = sm?.hostLabel;
+    const title = titleWorthShowing(execution.renderState?.title, execution.command);
+    if (!host && !cwd && !title) return null;
+    return { host, cwd, rawCwd, title };
+  });
 
   const showNoOutput = $derived(
     !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
@@ -230,6 +254,19 @@
         data-testid="recovered-execution"
         title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
       >recovered</span>
+    {/if}
+    {#if ptyContext}
+      <span class="pty-context" data-testid="pty-context">
+        {#if ptyContext.host}
+          <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.host}`}>{ptyContext.host}</span>
+        {/if}
+        {#if ptyContext.cwd}
+          <span class="pty-cwd" data-testid="pty-cwd" title={ptyContext.rawCwd}><bdi>{ptyContext.cwd}</bdi></span>
+        {/if}
+        {#if ptyContext.title}
+          <span class="pty-title" data-testid="pty-title" title={ptyContext.title}>{ptyContext.title}</span>
+        {/if}
+      </span>
     {/if}
     {#if showNoOutput}
       <!-- Inline in the header: an empty command costs one line, not two. -->
@@ -416,6 +453,47 @@
 
   .badge {
     font-size: 0.9em;
+  }
+
+  /* Where the terminal is: shrinks (and ellipsizes) before the command or the controls do. */
+  .pty-context {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    font-size: 0.8em;
+    color: var(--fg-muted);
+  }
+
+  .pty-context > span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .pty-host {
+    flex-shrink: 0;
+    padding: 0 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+  }
+
+  /* A long path keeps its tail — the directory you are in — and loses its head. */
+  .pty-cwd {
+    direction: rtl;
+    text-align: left;
+    color: var(--accent-cyan);
+  }
+
+  .pty-title {
+    font-style: italic;
+  }
+
+  .pty-title::before {
+    content: '\2014  ';
   }
 
   .badge.cancelled {

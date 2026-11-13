@@ -106,8 +106,11 @@
         onClose();
       }
     }
-    // Capture phase so xterm/global handlers don't swallow Escape first.
+    // Capture phase so xterm/global handlers don't swallow Escape first. A modal holds the keyboard
+    // itself: without taking focus, a terminal that had it kept it, and every key the user typed
+    // "into Settings" went to the program behind the overlay (terminal-focus.ts).
     window.addEventListener('keydown', onKey, { capture: true });
+    (navEl?.querySelector<HTMLButtonElement>('.nav-item.active') ?? navEl?.querySelector<HTMLButtonElement>('.nav-item'))?.focus();
     return () => window.removeEventListener('keydown', onKey, { capture: true });
   });
 
