@@ -210,6 +210,14 @@ class MessageBridge {
       this.subscribeTraceConfig();
       this.hasConnectedBefore = true;
       this.setConnectionStatus('connected');
+      // The backend's outbound queue overflowed (a stalled page) and dropped messages this page
+      // cannot detect — replies, completions, terminal output. Over WebSocket that overflow drops
+      // the connection and the reconnect restores; this bridge cannot reconnect, so reload and let
+      // restore rebuild the page from the backend, which kept everything (PhotinoTransport).
+      this.on('transport:overflowed', () => {
+        console.warn('[MessageBridge] backend dropped messages to this page; reloading to resync');
+        window.location.reload();
+      });
     } else {
       // Browser dev mode - connect via WebSocket
       this.connectWebSocket();

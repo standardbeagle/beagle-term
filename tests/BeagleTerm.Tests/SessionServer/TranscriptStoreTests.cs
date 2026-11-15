@@ -45,6 +45,44 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A pipes process's ring now holds raw bytes, so the transcript line is encoded straight from
+    /// the read buffer. The file must be byte-for-byte what the base64-string append wrote, so a
+    /// transcript from an older daemon and one from this daemon replay the same way.
+    /// </summary>
+    [Fact]
+    public async Task AppendBase64_WritesTheSameFileAsAppendingTheBase64String()
+    {
+        var chunks = new[]
+        {
+            Enumerable.Range(0, 256).Select(i => (byte)i).ToArray(),
+            Encoding.UTF8.GetBytes("{\"type\":\"result\"}\n"),
+            new byte[] { 0xFF },
+        };
+        var header = new TranscriptHeader { Command = "claude", DaemonInstanceId = "d-1", Created = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        _store.Begin("pipes", "old", header);
+        _store.Begin("pipes", "new", header);
+        foreach (var c in chunks)
+        {
+            _store.Append("pipes", "old", Convert.ToBase64String(c));
+            _store.AppendBase64("pipes", "new", c);
+        }
+        await _store.FlushAsync();
+
+        var oldLines = File.ReadAllLines(_store.PathFor("pipes", "old")).Skip(1).ToArray();
+        var newLines = File.ReadAllLines(_store.PathFor("pipes", "new")).Skip(1).ToArray();
+        Assert.Equal(chunks.Length, newLines.Length);
+        Assert.Equal(oldLines, newLines);
+        var oldBytes = File.ReadAllBytes(_store.PathFor("pipes", "old"));
+        var newBytes = File.ReadAllBytes(_store.PathFor("pipes", "new"));
+        Assert.Equal(oldBytes.AsSpan(Array.IndexOf(oldBytes, (byte)'\n')).ToArray(),
+            newBytes.AsSpan(Array.IndexOf(newBytes, (byte)'\n')).ToArray());
+
+        var loaded = await _store.LoadAsync("pipes", "new");
+        Assert.NotNull(loaded);
+        Assert.Equal(chunks, loaded!.Lines.Select(Convert.FromBase64String).ToArray());
+    }
+
+    /// <summary>
     /// A control that fails on disk used to be logged and forgotten, so the next flush succeeded
     /// and a caller dropped its retryable state while the transcript was still there. The flush
     /// now carries the failure, once.

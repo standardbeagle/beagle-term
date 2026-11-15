@@ -21,29 +21,29 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleGitCommit"))
+        if (psObject.TypeNames.Contains("BeagleGitCommit"))
             return (ObjectKind.GitCommit, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitBranch"))
+        if (psObject.TypeNames.Contains("BeagleGitBranch"))
             return (ObjectKind.GitBranch, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitRemote"))
+        if (psObject.TypeNames.Contains("BeagleGitRemote"))
             return (ObjectKind.GitRemote, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitStatus"))
+        if (psObject.TypeNames.Contains("BeagleGitStatus"))
             return (ObjectKind.GitStatus, "gitStatus");
-        if (psObject.TypeNames.Any(t => t == "BeagleGitDiff"))
+        if (psObject.TypeNames.Contains("BeagleGitDiff"))
             return (ObjectKind.GitDiff, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitStash"))
+        if (psObject.TypeNames.Contains("BeagleGitStash"))
             return (ObjectKind.GitStash, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitReflog"))
+        if (psObject.TypeNames.Contains("BeagleGitReflog"))
             return (ObjectKind.GitReflog, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitBlame"))
+        if (psObject.TypeNames.Contains("BeagleGitBlame"))
             return (ObjectKind.GitBlame, "gitBlame");
-        if (psObject.TypeNames.Any(t => t == "BeagleGitTag"))
+        if (psObject.TypeNames.Contains("BeagleGitTag"))
             return (ObjectKind.GitTag, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleGitDag"))
+        if (psObject.TypeNames.Contains("BeagleGitDag"))
             return (ObjectKind.GitDag, "gitDag");
-        if (psObject.TypeNames.Any(t => t == "BeagleGitBisect"))
+        if (psObject.TypeNames.Contains("BeagleGitBisect"))
             return (ObjectKind.GitBisect, "gitBisect");
-        if (psObject.TypeNames.Any(t => t == "BeagleGitConflict"))
+        if (psObject.TypeNames.Contains("BeagleGitConflict"))
             return (ObjectKind.GitConflict, "gitConflict");
 
         return (null, null);

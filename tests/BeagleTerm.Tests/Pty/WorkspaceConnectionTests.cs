@@ -851,7 +851,7 @@ public class DaemonStartSnippetTests
         // setsid (SSH failed outright there), never the first choice.
         var script = Start();
 
-        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
+        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
         var nohup = script.IndexOf("nohup", StringComparison.Ordinal);
         Assert.True(setsid > 0, script);
         Assert.True(nohup > setsid, script);

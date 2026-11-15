@@ -586,6 +586,14 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// A session manager was retired and its context disposed (the router's registry hook runs
+    /// <c>SessionContextManager.UnregisterSession</c> first). Drops the forwarding wired on that
+    /// context and every route through it now, rather than at the next unrelated wiring — a desktop
+    /// shutdown kills its chats through the daemon directly, and their routes otherwise stayed here.
+    /// </summary>
+    internal void OnSessionManagerRetired(string sessionManagerId) => PruneDeadForwarding();
+
     /// <summary>Test seam: how many bridge contexts have Copilot forwarding wired.</summary>
     internal int WiredContextCountForTest => _wiredContexts.Count;
 

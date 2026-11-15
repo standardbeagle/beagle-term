@@ -1,3 +1,5 @@
+using System.Management.Automation.Runspaces;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using BeagleTerm.PowerShell;
 
@@ -111,6 +113,66 @@ public class OutputTypeRegistryTests
         Assert.NotNull(types);
         Assert.Single(types);
         Assert.Equal("PsBash.TextOutput", types[0]);
+    }
+
+    private static Runspace OpenRunspace()
+    {
+        var rs = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
+        rs.Open();
+        return rs;
+    }
+
+    private static void Define(Runspace rs, string script)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = rs;
+        ps.AddScript(script).Invoke();
+    }
+
+    // "No output type" was cached for good, so a command defined after its first lookup — the
+    // module imported a moment later — never got typed completions for the rest of the session.
+    [Fact]
+    public void Negative_IsNotCachedForever()
+    {
+        var time = new FakeTimeProvider();
+        var registry = new OutputTypeRegistry(time);
+        using var rs = OpenRunspace();
+
+        Assert.Null(registry.GetOutputTypes("Get-BeagleLater", rs));
+        Define(rs, "function Get-BeagleLater { [OutputType([int])] param() 1 }");
+
+        Assert.Null(registry.GetOutputTypes("Get-BeagleLater", rs)); // still within the negative TTL
+        time.Advance(OutputTypeRegistry.NegativeTtl + TimeSpan.FromSeconds(1));
+        Assert.Equal(["System.Int32"], registry.GetOutputTypes("Get-BeagleLater", rs));
+    }
+
+    [Fact]
+    public void Positive_IsCached_WithinItsTtl()
+    {
+        var time = new FakeTimeProvider();
+        var registry = new OutputTypeRegistry(time);
+        using var rs = OpenRunspace();
+        Define(rs, "function Get-BeagleTyped { [OutputType([int])] param() 1 }");
+
+        Assert.Equal(["System.Int32"], registry.GetOutputTypes("Get-BeagleTyped", rs));
+        Define(rs, "function Get-BeagleTyped { [OutputType([string])] param() 'x' }");
+        Assert.Equal(["System.Int32"], registry.GetOutputTypes("Get-BeagleTyped", rs));
+
+        time.Advance(OutputTypeRegistry.PositiveTtl + TimeSpan.FromSeconds(1));
+        Assert.Equal(["System.String"], registry.GetOutputTypes("Get-BeagleTyped", rs));
+    }
+
+    [Fact]
+    public void DynamicCache_IsBounded()
+    {
+        var registry = new OutputTypeRegistry(new FakeTimeProvider()) { DynamicCacheCapacity = 8 };
+        using var rs = OpenRunspace();
+
+        for (var i = 0; i < 40; i++)
+        {
+            registry.GetOutputTypes($"Get-NoSuchCommand{i}", rs);
+            Assert.True(registry.DynamicCacheCount <= 8, $"cache held {registry.DynamicCacheCount}");
+        }
     }
 
     [Fact]

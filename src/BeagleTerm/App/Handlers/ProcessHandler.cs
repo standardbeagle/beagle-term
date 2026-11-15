@@ -544,6 +544,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge) => _notificationRouter.WireIfNeeded(bridge, sessionManagerId: null);
 
+    /// <summary>How many bridges this handler forwards notifications from (diagnostics).</summary>
+    internal int WiredBridgeCount => _notificationRouter.WiredBridgeCount;
+
     /// <summary>
     /// Wires bridge notification forwarding with an associated <paramref name="sessionManagerId"/>
     /// for DESIGN-1a correlation tuple injection. Every process:output / process:exited

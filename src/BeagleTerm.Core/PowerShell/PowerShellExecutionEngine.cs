@@ -201,6 +201,10 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 {
                     throw new OperationCanceledException(linkedCts.Token);
                 }
+
+                // The engine ran a pipeline end to end: readiness evidence (see PowerShellActivity),
+                // so the daemon's health probe need not open a runspace of its own to prove it.
+                PowerShellActivity.PipelineCompleted();
             }
             finally
             {
@@ -486,14 +490,22 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         return null;
     }
 
-    private ObjectData? TryConvertToObjectData(PSObject? psObject)
+    private ObjectData? TryConvertToObjectData(PSObject? psObject) => ConvertToObjectData(psObject, _converters);
+
+    /// <summary>
+    /// The conversion behind every <c>sm.object</c>: the first converter that claims the object,
+    /// else the built-in FileInfo / DirectoryInfo / Process / generic-property-bag shapes; null for
+    /// a scalar or a property-less object (those render as text). Static so its output can be
+    /// pinned without a runspace-backed engine (<c>ObjectConversionGoldenTests</c>).
+    /// </summary>
+    internal static ObjectData? ConvertToObjectData(PSObject? psObject, IObjectTypeConverter[] converters)
     {
         if (psObject is null)
             return null;
 
         var baseObject = psObject.BaseObject;
 
-        foreach (var converter in _converters)
+        foreach (var converter in converters)
         {
             var result = converter.TryConvert(psObject);
             if (result != null)
@@ -507,59 +519,61 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             System.IO.DirectoryInfo di => (ObjectKind.DirectoryInfo, di.Name, di.FullName, true,
                 ObjectTypeConverterHelpers.DirectoryActions),
             System.Diagnostics.Process p => (ObjectKind.Process, $"{p.ProcessName} ({p.Id})", null as string, false,
-                new List<ObjectAction>
-                {
-                    new() { Icon = "⏹", Label = "Stop", Title = "Stop process",
-                        ActionType = "execute", Value = "Stop-Process -Id", Arguments = ["Id"] }
-                }),
-            _ => (ObjectKind.Generic, null as string, null as string, false,
-                new List<ObjectAction>())
+                new List<ObjectAction>(ProcessActionTemplate)),
+            // Built below, once the object is known to BE one: most pipeline output is strings,
+            // and every one of them used to allocate this list on its way to the text path.
+            _ => (ObjectKind.Generic, null as string, null as string, false, null as List<ObjectAction>)
         };
 
-        if (kind == ObjectKind.Generic)
+        // The gettable members are walked ONCE. The generic path used to walk them twice — once
+        // (through a LINQ chain, capped at 50) only to ask "is there at least one?", then again
+        // to read them — and every walk of PSObject.Properties materializes its members.
+        Dictionary<string, object?> props;
+        var members = ObjectTypeConverterHelpers.RentPropertyBuffer();
+        try
         {
-            var typeName = psObject.TypeNames.FirstOrDefault() ?? baseObject.GetType().FullName ?? "Object";
-
-            if (baseObject is string or ValueType)
+            if (kind == ObjectKind.Generic)
             {
-                return null;
+                var typeName = psObject.TypeNames.FirstOrDefault() ?? baseObject.GetType().FullName ?? "Object";
+
+                if (baseObject is string or ValueType)
+                {
+                    return null;
+                }
+
+                ObjectTypeConverterHelpers.CollectGettableProperties(psObject, members);
+
+                // Render anything with at least one property as an object. A single-property
+                // object used to fall through to the text path, where PSObject.ToString() cannot
+                // stringify nested objects and silently produced `@{outer=}` — the nested value
+                // was invisible even though it was reachable via `$o.outer.inner`. PowerShell
+                // itself renders a one-column table here, so matching that loses nothing.
+                if (members.Count < 1)
+                {
+                    return null;
+                }
+
+                // Before any value is read, as it always was: a ScriptProperty getter can have
+                // side effects, and ToString() saw the object before they ran.
+                displayName = psObject.ToString();
+                if (string.IsNullOrWhiteSpace(displayName) || displayName == typeName)
+                {
+                    displayName = typeName.Split('.').Last();
+                }
+            }
+            else
+            {
+                ObjectTypeConverterHelpers.CollectGettableProperties(psObject, members);
             }
 
-            var properties = psObject.Properties
-                .Where(p => p.IsGettable && !p.Name.StartsWith("PS"))
-                .Take(50)
-                .ToList();
-
-            // Render anything with at least one property as an object. A single-property
-            // object used to fall through to the text path, where PSObject.ToString() cannot
-            // stringify nested objects and silently produced `@{outer=}` — the nested value
-            // was invisible even though it was reachable via `$o.outer.inner`. PowerShell
-            // itself renders a one-column table here, so matching that loses nothing.
-            if (properties.Count < 1)
-            {
-                return null;
-            }
-
-            displayName = psObject.ToString();
-            if (string.IsNullOrWhiteSpace(displayName) || displayName == typeName)
-            {
-                displayName = typeName.Split('.').Last();
-            }
+            props = ObjectTypeConverterHelpers.ReadProperties(members);
+        }
+        finally
+        {
+            ObjectTypeConverterHelpers.ReturnPropertyBuffer(members);
         }
 
-        var props = new Dictionary<string, object?>();
-        foreach (var prop in psObject.Properties.Where(p => p.IsGettable && !p.Name.StartsWith("PS")))
-        {
-            try
-            {
-                var value = prop.Value;
-                props[prop.Name] = ObjectTypeConverterHelpers.ConvertPropertyValue(value);
-            }
-            catch
-            {
-                props[prop.Name] = "<error reading value>";
-            }
-        }
+        actions ??= [];
 
         // PSObject.ToString() renders a nested PSObject as nothing, leaving an empty value
         // slot (`@{outer=}`) that hides the value from the row label entirely. props has
@@ -591,8 +605,35 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     /// True when a PSObject.ToString() summary contains a key with no value — `@{a=}` or
     /// `@{a=; b=2}`. That is the signature of a value PSObject.ToString() could not render.
     /// </summary>
+    /// <remarks>
+    /// Exactly the old <c>Regex.IsMatch(summary, "=(?=[;}])")</c> — an '=' directly followed by
+    /// ';' or '}' — as two ordinal scans, so a row label costs no regex-cache lookup or match.
+    /// </remarks>
     private static bool HasEmptyValueSlot(string summary) =>
-        System.Text.RegularExpressions.Regex.IsMatch(summary, @"=(?=[;}])");
+        summary.Contains("=;", StringComparison.Ordinal) || summary.Contains("=}", StringComparison.Ordinal);
+
+    private static readonly ObjectAction[] ProcessActionTemplate =
+    [
+        new() { Icon = "⏹", Label = "Stop", Title = "Stop process",
+            ActionType = "execute", Value = "Stop-Process -Id", Arguments = ["Id"] }
+    ];
+
+    // Column sets shared by every row of a kind: the ColumnDef records are immutable and shared;
+    // each row gets its own List (see ObjectTypeConverterHelpers' action templates for why).
+    private static readonly ColumnDef[] FileSystemColumns =
+    [
+        new ColumnDef { Name = "Mode", Label = "Mode", Width = 6 },
+        new ColumnDef { Name = "LastWriteTime", Label = "LastWriteTime", Width = 22 },
+        new ColumnDef { Name = "Length", Label = "Length", Align = ColumnAlign.Right, Width = 12 },
+        new ColumnDef { Name = "Name", Label = "Name" }
+    ];
+
+    private static readonly ColumnDef[] ProcessColumns =
+    [
+        new ColumnDef { Name = "Id", Label = "Id", Align = ColumnAlign.Right, Width = 8 },
+        new ColumnDef { Name = "CPU", Label = "CPU(s)", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "ProcessName", Label = "ProcessName" }
+    ];
 
     private static string FormatSummaryValue(object? value) => value switch
     {
@@ -607,12 +648,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         return kind switch
         {
             ObjectKind.FileInfo when obj is System.IO.FileInfo fi => (
-                [
-                    new ColumnDef { Name = "Mode", Label = "Mode", Width = 6 },
-                    new ColumnDef { Name = "LastWriteTime", Label = "LastWriteTime", Width = 22 },
-                    new ColumnDef { Name = "Length", Label = "Length", Align = ColumnAlign.Right, Width = 12 },
-                    new ColumnDef { Name = "Name", Label = "Name" }
-                ],
+                new List<ColumnDef>(FileSystemColumns),
                 [
                     GetFileMode(fi),
                     fi.LastWriteTime.ToString("M/d/yyyy h:mm tt"),
@@ -621,12 +657,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 ]
             ),
             ObjectKind.DirectoryInfo when obj is System.IO.DirectoryInfo di => (
-                [
-                    new ColumnDef { Name = "Mode", Label = "Mode", Width = 6 },
-                    new ColumnDef { Name = "LastWriteTime", Label = "LastWriteTime", Width = 22 },
-                    new ColumnDef { Name = "Length", Label = "Length", Align = ColumnAlign.Right, Width = 12 },
-                    new ColumnDef { Name = "Name", Label = "Name" }
-                ],
+                new List<ColumnDef>(FileSystemColumns),
                 [
                     GetDirectoryMode(di),
                     di.LastWriteTime.ToString("M/d/yyyy h:mm tt"),
@@ -635,11 +666,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 ]
             ),
             ObjectKind.Process when obj is System.Diagnostics.Process p => (
-                [
-                    new ColumnDef { Name = "Id", Label = "Id", Align = ColumnAlign.Right, Width = 8 },
-                    new ColumnDef { Name = "CPU", Label = "CPU(s)", Align = ColumnAlign.Right, Width = 10 },
-                    new ColumnDef { Name = "ProcessName", Label = "ProcessName" }
-                ],
+                new List<ColumnDef>(ProcessColumns),
                 [
                     p.Id.ToString(),
                     TryGetCpu(p),
@@ -650,29 +677,25 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         };
     }
 
-    private static string GetFileMode(System.IO.FileInfo fi)
-    {
-        var mode = new char[6];
-        mode[0] = fi.Attributes.HasFlag(FileAttributes.Directory) ? 'd' : '-';
-        mode[1] = fi.Attributes.HasFlag(FileAttributes.Archive) ? 'a' : '-';
-        mode[2] = fi.Attributes.HasFlag(FileAttributes.ReadOnly) ? 'r' : '-';
-        mode[3] = fi.Attributes.HasFlag(FileAttributes.Hidden) ? 'h' : '-';
-        mode[4] = fi.Attributes.HasFlag(FileAttributes.System) ? 's' : '-';
-        mode[5] = fi.Attributes.HasFlag(FileAttributes.ReparsePoint) ? 'l' : '-';
-        return new string(mode);
-    }
+    private static string GetFileMode(System.IO.FileInfo fi) => FormatMode(fi.Attributes, directory: false);
 
-    private static string GetDirectoryMode(System.IO.DirectoryInfo di)
-    {
-        var mode = new char[6];
-        mode[0] = 'd';
-        mode[1] = di.Attributes.HasFlag(FileAttributes.Archive) ? 'a' : '-';
-        mode[2] = di.Attributes.HasFlag(FileAttributes.ReadOnly) ? 'r' : '-';
-        mode[3] = di.Attributes.HasFlag(FileAttributes.Hidden) ? 'h' : '-';
-        mode[4] = di.Attributes.HasFlag(FileAttributes.System) ? 's' : '-';
-        mode[5] = di.Attributes.HasFlag(FileAttributes.ReparsePoint) ? 'l' : '-';
-        return new string(mode);
-    }
+    private static string GetDirectoryMode(System.IO.DirectoryInfo di) => FormatMode(di.Attributes, directory: true);
+
+    /// <summary>
+    /// The six-character Mode column (<c>darhsl</c>). One string, written in place — it was a
+    /// char[] plus a string per row. A directory's first slot is 'd' whatever its attributes say.
+    /// </summary>
+    private static string FormatMode(FileAttributes a, bool directory) =>
+        string.Create(6, (a, directory), static (span, s) =>
+        {
+            var (attrs, dir) = s;
+            span[0] = dir || (attrs & FileAttributes.Directory) != 0 ? 'd' : '-';
+            span[1] = (attrs & FileAttributes.Archive) != 0 ? 'a' : '-';
+            span[2] = (attrs & FileAttributes.ReadOnly) != 0 ? 'r' : '-';
+            span[3] = (attrs & FileAttributes.Hidden) != 0 ? 'h' : '-';
+            span[4] = (attrs & FileAttributes.System) != 0 ? 's' : '-';
+            span[5] = (attrs & FileAttributes.ReparsePoint) != 0 ? 'l' : '-';
+        });
 
     private static string TryGetCpu(System.Diagnostics.Process p)
     {

@@ -121,15 +121,69 @@ internal sealed class PipeProcessConnection : IPtyConnection
         {
             try
             {
-                string? line;
-                while ((line = await _process.StandardError.ReadLineAsync()) is not null)
-                    ServerLog.Log($"pipe-process pid={SafePid} stderr: {line}");
+                await DrainLinesAsync(_process.StandardError, MaxStderrLineChars,
+                    line => ServerLog.Log($"pipe-process pid={SafePid} stderr: {line}"));
             }
             catch (Exception ex)
             {
                 ServerLog.Log($"pipe-process stderr drain ended: {ex.Message}");
             }
         });
+    }
+
+    /// <summary>The most characters of one stderr line that reach the log.</summary>
+    internal const int MaxStderrLineChars = 8 * 1024;
+
+    /// <summary>
+    /// Reads <paramref name="reader"/> to its end, handing each line to <paramref name="onLine"/>
+    /// with at most <paramref name="maxLineChars"/> characters kept per line.
+    ///
+    /// <para>
+    /// <c>ReadLineAsync</c> accumulates until it sees a newline, however far away that is: a child
+    /// that wrote megabytes of stderr with no newline (a progress bar redrawn with <c>\r</c>, a
+    /// binary dump, a minified bundle in a stack trace) grew one string without bound in the daemon
+    /// — the process every live PTY session depends on. The same reasoning as
+    /// <c>ServerClient.ReadLineAsync</c>'s frame cap. The excess is counted, not kept, and the
+    /// logged line says how much was dropped.
+    /// </para>
+    /// </summary>
+    internal static async Task DrainLinesAsync(TextReader reader, int maxLineChars, Action<string> onLine)
+    {
+        var buffer = new char[4096];
+        var line = new System.Text.StringBuilder();
+        long dropped = 0;
+
+        void Emit()
+        {
+            if (line.Length > 0 && line[^1] == '\r') line.Length--;
+            onLine(dropped > 0 ? $"{line} [beagleterm: {dropped} more characters dropped]" : line.ToString());
+            line.Clear();
+            dropped = 0;
+        }
+
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory())) > 0)
+        {
+            var start = 0;
+            for (var i = 0; i < read; i++)
+            {
+                if (buffer[i] != '\n') continue;
+                Append(buffer.AsSpan(start, i - start));
+                Emit();
+                start = i + 1;
+            }
+            Append(buffer.AsSpan(start, read - start));
+        }
+
+        if (line.Length > 0 || dropped > 0) Emit();
+
+        void Append(ReadOnlySpan<char> chunk)
+        {
+            var room = Math.Max(0, maxLineChars - line.Length);
+            var take = Math.Min(room, chunk.Length);
+            line.Append(chunk[..take]);
+            dropped += chunk.Length - take;
+        }
     }
 
     public Stream ReaderStream => _process.StandardOutput.BaseStream;

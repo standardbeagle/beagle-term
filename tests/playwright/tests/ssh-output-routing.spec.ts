@@ -73,7 +73,9 @@ test.describe('FgLz19G0No8N — SSH output routes by emitting session, not focus
 
     // Sanity: we are on desktop B (tab index 1) and no execution blocks are present yet.
     await expect(tabs(page).nth(1)).toHaveClass(/active/);
-    const execBlocksOnB = await page.locator('.execution-block').count();
+    // Scoped to the visible desktop's live slots: the worker page is shared across specs, and a
+    // parked (docked or background-tab) block another spec left behind stays in the DOM.
+    const execBlocksOnB = await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').count();
     expect(execBlocksOnB).toBe(0);
 
     // Run a uniquely-grepable command on B.

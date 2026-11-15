@@ -15,8 +15,11 @@
 
   const COMPLETE_LINGER_MS = 6_000;
 
-  // Ids the user dismissed, or completed ones that have lingered long enough. Never cleared:
-  // transfer ids are unique, and an entry gone from the store simply stops being listed.
+  // Ids the user dismissed, or completed ones that have lingered long enough. Hiding, not
+  // `transferStore.dismiss`: the same entry is what an inline transfer widget or a listing row in
+  // the scrollback reads, and deleting it would turn that into "outcome unknown". The store caps
+  // its ended transfers (MAX_FINISHED_TRANSFERS); this set follows it, keeping only ids the store
+  // still holds, so neither grows for the life of the page.
   let hidden = $state<Set<string>>(new Set());
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let destroyed = false;
@@ -29,7 +32,9 @@
   const activeCount = $derived(shown.filter((t) => t.status === 'active').length);
 
   function dismiss(transferId: string) {
-    hidden = new Set(hidden).add(transferId);
+    const next = new Set<string>();
+    for (const id of hidden) if (transferStore.transfers.has(id)) next.add(id);
+    hidden = next.add(transferId);
   }
 
   // A completed transfer has said what it needed to; it goes on its own.

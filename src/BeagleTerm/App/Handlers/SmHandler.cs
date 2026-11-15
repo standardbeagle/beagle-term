@@ -447,6 +447,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge) => _notificationRouter.WireIfNeeded(bridge, sessionManagerId: null);
 
+    /// <summary>How many bridges this handler forwards notifications from (diagnostics).</summary>
+    internal int WiredBridgeCount => _notificationRouter.WiredBridgeCount;
+
     /// <summary>
     /// Wires notification forwarding with an associated <paramref name="sessionManagerId"/>.
     /// Every sm:output / sm:object / sm:error / sm:complete forwarded from this bridge will

@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.Pty.Transport;
@@ -47,10 +48,14 @@ public sealed class LocalPtyTransport : IPtyTransport
 
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
+        // Written as a Windows command line by the real argv rules (WindowsCommandLine.ForPortaPty):
+        // Porta.Pty's own joining split and merged arguments with quotes and trailing backslashes.
+        var (commandLine, verbatim) = WindowsCommandLine.ForPortaPty(options.Args, OperatingSystem.IsWindows());
         var portaOptions = new Porta.Pty.PtyOptions
         {
             App = options.Command,
-            CommandLine = options.Args,
+            CommandLine = commandLine,
+            VerbatimCommandLine = verbatim,
             Cols = options.Cols,
             Rows = options.Rows,
             Cwd = ResolveStartDirectory(options.Cwd),

@@ -127,7 +127,8 @@ internal sealed class PortForwardService : IDisposable
         string connectionKey,
         WorkspaceConnection connection,
         Action<string, object?> send,
-        IForwardPolicyStore policy)
+        IForwardPolicyStore policy,
+        Action<PortForwardService>? connectionClosed = null)
     {
         _sessionManagerId = sessionManagerId;
         _connectionKey = connectionKey;
@@ -135,10 +136,19 @@ internal sealed class PortForwardService : IDisposable
         _connection = connection;
         _send = send;
         _policy = policy;
+        _connectionClosed = connectionClosed;
     }
+
+    private readonly Action<PortForwardService>? _connectionClosed;
 
     /// <summary>The session manager whose connection this service forwards (for message tagging).</summary>
     public string SessionManagerId => _sessionManagerId;
+
+    /// <summary>The connection this service forwards over (fixed for its lifetime).</summary>
+    internal WorkspaceConnection Connection => _connection;
+
+    /// <summary>The connection key this service is shared under.</summary>
+    internal string ConnectionKey => _connectionKey;
 
     /// <summary>Subscribes to listener notifications and asks the server to start polling.</summary>
     public void Start()
@@ -148,6 +158,17 @@ internal sealed class PortForwardService : IDisposable
         _tracker.Track(
             () => _connection.NotificationReceived += handler,
             () => _connection.NotificationReceived -= handler);
+
+        // The owner learns when the connection under this service is gone, so it can let go of
+        // the service (and the dead connection it pins) instead of holding both until a watcher
+        // leaves or a reconnect happens to replace them.
+        if (_connectionClosed is { } closed)
+        {
+            EventHandler onClosed = (_, _) => closed(this);
+            _tracker.Track(
+                () => _connection.Closed += onClosed,
+                () => _connection.Closed -= onClosed);
+        }
 
         // Fire-and-forget: tell the remote daemon to start polling listeners for this bridge.
         _ = SafeSendNotificationAsync("net.watch");

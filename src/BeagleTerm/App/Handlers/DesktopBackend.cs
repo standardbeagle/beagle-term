@@ -113,7 +113,16 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
     private readonly ConcurrentDictionary<string, string?> _desktopHost = new();
     private readonly ConcurrentDictionary<string, string?> _processHost = new();
     private readonly ConcurrentDictionary<string, string?> _attachmentHost = new();
+    // Which desktop each remembered process / attachment belongs to, so a shutdown can forget
+    // them with it. The two host maps used to keep an entry per process and attachment a desktop
+    // ever had: ShutdownAsync forgot only the desktop itself.
+    private readonly ConcurrentDictionary<string, string> _processDesktop = new();
+    private readonly ConcurrentDictionary<string, string> _attachmentDesktop = new();
     private string? _activeId;
+
+    /// <summary>Sizes of the routing tables (diagnostics and tests).</summary>
+    internal (int Desktops, int Processes, int Attachments) RoutingCounts =>
+        (_desktopHost.Count, _processHost.Count, _attachmentHost.Count);
 
     /// <param name="acquire">The bridge to a host's daemon; a null host is this computer's.</param>
     /// <param name="listBudget">How long listing another host may take; default 8 seconds.</param>
@@ -170,8 +179,30 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         foreach (var d in desktops)
         {
             _desktopHost[d.Id] = host;
-            foreach (var p in d.Processes) _processHost[p.Id] = host;
-            foreach (var a in d.Attachments ?? []) _attachmentHost[a.Id] = host;
+            foreach (var p in d.Processes) { _processHost[p.Id] = host; _processDesktop[p.Id] = d.Id; }
+            foreach (var a in d.Attachments ?? []) { _attachmentHost[a.Id] = host; _attachmentDesktop[a.Id] = d.Id; }
+        }
+    }
+
+    /// <summary>Forgets the routing of a desktop that has been shut down, and of everything on it.</summary>
+    private void ForgetDesktop(string id, DesktopSnapshot? expected)
+    {
+        _desktopHost.TryRemove(id, out _);
+        foreach (var p in expected?.Processes ?? []) { _processHost.TryRemove(p.Id, out _); _processDesktop.TryRemove(p.Id, out _); }
+        foreach (var a in expected?.Attachments ?? []) { _attachmentHost.TryRemove(a.Id, out _); _attachmentDesktop.TryRemove(a.Id, out _); }
+        // Whatever was added after `expected` was taken: a shutdown runs once per desktop, so the
+        // scan is paid then, never per message.
+        foreach (var (processId, desktopId) in _processDesktop)
+        {
+            if (desktopId != id) continue;
+            _processHost.TryRemove(processId, out _);
+            _processDesktop.TryRemove(processId, out _);
+        }
+        foreach (var (attachmentId, desktopId) in _attachmentDesktop)
+        {
+            if (desktopId != id) continue;
+            _attachmentHost.TryRemove(attachmentId, out _);
+            _attachmentDesktop.TryRemove(attachmentId, out _);
         }
     }
 
@@ -252,7 +283,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         // no such guard yet, so the stop-then-forget window is the same one a force-close has.
         var host = OwnerOfDesktop(id);
         await CallAsync(host, "desktop.shutdown", new { id }).ConfigureAwait(false);
-        _desktopHost.TryRemove(id, out _);
+        ForgetDesktop(id, expected);
         if (_activeId == id) _activeId = null;
     }
 
@@ -270,6 +301,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         var host = OwnerOfDesktop(desktopId);
         await CallAsync(host, "desktop.addProcess", new { desktopId, process = p }).ConfigureAwait(false);
         _processHost[p.Id] = host;
+        _processDesktop[p.Id] = desktopId;
     }
 
     public async Task RemoveProcessAsync(string processId)
@@ -277,6 +309,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         var host = _processHost.TryGetValue(processId, out var h) ? h : null;
         await CallAsync(host, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
         _processHost.TryRemove(processId, out _);
+        _processDesktop.TryRemove(processId, out _);
     }
 
     public Task SetForegroundAsync(string desktopId, string processId) =>
@@ -298,6 +331,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
             desktopId, id, kind, command, ownerProcessId, sourceKind, sourceUri, daemonInstanceId, payload = body,
         }).ConfigureAwait(false);
         _attachmentHost[id] = host;
+        _attachmentDesktop[id] = desktopId;
     }
 
     public async Task ForgetAttachmentAsync(string id)
@@ -305,6 +339,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         var host = _attachmentHost.TryGetValue(id, out var h) ? h : null;
         await CallAsync(host, "desktop.forgetAttachment", new { id }).ConfigureAwait(false);
         _attachmentHost.TryRemove(id, out _);
+        _attachmentDesktop.TryRemove(id, out _);
     }
 
     public async Task ClearAsync()
@@ -314,6 +349,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
             await CallAsync(null, "desktop.shutdown", new { id = d.Id }).ConfigureAwait(false);
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
+        _processDesktop.Clear(); _attachmentDesktop.Clear();
         _activeId = null;
     }
 }

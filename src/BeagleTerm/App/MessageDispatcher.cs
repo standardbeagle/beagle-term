@@ -117,7 +117,7 @@ internal sealed class MessageDispatcher : IDisposable
                 : default;
 
             // Parse is done; everything after this is the synchronous prefix of the handler.
-            if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.parse", dispatchStart, type);
+            if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.parse", dispatchStart, PerfKey(type));
 
             // Handled here, on the read thread, and answered with nothing: the frontend has
             // already settled the request it abandons. See GuiRequestCancellation.
@@ -161,6 +161,16 @@ internal sealed class MessageDispatcher : IDisposable
         }
     }
 
+    /// <summary>The perf bucket key for every message type no handler is registered for.</summary>
+    internal const string UnregisteredPerfKey = "(unregistered)";
+
+    /// <summary>
+    /// The perf key for an inbound type: the type itself when a handler is registered for it, else
+    /// one shared key. The type is client-supplied, and keying a bucket by it gave whoever could
+    /// reach the transport one ~128 KB ring per type they invented.
+    /// </summary>
+    private string PerfKey(string type) => _handlers.ContainsKey(type) ? type : UnregisteredPerfKey;
+
     private async Task HandleMessageAsync(string type, JsonElement payload, string? requestId,
         RequestIds ids)
     {
@@ -174,7 +184,7 @@ internal sealed class MessageDispatcher : IDisposable
         // Backend-side service time for this message, keyed by type. This is the single
         // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
         // execute, workspace:connect) on every transport.
-        using var _perf = PerfTrace.Span("msg.in", type);
+        using var _perf = PerfTrace.Span("msg.in", PerfKey(type));
         try
         {
             // Log execution-related messages for diagnostics. Exclude pty:input: it fires

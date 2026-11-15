@@ -17,7 +17,8 @@ namespace BeagleTerm.Pty.Transport;
 /// <para>
 /// Only <c>'\n'</c> terminates, with a trailing <c>'\r'</c> stripped — the framing every daemon
 /// writes (a Windows local daemon writes CRLF). A lone CR is not a terminator, as in the daemon.
-/// Single consumer: the bridge's read loop is the only caller.
+/// Single consumer: the bridge's read loop is the only caller, and it uses one of
+/// <see cref="ReadLineAsync"/> / <see cref="ReadLineUtf8Async"/>, never both.
 /// </para>
 /// </summary>
 internal sealed class BoundedLineReader
@@ -84,4 +85,100 @@ internal sealed class BoundedLineReader
 
     private static string TrimCr(string line) =>
         line.Length > 0 && line[^1] == '\r' ? line[..^1] : line;
+
+    // ── UTF-8 framing (the bridge's hot path) ────────────────────────────────────────────────
+    //
+    // ReadLineAsync hands every frame out as a string, which the bridge then transcodes back to
+    // UTF-8 to parse: a PTY chunk of output paid a UTF-16 copy of its whole line just to be read.
+    // ReadLineUtf8Async encodes the line straight into one buffer this reader owns and reuses, so
+    // the only per-line allocation left is whatever the caller makes of the bytes. Same framing,
+    // same ceiling (counted in characters, as above), same end-of-stream rule.
+
+    /// <summary>Buffers bigger than this are given back after the line that needed them.</summary>
+    private const int RetainedUtf8Bytes = 1024 * 1024;
+
+    private readonly System.Text.Encoder _encoder = new System.Text.UTF8Encoding(false).GetEncoder();
+    private byte[] _utf8 = [];
+    private int _utf8Len;
+
+    /// <summary>
+    /// The next line as UTF-8, without its terminator; null at end of stream. The memory is this
+    /// reader's and is valid only until the next call — copy (or parse) it before reading again.
+    /// </summary>
+    /// <exception cref="IOException">A frame exceeded the ceiling without a newline.</exception>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<ReadOnlyMemory<byte>?> ReadLineUtf8Async(CancellationToken ct)
+    {
+        BeginUtf8Line();
+        var chars = 0;
+
+        while (true)
+        {
+            if (_pos >= _len)
+            {
+                _len = await _reader.ReadAsync(_buffer.AsMemory(), ct).ConfigureAwait(false);
+                _pos = 0;
+                if (_len == 0)
+                {
+                    if (chars == 0)
+                    {
+                        _encoder.Reset();
+                        return null;
+                    }
+                    AppendUtf8(ReadOnlySpan<char>.Empty, flush: true);
+                    return TrimCrUtf8();
+                }
+            }
+
+            var available = _buffer.AsSpan(_pos, _len - _pos);
+            var newline = available.IndexOf('\n');
+            var take = newline >= 0 ? newline : available.Length;
+
+            if (chars + take > _maxFrameChars)
+                throw new IOException($"Bridge frame exceeded {_maxFrameChars} characters without a newline");
+
+            AppendUtf8(available[..take], flush: newline >= 0);
+            chars += take;
+
+            if (newline >= 0)
+            {
+                _pos += newline + 1;
+                return TrimCrUtf8();
+            }
+            _pos = _len;
+        }
+    }
+
+    private void BeginUtf8Line()
+    {
+        _utf8Len = 0;
+        // One oversized frame (a file.read near the cap) must not pin its buffer for the life of
+        // the bridge.
+        if (_utf8.Length > RetainedUtf8Bytes)
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(_utf8);
+            _utf8 = [];
+        }
+    }
+
+    private void AppendUtf8(ReadOnlySpan<char> chars, bool flush)
+    {
+        // A UTF-16 unit is at most 3 UTF-8 bytes, plus room for a surrogate carried in the encoder.
+        var needed = _utf8Len + System.Text.Encoding.UTF8.GetMaxByteCount(chars.Length);
+        if (needed > _utf8.Length)
+        {
+            var grown = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(needed, Math.Max(16 * 1024, _utf8.Length * 2)));
+            _utf8.AsSpan(0, _utf8Len).CopyTo(grown);
+            if (_utf8.Length > 0) System.Buffers.ArrayPool<byte>.Shared.Return(_utf8);
+            _utf8 = grown;
+        }
+        _utf8Len += _encoder.GetBytes(chars, _utf8.AsSpan(_utf8Len), flush);
+    }
+
+    private ReadOnlyMemory<byte> TrimCrUtf8()
+    {
+        // CR is one byte in UTF-8 and never part of a multi-byte sequence.
+        var len = _utf8Len > 0 && _utf8[_utf8Len - 1] == (byte)'\r' ? _utf8Len - 1 : _utf8Len;
+        return _utf8.AsMemory(0, len);
+    }
 }

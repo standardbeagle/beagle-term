@@ -197,6 +197,78 @@ public sealed class UserShellEnvironmentTests
         Assert.Null(UserShellEnvironment.ParseReport("\n__BEAGLE_SHELL_ENV__\nHOME=/x\n")); // no PATH
     }
 
+    // bash's `alias -p` quotes every value and writes a quote as '\''; dash and zsh's plain `alias`
+    // leave off the keyword; a value can span lines; fish's `alias name 'value'` is not this shape.
+    [Fact]
+    public void ParseAliasDefinitions_ReadsWhatShellsPrint()
+    {
+        var aliases = UserShellEnvironment.ParseAliasDefinitions(
+            "alias cdsp='claude --dangerously-skip-permissions'\n" +
+            "alias say='echo '\\''hi there'\\'''\n" +
+            "alias ..='cd ..'\n" +
+            "alias sudo='sudo '\n" +
+            "ll='ls -alF'\n" +
+            "dq=\"printf \\\"%s\\\" \\$HOME\"\n" +
+            "alias two='first\nsecond'\n" +
+            "alias fishy 'not this'\n" +
+            "alias bad/name='x'\n" +
+            "alias unterminated='oops\n");
+
+        Assert.Equal("claude --dangerously-skip-permissions", aliases["cdsp"]);
+        Assert.Equal("echo 'hi there'", aliases["say"]);
+        Assert.Equal("cd ..", aliases[".."]);
+        Assert.Equal("sudo ", aliases["sudo"]);          // the trailing blank is bash's "expand the next word too"
+        Assert.Equal("ls -alF", aliases["ll"]);
+        Assert.Equal("printf \"%s\" $HOME", aliases["dq"]);
+        Assert.Equal("first\nsecond", aliases["two"]);
+        Assert.False(aliases.ContainsKey("fishy"));
+        Assert.False(aliases.ContainsKey("bad/name"));
+        Assert.False(aliases.ContainsKey("unterminated"));
+        Assert.Equal(7, aliases.Count);
+    }
+
+    [Fact]
+    public void ParseAliasReport_ReadsOnlyBetweenTheMarkers()
+    {
+        var stdout = "alias motd='printed by the rc'\n" +
+            "\n__BEAGLE_SHELL_ALIASES__\nalias cdsp='claude --x'\n" +
+            "\n__BEAGLE_SHELL_ENV__\nPATH=/usr/bin\0alias=notanalias\0";
+
+        var aliases = UserShellEnvironment.ParseAliasReport(stdout);
+
+        Assert.Equal("claude --x", Assert.Single(aliases).Value);
+        Assert.Empty(UserShellEnvironment.ParseAliasReport("\n__BEAGLE_SHELL_ENV__\nPATH=/usr/bin\n"));
+    }
+
+    // The probe asks an interactive shell, so an alias ~/.bashrc defines is reported.
+    [SkippableFact]
+    public void RunProbe_ReportsTheAliasesTheRcFileDefines()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the probe runs a POSIX shell");
+        Skip.IfNot(File.Exists("/bin/bash"), "needs bash");
+
+        var home = Directory.CreateTempSubdirectory("beagle-shell-alias").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(home, ".bashrc"), "alias cdsp='claude --dangerously-skip-permissions'\n");
+            // A login shell reads ~/.bash_profile, which (as Ubuntu's ~/.profile does) sources ~/.bashrc.
+            File.WriteAllText(Path.Combine(home, ".bash_profile"), ". \"$HOME/.bashrc\"\n");
+            // bash with HOME pointed at the temp home, so the real ~/.bashrc is never read.
+            var shell = Path.Combine(home, "bash-in-home.sh");
+            File.WriteAllText(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
+            File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            var result = UserShellEnvironment.RunProbe(shell, TimeSpan.FromSeconds(10));
+
+            Assert.NotNull(result.Variables);
+            Assert.Equal("claude --dangerously-skip-permissions", result.Aliases?["cdsp"]);
+        }
+        finally
+        {
+            try { Directory.Delete(home, recursive: true); } catch { }
+        }
+    }
+
     [SkippableFact]
     public void RunProbe_ReadsARealShell_AndGivesUpOnOneThatNeverAnswers()
     {

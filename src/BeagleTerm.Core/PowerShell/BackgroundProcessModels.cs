@@ -31,9 +31,25 @@ public sealed class BackgroundProcess
     /// </summary>
     public const int MaxRetainedOutputs = 10000;
 
-    private readonly Queue<TerminalOutput> _outputBuffer = new();
+    /// <summary>
+    /// Byte bound on the same buffer. The count cap alone let 10 000 large blocks (a command that
+    /// writes megabyte chunks) hold gigabytes; whichever cap is hit first evicts the oldest.
+    /// Sizes are estimates of the strings an entry holds (<see cref="EstimateBytes"/>).
+    /// </summary>
+    public const long MaxRetainedOutputBytes = 32L * 1024 * 1024;
+
+    private readonly Queue<(TerminalOutput Output, long Bytes)> _outputBuffer = new();
     private readonly object _lock = new();
     private int _droppedOutputCount;
+    private long _retainedBytes;
+
+    internal long RetainedBytesLimit { get; init; } = MaxRetainedOutputBytes;
+
+    /// <summary>Estimated bytes of the retained outputs.</summary>
+    public long RetainedOutputBytes
+    {
+        get { lock (_lock) return _retainedBytes; }
+    }
 
     public BackgroundProcess(string executionId, string command, string sessionId)
     {
@@ -48,11 +64,15 @@ public sealed class BackgroundProcess
     {
         lock (_lock)
         {
-            _outputBuffer.Enqueue(output);
-            // Keep the NEWEST window: someone returning to a background job wants the tail.
-            while (_outputBuffer.Count > MaxRetainedOutputs)
+            var bytes = EstimateBytes(output);
+            _outputBuffer.Enqueue((output, bytes));
+            _retainedBytes += bytes;
+            // Keep the NEWEST window: someone returning to a background job wants the tail. The
+            // newest entry is kept even when it alone is over the byte budget.
+            while (_outputBuffer.Count > MaxRetainedOutputs
+                   || (_retainedBytes > RetainedBytesLimit && _outputBuffer.Count > 1))
             {
-                _outputBuffer.Dequeue();
+                _retainedBytes -= _outputBuffer.Dequeue().Bytes;
                 _droppedOutputCount++;
             }
         }
@@ -62,7 +82,35 @@ public sealed class BackgroundProcess
     {
         lock (_lock)
         {
-            return _outputBuffer.ToList();
+            return _outputBuffer.Select(e => e.Output).ToList();
+        }
+    }
+
+    /// <summary>
+    /// What an output holds, estimated from its strings (UTF-16, two bytes a char) plus a fixed
+    /// overhead. Shallow on purpose: it runs once per output under the lock.
+    /// </summary>
+    internal static long EstimateBytes(TerminalOutput output)
+    {
+        const long overhead = 64;
+        return output switch
+        {
+            TextOutput t => overhead + 2L * (t.Block.Content?.Length ?? 0),
+            ErrorOutput e => overhead + 2L * (e.Message?.Length ?? 0),
+            ObjectOutput o => EstimateObject(o.Data),
+            WidgetOutput w => 256 + 64L * (w.Data.Data?.Count ?? 0),
+            _ => overhead,
+        };
+
+        static long EstimateObject(ObjectData d)
+        {
+            long n = 256 + 2L * ((d.DisplayName?.Length ?? 0) + (d.TypeName?.Length ?? 0) + (d.Path?.Length ?? 0));
+            foreach (var v in d.ColumnValues)
+                n += 32 + 2L * (v?.Length ?? 0);
+            foreach (var (k, v) in d.Properties)
+                n += 32 + 2L * (k.Length + ((v as string)?.Length ?? 0));
+            n += 256L * (d.Children?.Count ?? 0);
+            return n;
         }
     }
 
@@ -78,7 +126,8 @@ public sealed class BackgroundProcess
     }
 
     /// <summary>
-    /// Oldest outputs discarded to stay within <see cref="MaxRetainedOutputs"/>. Non-zero means
+    /// Oldest outputs discarded to stay within <see cref="MaxRetainedOutputs"/> and
+    /// <see cref="MaxRetainedOutputBytes"/>. Non-zero means
     /// <see cref="GetOutputs"/> is a tail, not the whole run — surface it rather than implying
     /// the output is complete.
     /// </summary>

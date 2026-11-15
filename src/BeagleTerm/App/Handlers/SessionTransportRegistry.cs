@@ -52,12 +52,24 @@ internal sealed class SessionTransportRegistry
     /// connection key for reverse lookup.
     /// </summary>
     public void Register(string sessionManagerId, TransportConfig config)
+        => Register(sessionManagerId, config, sessionKey: null, daemonInstanceId: null);
+
+    /// <summary>
+    /// <see cref="Register(string, TransportConfig)"/>, also recording what the connect reply said
+    /// about the manager: the session key it was connected under and the daemon instance that
+    /// answered. That is what <see cref="Supersession"/> needs to tell a manager a reconnect
+    /// REPLACED from one that merely shares its host.
+    /// </summary>
+    public void Register(string sessionManagerId, TransportConfig config, string? sessionKey, string? daemonInstanceId)
     {
         lock (_defaultGate)
         {
             if (_configs.TryGetValue(sessionManagerId, out var previous))
                 ForgetConnectionKey(sessionManagerId, previous);
             _configs[sessionManagerId] = config;
+            _identities[sessionManagerId] = new Identity(
+                string.IsNullOrEmpty(sessionKey) ? null : sessionKey,
+                string.IsNullOrEmpty(daemonInstanceId) ? null : daemonInstanceId);
             _order[sessionManagerId] = Interlocked.Increment(ref _sequence);
             if (config is LocalTransportConfig)
                 _defaultSessionManagerId ??= sessionManagerId;
@@ -119,12 +131,64 @@ internal sealed class SessionTransportRegistry
         {
             removed = _configs.TryRemove(sessionManagerId, out config);
             _order.TryRemove(sessionManagerId, out _);
+            _identities.TryRemove(sessionManagerId, out _);
             if (removed) ForgetConnectionKey(sessionManagerId, config!);
             if (_defaultSessionManagerId == sessionManagerId)
                 _defaultSessionManagerId = ElectDefaultLocked();
         }
         if (removed) Unregistered?.Invoke(sessionManagerId, config!);
     }
+
+    /// <summary>How many session managers are registered (diagnostics: <c>perf:snapshot</c>).</summary>
+    public int Count => _configs.Count;
+
+    /// <summary>
+    /// The registered managers that the just-registered <paramref name="sessionManagerId"/> has
+    /// replaced, in two grades of evidence.
+    ///
+    /// <para>
+    /// <b>Retired</b> — same connection, recorded under a DIFFERENT, known daemon instance. A
+    /// connection key resolves to one daemon, and a daemon holds its managers in memory, so a new
+    /// instance answering proves every manager the old one held is gone. Nothing else ever retires
+    /// these ids: a remote daemon restart is followed by a reconnect that mints a fresh id, the
+    /// frontend rebinds to it, and nothing sends <c>sm:disconnect</c> for the old one.
+    /// </para>
+    /// <para>
+    /// <b>Suspects</b> — same connection, same session key, same daemon instance, different id. The
+    /// daemon reattaches a key to the manager that holds it, so a different id under the same key
+    /// usually means the old manager was closed or swept — but "usually" proves nothing, so the
+    /// caller must ask the daemon (<c>sm.reconcile</c>) before retiring one.
+    /// </para>
+    /// <para>
+    /// Unknown on either side proves neither (the <see cref="SessionReconciler"/> rule), so a
+    /// manager with no recorded instance is in neither list. A manager SHARED by several tiles is
+    /// one id, never a supersession of itself.
+    /// </para>
+    /// </summary>
+    public (IReadOnlyList<string> Retired, IReadOnlyList<string> Suspects) Supersession(string sessionManagerId)
+    {
+        if (!_configs.TryGetValue(sessionManagerId, out var config)
+            || !_identities.TryGetValue(sessionManagerId, out var mine)
+            || mine.DaemonInstanceId is null
+            || config.ConnectionKey is not { } key)
+            return ([], []);
+
+        var retired = new List<string>();
+        var suspects = new List<string>();
+        foreach (var (otherId, otherConfig) in _configs)
+        {
+            if (otherId == sessionManagerId || otherConfig.ConnectionKey != key) continue;
+            if (!_identities.TryGetValue(otherId, out var other) || other.DaemonInstanceId is null) continue;
+            if (other.DaemonInstanceId != mine.DaemonInstanceId)
+                retired.Add(otherId);
+            else if (mine.SessionKey is not null && other.SessionKey == mine.SessionKey)
+                suspects.Add(otherId);
+        }
+        return (retired, suspects);
+    }
+
+    private sealed record Identity(string? SessionKey, string? DaemonInstanceId);
+    private readonly ConcurrentDictionary<string, Identity> _identities = new();
 
     // Registration order, so a re-election picks the longest-lived local manager rather than
     // whichever the dictionary happens to enumerate first.

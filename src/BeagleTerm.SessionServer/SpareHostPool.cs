@@ -148,7 +148,15 @@ internal static class SpareHostPool
             ServerLog.Log($"spare PowerShell host disabled ({EnvVar})", "spare");
             return null;
         }
-        return new SpareHostPool<SpareHost>(SpareHost.Build);
+        // A host build allocates far more than the host keeps (module analysis, script parsing,
+        // JIT): once it is done, that garbage is what the daemon would otherwise sit on while idle.
+        // Here rather than in the generic pool, whose tests must not run real collections.
+        return new SpareHostPool<SpareHost>(spec =>
+        {
+            var spare = SpareHost.Build(spec);
+            MemoryTrim.Schedule("spare host built");
+            return spare;
+        });
     }
 
     internal static bool IsEnabled(string? value)

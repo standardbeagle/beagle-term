@@ -974,36 +974,39 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // watchdog) is dropped: the client has closed that block, and the transcript
                     // already says how it ended. TryReport decides that atomically with the
                     // settlement — a separate IsSettled check let a report slip in behind it.
+                    // The reports pass their state rather than capture it: these run once per
+                    // output line / object, and a capturing lambda here was a closure plus a
+                    // delegate for every row of a listing.
                     await sm.ExecuteAsync(
                         effectiveCommand,
-                        output => record.TryReport(() =>
+                        output => record.TryReport((console, sm, sessionId, executionId, output), static s =>
                         {
-                            console.AppendOutput(output, executionId);
-                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
+                            s.console.AppendOutput(s.output, s.executionId);
+                            _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
                             {
-                                sessionId,
-                                executionId,
-                                output
+                                s.sessionId,
+                                s.executionId,
+                                s.output
                             }));
                         }),
-                        obj => record.TryReport(() =>
+                        obj => record.TryReport((console, sm, sessionId, executionId, obj), static s =>
                         {
-                            console.AppendObject(obj, executionId);
-                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
+                            s.console.AppendObject(s.obj, s.executionId);
+                            _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
                             {
-                                sessionId,
-                                executionId,
-                                data = obj
+                                s.sessionId,
+                                s.executionId,
+                                data = s.obj
                             }));
                         }),
-                        error => record.TryReport(() =>
+                        error => record.TryReport((console, sm, sessionId, executionId, error), static s =>
                         {
-                            console.AppendError(error, executionId);
-                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
+                            s.console.AppendError(s.error, s.executionId);
+                            _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
                             {
-                                sessionId,
-                                executionId,
-                                error
+                                s.sessionId,
+                                s.executionId,
+                                s.error
                             }));
                         }),
                         execCts.Token,
@@ -1210,6 +1213,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id, new
         {
             entries,
+            // Additive: the highest seq the timeline's caps have evicted (0 = none). The daemon's
+            // copy is bounded by count AND bytes (ConsoleHistoryBudget), so a long-lived pane's
+            // oldest entries are gone from here; seqs are never reused, so a client keeps what it
+            // already has below this and only fills gaps above it.
+            evictedThroughSeq = sm.Console.EvictedThroughSeq,
             recovered = recovery is null ? null : new
             {
                 previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
@@ -1484,9 +1492,16 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             foreach (var (executionId, record) in _runningExecutions)
             {
-                if (string.Equals(record.SessionId, sm.Id, StringComparison.Ordinal) && !record.IsSettled)
+                if (!string.Equals(record.SessionId, sm.Id, StringComparison.Ordinal)) continue;
+                if (!record.IsSettled)
                     await SettleAsync(sm, record, executionId, -1, error: StoppedWhileStuckMessage,
                         cancelled: true, abandoned: true);
+                // Its pipeline may never return, and only that return used to drop these: the
+                // manager is being forgotten, so nothing will look the execution up again. By
+                // value, so a racing finally that already removed them is a no-op. The CTS is
+                // left to that finally (Forget) — the stuck pipeline may still hold its token.
+                _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
+                _runningExecutionBySession.TryRemove(new KeyValuePair<string, string>(sm.Id, executionId));
             }
         }
         // Stopped-but-delete-pending stays indexed and rejects new work. A rejected OR failed
@@ -1582,6 +1597,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// <summary>Test seam: sizes of the per-manager state that must not grow without bound.</summary>
     internal (int ConnectGates, int FailedStops) StateCountsForTest
         => (_registry.KeyLockCount, _failedStops.Count);
+
+    /// <summary>sm.exec executions registered (queued or running), for <c>health</c>.</summary>
+    internal int TrackedExecutionCount => _runningExecutions.Count;
 
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

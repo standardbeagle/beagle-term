@@ -20,10 +20,18 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class PerfMessageHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
+    private readonly Func<IReadOnlyDictionary<string, int>>? _collectionCounts;
 
-    public PerfMessageHandler(MessageSender sender)
+    /// <param name="collectionCounts">
+    /// Sizes of the backend's long-lived tables (registered session managers, session contexts,
+    /// wired bridges, …), reported on every snapshot as <c>collections</c> so a leak shows up as
+    /// a number that keeps climbing rather than as a slow window nobody can explain. Reported
+    /// whether or not tracing is enabled: they cost nothing to read.
+    /// </param>
+    public PerfMessageHandler(MessageSender sender, Func<IReadOnlyDictionary<string, int>>? collectionCounts = null)
     {
         _sender = sender;
+        _collectionCounts = collectionCounts;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -63,6 +71,8 @@ internal sealed class PerfMessageHandler : IMessageHandler
             enabled = PerfTrace.IsEnabled,
             requestId,
             ops = PerfTrace.Snapshot(),
+            buckets = PerfTrace.BucketCount,
+            collections = _collectionCounts?.Invoke(),
         });
     }
 

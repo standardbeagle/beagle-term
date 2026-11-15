@@ -10,16 +10,9 @@ using BeagleTerm.Utilities;
 if (SessionEnvironmentLauncher.TryRun(args, out var launcherExitCode))
     return launcherExitCode;
 
-// PS SDK is hosted outside pwsh.exe and needs PSHOME to locate its assemblies,
-// format data files, and built-in modules. Set it to the app directory (where
-// the embedded PS assemblies live) before any PS SDK code is loaded.
-Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
-
-// Route PowerShellHost's construction timings into the daemon log. Session construction is the
-// slowest operation this process performs and almost all of it happens inside that constructor,
-// so the breakdown has to be visible in the log a user can actually send us.
-PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
-
+// PowerShell is configured by the modes that host it (ConfigurePowerShellSdk), not here: an
+// `--attach` relay — one per WSL/SSH bridge, alive as long as it — is a byte pump, and touching
+// PowerShellHost at the top level ran its static initialisation in every one of them.
 var mode = ParseMode(args);
 
 return mode switch
@@ -115,8 +108,34 @@ static int RunHelp()
     return 1;
 }
 
+/// <summary>
+/// Prepares this process to host the PowerShell SDK. Every mode that can reach an SDK call —
+/// <c>--daemon</c>, <c>--local</c>, <c>--run</c> — calls it FIRST; the others (<c>--attach</c>,
+/// <c>--stop-local</c>, <c>--version</c>, <c>--hash-dir</c>, help) never do, so they pay none of
+/// its static initialisation.
+/// <para>
+/// A method of its own, not inlined into each mode, so a mode's own body never names
+/// <see cref="PowerShellHost"/> before PSHOME is set.
+/// </para>
+/// </summary>
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static void ConfigurePowerShellSdk()
+{
+    // PS SDK is hosted outside pwsh.exe and needs PSHOME to locate its assemblies,
+    // format data files, and built-in modules. Set it to the app directory (where
+    // the embedded PS assemblies live) before any PS SDK code is loaded.
+    Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
+
+    // Route PowerShellHost's construction timings into the daemon log. Session construction is the
+    // slowest operation this process performs and almost all of it happens inside that constructor,
+    // so the breakdown has to be visible in the log a user can actually send us.
+    PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
+}
+
 static async Task<int> RunDaemonAsync()
 {
+    ConfigurePowerShellSdk();
+
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
@@ -131,8 +150,15 @@ static async Task<int> RunDaemonAsync()
     // unlike SIG_IGN — is reset to default across exec, which is what the children want.
     NativeSignals.ClearInheritedSignalIgnores();
 
+    // Also before anything can spawn a child: the remote launch turns the managed debugger
+    // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
+    // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
+    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
+    DaemonLaunchEnvironment.RemoveFromProcess();
+
     var server = new SessionServer();
     if (SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    server.EnableIdleMemoryTrim();
 
     try
     {
@@ -157,6 +183,11 @@ static async Task<int> RunDaemonAsync()
     // WSL/SSH session. This path used to skip it, so every remote daemon's first sm.connect was
     // the cold ~6.5s one.
     WarmPowerShellInBackground();
+
+    // Housekeeping for the host: the runtime endpoints killed .NET processes left in the temp
+    // directory (ours above all — daemons here are killed routinely). Once, after a delay that
+    // clears the prewarm, at Lowest priority. Linux only. See RuntimeTempSweeper.
+    RuntimeTempSweeper.ScheduleAfterStartup();
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -219,6 +250,8 @@ static async Task<int> RunDaemonAsync()
 
 static async Task<int> RunLocalAsync(string[] args)
 {
+    ConfigurePowerShellSdk();
+
     var port = 0;
     var portIdx = Array.IndexOf(args, "--port");
     if (portIdx >= 0 && portIdx + 1 < args.Length)
@@ -255,6 +288,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     if (port == 0 && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    if (port == 0) server.EnableIdleMemoryTrim();
     try
     {
         await server.StartLocalAsync();
@@ -447,6 +481,8 @@ static async Task<int> RunAttachAsync()
 
 static async Task<int> RunScriptAsync(string[] args)
 {
+    ConfigurePowerShellSdk();
+
     // args[0] is "--run", args[1] is script path, rest are flags
     if (args.Length < 2)
     {
@@ -506,26 +542,34 @@ static void WarmPowerShellInBackground()
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            using var jobs = new BeagleJobManager(() => Environment.CurrentDirectory);
-            using var host = PowerShellWarmup.Serialize("prewarm", () =>
+            using (var jobs = new BeagleJobManager(() => Environment.CurrentDirectory))
+            using (var host = PowerShellWarmup.Serialize("prewarm", () =>
                 new PowerShellHost("prewarm", jobs,
                     converters: BeagleServices.Converters,
-                    services: BeagleServices.Registrations));
-            ServerLog.Log($"PowerShell prewarm completed in {sw.ElapsedMilliseconds}ms", "prewarm");
+                    services: BeagleServices.Registrations)))
+            {
+                ServerLog.Log($"PowerShell prewarm completed in {sw.ElapsedMilliseconds}ms", "prewarm");
 
-            // Then the first Tab's cost, which is also process-wide: the first command-name
-            // completion analyses every module on the path, and on a cold daemon it overran the
-            // completion engine's 2s budget, so the user's first Tab came back with no native
-            // completions (measured: 3374ms, none). Paid here instead (~2.8s), after which a
-            // session host's first Get-Proc answers in ~65ms (SpareHostProbe).
-            //
-            // OUTSIDE the construction gate, deliberately: inside it, the first sm.connect would
-            // wait for this too, trading the first prompt for the first Tab. At Lowest priority
-            // and with nothing waiting on it, it only soaks up CPU the session build leaves idle
-            // (SpareHostProbe.SessionBuild_DuringCompletionWarmup measures the overlap).
-            sw.Restart();
-            var warmed = host.WarmCompletions(PowerShellWarmup.MaxWait);
-            ServerLog.Log($"completion warm-up completed in {sw.ElapsedMilliseconds}ms ({warmed})", "prewarm");
+                // Then the first Tab's cost, which is also process-wide: the first command-name
+                // completion analyses every module on the path, and on a cold daemon it overran the
+                // completion engine's 2s budget, so the user's first Tab came back with no native
+                // completions (measured: 3374ms, none). Paid here instead (~2.8s), after which a
+                // session host's first Get-Proc answers in ~65ms (SpareHostProbe).
+                //
+                // OUTSIDE the construction gate, deliberately: inside it, the first sm.connect would
+                // wait for this too, trading the first prompt for the first Tab. At Lowest priority
+                // and with nothing waiting on it, it only soaks up CPU the session build leaves idle
+                // (SpareHostProbe.SessionBuild_DuringCompletionWarmup measures the overlap).
+                sw.Restart();
+                var warmed = host.WarmCompletions(PowerShellWarmup.MaxWait);
+                ServerLog.Log($"completion warm-up completed in {sw.ElapsedMilliseconds}ms ({warmed})", "prewarm");
+            }
+
+            // The throwaway host is disposed: everything it and the completion warm-up allocated
+            // is garbage now, and it is the largest burst this daemon ever produces. Compact it and
+            // hand the pages back rather than idle on them (MemoryTrim) — off this thread, which is
+            // Lowest priority and must not hold a blocking collection hostage.
+            MemoryTrim.Schedule("prewarm done");
         }
         catch (Exception ex)
         {

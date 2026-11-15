@@ -19,6 +19,9 @@ import {
   runCommand,
   waitForSession,
   readXtermContent,
+  checkWslFixture,
+  e2eWslDistro,
+  wslCommand,
 } from '../fixtures';
 
 const MOCK_TUI = resolve(__dirname, '../fixtures/mock-tui.js').replace(/\\/g, '/');
@@ -87,6 +90,48 @@ test.describe('Alias PTY routing', () => {
         timeout: 30_000,
       });
       await expect(ptyBlock(page)).toHaveCount(0);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  // An alias that exists only in the HOST's ~/.bashrc. ps-bash used to learn aliases from
+  // ~/.psbashrc alone, so on a host without one — every fresh SSH or WSL host — `cdsp` was
+  // "not found on the host's PATH" while the user's own terminal there ran it. The daemon's
+  // shell probe (bash -il, once per daemon) now reports the aliases bash defined and each
+  // session imports them. The alias and its program are provisioned into the dedicated E2E
+  // distro (provision-e2e-distro.sh); the program is on the interactive PATH only.
+  test('an alias from the host\'s ~/.bashrc opens its program in a terminal', async ({ browser }) => {
+    const distro = e2eWslDistro();
+    test.skip(!distro, 'needs the dedicated E2E distro (tman e2e-distro), which carries the ~/.bashrc alias');
+    test.skip(!(await checkWslFixture()), 'the E2E WSL distro is not available');
+    const { execSync } = await import('node:child_process');
+    const provisioned = (() => {
+      try {
+        return execSync(`${wslCommand()} bash -ic "alias bt-cdsp"`, { stdio: 'pipe', encoding: 'utf8', timeout: 30_000 })
+          .includes('bt-argv');
+      } catch {
+        return false;
+      }
+    })();
+    test.skip(!provisioned, 'the E2E distro predates the bt-cdsp alias: re-run tman e2e-distro');
+
+    test.setTimeout(240_000);
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    try {
+      await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
+
+      await runCommand(page, 'bt-cdsp --typed');
+
+      await expect(ptyBlock(page)).toBeVisible({ timeout: 60_000 });
+      await expect
+        .poll(async () => await readXtermContent(page), { timeout: 60_000 })
+        .toContain('ARGV:--typed');
+      const content = await readXtermContent(page);
+      expect(content).toContain('TTY:true');
+      expect(content).toContain('ARGV:--dangerously-skip-permissions');
+      expect(content).not.toContain('not found');
     } finally {
       await ctx.close();
     }

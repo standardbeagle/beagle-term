@@ -12,6 +12,19 @@ public class Params : ICloneable
     public int Length => _params.Count;
 
     /// <summary>
+    /// Most parameters one sequence keeps (xterm.js: 32). The parser stops adding at this count;
+    /// <see cref="AddParam"/> enforces it too, so no caller can grow a sequence without bound.
+    /// </summary>
+    public const int MaxLength = 32;
+
+    /// <summary>
+    /// Largest value a parameter takes; more digits saturate here. Well above any real count or
+    /// coordinate, and low enough that a handler adding it to a cursor position cannot overflow
+    /// into a negative (CSI 99999999999 C used to wrap and move the cursor LEFT).
+    /// </summary>
+    public const int MaxValue = (1 << 30) - 1;
+
+    /// <summary>
     /// Default constructor.
     /// </summary>
     public Params()
@@ -49,6 +62,8 @@ public class Params : ICloneable
     /// </summary>
     public void AddParam(int value)
     {
+        if (_params.Count >= MaxLength)
+            return;
         _params.Add(value);
     }
 
@@ -72,6 +87,8 @@ public class Params : ICloneable
     /// </summary>
     public void AddSubParam(int value)
     {
+        if (_subParams.Count >= MaxLength)
+            return;
         _subParams.Add(value);
     }
 

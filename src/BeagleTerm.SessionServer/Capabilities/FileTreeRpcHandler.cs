@@ -428,16 +428,24 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
 
             WatchInstalledForTest?.Invoke();
 
-            // Lost a race with Dispose() (server shutdown): undo so nothing dangles.
-            if (Volatile.Read(ref _disposed) == 1)
+            // Lost a race with Dispose() (server shutdown), or with this client's own disconnect
+            // cleanup: the native half above can take up to the list/stat deadline (30s), and
+            // cleanup runs after a 5s drain, so a watch installed after CleanupClient walked this
+            // client's keys is seen by nobody — a live FileSystemWatcher (an inotify instance)
+            // for a connection that no longer exists, until the daemon exits. Cleanup raises its
+            // flag before it walks (and the install above is a full fence), so whichever runs
+            // second sees the other. Undo so nothing dangles.
+            var shuttingDown = Volatile.Read(ref _disposed) == 1;
+            if (shuttingDown || client.DisconnectCleanupStarted)
             {
                 // A later concurrent re-watch may already have replaced us. Remove only our own
                 // value; removing by key here would tear down that newer registration (ABA race).
                 if (((ICollection<KeyValuePair<(string ClientId, string SessionId, string Path), WatchRegistration>>)_watches)
                     .Remove(new KeyValuePair<(string ClientId, string SessionId, string Path), WatchRegistration>(key, registration)))
                     registration.Dispose();
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "Server is shutting down", cancellationToken);
+                if (shuttingDown)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        "Server is shutting down", cancellationToken);
                 return;
             }
 

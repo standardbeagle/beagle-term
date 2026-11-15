@@ -26,6 +26,12 @@ internal sealed class OperationStore
         public const string Running = "running";
         public const string Exited = "exited";
         public const string Cancelled = "cancelled";
+        /// <summary>
+        /// Evicted while still running, to keep the store within <see cref="MaxRecords"/>. The
+        /// process may still be alive; what is gone is this record of it, so nobody will learn how
+        /// it ends. Terminal, so a waiter or subscriber is told that instead of hanging on it.
+        /// </summary>
+        public const string Lost = "lost";
     }
 
     /// <summary>The most characters of end-of-output kept per operation.</summary>
@@ -77,15 +83,17 @@ internal sealed class OperationStore
     public Operation Begin(string kind, string resourceId, string sessionManagerId, string? command)
     {
         var id = IdForProcess(resourceId);
+        Operation op;
+        Operation? lost = null;
         lock (_gate)
         {
             if (_operations.TryGetValue(id, out var existing)) return existing;
 
             // A flood of short-lived processes must not become a leak. Drop the oldest FINISHED
-            // records first; a running operation is never evicted, so a wait on it stays valid.
-            if (_operations.Count >= MaxRecords) EvictOldestFinished();
+            // records first; a running one only when nothing else is left (see EvictOldestFinished).
+            if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
 
-            var op = new Operation
+            op = new Operation
             {
                 Id = id,
                 Kind = kind,
@@ -95,8 +103,10 @@ internal sealed class OperationStore
                 StartedAt = _time.GetUtcNow().UtcDateTime,
             };
             _operations[id] = op;
-            return op;
         }
+
+        if (lost is not null) Settle(lost);
+        return op;
     }
 
     /// <summary>Records that the operation ended. A second call for the same id changes nothing.</summary>
@@ -113,6 +123,12 @@ internal sealed class OperationStore
             op.State = op.CancelRequested ? States.Cancelled : States.Exited;
         }
 
+        Settle(op);
+    }
+
+    /// <summary>Releases waiters and tells subscribers. Outside the gate: the callback writes to clients.</summary>
+    private void Settle(Operation op)
+    {
         op.Done.TrySetResult();
         try { Finished?.Invoke(op); }
         catch (Exception ex) { ServerLog.Log($"operation finished callback failed: {ex.GetType().Name}"); }
@@ -171,12 +187,43 @@ internal sealed class OperationStore
         return reaped;
     }
 
-    private void EvictOldestFinished()
+    /// <summary>Records held, finished or not (health).</summary>
+    public int Count => _operations.Count;
+
+    /// <summary>Records still running (health). A number that only climbs is an exit nobody reported.</summary>
+    public int RunningCount
     {
-        var victim = _operations.Values
-            .Where(o => o.IsDone)
-            .OrderBy(o => o.FinishedAt)
-            .FirstOrDefault();
-        if (victim is not null) _operations.TryRemove(victim.Id, out _);
+        get
+        {
+            var running = 0;
+            foreach (var op in _operations.Values) if (!op.IsDone) running++;
+            return running;
+        }
+    }
+
+    /// <summary>
+    /// Makes room for one record. Under <see cref="_gate"/>. Returns a RUNNING record it evicted,
+    /// already marked <see cref="States.Lost"/>, for the caller to settle once the gate is released.
+    /// </summary>
+    private Operation? EvictOldestFinished()
+    {
+        var victim = _operations.Values.Where(o => o.IsDone).MinBy(o => o.FinishedAt);
+        if (victim is not null)
+        {
+            _operations.TryRemove(victim.Id, out _);
+            return null;
+        }
+
+        // Every record is running. "A running operation is never evicted" made MaxRecords a soft
+        // cap: records stuck at Running (an exit that was never reported) are never reaped either,
+        // so the store grew past it for the daemon's lifetime. The cap is the hard promise; the
+        // oldest running record goes. It is settled as Lost, never dropped silently: a waiter used
+        // to sit out its full timeout (up to an hour) and a subscriber was never told at all.
+        var oldest = _operations.Values.MinBy(o => o.StartedAt);
+        if (oldest is null || !_operations.TryRemove(oldest.Id, out _)) return null;
+        ServerLog.Log($"operation store full ({MaxRecords} running): evicted {oldest.Id}, started {oldest.StartedAt:O}");
+        oldest.State = States.Lost;
+        oldest.FinishedAt = _time.GetUtcNow().UtcDateTime;
+        return oldest;
     }
 }

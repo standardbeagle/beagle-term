@@ -38,7 +38,52 @@ internal sealed class FormatRecordRenderer : IDisposable
     // bounded so it cannot hold the session's pipeline thread forever.
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Records one rendering pipeline takes before it is closed and resumed (header replayed).
+    /// The input collection is append-only for the pipeline's life: even with its records
+    /// released on enumeration (below) it keeps one slot per record, and without that release it
+    /// keeps every record — so an endless <c>… | Format-Table</c> grew without bound. A resumed
+    /// table re-sizes columns that carry no view widths; at this count that is a rare seam.
+    /// </summary>
+    public const int MaxRecordsPerPipeline = 100_000;
+
+    // PSDataCollection keeps every item it was given, even after the pipeline read it, unless its
+    // internal ReleaseOnEnumeration is set (which nulls the slot as the reader passes it). The
+    // flag is not public, so it is set by reflection when present; if a PowerShell update removes
+    // it the pipeline cap above still bounds what is held.
+    private static readonly System.Reflection.PropertyInfo? ReleaseOnEnumeration =
+        typeof(PSDataCollection<PSObject>).GetProperty(
+            "ReleaseOnEnumeration",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+
     private readonly object _gate = new();
+    private int _recordsInPipeline;
+
+    internal int RecordLimit { get; init; } = MaxRecordsPerPipeline;
+
+    /// <summary>Test seam: records the open pipeline's input collection still references.</summary>
+    internal int RetainedInputRecords
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_input is not { } input)
+                    return 0;
+                var n = 0;
+                for (var i = 0; i < input.Count; i++)
+                    if (input[i] is not null)
+                        n++;
+                return n;
+            }
+        }
+    }
+
+    /// <summary>Test seam: slots in the open pipeline's input collection.</summary>
+    internal int InputSlots
+    {
+        get { lock (_gate) return _input?.Count ?? 0; }
+    }
     private Runspace? _runspace;
     private bool _disposed;
 
@@ -84,6 +129,12 @@ internal sealed class FormatRecordRenderer : IDisposable
                 {
                     _groupStart = record;
                 }
+                else if (name == "FormatEntryData" && _recordsInPipeline >= RecordLimit)
+                {
+                    // Bound the input collection: close this pipeline and resume the sequence
+                    // in a fresh one, which replays its header below.
+                    Close();
+                }
 
                 if (_pipeline is null)
                 {
@@ -93,12 +144,17 @@ internal sealed class FormatRecordRenderer : IDisposable
                     if (name != "FormatStartData" && _sequenceStart is not null)
                     {
                         _input!.Add(_sequenceStart);
+                        _recordsInPipeline++;
                         if (name != "GroupStartData" && _groupStart is not null)
+                        {
                             _input.Add(_groupStart);
+                            _recordsInPipeline++;
+                        }
                     }
                 }
 
                 _input!.Add(record);
+                _recordsInPipeline++;
 
                 if (name == "GroupEndData")
                 {
@@ -166,8 +222,10 @@ internal sealed class FormatRecordRenderer : IDisposable
         pipeline.AddCommand("Out-String").AddParameter("Stream");
 
         var input = new PSDataCollection<PSObject>();
+        try { ReleaseOnEnumeration?.SetValue(input, true); } catch { /* the cap still bounds it */ }
         var output = new PSDataCollection<PSObject>();
         _pendingBlankLines = 0;
+        _recordsInPipeline = 0;
 
         output.DataAdded += (sender, e) =>
         {

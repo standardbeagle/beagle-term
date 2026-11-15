@@ -63,6 +63,10 @@
   // watching at once neither read each other's numbers nor end each other's watch.
   const watchId = crypto.randomUUID();
   let processUpdates = $state<Map<number, ProcessUpdateData>>(new Map());
+  // One poll's `process:updated` messages, applied together (see the handler). Plain: not rendered.
+  const pendingProcessUpdates = new Map<number, ProcessUpdateData>();
+  let processUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+  const PROCESS_UPDATE_BATCH_MS = 50;
   let watchedPids = $state<Set<number>>(new Set());
   let isWatching = $state(false);
   let watchError = $state<string | null>(null);
@@ -384,18 +388,33 @@
       handleCount: number;
     }>('process:updated', (payload) => {
       if (payload.watchId !== watchId) return;
-      processUpdates = new Map(processUpdates).set(payload.pid, {
+      // The host sends one message per watched pid per poll. Copying the whole map and flushing
+      // the table for each was O(n) per message — O(n²) work every second for a listing of n
+      // processes, for as long as Live was on. One poll's updates are applied together.
+      pendingProcessUpdates.set(payload.pid, {
         cpuPercent: payload.cpuPercent,
         workingSet: payload.workingSet,
         threadCount: payload.threadCount,
         handleCount: payload.handleCount,
         lastUpdate: Date.now()
       });
-      flushSync();
+      if (processUpdateTimer !== null) return;
+      processUpdateTimer = setTimeout(() => {
+        if (processUpdateTimer !== null) cleanupTimers.delete(processUpdateTimer);
+        processUpdateTimer = null;
+        if (pendingProcessUpdates.size === 0) return;
+        const next = new Map(processUpdates);
+        for (const [pid, update] of pendingProcessUpdates) next.set(pid, update);
+        pendingProcessUpdates.clear();
+        processUpdates = next;
+        flushSync();
+      }, PROCESS_UPDATE_BATCH_MS);
+      cleanupTimers.add(processUpdateTimer);
     }));
 
     unsubs.push(on<{ watchId?: string; pid: number }>('process:exited', (payload) => {
       if (payload.watchId !== watchId) return;
+      pendingProcessUpdates.delete(payload.pid);
       processUpdates = new Map([...processUpdates].filter(([pid]) => pid !== payload.pid));
       watchedPids = new Set([...watchedPids].filter(p => p !== payload.pid));
       if (watchedPids.size === 0) isWatching = false; // the backend ends a watch with nothing left
@@ -414,6 +433,8 @@
       unsubs.forEach(u => u());
       cleanupTimers.forEach(id => clearTimeout(id));
       cleanupTimers.clear();
+      processUpdateTimer = null;
+      pendingProcessUpdates.clear();
       // End this table's watch — and only this table's.
       if (watchRequested) send('process:unwatch', { watchId });
     };

@@ -24,6 +24,8 @@ vi.mock('svelte', async () => {
 
 import { desktopStore } from './desktop.svelte';
 import { notificationStore } from './notifications.svelte';
+import { dockStore } from './dock.svelte';
+import { taskStore } from './tasks.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -298,6 +300,55 @@ describe('shutting a desktop down ends its work', () => {
     await shutdown;
     expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(false);
   });
+
+  it('forgets the dock rail, split and tasks the page kept for a shut-down desktop, but not for a detached one', async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => { stored.set(k, v); },
+      removeItem: (k: string) => { stored.delete(k); }
+    });
+    try {
+      await shutDownWithDockAndSplit();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  async function shutDownWithDockAndSplit() {
+    restore([
+      attachedDesktop(),
+      attachedDesktop({
+        id: 'd-two', name: 'Two', isActive: false, foregroundProcessId: 'proc-a',
+        processes: [
+          { id: 'proc-a', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' },
+          { id: 'proc-b', name: 'htop', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local' }
+        ]
+      })
+    ]);
+    dockStore.dock('d-two', 'proc-b');
+    taskStore.restore('d-two', [
+      { id: 'task-1', kind: 'task', payload: { repoPath: '/r', worktreePath: '/r-wt', branch: 'task/x' } }
+    ], () => undefined);
+    desktopStore.splitWith('d-two', 'proc-b');
+    desktopStore.setSplitRatio('d-two', 0.3);
+    expect(localStorage.getItem('beagle.split.d-two')).not.toBeNull();
+
+    // Detaching keeps both: they are how the desktop is shown, and a reattach brings it back.
+    desktopStore.closeDesktop('d-two');
+    expect(dockStore.dockedFor('d-two')).toEqual(['proc-b']);
+    expect(desktopStore.splitRatio('d-two')).toBe(0.3);
+    expect(taskStore.tasksFor('d-two')).toHaveLength(1);
+
+    const shutdown = desktopStore.shutdownDesktop('d-two');
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+
+    expect(dockStore.dockedFor('d-two')).toEqual([]);
+    expect(localStorage.getItem('beagle.split.d-two')).toBeNull();
+    expect(desktopStore.splitRatio('d-two')).toBe(0.5);
+    expect(taskStore.tasksFor('d-two')).toEqual([]);
+  }
 
   it('can shut down a detached desktop after reload, but ignores another request reply', async () => {
     restore([

@@ -1,5 +1,13 @@
+import { flushSync } from 'svelte';
 import { on, send } from './messages';
 import type { EnvironmentInfo } from '$lib/types';
+
+/**
+ * Ceiling on sessions with environment info held. Session-manager ids are minted per connect, so
+ * a page open for days sees an unbounded number of them; `sm:disconnected` retires each one, and
+ * this bounds what a missed disconnect can leave behind. The least recently updated go first.
+ */
+export const MAX_ENVIRONMENT_SESSIONS = 128;
 
 function createEnvironmentStore() {
   // Per-session environment info keyed by PS sessionId.
@@ -7,24 +15,46 @@ function createEnvironmentStore() {
   let infoBySession = $state<Map<string, EnvironmentInfo>>(new Map());
   // Latest received (fallback for legacy callers that don't scope to a session).
   let latestInfo = $state<EnvironmentInfo | null>(null);
-  let unsub: (() => void) | null = null;
+  let unsubs: (() => void)[] = [];
+
+  /** Writes one session's entry as the most recent, evicting the oldest beyond the cap. */
+  function put(sessionId: string, info: EnvironmentInfo) {
+    const next = new Map(infoBySession);
+    next.delete(sessionId);
+    next.set(sessionId, info);
+    while (next.size > MAX_ENVIRONMENT_SESSIONS) {
+      const oldest = next.keys().next().value;
+      if (oldest === undefined) break;
+      next.delete(oldest);
+    }
+    infoBySession = next;
+  }
 
   function initialize() {
     cleanup();
 
-    unsub = on<EnvironmentInfo & { sessionId?: string }>('environment:info', (payload) => {
+    unsubs.push(on<EnvironmentInfo & { sessionId?: string }>('environment:info', (payload) => {
       const { sessionId, ...info } = payload;
       if (sessionId) {
         // Session-specific update: only update per-session map, never latestInfo.
         // latestInfo is global fallback — polluting it with session-specific data
         // causes all desktops to share the CWD of whichever ran a command last.
-        const next = new Map(infoBySession);
-        next.set(sessionId, info);
-        infoBySession = next;
+        put(sessionId, info);
       } else {
         latestInfo = info;
       }
-    });
+    }));
+
+    // The session manager is gone; its id is never reused (minted per connect), so its entry
+    // could only ever be read again by mistake.
+    unsubs.push(on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
+      const id = payload?.sessionManagerId;
+      if (!id || !infoBySession.has(id)) return;
+      const next = new Map(infoBySession);
+      next.delete(id);
+      infoBySession = next;
+      flushSync();
+    }));
 
     // No unscoped request here. An unscoped getEnvironment resolves the literal session id
     // "default" on the backend (EnvironmentHandler: GetContext(sessionId ?? "default")), and
@@ -38,8 +68,8 @@ function createEnvironmentStore() {
   }
 
   function cleanup() {
-    unsub?.();
-    unsub = null;
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   }
 
   function refresh(sessionId?: string | null) {
@@ -54,15 +84,13 @@ function createEnvironmentStore() {
    */
   function setCwd(sessionId: string, cwd: string) {
     if (!sessionId || !cwd) return;
-    const next = new Map(infoBySession);
     // Merge the cwd patch over the existing per-session entry, or fall back to the
     // global latestInfo, so user/home/powerShellVersion/gitBranch survive. A bare
     // { cwd } entry would win over the latestInfo fallback in getInfo and blank
     // those fields until the next environment:info arrives (StatusBar 'PS ...',
     // lost ~ collapse + git branch in the prompt).
-    const base = next.get(sessionId) ?? latestInfo;
-    next.set(sessionId, base ? { ...base, cwd } : ({ cwd } as EnvironmentInfo));
-    infoBySession = next;
+    const base = infoBySession.get(sessionId) ?? latestInfo;
+    put(sessionId, base ? { ...base, cwd } : ({ cwd } as EnvironmentInfo));
   }
 
   function getInfo(sessionId?: string | null): EnvironmentInfo | null {
@@ -92,7 +120,11 @@ function createEnvironmentStore() {
     refresh,
     setCwd,
     getInfo,
-    getSessionInfo
+    getSessionInfo,
+    /** Sessions with info held. Test/diagnostic use. */
+    get sessionCount() {
+      return infoBySession.size;
+    }
   };
 }
 

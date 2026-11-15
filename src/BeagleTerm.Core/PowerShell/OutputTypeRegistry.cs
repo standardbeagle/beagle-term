@@ -177,9 +177,61 @@ public sealed class OutputTypeRegistry
     };
 
     /// <summary>
-    /// Cache of dynamically resolved output types (cmdlet name -> type names).
+    /// Most command names kept in the dynamic cache. Keys are whatever the user typed in a
+    /// pipeline, for as long as the session lives (days, in the daemon), so the cache is bounded:
+    /// at the cap expired entries are swept, and if that frees nothing it starts over.
     /// </summary>
-    private readonly ConcurrentDictionary<string, string[]?> _dynamicCache = new(StringComparer.OrdinalIgnoreCase);
+    public const int MaxDynamicEntries = 512;
+
+    /// <summary>
+    /// How long a resolved answer is trusted. A function can be redefined with another OutputType.
+    /// </summary>
+    public static readonly TimeSpan PositiveTtl = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long "no output type" is trusted. Short, because the usual reason is that the command
+    /// does not exist YET — the module that defines it is imported a moment later — and a
+    /// permanent negative made that command's completions wrong for the rest of the session.
+    /// </summary>
+    public static readonly TimeSpan NegativeTtl = TimeSpan.FromSeconds(10);
+
+    private readonly record struct CacheEntry(string[]? Types, long ExpiresAt);
+
+    /// <summary>
+    /// Cache of dynamically resolved output types (cmdlet name -> type names), each with an expiry.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, CacheEntry> _dynamicCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly TimeProvider _time;
+
+    public OutputTypeRegistry(TimeProvider? timeProvider = null)
+    {
+        _time = timeProvider ?? TimeProvider.System;
+    }
+
+    // Test seams.
+    internal int DynamicCacheCapacity { get; set; } = MaxDynamicEntries;
+    internal int DynamicCacheCount => _dynamicCache.Count;
+
+    private void CacheResult(string name, string[]? types)
+    {
+        var now = _time.GetTimestamp();
+        var ttl = types is null ? NegativeTtl : PositiveTtl;
+        var expiresAt = now + (long)(ttl.TotalSeconds * _time.TimestampFrequency);
+
+        if (_dynamicCache.Count >= DynamicCacheCapacity && !_dynamicCache.ContainsKey(name))
+        {
+            foreach (var (key, entry) in _dynamicCache)
+            {
+                if (entry.ExpiresAt <= now)
+                    _dynamicCache.TryRemove(key, out _);
+            }
+            if (_dynamicCache.Count >= DynamicCacheCapacity)
+                _dynamicCache.Clear(); // all live: rebuilding is one Get-Command per name
+        }
+
+        _dynamicCache[name] = new CacheEntry(types, expiresAt);
+    }
 
     /// <summary>
     /// Looks up output types for a cmdlet. Resolves aliases first, then checks
@@ -195,17 +247,22 @@ public sealed class OutputTypeRegistry
             return staticTypes;
 
         // Check dynamic cache
-        if (_dynamicCache.TryGetValue(resolved, out var cachedTypes))
-            return cachedTypes;
+        if (_dynamicCache.TryGetValue(resolved, out var cached))
+        {
+            if (cached.ExpiresAt > _time.GetTimestamp())
+                return cached.Types;
+            _dynamicCache.TryRemove(new KeyValuePair<string, CacheEntry>(resolved, cached));
+        }
 
         // Dynamic fallback: query the runspace if available
         if (runspace != null)
         {
             var dynamicTypes = ResolveDynamically(resolved, runspace);
-            _dynamicCache.TryAdd(resolved, dynamicTypes);
+            CacheResult(resolved, dynamicTypes);
             return dynamicTypes;
         }
 
+        // An expired entry with no runspace to ask: the answer is "unknown", as for a miss.
         return null;
     }
 

@@ -28,7 +28,7 @@ internal static class ScriptRunner
         if (!string.IsNullOrEmpty(scriptDir))
         {
             await host.ExecuteAsync(
-                $"Set-Location '{scriptDir.Replace("'", "''")}'",
+                $"Set-Location -LiteralPath '{scriptDir.Replace("'", "''")}'",
                 _ => { }, _ => { }, _ => { });
         }
 

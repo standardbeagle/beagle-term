@@ -17,6 +17,7 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
@@ -116,7 +117,9 @@ import type { Execution } from '$lib/types';
     // /edit command - launch editor
     if (trimmed === '/edit' || trimmed.match(/^\/edit\s/)) {
       const afterCmd = trimmed.startsWith('/edit ') ? trimmed.slice(6).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
+      // Paths, not a command line: `C:\Users\me\a.txt` keeps its backslashes (path-arguments.ts).
+      const read = afterCmd ? parsePathArguments(afterCmd) : null;
+      const parts = read?.ok ? read.paths.filter((p) => p !== '') : [];
 
       if (parts.length === 0) {
         // No file specified - show error (handled in execute)
@@ -414,28 +417,31 @@ import type { Execution } from '$lib/types';
       }
 
       case '/view': {
-        if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /view <filepath>');
+        // The text as typed, not `rest`: that is re-joined from a whitespace split.
+        const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /view <filepath>');
+        if (!arg.ok) {
+          desktopStore.addSystemInfo(command, arg.error);
           return true;
         }
         if (onViewRequest) {
-          onViewRequest(rest);
+          onViewRequest(arg.path);
         }
         return true;
       }
 
       case '/db': {
-        if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /db <path-to-sqlite-file>');
+        const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /db <path-to-sqlite-file>');
+        if (!arg.ok) {
+          desktopStore.addSystemInfo(command, arg.error);
           return true;
         }
         // Routed to the foreground session — the one this prompt runs commands on — so a WSL/SSH
         // tab browses a database on ITS host. The path is made absolute here because db:connect
         // requires one (the file:* verbs behind /edit resolve on the daemon instead).
         const ctx = getActiveContext();
-        const path = resolveHostPath(rest, sessionManagerStore.getCwd(ctx.sessionManagerId));
+        const path = resolveHostPath(arg.path, sessionManagerStore.getCwd(ctx.sessionManagerId));
         if (!path) {
-          desktopStore.addSystemError(command, `Cannot resolve "${rest}": the session's working directory is not known yet. Use an absolute path.`);
+          desktopStore.addSystemError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
           return true;
         }
         onDatabaseRequest?.(path, ctx.sessionManagerId ?? null, ctx.process?.id ?? null);
@@ -1200,19 +1206,40 @@ import type { Execution } from '$lib/types';
     return () => { if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = null; } };
   });
 
-  // Auto-scroll to bottom when new output arrives
+  // Follow new output — but only in a scroller that is already at its bottom. This effect re-runs
+  // whenever the desktop's execution list is re-derived, which several live terminals do
+  // constantly, and it used to pin every scroller to the bottom each time: with three xterms
+  // running, the history could not be scrolled up to the first one. A scroller the user moved
+  // away from stays where they put it; scrolling back to the bottom resumes following, and a new
+  // command (the list grows) follows again, as a terminal does when you press Enter.
+  const BOTTOM_SLACK_PX = 24;
+  const followsBottom = new WeakMap<HTMLElement, boolean>();
+  let lastExecCount = 0;
+
+  function isAtBottom(el: HTMLElement): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+  }
+
+  function trackFollow(event: Event) {
+    const el = event.currentTarget as HTMLElement;
+    followsBottom.set(el, isAtBottom(el));
+  }
+
   $effect(() => {
     // Track executions array AND the output count of the last execution
     // so we scroll on both new executions and new output within the current one
     const execs = scopedExecutions;
     const lastExec = execs[execs.length - 1];
     if (lastExec) lastExec.outputs.length;
+    const newCommand = execs.length > lastExecCount;
+    lastExecCount = execs.length;
 
     tick().then(() => {
-      if (outputContainer) {
-        outputContainer.scrollTop = outputContainer.scrollHeight;
+      for (const el of [outputContainer, mainPaneEl, splitPaneEl]) {
+        if (!el || (!newCommand && followsBottom.get(el) === false)) continue;
+        el.scrollTop = el.scrollHeight;
+        followsBottom.set(el, true);
       }
-      for (const el of [mainPaneEl, splitPaneEl]) if (el) el.scrollTop = el.scrollHeight;
     });
   });
 
@@ -1353,6 +1380,7 @@ import type { Execution } from '$lib/types';
     class="output-container"
     class:split={splitActive}
     bind:this={outputContainer}
+    onscroll={trackFollow}
     onkeydown={handleBlockKeyDown}
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
     onfocusout={() => { blockCursorActive = false; }}
@@ -1387,7 +1415,7 @@ import type { Execution } from '$lib/types';
       <div class="panes" data-testid="split-panes" bind:this={panesEl}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
-          style:flex="{splitRatio} 1 0" bind:this={mainPaneEl} onpointerdown={() => focusPane(mainPaneProcessId)}>
+          style:flex="{splitRatio} 1 0" bind:this={mainPaneEl} onscroll={trackFollow} onpointerdown={() => focusPane(mainPaneProcessId)}>
           {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
         </div>
         <!-- A focusable separator is the ARIA window-splitter pattern. -->
@@ -1402,7 +1430,7 @@ import type { Execution } from '$lib/types';
           }}></div>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
-          style:flex="{1 - splitRatio} 1 0" bind:this={splitPaneEl} onpointerdown={() => focusPane(splitPaneProcessId)}>
+          style:flex="{1 - splitRatio} 1 0" bind:this={splitPaneEl} onscroll={trackFollow} onpointerdown={() => focusPane(splitPaneProcessId)}>
           {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
         </div>
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}

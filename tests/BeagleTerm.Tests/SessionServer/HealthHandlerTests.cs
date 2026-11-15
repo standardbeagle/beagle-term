@@ -131,6 +131,23 @@ public class HealthHandlerTests : IAsyncLifetime
             "health must report the detached session-manager count");
         Assert.True(detached.GetInt32() >= 0);
     }
+
+    /// <summary>
+    /// The memory figures ride alongside, additively: the managed heap against the working set is
+    /// what tells a managed leak from memory the process holds and no longer uses.
+    /// </summary>
+    [Fact]
+    public async Task Health_Response_IncludesMemory()
+    {
+        var response = await SendRequestAsync("health");
+
+        var memory = response.GetProperty("result").GetProperty("memory");
+        Assert.True(memory.GetProperty("workingSetBytes").GetInt64() > 0);
+        Assert.True(memory.GetProperty("heapSizeBytes").GetInt64() >= 0);
+        Assert.True(memory.GetProperty("liveHosts").GetInt64() >= 0);
+        // Still there: the new section replaces nothing.
+        Assert.True(response.GetProperty("result").TryGetProperty("resources", out _));
+    }
 }
 
 /// <summary>

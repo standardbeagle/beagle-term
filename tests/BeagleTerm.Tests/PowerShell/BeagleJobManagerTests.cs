@@ -246,4 +246,91 @@ public class BeagleJobManagerTests : IDisposable
 
         Assert.Empty(_manager.GetJobs());
     }
+
+    // A job starts in its pane's directory taken literally: `-Path` read `app[1]` as a pattern
+    // (matching `app1`), found nothing, and the job ran wherever the runspace happened to be.
+    [Fact]
+    public async Task AJob_StartsInItsPanesDirectory_EvenOneWithWildcardCharacters()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-job-cwd").FullName;
+        var bracketed = Directory.CreateDirectory(Path.Combine(dir, "app[1]")).FullName;
+        try
+        {
+            using var manager = new BeagleJobManager(getWorkingDirectory: () => bracketed);
+            var job = manager.StartJob("(Get-Location).ProviderPath");
+            await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+
+            Assert.Equal(bracketed.TrimEnd(Path.DirectorySeparatorChar),
+                job.Receive().Output.Single().ToString()?.TrimEnd(Path.DirectorySeparatorChar));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    // A finished job kept its open runspace and pipeline until Remove-Job — a runspace per job
+    // ever run, for the life of the session. It now lets them go as it finishes, and its output
+    // stays receivable.
+    [Fact]
+    public async Task CompletedJob_ReleasesItsRunspace_AndItsOutputStaysReceivable()
+    {
+        var job = _manager.StartJob("1..3");
+        await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(BeagleJobState.Completed, job.State);
+        Assert.True(job.ExecutionReleased);
+        Assert.Equal(new object[] { 1, 2, 3 }, job.Receive(keep: true).Output);
+        Assert.Equal(new object[] { 1, 2, 3 }, job.Receive().Output);
+        Assert.Equal(0, job.RetainedBytes);
+    }
+
+    [Fact]
+    public void StoppedJob_ReleasesItsRunspace()
+    {
+        var job = _manager.StartJob("Start-Sleep 60");
+        _manager.StopJob(job.Id);
+
+        Assert.Equal(BeagleJobState.Stopped, job.State);
+        Assert.True(job.ExecutionReleased);
+    }
+
+    [Fact]
+    public async Task FinishedJobs_PastTheCap_EvictOldestFirst_NeverARunningJob()
+    {
+        _manager.FinishedJobLimit = 2;
+        var removed = new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+        _manager.JobRemoved += removed.Enqueue;
+
+        var running = _manager.StartJob("Start-Sleep 60");
+        var finished = new List<BeagleJob>();
+        for (var i = 0; i < 4; i++)
+        {
+            var job = _manager.StartJob($"'job{i}'");
+            await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+            finished.Add(job);
+        }
+
+        await EventWaiters.WaitForConditionAsync(
+            () => _manager.GetJobs().Count == 3,
+            timeout: TimeSpan.FromSeconds(10),
+            description: "finished jobs evicted down to the cap");
+
+        var kept = _manager.GetJobs().Select(j => j.Id).OrderBy(id => id).ToArray();
+        Assert.Equal(new[] { running.Id, finished[2].Id, finished[3].Id }, kept);
+        Assert.Equal(new[] { finished[0].InstanceId, finished[1].InstanceId }, removed.ToArray());
+        Assert.Equal(BeagleJobState.Running, running.State);
+    }
+
+    [Fact]
+    public async Task FinishedJobs_PastTheByteBudget_AreEvicted()
+    {
+        _manager.FinishedBytesLimit = 1; // any finished job holding output is over it
+        var first = _manager.StartJob("'a'");
+        await first.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+        var second = _manager.StartJob("'b'");
+        await second.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+
+        await EventWaiters.WaitForConditionAsync(
+            () => _manager.GetJob(first.Id) is null && _manager.GetJob(second.Id) is null,
+            timeout: TimeSpan.FromSeconds(10),
+            description: "finished jobs over the byte budget evicted");
+    }
 }

@@ -49,9 +49,37 @@ public static class CsiCommandExtensions
     /// <returns>The corresponding CsiCommand enum value, or Unknown if not recognized</returns>
     public static CsiCommand ToCsiCommand(this string identifier)
     {
-        // Handle DEC private mode sequences (e.g., "?h", "?l", ">c")
-        var cleaned = identifier.TrimStart('?', '>');
+        // Handle DEC private mode sequences (e.g., "?h", "?l", ">c"): skip the prefix characters.
+        // Done by index rather than TrimStart('?', '>'), whose params array (and the trimmed
+        // substring) was an allocation on every CSI sequence the terminal received.
+        var start = 0;
+        while (start < identifier.Length && identifier[start] is '?' or '>')
+            start++;
+
+        // Nearly every identifier is a single final character once the prefix is skipped.
+        if (identifier.Length - start == 1)
+        {
+            var c = identifier[start];
+            return c < _singleCharMap.Length ? _singleCharMap[c] : CsiCommand.Unknown;
+        }
+
+        var cleaned = start == 0 ? identifier : identifier.Substring(start);
         return _commandMap.GetValueOrDefault(cleaned, CsiCommand.Unknown);
+    }
+
+    /// <summary><see cref="_commandMap"/>'s one-character keys, indexed by the character.</summary>
+    private static readonly CsiCommand[] _singleCharMap = CreateSingleCharMap();
+
+    private static CsiCommand[] CreateSingleCharMap()
+    {
+        var map = new CsiCommand[0x80];
+        Array.Fill(map, CsiCommand.Unknown);
+        foreach (var (key, command) in _commandMap)
+        {
+            if (key.Length == 1 && key[0] < map.Length)
+                map[key[0]] = command;
+        }
+        return map;
     }
     
     /// <summary>

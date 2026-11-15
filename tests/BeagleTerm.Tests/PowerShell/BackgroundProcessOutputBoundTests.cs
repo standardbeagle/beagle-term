@@ -57,6 +57,34 @@ public class BackgroundProcessOutputBoundTests
         Assert.Equal(42, process.DroppedOutputCount);
     }
 
+    // The count cap alone let 10 000 megabyte blocks sit in the GUI's heap.
+    [Fact]
+    public void AddOutput_LargeBlocks_AreBoundedByBytes_AndKeepNewest()
+    {
+        var process = NewProcess();
+        var block = new string('x', 1 << 20); // ~2 MB as UTF-16
+
+        for (int i = 0; i < 100; i++)
+            process.AddOutput(new TextOutput(new OutputBlock { Content = block + i, Stream = OutputStream.Stdout }));
+
+        Assert.True(process.RetainedOutputBytes <= BackgroundProcess.MaxRetainedOutputBytes,
+            $"retained {process.RetainedOutputBytes} bytes");
+        Assert.True(process.OutputCount < 100);
+        Assert.Equal(100 - process.OutputCount, process.DroppedOutputCount);
+        Assert.EndsWith("99", ((TextOutput)process.GetOutputs()[^1]).Block.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddOutput_OneEntryOverTheByteBudget_IsStillKept()
+    {
+        var process = new BackgroundProcess("exec-1", "build.ps1", "sess-1") { RetainedBytesLimit = 100 };
+
+        process.AddOutput(new ErrorOutput(new string('e', 1000)));
+
+        Assert.Equal(1, process.OutputCount);
+        Assert.Equal(0, process.DroppedOutputCount);
+    }
+
     [Fact]
     public void AddOutput_UnderCap_DropsNothing()
     {

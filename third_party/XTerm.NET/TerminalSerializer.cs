@@ -231,10 +231,12 @@ public static class TerminalSerializer
             // OSC 8 runs are opened and closed around the cells that carry a target. Compared by
             // value, not reference: a run re-opened with the same URL should not be split, and
             // two adjacent runs to different URLs must not be merged.
-            if (cell.Hyperlink != openLink)
+            // The link is the line's, keyed by column (see BufferCell's remarks).
+            var link = line.GetHyperlink(col);
+            if (link != openLink)
             {
-                AppendHyperlink(sb, cell.Hyperlink);
-                openLink = cell.Hyperlink;
+                AppendHyperlink(sb, link);
+                openLink = link;
             }
 
             sb.Append(cell.Content.Length > 0 ? cell.Content : " ");

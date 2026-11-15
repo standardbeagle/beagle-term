@@ -676,6 +676,22 @@ public class SessionStoreTests : IDisposable
         Assert.Equal("s1", all[1].Id);
     }
 
+    // Written at every GUI shutdown and read by nothing, with fresh ids each run: the table grew a
+    // row per terminal per run, forever. It keeps the newest MaxPtySessionRows.
+    [Fact]
+    public void UpsertPtySession_KeepsOnlyTheNewestRows()
+    {
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var total = SessionStore.MaxPtySessionRows + 25;
+        for (var i = 0; i < total; i++)
+            _store.UpsertPtySession(MakePtySession($"s{i}", "bash") with { LastAttachedAt = start.AddMinutes(i) });
+
+        var all = _store.GetAllPtySessions();
+        Assert.Equal(SessionStore.MaxPtySessionRows, all.Count);
+        Assert.Equal($"s{total - 1}", all[0].Id);
+        Assert.Equal($"s{total - SessionStore.MaxPtySessionRows}", all[^1].Id);
+    }
+
     [Fact]
     public void DeletePtySession_Exists()
     {

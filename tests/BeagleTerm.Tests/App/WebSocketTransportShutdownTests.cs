@@ -70,6 +70,31 @@ public class WebSocketTransportShutdownTests
         await state.WriterTask.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    /// <summary>
+    /// The message cap alone let a wedged client hold 2048 frames of any size. A byte budget
+    /// refuses once the backlog reaches it (and Send then reaps the client), while one large frame
+    /// behind a short backlog is still taken.
+    /// </summary>
+    [Fact]
+    public async Task AByteBudget_RefusesOnceTheBacklogReachesIt_ButTakesOneLargeFrame()
+    {
+        var socket = new WedgedSendWebSocket();
+        var state = new WebSocketTransport.ClientState(socket, CancellationToken.None,
+            writerJoinTimeout: TimeSpan.FromMilliseconds(50), maxOutboundBytes: 100);
+        Assert.True(state.TryEnqueue("first"));
+        await socket.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(state.TryEnqueue(new string('a', 40)));
+        Assert.True(state.TryEnqueue(new string('b', 500)));
+        Assert.Equal(540, state.QueuedBytes);
+        Assert.False(state.TryEnqueue("c"));
+        Assert.Equal(540, state.QueuedBytes);
+
+        state.Dispose();
+        socket.Release.SetResult();
+        await state.WriterTask.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     /// <summary>The first send blocks — ignoring its token — until released; later ones succeed.</summary>
     private sealed class WedgedSendWebSocket : WebSocket
     {

@@ -8,31 +8,56 @@ namespace XTerm.Buffer;
 /// Represents a single cell in the terminal buffer.
 /// Each cell contains a character, width, and attributes.
 /// </summary>
+/// <remarks>
+/// <para>
+/// 24 bytes on x64: the content reference, the 12-byte <see cref="AttributeData"/>, and one int
+/// holding both the code point (low 24 bits) and the width (high 8 bits). Every line of every
+/// terminal is an array of these, scrollback included, so each field is paid per cell per PTY.
+/// </para>
+/// <para>
+/// A cell's OSC 8 hyperlink is not stored here: almost no cell has one, and a reference per cell
+/// cost 8 bytes on every cell to hold null. It lives on the line, keyed by column
+/// (<see cref="BufferLine.GetHyperlink"/>), in a table that exists only on lines that have a link.
+/// Consequently a <see cref="BufferCell"/> value does not carry its link: writing one into a line
+/// with the indexer or <see cref="BufferLine.SetCell(int, ref BufferCell)"/> clears that column's
+/// link, and <see cref="BufferLine.SetCell(int, ref BufferCell, string?)"/> sets both.
+/// </para>
+/// <para>
+/// <see cref="Content"/> for a single printed character is normally a shared string
+/// (<see cref="CellStrings"/>), not one allocated per cell.
+/// </para>
+/// </remarks>
 [DebuggerDisplay("'{Content}'  [{Width}, {Attributes}, {CodePoint}]")]
 public struct BufferCell : IEquatable<BufferCell>
 {
+    private const int CodePointMask = 0xFFFFFF;
+    private const int WidthShift = 24;
+
     public string Content = String.Empty;
-    public int Width = 0;
     public AttributeData Attributes = AttributeData.Default;
-    public int CodePoint = 0;
+
+    /// <summary>Code point in the low 24 bits, width in the high 8.</summary>
+    private int _codePointAndWidth = 0;
 
     /// <summary>
-    /// OSC 8 hyperlink target for this cell, or null when the cell is not part of a link.
-    ///
-    /// <para>
-    /// Cell state rather than terminal state, because that is what a link IS: OSC 8 opens a run,
-    /// the cells written inside it carry the target, and the closing sequence ends the run. The
-    /// terminal's <c>CurrentHyperlink</c> only says what the NEXT cell would get. Without it
-    /// stored here a link exists solely as a transient event: it can be rendered as it arrives,
-    /// but it cannot be found again by hit-testing the buffer, cannot survive a redraw, and
-    /// cannot be serialized.
-    /// </para>
-    /// <para>
-    /// Every cell in a run shares one string reference (the handler holds it for the run's
-    /// duration), so the cost is the reference, not a copy per cell.
-    /// </para>
+    /// Columns the cell occupies: 1, 2 for the first half of a wide character, 0 for the second
+    /// half (and for zero-width content). Stored in 8 bits; values outside 0-255 do not occur.
     /// </summary>
-    public string? Hyperlink = null;
+    public int Width
+    {
+        readonly get => (int)((uint)_codePointAndWidth >> WidthShift);
+        set => _codePointAndWidth = (_codePointAndWidth & CodePointMask) | ((value & 0xFF) << WidthShift);
+    }
+
+    /// <summary>
+    /// The base code point of <see cref="Content"/> (the first one, before any combining marks).
+    /// Stored in 24 bits, which holds every Unicode scalar value (at most U+10FFFF).
+    /// </summary>
+    public int CodePoint
+    {
+        readonly get => _codePointAndWidth & CodePointMask;
+        set => _codePointAndWidth = (_codePointAndWidth & ~CodePointMask) | (value & CodePointMask);
+    }
 
     public static BufferCell Empty => new BufferCell();
 
@@ -62,35 +87,33 @@ public struct BufferCell : IEquatable<BufferCell>
         CodePoint = codePoint;
         Width = width;
         Attributes = attributes;
-        Content = char.ConvertFromUtf32(codePoint);
+        Content = CellStrings.Get(codePoint);
     }
 
-    public bool IsEmpty() => CodePoint == Empty.CodePoint;
+    public readonly bool IsEmpty() => CodePoint == 0;
 
-    public bool IsSpace() => CodePoint == Space.CodePoint;
+    public readonly bool IsSpace() => CodePoint == 0x20;
 
     /// <summary>
-    /// Includes <see cref="Hyperlink"/>: two cells with identical glyphs and attributes but
-    /// different link targets are not the same cell, and a consumer that coalesces runs by
-    /// equality would otherwise merge across a link boundary.
+    /// Glyph, width and attributes. The hyperlink is not part of the cell (see the type's
+    /// remarks); a consumer that coalesces runs must also compare
+    /// <see cref="BufferLine.GetHyperlink"/>, as <c>TerminalSerializer</c> does.
     /// </summary>
-    public bool Equals(BufferCell other)
+    public readonly bool Equals(BufferCell other)
     {
-        return Content == other.Content &&
-               Width == other.Width &&
+        return _codePointAndWidth == other._codePointAndWidth &&
                Attributes.Equals(other.Attributes) &&
-               CodePoint == other.CodePoint &&
-               Hyperlink == other.Hyperlink;
+               Content == other.Content;
     }
 
-    public override bool Equals(object? obj)
+    public override readonly bool Equals(object? obj)
     {
         return obj is BufferCell other && Equals(other);
     }
 
-    public override int GetHashCode()
+    public override readonly int GetHashCode()
     {
-        return HashCode.Combine(Content, Width, Attributes, CodePoint, Hyperlink);
+        return HashCode.Combine(Content, Width, Attributes, CodePoint);
     }
 
     public static bool operator ==(BufferCell left, BufferCell right)

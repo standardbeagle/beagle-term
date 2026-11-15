@@ -177,6 +177,33 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    /// <summary>
+    /// Disconnect cleanup ran while the connect was still in its synchronous classify/sniff (it
+    /// can outlast the 5s drain), so the connect's GetOrAdd made a brand-new container under the
+    /// dead client's id after cleanup had removed the old one. Nothing removes a container but
+    /// cleanup, so it stayed — and with it whatever the connect then opened, until idle.
+    /// </summary>
+    [Fact]
+    public async Task Connect_LandingAfterItsClientsCleanup_LeavesNoContainerBehind()
+    {
+        var path = CreateDatabase();
+        var opened = 0;
+        using var handler = new DbRpcHandler(p =>
+        {
+            Interlocked.Increment(ref opened);
+            return OpenReadOnly(p);
+        });
+        await using var client = CreateClient(out var output);
+        client.MarkDisconnectCleanupStarted();
+        handler.CleanupClient(client.Id);   // cleanup walked before the connect got there
+
+        var response = await Dispatch(handler, client, output, DbCapabilityMethods.Connect, new { path });
+
+        Assert.Equal(DbErrorCodes.ConnectionUnavailable, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(0, handler.ClientContainerCount);
+        Assert.Equal(0, Volatile.Read(ref opened));
+    }
+
     [Fact]
     public async Task Connect_ThatFailsToOpenGivesItsReservedSlotBack()
     {

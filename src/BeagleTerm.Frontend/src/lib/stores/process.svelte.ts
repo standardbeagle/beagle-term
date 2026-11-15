@@ -65,6 +65,22 @@ export type KillOutcome =
 const KILL_SILENCE_MS = 10_000;
 /** Silence budget for a takeover's attach; restarted the same way. */
 const TAKEOVER_SILENCE_MS = 15_000;
+/**
+ * Silence budget for a spawn's `process:spawned`, restarted by the same heartbeat. Longer than the
+ * spawning components' own budgets (inline terminal and `/claude`, 30s), so they give their verdict
+ * first; this one only stops the bookkeeping of a spawn nobody will ever answer from living forever.
+ */
+export const PENDING_SPAWN_SILENCE_MS = 60_000;
+/** Hard ceiling on spawns in flight, whatever their deadlines say. Oldest evicted first. */
+export const MAX_PENDING_SPAWNS = 64;
+/**
+ * How many EXITED process models are kept. An exited model still answers questions — a kill of
+ * a process this window saw exit resolves `ok` without a round trip, a late `process:output`
+ * finds its owner — but a page left open for days spawns thousands, and every one used to stay
+ * until the store reset. Beyond this the oldest exited ones are forgotten. Running, backgrounded
+ * and detached processes are alive and are never evicted.
+ */
+export const MAX_RETAINED_EXITED_PROCESSES = 64;
 
 /**
  * Base64-encode bytes without spreading them into one `String.fromCharCode(...bytes)` call.
@@ -88,7 +104,32 @@ function createProcessStore() {
   let foregroundProcessId = $state<string | null>(null);
   let unsubscribes: (() => void)[] = [];
   const pendingSpawns = new Map<string, PendingSpawn>();
+  /** The silence deadline of each pending spawn, by correlation id. */
+  const pendingSpawnDeadlines = new Map<string, () => void>();
   const outputListeners = new Map<string, Set<OutputCallback>>();
+  /** Exited process ids, oldest first (insertion order) — see MAX_RETAINED_EXITED_PROCESSES. */
+  const exitedOrder = new Set<string>();
+
+  function forgetPendingSpawn(correlationId: string): void {
+    pendingSpawns.delete(correlationId);
+    pendingSpawnDeadlines.get(correlationId)?.();
+    pendingSpawnDeadlines.delete(correlationId);
+  }
+
+  /**
+   * Records that a process exited and forgets the oldest exited models beyond the cap, removing
+   * them from `next` (the caller's copy, which it then publishes as one map).
+   */
+  function retireExited(next: Map<string, ProcessModel>, processId: string): void {
+    exitedOrder.delete(processId);
+    exitedOrder.add(processId);
+    while (exitedOrder.size > MAX_RETAINED_EXITED_PROCESSES) {
+      const oldest = exitedOrder.values().next().value as string;
+      exitedOrder.delete(oldest);
+      if (next.get(oldest)?.state === 'exited') next.delete(oldest);
+      earlyOutput.delete(oldest);
+    }
+  }
 
   // Output a process emits before its consumer subscribes.
   //
@@ -164,6 +205,11 @@ function createProcessStore() {
     cwd?: string
   ): string {
     const correlationId = crypto.randomUUID();
+    while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
+      const oldest = pendingSpawns.keys().next().value;
+      if (oldest === undefined) break;
+      forgetPendingSpawn(oldest);
+    }
     pendingSpawns.set(correlationId, {
       sessionManagerId,
       command,
@@ -172,6 +218,12 @@ function createProcessStore() {
       cols,
       rows
     });
+    // A spawn whose reply never comes (the link dropped, the host went silent) is forgotten on
+    // silence. The spawning component reports the failure; this only ends the bookkeeping.
+    pendingSpawnDeadlines.set(correlationId, silenceDeadline(correlationId, PENDING_SPAWN_SILENCE_MS, () => {
+      pendingSpawnDeadlines.delete(correlationId);
+      pendingSpawns.delete(correlationId);
+    }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd });
     return correlationId;
   }
@@ -486,7 +538,13 @@ function createProcessStore() {
       for (const chunk of buffered) callback(chunk);
     }
 
-    return () => { outputListeners.get(processId)?.delete(callback); };
+    return () => {
+      const listeners = outputListeners.get(processId);
+      if (!listeners) return;
+      listeners.delete(callback);
+      // An empty set per id used to stay for every process ever subscribed to.
+      if (listeners.size === 0) outputListeners.delete(processId);
+    };
   }
 
   function updateProcessState(processId: string, state: ProcessModelState): void {
@@ -517,7 +575,7 @@ function createProcessStore() {
       on<ProcessCreatedPayload>('process:spawned', (payload) => {
         const pending = pendingSpawns.get(payload.correlationId);
         if (!pending) return;
-        pendingSpawns.delete(payload.correlationId);
+        forgetPendingSpawn(payload.correlationId);
 
         const model: ProcessModel = {
           id: payload.processId,
@@ -582,6 +640,11 @@ function createProcessStore() {
     // component that spawned; they never carry this code.)
     unsubscribes.push(
       on<ProcessErrorPayload>('process:error', (payload) => {
+        // A refused spawn is answered: its bookkeeping goes (the component reports the failure).
+        if (payload.correlationId && pendingSpawns.has(payload.correlationId)) {
+          forgetPendingSpawn(payload.correlationId);
+          return;
+        }
         if (payload.code !== 'held-elsewhere' || !payload.processId) return;
         const existing = processes.get(payload.processId);
         interruptions.report({
@@ -621,24 +684,37 @@ function createProcessStore() {
       })
     );
 
+    function markExited(processId: string, exitCode: number | null | undefined): void {
+      const existing = processes.get(processId);
+      if (!existing) return;
+
+      const newState = tryTransition(existing, 'exited');
+      if (!newState) return;
+
+      const next = new Map(processes);
+      next.set(processId, {
+        ...existing,
+        state: newState,
+        exitCode: exitCode ?? existing.exitCode,
+        exitedAt: new Date().toISOString()
+      });
+      retireExited(next, processId);
+      processes = next;
+      flushSync();
+    }
+
     unsubscribes.push(
       on<ProcessExitedPayload>('process:exited', (payload) => {
-        const existing = processes.get(payload.processId);
-        if (!existing) return;
+        markExited(payload.processId, payload.exitCode);
+      })
+    );
 
-        const newState = tryTransition(existing, 'exited');
-        if (!newState) return;
-
-        flushSync(() => {
-          const next = new Map(processes);
-          next.set(payload.processId, {
-            ...existing,
-            state: newState,
-            exitCode: payload.exitCode,
-            exitedAt: new Date().toISOString()
-          });
-          processes = next;
-        });
+    // The reply to a confirmed kill. The process is gone even when no `process:exited` follows it
+    // (a pipes child, a daemon that answers the kill and drops the notification): without this the
+    // model stayed `running` for the life of the page, and never became eligible to be forgotten.
+    unsubscribes.push(
+      on<{ processId?: string }>('process:killed', (payload) => {
+        if (payload?.processId) markExited(payload.processId, null);
       })
     );
 
@@ -656,6 +732,7 @@ function createProcessStore() {
           if (!newState) continue;
           next ??= new Map(processes);
           next.set(processId, { ...existing, state: newState, exitedAt: new Date().toISOString() });
+          retireExited(next, processId);
         }
         if (!next) return;
         processes = next;
@@ -681,9 +758,12 @@ function createProcessStore() {
     unsubscribes = [];
     processes = new Map();
     foregroundProcessId = null;
+    for (const dispose of pendingSpawnDeadlines.values()) dispose();
+    pendingSpawnDeadlines.clear();
     pendingSpawns.clear();
     outputListeners.clear();
     earlyOutput.clear();
+    exitedOrder.clear();
   }
 
   return {
@@ -705,6 +785,14 @@ function createProcessStore() {
     sendInput,
     resizeProcess,
     onOutput,
+    /** Sizes of the per-process bookkeeping. Test/diagnostic use — growth with no live work is a leak. */
+    retainedCounts: () => ({
+      processes: processes.size,
+      pendingSpawns: pendingSpawns.size,
+      pendingSpawnDeadlines: pendingSpawnDeadlines.size,
+      outputListeners: outputListeners.size,
+      earlyOutput: earlyOutput.size
+    }),
     initialize,
     cleanup
   };

@@ -247,6 +247,19 @@ public class WorkspaceMessageHandlerTests
         Assert.Equal("local", local.GetProperty("kind").GetString());
     }
 
+    /// <summary>
+    /// The picker requests the list through rpc.ts, which never matches an id-less reply: the
+    /// result must echo the request's correlation id, or every picker waits out its deadline.
+    /// </summary>
+    [Fact]
+    public async Task ConnectionsList_EchoesTheRequestsCorrelationId()
+    {
+        await Dispatch("connections:list", new { correlationId = "cl-1" });
+        var result = GetMessages().First(m => m.Type == "connections:list:result");
+        Assert.Equal("cl-1", result.Payload.GetProperty("correlationId").GetString());
+        Assert.True(result.Payload.GetProperty("connections").GetArrayLength() >= 1);
+    }
+
     [Fact]
     public async Task ConnectionsList_NeverReturnsEmptyResult()
     {

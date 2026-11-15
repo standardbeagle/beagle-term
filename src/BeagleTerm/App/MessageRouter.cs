@@ -30,7 +30,6 @@ public sealed class MessageRouter : IDisposable
     private readonly ControlSocketHandler _controlSocketHandler;
     private readonly Browser.BrowserHub _browserHub;
     private readonly SessionManager _sessionManager;
-    private readonly ConcurrentDictionary<string, string> _backgroundedExecutions = new();
     private readonly SessionTransportRegistry _sessionTransportRegistry;
     private readonly WindowAttention? _attention;
     private bool _disposed;
@@ -71,8 +70,39 @@ public sealed class MessageRouter : IDisposable
         RegisterDomainHandlers();
         RegisterCredentialHandlers();
 
+        // A retired session-manager id (sm:disconnect, a desktop shutdown the daemon confirmed, a
+        // reconnect that replaced it) takes its bridge session context with it, and the agent
+        // routes that pointed at it. Before this only sm:disconnect retired the registry entry and
+        // nothing ever retired the context: each desktop shutdown and each remote daemon restart
+        // left a BridgeSessionContext — and its bridge subscriptions — for the life of the window.
+        _retirement = SessionManagerRetirement.FollowRegistry(
+            _sessionTransportRegistry, _services.SessionContextManager, sessionManagerId =>
+            {
+                _aiChatHandler.OnSessionManagerRetired(sessionManagerId);
+                _acpHandler.OnSessionManagerRetired(sessionManagerId);
+            });
+
         _ = InitializeLocalBridgeAsync();
     }
+
+    private readonly IDisposable _retirement;
+
+    /// <summary>
+    /// Sizes of the GUI backend's per-session tables, reported by <c>perf:snapshot</c>. Each of
+    /// these used to grow for the life of the window; a number that climbs across a run is the
+    /// leak, readable without a debugger.
+    /// </summary>
+    private IReadOnlyDictionary<string, int> CollectionCounts() => new Dictionary<string, int>
+    {
+        ["sessionManagers"] = _sessionTransportRegistry.Count,
+        ["sessionContexts"] = _services.SessionContextManager.Count,
+        ["sessionAliases"] = _services.SessionContextManager.AliasCount,
+        ["backgroundProcesses"] = _services.BackgroundManager.Count,
+        ["ptySessions"] = _services.PtySessionManager.SessionCount,
+        ["smWiredBridges"] = _smHandler?.WiredBridgeCount ?? 0,
+        ["processWiredBridges"] = _processHandler?.WiredBridgeCount ?? 0,
+        ["perfBuckets"] = BeagleTerm.Services.Diagnostics.PerfTrace.BucketCount,
+    };
 
     private void WireControlSocket()
     {
@@ -165,7 +195,7 @@ public sealed class MessageRouter : IDisposable
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
-            _backgroundedExecutions, desktopBackend,
+            desktopBackend,
             bridge =>
             {
                 _smHandler.WireIfNeeded(bridge);
@@ -226,7 +256,7 @@ public sealed class MessageRouter : IDisposable
 
             new BackgroundExecutionHandler(
                 _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
-                _dispatcher.JsonOptions, _backgroundedExecutions),
+                _dispatcher.JsonOptions),
 
             new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -248,7 +278,7 @@ public sealed class MessageRouter : IDisposable
 
             _updateHandler = new UpdateHandler(_dispatcher.Sender, AppUpdates.Service),
 
-            new PerfMessageHandler(_dispatcher.Sender),
+            new PerfMessageHandler(_dispatcher.Sender, CollectionCounts),
 
             new ReportMessageHandler(_dispatcher.Sender),
 
@@ -370,6 +400,7 @@ public sealed class MessageRouter : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _retirement.Dispose();
         _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();

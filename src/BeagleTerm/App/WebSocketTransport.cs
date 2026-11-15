@@ -327,19 +327,26 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     /// </summary>
     public void Send(string message)
     {
+        // Encoded once for every client, not once per client in each writer — and not at all when
+        // nobody is connected. The array is shared and never written after this line.
+        byte[]? utf8 = null;
         foreach (var (clientId, state) in _clients)
         {
             if (state.Socket.State != WebSocketState.Open)
                 continue;
 
-            if (!state.TryEnqueue(message))
+            utf8 ??= Encoding.UTF8.GetBytes(message);
+            if (!state.TryEnqueue(utf8))
             {
                 // Outbound buffer overflowed (wedged client) or the writer completed — reap it so
                 // it stops accumulating and the receive loop unblocks. Dispose joins the writer task
                 // (up to 2s); do it off this thread so reaping one (or several) wedged clients can't
                 // stall the broadcast to the healthy ones — Send must stay non-blocking.
                 if (_clients.TryRemove(clientId, out var removed))
+                {
+                    DiagnosticLog.Log($"[WebSocketTransport] client {clientId} refused a frame (buffer full or writer ended; {removed.QueuedBytes} bytes queued); disconnecting it");
                     _ = Task.Run(removed.Dispose);
+                }
             }
         }
     }
@@ -409,21 +416,35 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     internal sealed class ClientState : IDisposable
     {
         private const int OutboundCapacity = 2048;
+
+        /// <summary>
+        /// The most UTF-8 bytes held for one client. The message cap alone allowed 2048 frames of
+        /// any size. Judged on the backlog, not the newcomer, as <see cref="SerialMessagePump"/>
+        /// does: a client whose queue already holds this much is wedged and is reaped by the same
+        /// policy as one past the message cap, while a single large frame behind a short backlog
+        /// (a <c>file:read</c> near the 50 MB cap) still goes through.
+        /// </summary>
+        internal const long DefaultMaxOutboundBytes = 32L * 1024 * 1024;
+
         private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
 
         public WebSocket Socket { get; }
-        private readonly Channel<string> _outbound;
+        private readonly Channel<byte[]> _outbound;
         private readonly CancellationTokenSource _cts;
         private readonly Task _writerTask;
         private readonly TimeSpan _writerJoinTimeout;
+        private readonly long _maxOutboundBytes;
+        private long _queuedBytes;
         private int _disposed;
 
-        public ClientState(WebSocket socket, CancellationToken serverToken, TimeSpan? writerJoinTimeout = null)
+        public ClientState(WebSocket socket, CancellationToken serverToken, TimeSpan? writerJoinTimeout = null,
+            long maxOutboundBytes = DefaultMaxOutboundBytes)
         {
             Socket = socket;
             _writerJoinTimeout = writerJoinTimeout ?? TimeSpan.FromSeconds(2);
+            _maxOutboundBytes = Math.Max(1, maxOutboundBytes);
             _cts = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
-            _outbound = Channel.CreateBounded<string>(new BoundedChannelOptions(OutboundCapacity)
+            _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundCapacity)
             {
                 SingleReader = true,
                 SingleWriter = false,
@@ -432,19 +453,38 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             _writerTask = Task.Run(() => WriterLoopAsync(_cts.Token));
         }
 
+        /// <summary>Bytes queued and not yet handed to the socket (diagnostics and tests).</summary>
+        internal long QueuedBytes => Interlocked.Read(ref _queuedBytes);
+
         /// <summary>Non-blocking enqueue. Returns false if the buffer is full or closed.</summary>
-        public bool TryEnqueue(string message) => _outbound.Writer.TryWrite(message);
+        public bool TryEnqueue(string message) => TryEnqueue(Encoding.UTF8.GetBytes(message));
+
+        /// <summary>
+        /// Non-blocking enqueue of an already-encoded frame, shared across clients and never
+        /// written to again. False if the buffer is full (by messages, or by bytes already queued)
+        /// or closed.
+        /// </summary>
+        public bool TryEnqueue(byte[] utf8)
+        {
+            var before = Interlocked.Add(ref _queuedBytes, utf8.Length) - utf8.Length;
+            if (before >= _maxOutboundBytes || !_outbound.Writer.TryWrite(utf8))
+            {
+                Interlocked.Add(ref _queuedBytes, -utf8.Length);
+                return false;
+            }
+            return true;
+        }
 
         private async Task WriterLoopAsync(CancellationToken ct)
         {
             try
             {
-                await foreach (var message in _outbound.Reader.ReadAllAsync(ct))
+                await foreach (var bytes in _outbound.Reader.ReadAllAsync(ct))
                 {
+                    Interlocked.Add(ref _queuedBytes, -bytes.Length);
                     if (Socket.State != WebSocketState.Open)
                         break;
 
-                    var bytes = Encoding.UTF8.GetBytes(message);
                     using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     timeoutCts.CancelAfter(SendTimeout);
                     try

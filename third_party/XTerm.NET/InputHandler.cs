@@ -41,6 +41,18 @@ public class InputHandler
     private const int VariationSelectorTextSymbol = 0xFE0E;   // Text presentation selector
     private const int ZeroWidthJoiner = 0x200D;               // ZWJ for emoji sequences
 
+    /// <summary>
+    /// Most UTF-16 chars one cell holds: a base character plus its combining marks. The longest
+    /// real graphemes (ZWJ family emoji, a base with stacked diacritics) are well under it.
+    /// </summary>
+    public const int MaxCellContentChars = 32;
+
+    /// <summary>Longest OSC 8 URI kept (VTE's limit). A longer one does not start a link.</summary>
+    public const int MaxHyperlinkUriChars = 2083;
+
+    /// <summary>Longest OSC 8 <c>id=</c> kept (VTE's limit).</summary>
+    public const int MaxHyperlinkIdChars = 250;
+
     public InputHandler(Terminal terminal)
     {
         _terminal = terminal;
@@ -120,7 +132,7 @@ public class InputHandler
             if (IsCombiningCharacter(codePoint))
             {
                 // Find the previous cell to combine with
-                if (TryAppendToPreviousCell(data, codePoint))
+                if (TryAppendToPreviousCell(data.AsSpan(), codePoint))
                 {
                     return; // Successfully combined, don't create new cell
                 }
@@ -128,7 +140,52 @@ public class InputHandler
             }
         }
 
+        // Translate character through active charset
+        var translatedData = data;
+        if (data.Length == 1)
+        {
+            var charset = _charsets.GetValueOrDefault(_currentCharset);
+            if (charset is not null)
+                translatedData = Charsets.TranslateChar(data[0], charset);
+        }
 
+        WriteCell(translatedData, translatedData.Length > 0 ? char.ConvertToUtf32(translatedData, 0) : 0);
+    }
+
+    /// <summary>
+    /// Prints one code point — what the parser hands over for everything outside a printable
+    /// ASCII run. Cell-for-cell what <see cref="Print"/> does with the code point's string, without
+    /// allocating that string: the cell's content comes from <see cref="CellStrings"/> (shared for
+    /// the ranges terminals print most), a charset translation is looked up only when a
+    /// translating charset is active, and a combining mark is appended from the stack.
+    /// </summary>
+    /// <param name="codePoint">A Unicode scalar value, as the parser decodes it.</param>
+    public void PrintCodePoint(int codePoint)
+    {
+        if (IsCombiningCharacter(codePoint))
+        {
+            Span<char> mark = stackalloc char[2];
+            var length = new Rune(codePoint).EncodeToUtf16(mark);
+            if (TryAppendToPreviousCell(mark[..length], codePoint))
+                return;
+        }
+
+        var charset = _charsets.GetValueOrDefault(_currentCharset);
+        if (charset is not null && codePoint <= 0xFFFF && charset.TryGetValue((char)codePoint, out var translated))
+        {
+            WriteCell(translated, translated.Length > 0 ? char.ConvertToUtf32(translated, 0) : 0);
+            return;
+        }
+
+        WriteCell(CellStrings.Get(codePoint), codePoint);
+    }
+
+    /// <summary>
+    /// Writes one printed (already translated) character at the cursor: autowrap, insert mode,
+    /// the wide-character spacer, and the cursor advance.
+    /// </summary>
+    private void WriteCell(string content, int codePoint)
+    {
         if (!WrapIfPending())
             return; // Don't print beyond line edge
 
@@ -136,26 +193,16 @@ public class InputHandler
         if (line == null)
             return;
 
-        // Translate character through active charset
-        var translatedData = data;
-        if (data.Length == 1)
-        {
-            var charset = _charsets.GetValueOrDefault(_currentCharset);
-            translatedData = Charsets.TranslateChar(data[0], charset);
-        }
-
         // Get character width
-        var width = GetStringCellWidth(translatedData);
+        var width = GetStringCellWidth(content);
 
         // Create cell
         var cell = new BufferCell
         {
-            Content = translatedData,
+            Content = content,
             Width = width,
             Attributes = _curAttr,
-            CodePoint = translatedData.Length > 0 ? char.ConvertToUtf32(translatedData, 0) : 0,
-            // Null outside a link run, which is the common case.
-            Hyperlink = _terminal.CurrentHyperlink
+            CodePoint = codePoint,
         };
 
         // Insert mode handling
@@ -163,11 +210,11 @@ public class InputHandler
         {
             // Shift cells right. Back to front: the ranges overlap, and a forward copy smears the
             // cell under the cursor across the rest of the line.
-            line?.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, applyInReverse: true);
+            line.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, applyInReverse: true);
         }
 
-        // Set the cell
-        line?.SetCell(_buffer.X, ref cell);
+        // Set the cell. The link is null outside a link run, which is the common case.
+        line.SetCell(_buffer.X, ref cell, _terminal.CurrentHyperlink);
 
         // Handle wide characters
         if (width == 2)
@@ -177,7 +224,7 @@ public class InputHandler
             {
                 var spacer = BufferCell.Empty;
                 spacer.Attributes = _curAttr;
-                line?.SetCell(_buffer.X + 1, ref spacer);
+                line.SetCell(_buffer.X + 1, ref spacer);
             }
         }
 
@@ -188,6 +235,8 @@ public class InputHandler
     /// <summary>
     /// One cached string per ASCII code, so a printed ASCII cell shares its content string
     /// instead of allocating one. Only 0x20-0x7E are populated; a run never holds anything else.
+    /// The same instances <see cref="CellStrings"/> hands out, so an ASCII cell's content is one
+    /// string whichever print path wrote it.
     /// </summary>
     private static readonly string[] AsciiStrings = CreateAsciiStrings();
 
@@ -195,7 +244,7 @@ public class InputHandler
     {
         var strings = new string[0x7F];
         for (var c = 0x20; c < 0x7F; c++)
-            strings[c] = ((char)c).ToString();
+            strings[c] = CellStrings.Get(c);
         return strings;
     }
 
@@ -223,7 +272,7 @@ public class InputHandler
         if (_terminal.InsertMode || _charsets.GetValueOrDefault(_currentCharset) is not null)
         {
             foreach (var c in run)
-                Print(AsciiStrings[c]);
+                PrintCodePoint(c);
             return;
         }
 
@@ -250,9 +299,8 @@ public class InputHandler
                     Width = 1,
                     Attributes = attr,
                     CodePoint = c,
-                    Hyperlink = hyperlink
                 };
-                line.SetCell(x + i, ref cell);
+                line.SetCell(x + i, ref cell, hyperlink);
             }
 
             // As Print: X may land one past the last column (pending wrap).
@@ -290,10 +338,10 @@ public class InputHandler
     /// <summary>
     /// Attempts to append a combining character to the previous cell.
     /// </summary>
-    /// <param name="data">The combining character string.</param>
+    /// <param name="data">The combining character, as UTF-16.</param>
     /// <param name="codePoint">The code point of the combining character.</param>
     /// <returns>True if successfully combined, false otherwise.</returns>
-    private bool TryAppendToPreviousCell(string data, int codePoint)
+    private bool TryAppendToPreviousCell(ReadOnlySpan<char> data, int codePoint)
     {
         var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
         if (line == null)
@@ -354,8 +402,14 @@ public class InputHandler
             return false;
         }
 
+        // A cell holds one grapheme. Past the cap the mark is absorbed (it combines with nothing
+        // and is not printed as a cell of its own): a stream of combining marks otherwise grows
+        // one cell's string without bound and copies it once per mark, O(n^2).
+        if (prevCell.Content is { } existing && existing.Length + data.Length > MaxCellContentChars)
+            return true;
+
         // Append the combining character to the previous cell's content
-        var newContent = prevCell.Content + data;
+        var newContent = string.Concat(prevCell.Content.AsSpan(), data);
 
         // Determine if we need to adjust the width
         int newWidth = prevCell.Width;
@@ -378,10 +432,11 @@ public class InputHandler
             Content = newContent,
             Width = newWidth,
             Attributes = prevCell.Attributes,
-            CodePoint = prevCell.CodePoint  // Keep the original base code point
+            CodePoint = prevCell.CodePoint,  // Keep the original base code point
         };
 
-        line.SetCell(prevX, ref updatedCell);
+        // The mark belongs to the cell's grapheme, so it keeps the cell's link.
+        line.SetCell(prevX, ref updatedCell, line.GetHyperlink(prevX));
 
         // Handle width changes
         if (newWidth != prevCell.Width)
@@ -893,7 +948,10 @@ public class InputHandler
             var params_ = parts[0];
             var uri = parts[1];
 
-            if (string.IsNullOrEmpty(uri))
+            // Every cell printed under a link keeps a reference to its URI, and each OSC 8 makes
+            // a new string, so a program that links every cell to a distinct long URI multiplies
+            // it by the screen plus scrollback. An over-long URI ends the current link instead.
+            if (string.IsNullOrEmpty(uri) || uri.Length > MaxHyperlinkUriChars)
             {
                 // End hyperlink
                 _terminal.CurrentHyperlink = null;
@@ -911,7 +969,7 @@ public class InputHandler
                     var paramParts = params_.Split(':');
                     foreach (var p in paramParts)
                     {
-                        if (p.StartsWith("id="))
+                        if (p.StartsWith("id=") && p.Length - 3 <= MaxHyperlinkIdChars)
                         {
                             _terminal.HyperlinkId = p.Substring(3);
                         }
@@ -1201,6 +1259,10 @@ public class InputHandler
         if (line == null)
             return;
 
+        // Inserting more than the rest of the line blanks the rest of the line; clamping also
+        // keeps the copy length non-negative for a huge parameter (CSI 999999999 @).
+        count = Math.Min(count, Math.Max(_terminal.Cols - _buffer.X, 0));
+
         // Shift cells right from cursor position — back to front, as the ranges overlap.
         line.CopyCellsFrom(line, _buffer.X, _buffer.X + count,
             _terminal.Cols - _buffer.X - count, applyInReverse: true);
@@ -1235,6 +1297,7 @@ public class InputHandler
     {
         var count = Math.Max(parameters.GetParam(0, 1), 1);
         var line = _buffer.Lines[_buffer.Y + _buffer.YBase];
+        count = Math.Min(count, Math.Max(_terminal.Cols - _buffer.X, 0));
 
         var emptyCell = BufferCell.Space;
         emptyCell.Attributes = EraseAttr;
@@ -1792,7 +1855,7 @@ public class InputHandler
         {
             // DEC Private Modes (DECSET)
             // Convert int to TerminalMode enum
-            if (!Enum.IsDefined(typeof(TerminalMode), mode))
+            if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
                 System.Diagnostics.Debug.WriteLine($"Unknown CSI private terminal mode: {mode}");
                 return;
@@ -1943,7 +2006,7 @@ public class InputHandler
         else
         {
             // ANSI Modes (SM)
-            if (!Enum.IsDefined(typeof(TerminalMode), mode))
+            if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
                 System.Diagnostics.Debug.WriteLine($"Unknown CSI terminal mode: {mode}");
                 return;
@@ -1982,7 +2045,7 @@ public class InputHandler
         if (isPrivate)
         {
             // DEC Private Modes (DECRST)
-            if (!Enum.IsDefined(typeof(TerminalMode), mode))
+            if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
                 System.Diagnostics.Debug.WriteLine($"Unknown private reset terminal mode: {mode}");
                 return;
@@ -2053,6 +2116,9 @@ public class InputHandler
                 case TerminalMode.AltBufferFull:
                     _terminal.SwitchToNormalBuffer();
                     RestoreCursor();
+                    // 1049 clears the alternate screen on entry, so nothing in it is owed to the
+                    // next program: drop it rather than keep a screen of cells per idle terminal.
+                    _terminal.ReleaseAltBuffer();
                     break;
 
                 case TerminalMode.SendFocusEvents:
@@ -2104,7 +2170,7 @@ public class InputHandler
         else
         {
             // ANSI Modes (RM)
-            if (!Enum.IsDefined(typeof(TerminalMode), mode))
+            if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
                 System.Diagnostics.Debug.WriteLine($"Unknown CSI reset terminal mode: {mode}");
                 return;

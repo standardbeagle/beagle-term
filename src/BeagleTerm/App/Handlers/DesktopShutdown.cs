@@ -233,6 +233,22 @@ internal sealed class DesktopShutdown(
             catch (Exception ex) { failures.Add(ex); }
         }
 
+        // Retire the live session-manager ids this desktop's processes were bound to, once the
+        // daemon proves it no longer holds them. sm.stop does not say which manager it stopped,
+        // and nothing else retires these: the frontend forgets the desktop, and the ids stayed in
+        // the registry — with a BridgeSessionContext each — for the life of the window. A manager
+        // another desktop still uses is still held, answers known:true, and is left alone. Only a
+        // bridge this shutdown already holds is asked: retiring must never connect anywhere.
+        if (registry is not null)
+        {
+            foreach (var smId in bindings.Select(b => b.SessionManagerId).OfType<string>().Distinct())
+            {
+                if (!registry.TryGet(smId, out var config)
+                    || !bridges.TryGetValue(config.Uri ?? config.Kind, out var held)) continue;
+                await SessionManagerRetirement.RetireIfGoneAsync(registry, held, smId, ct);
+            }
+        }
+
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1)
             throw new AggregateException("Could not stop all desktop work", failures);

@@ -30,6 +30,43 @@ export interface ToolCallContent {
   newText?: string;
   terminalId?: string;
   content?: { type?: string; text?: string };
+  /** Set only on the marker {@link capToolCallContent} puts where trimmed output was: how much. */
+  trimmed?: number;
+}
+
+/**
+ * Ceilings for a chat that lives for days. A call's content ACCUMULATES (a long-running subagent
+ * reports its output piecemeal), and every call of the chat was kept: the list grew by every tool
+ * the agent ever ran, and each update was a scan and a copy of all of it. Kept: the newest output
+ * of each call behind a marker, and the newest calls — a running one is never evicted. A batch
+ * whose calls have gone renders nothing, the same as one the transcript itself has trimmed.
+ */
+export const MAX_TOOL_CALL_CONTENT = 200;
+export const MAX_TOOL_CALLS = 500;
+
+/** Keeps the newest {@link MAX_TOOL_CALL_CONTENT} items, behind one marker counting the rest. */
+export function capToolCallContent(content: ToolCallContent[], cap = MAX_TOOL_CALL_CONTENT): ToolCallContent[] {
+  const marker = content[0]?.trimmed !== undefined ? content[0] : undefined;
+  const body = marker ? content.slice(1) : content;
+  if (body.length <= cap) return content;
+  const trimmed = (marker?.trimmed ?? 0) + body.length - cap;
+  return [
+    { type: 'content', text: `… ${trimmed} earlier update${trimmed === 1 ? '' : 's'} trimmed`, trimmed },
+    ...body.slice(body.length - cap)
+  ];
+}
+
+/** Drops the oldest ENDED calls beyond {@link MAX_TOOL_CALLS}; pending/running ones always stay. */
+export function retireToolCalls(calls: ToolCall[], cap = MAX_TOOL_CALLS): ToolCall[] {
+  let overflow = calls.length - cap;
+  if (overflow <= 0) return calls;
+  return calls.filter((c) => {
+    if (overflow > 0 && c.status !== 'pending' && c.status !== 'in_progress') {
+      overflow--;
+      return false;
+    }
+    return true;
+  });
 }
 
 export interface ToolCall {
@@ -163,18 +200,18 @@ export function createAcpActivity() {
     if (!existing) {
       // A tool_call_update can legitimately arrive for a call we never saw start (reconnect, or an
       // agent that only reports updates). Materialising it beats dropping the only news we have.
-      toolCalls = [...toolCalls, {
+      toolCalls = retireToolCalls([...toolCalls, {
         id,
         title: str(update.title) ?? str(update.kind) ?? 'tool',
         kind: (str(update.kind) as ToolKind) ?? 'other',
         status: (str(update.status) as ToolStatus) ?? (isNew ? 'pending' : 'in_progress'),
-        content: Array.isArray(update.content) ? (update.content as ToolCallContent[]) : [],
+        content: Array.isArray(update.content) ? capToolCallContent(update.content as ToolCallContent[]) : [],
         locations: Array.isArray(update.locations) ? (update.locations as ToolCall['locations']) : [],
         rawInput: update.rawInput,
         startedAt: now,
         updatedAt: now,
         batchId: currentBatchId
-      }];
+      }]);
       return;
     }
 
@@ -188,7 +225,7 @@ export function createAcpActivity() {
       // Content accumulates: successive updates carry the newly produced output, which is what
       // makes a long-running subagent legible while it runs.
       content: Array.isArray(update.content)
-        ? [...existing.content, ...(update.content as ToolCallContent[])]
+        ? capToolCallContent([...existing.content, ...(update.content as ToolCallContent[])])
         : existing.content,
       locations: Array.isArray(update.locations)
         ? (update.locations as ToolCall['locations'])

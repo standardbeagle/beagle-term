@@ -94,13 +94,50 @@ internal sealed class BrowserHub : IDisposable
 
         var origin = uri.GetLeftPart(UriPartial.Authority);
         BrowserProxy proxy;
+        BrowserProxy? evicted = null;
         lock (_proxyLock)
         {
             if (_disposed) throw new ControlCommandException("BeagleTerm is shutting down");
             if (!_proxies.TryGetValue(origin, out proxy!))
+            {
+                if (_proxies.Count >= MaxProxies) evicted = EvictLeastRecentlyUsed();
                 _proxies[origin] = proxy = _startProxy(uri);
+            }
+            _lastUsed[origin] = ++_useClock;
         }
+        evicted?.Dispose();
         return (proxy.ToProxyUrl(uri), uri.ToString(), origin);
+    }
+
+    /// <summary>
+    /// The most origins proxied at once. A proxy is a loopback listener plus its accept loop, and
+    /// one was started for every origin a panel (or the CLI, or the MCP tools) ever opened and none
+    /// was stopped until the window closed — browsing through a few dozen sites left as many
+    /// listeners. Past the cap the origin used least recently is stopped; a panel still showing it
+    /// gets a fresh proxy the next time it navigates there.
+    /// </summary>
+    internal const int MaxProxies = 32;
+
+    private readonly Dictionary<string, long> _lastUsed = new(StringComparer.OrdinalIgnoreCase);
+    private long _useClock;
+
+    /// <summary>Origins with a running proxy (tests and diagnostics).</summary>
+    public int ProxyCount
+    {
+        get { lock (_proxyLock) return _proxies.Count; }
+    }
+
+    private BrowserProxy? EvictLeastRecentlyUsed()
+    {
+        string? oldest = null;
+        var oldestUse = long.MaxValue;
+        foreach (var (origin, used) in _lastUsed)
+        {
+            if (used < oldestUse) { oldest = origin; oldestUse = used; }
+        }
+        if (oldest is null) return null;
+        _lastUsed.Remove(oldest);
+        return _proxies.Remove(oldest, out var victim) ? victim : null;
     }
 
     public void Dispose()
@@ -111,6 +148,7 @@ internal sealed class BrowserHub : IDisposable
             _disposed = true;
             foreach (var p in _proxies.Values) p.Dispose();
             _proxies.Clear();
+            _lastUsed.Clear();
         }
         foreach (var tcs in _pending.Values)
             tcs.TrySetException(new ControlCommandException("BeagleTerm is shutting down"));

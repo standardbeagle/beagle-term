@@ -62,9 +62,12 @@ public class PsBashRcTests
             using var host = new PowerShellHost(
                 "rc-noprofile", environmentVariables: HomeEnv(home), noPsBashProfile: true);
 
-            var env = host.GetEnvironmentVariables();
-            Assert.False(env.ContainsKey("NOPROFILE_VAR"),
-                "rc must not be sourced when noPsBashProfile is set");
+            // Asked of THIS host, not of the environment: a runspace's environment is the process's
+            // (InitialSessionState.EnvironmentVariables writes PSBASH_HOME there too), so a host
+            // another class builds at the same moment, with no PSBASH_HOME of its own, can source
+            // this file and export NOPROFILE_VAR process-wide. That failed this test in every
+            // broad run while it passed alone.
+            Assert.Equal("none", host.PsBashRcSource);
         }
         finally
         {

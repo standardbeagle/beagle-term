@@ -38,7 +38,18 @@ public sealed class SmStopTests : IAsyncLifetime
         _output.SetLength(0);
         await (handler ?? _handler).HandleAsync(method, _client,
             new JsonRpcRequest(1L, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None);
-        return JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())).RootElement.Clone();
+        // The reply is the frame carrying `result`/`error`. A call can also emit notifications on
+        // the same client (a stop that gives up a stuck pipeline settles its execution with an
+        // sm.* notification), so pick the reply rather than parsing the whole stream as one value.
+        var frames = Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var frame in frames.Reverse())
+        {
+            var root = JsonDocument.Parse(frame).RootElement;
+            if (root.TryGetProperty("result", out _) || root.TryGetProperty("error", out _))
+                return root.Clone();
+        }
+        throw new InvalidOperationException($"No reply among {frames.Length} frame(s) for {method}");
     }
 
     [Theory]
@@ -371,6 +382,44 @@ public sealed class SmStopTests : IAsyncLifetime
             Assert.NotEqual(id, freshId);
             await _managers[freshId].ExecuteAsync("1", _ => { }, _ => { }, _ => { })
                 .WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally { execGate.Release(); }
+    }
+
+    /// <summary>
+    /// Only the pipeline's own return dropped its <c>_runningExecutions</c> /
+    /// <c>_runningExecutionBySession</c> entries. A stop that gives the runspace up settles the
+    /// stuck execution, but its entries stayed for as long as the pipeline never returned — after
+    /// the manager they belonged to had been forgotten.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StopThatGivesUpAStuckPipeline_DropsItsExecutionTracking()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-exec" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        manager.StopExecGateTimeout = TimeSpan.FromMilliseconds(500);
+
+        // Hold the runspace exec gate the way a pipeline that ignores cancel would (PowerShell's
+        // stop interrupts even a blocking .NET call, so a real command cannot be made to stick).
+        // The execution is accepted and tracked, but can never reach the runspace.
+        var execGate = Field<SemaphoreSlim>(manager, "_execGate");
+        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var exec = await Call("sm.exec", new { sessionId = id, command = "1", bashMode = false });
+            Assert.False(exec.TryGetProperty("error", out _), exec.ToString());
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (_handler.TrackedExecutionCount == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
+            Assert.Equal(1, _handler.TrackedExecutionCount);
+
+            var stop = await Call("sm.stop", new { sessionKey = "stuck-exec" }).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(stop.GetProperty("result").GetProperty("stopped").GetBoolean(), stop.ToString());
+            Assert.True(manager.RunspaceAbandoned);
+
+            // The pipeline never returned, yet its tracking went with the manager.
+            Assert.Equal(0, _handler.TrackedExecutionCount);
         }
         finally { execGate.Release(); }
     }

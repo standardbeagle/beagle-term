@@ -9,7 +9,8 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { send } from '$lib/stores/messages';
+  import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import DesktopCard from './DesktopCard.svelte';
   import ContextMenu from './ContextMenu.svelte';
   import ConnectionPicker from './ConnectionPicker.svelte';
@@ -300,37 +301,25 @@
   }
 
   onMount(() => {
-    let destroyed = false;
-    // Track which pref keys have replied. Only flip `prefsLoaded` once ALL
-    // expected keys have been seen — otherwise the persist $effect will fire
-    // after the first reply and poison the server with default values for
-    // keys whose replies haven't arrived yet.
-    const expectedKeys = new Set<string>([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED]);
-    const receivedKeys = new Set<string>();
-
-    const unsub = on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
-      if (destroyed) return;
-      if (p.key === PREF_KEY_WIDTH && p.value != null) {
-        const w = parseInt(p.value, 10);
+    // Only flip `prefsLoaded` once ALL keys have answered — otherwise the persist $effect fires
+    // after the first reply and poisons the server with defaults for keys whose replies have not
+    // arrived. A key that fails or goes silent leaves it false (nothing is persisted this
+    // session) rather than overwriting a stored value nobody read; the requests are correlated
+    // and bounded, so that is now an outcome instead of a wait that never ends.
+    const lifetime = new AbortController();
+    void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
+      if (value == null) return;
+      if (key === PREF_KEY_WIDTH) {
+        const w = parseInt(value, 10);
         if (Number.isFinite(w) && w >= MIN_WIDTH && w <= MAX_WIDTH) sidebarWidth = w;
-      } else if (p.key === PREF_KEY_COLLAPSED && p.value != null) {
-        collapsed = p.value === 'true';
+      } else if (key === PREF_KEY_COLLAPSED) {
+        collapsed = value === 'true';
       }
-      if (expectedKeys.has(p.key)) {
-        receivedKeys.add(p.key);
-        if (receivedKeys.size >= expectedKeys.size) {
-          prefsLoaded = true;
-        }
-      }
+    }, { signal: lifetime.signal, label: 'sidebar' }).then((complete) => {
+      if (complete) prefsLoaded = true;
     });
 
-    send('ui:pref:get', { key: PREF_KEY_WIDTH });
-    send('ui:pref:get', { key: PREF_KEY_COLLAPSED });
-
-    return () => {
-      destroyed = true;
-      unsub();
-    };
+    return () => lifetime.abort();
   });
 
   // Persist on change — only after the initial load completes so we don't

@@ -233,6 +233,28 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// A session manager was retired (its context is already disposed): the sessions recorded as
+    /// hosted on it and the channel over its context go now. A desktop shutdown closes its chats on
+    /// the daemon directly, so nothing else ever removed their host records.
+    /// </summary>
+    internal void OnSessionManagerRetired(string sessionManagerId)
+    {
+        foreach (var (sessionId, host) in _sessionHosts)
+        {
+            if (host == sessionManagerId)
+                _sessionHosts.TryRemove(new KeyValuePair<string, string>(sessionId, host));
+        }
+        PruneDeadChannels();
+    }
+
+    /// <summary>Test seam: how many sessions have a recorded host.</summary>
+    internal int SessionHostCountForTest => _sessionHosts.Count;
+
+    /// <summary>Test seam: records a session as hosted on a session manager, as create/attach do.</summary>
+    internal void RecordSessionHostForTest(string sessionId, string sessionManagerId)
+        => _sessionHosts[sessionId] = sessionManagerId;
+
     /// <summary>Allowlisted text for a request that named a session manager the GUI does not hold.</summary>
     internal const string UnknownSessionManagerError =
         "The session this agent was asked to run in is not connected";

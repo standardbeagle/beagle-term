@@ -219,7 +219,10 @@ public class Terminal
 
         // Initialize buffers
         _normalBuffer = new Buffer.TerminalBuffer(Cols, Rows, Options.Scrollback);
-        _altBuffer = new Buffer.TerminalBuffer(Cols, Rows, 0); // Alt buffer has no scrollback
+        // The alternate buffer is created on first use (SwitchToAltBuffer) and released when a
+        // full-screen program leaves it (1049l) or the terminal is reset: a shell that never runs
+        // one should not keep a whole screen of cells for it.
+        _altBuffer = null;
         _buffer = _normalBuffer;
         _usingAltBuffer = false;
 
@@ -232,12 +235,14 @@ public class Terminal
         _mouseTracker = new MouseTracker(this);
         _selectionManager = new SelectionManager(this);
 
-        // Subscribe to parser events using C# event pattern
-        _parser.Print += OnParserPrint;
+        // Subscribe to the parser's allocation-free events rather than their EventArgs twins
+        // (Print/Execute/Csi/Esc), which would cost an object per character or sequence. OSC is
+        // rare enough to keep its classic event.
+        _parser.PrintCodePoint += _inputHandler.PrintCodePoint;
         _parser.PrintAsciiRun += OnParserPrintAsciiRun;
-        _parser.Execute += OnParserExecute;
-        _parser.Csi += OnParserCsi;
-        _parser.Esc += OnParserEsc;
+        _parser.ExecuteCode += HandleExecute;
+        _parser.CsiSequence += _inputHandler.HandleCsi;
+        _parser.EscSequence += _inputHandler.HandleEsc;
         _parser.Osc += OnParserOsc;
 
         InsertMode = false;
@@ -250,14 +255,6 @@ public class Terminal
         SendFocusEvents = false;
     }
 
-    /// <summary>
-    /// Handles print events from the parser.
-    /// </summary>
-    private void OnParserPrint(object? sender, PrintEventArgs e)
-    {
-        _inputHandler.Print(e.Data);
-    }
-
     private void OnParserPrintAsciiRun(ReadOnlySpan<char> run)
     {
         _inputHandler.PrintAsciiRun(run);
@@ -266,7 +263,7 @@ public class Terminal
     /// <summary>
     /// The bulk ASCII print path (<see cref="EscapeSequenceParser.PrintAsciiRun"/>). On by
     /// default; switching it off sends every printable character through the per-character
-    /// <see cref="InputHandler.Print"/>, which is the reference the bulk path is tested against.
+    /// <see cref="InputHandler.PrintCodePoint"/>, which is the reference the bulk path is tested against.
     /// </summary>
     internal bool AsciiFastPath
     {
@@ -281,30 +278,6 @@ public class Terminal
     }
 
     private bool _asciiFastPath = true;
-
-    /// <summary>
-    /// Handles execute events from the parser.
-    /// </summary>
-    private void OnParserExecute(object? sender, ExecuteEventArgs e)
-    {
-        HandleExecute(e.Code);
-    }
-
-    /// <summary>
-    /// Handles CSI events from the parser.
-    /// </summary>
-    private void OnParserCsi(object? sender, CsiEventArgs e)
-    {
-        _inputHandler.HandleCsi(e.Identifier, e.Parameters);
-    }
-
-    /// <summary>
-    /// Handles ESC events from the parser.
-    /// </summary>
-    private void OnParserEsc(object? sender, EscEventArgs e)
-    {
-        _inputHandler.HandleEsc(e.FinalChar, e.Collected);
-    }
 
     /// <summary>
     /// Handles OSC events from the parser.
@@ -381,6 +354,7 @@ public class Terminal
             _usingAltBuffer = false;
             _inputHandler.SetBuffer(_buffer);
         }
+        ReleaseAltBuffer();
 
         // Reset parser
         _parser.Reset();
@@ -623,7 +597,8 @@ public class Terminal
         if (_usingAltBuffer)
             return;
 
-        _buffer = _altBuffer!;
+        _altBuffer ??= new Buffer.TerminalBuffer(Cols, Rows, 0); // Alt buffer has no scrollback
+        _buffer = _altBuffer;
         _usingAltBuffer = true;
         _inputHandler.SetBuffer(_buffer);
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Alternate));
@@ -642,6 +617,22 @@ public class Terminal
         _inputHandler.SetBuffer(_buffer);
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Normal));
     }
+
+    /// <summary>
+    /// Drops the alternate buffer while the normal one is active, so it is not retained between
+    /// full-screen programs; the next <see cref="SwitchToAltBuffer"/> creates a fresh one. Called
+    /// on leaving mode 1049 (whose entry clears the alternate screen anyway, so nothing visible is
+    /// lost) and on reset. Modes 47 and 1047 keep it: their alternate screen is not cleared on
+    /// entry, so its contents are still owed to the next switch.
+    /// </summary>
+    internal void ReleaseAltBuffer()
+    {
+        if (!_usingAltBuffer)
+            _altBuffer = null;
+    }
+
+    /// <summary>True while an alternate buffer exists (it is created lazily and released). For tests.</summary>
+    internal bool HasAltBuffer => _altBuffer is not null;
 
     /// <summary>
     /// Handles C0 control characters.
@@ -719,11 +710,11 @@ public class Terminal
     public void Dispose()
     {
         // Unsubscribe from parser events
-        _parser.Print -= OnParserPrint;
+        _parser.PrintCodePoint -= _inputHandler.PrintCodePoint;
         _parser.PrintAsciiRun -= OnParserPrintAsciiRun;
-        _parser.Execute -= OnParserExecute;
-        _parser.Csi -= OnParserCsi;
-        _parser.Esc -= OnParserEsc;
+        _parser.ExecuteCode -= HandleExecute;
+        _parser.CsiSequence -= _inputHandler.HandleCsi;
+        _parser.EscSequence -= _inputHandler.HandleEsc;
         _parser.Osc -= OnParserOsc;
 
         // Clear all event subscriptions

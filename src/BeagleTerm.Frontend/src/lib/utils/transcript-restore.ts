@@ -12,6 +12,7 @@
  * Pure — the store decides when to ask and where to put the result.
  */
 import type { Execution, TerminalOutput } from '$lib/types';
+import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
 
 /** One entry of the daemon's `sm:history` reply. */
 export interface HistoryEntryWire {
@@ -106,6 +107,9 @@ export function rebuildExecutionsFromHistory(
   // finish those, and an unset endTime would be an eternal spinner, so they close as interrupted.
   const newest = executions.at(-1);
   for (const exec of executions) {
+    // The same bound live output is held to (execution-output-cap.ts): the daemon's timeline is
+    // capped by entries, not by what one entry holds.
+    exec.outputs = appendCappedOutputs([], exec.outputs);
     if (exec.endTime !== undefined) continue;
     if (exec === newest && !exec.recovered) continue;
     exec.cancelled = true;

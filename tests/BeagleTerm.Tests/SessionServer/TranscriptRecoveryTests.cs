@@ -40,6 +40,32 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
     // ---- console timeline ----
 
+    /// <summary>
+    /// A seed took the newest 10,000 lines of the file whatever their size, so a reconnect
+    /// could put far more in memory than the live timeline would ever have held. It now takes the
+    /// newest entries that fit the byte budget as well.
+    /// </summary>
+    [Fact]
+    public async Task Console_SeedFromALargeTranscript_RespectsTheByteBudget()
+    {
+        var first = new ConsoleProcess("sm-big", maxHistoryBytes: 64L * 1024 * 1024);
+        await first.BindPersistenceAsync(_store, "big", Header("d-1"));
+        var chunk = new string('s', 8 * 1024);
+        for (var i = 0; i < 100; i++) first.AppendOutput($"{i}:{chunk}");
+        await _store.FlushAsync();
+
+        const long budget = 64 * 1024;
+        var second = new ConsoleProcess("sm-small", maxHistoryBytes: budget);
+        await second.BindPersistenceAsync(_store, "big", Header("d-2"));
+
+        Assert.NotNull(second.Recovery);
+        Assert.InRange(second.HistoryBytes, 1, budget);
+        var history = second.GetHistory();
+        Assert.InRange(history.Count, 2, 20);
+        Assert.Contains(history, e => JsonSerializer.Serialize(e.Data).Contains("99:", StringComparison.Ordinal));
+        Assert.DoesNotContain(history, e => JsonSerializer.Serialize(e.Data).Contains("\"0:", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -762,6 +788,79 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
             Assert.Contains(lines, l => l.Contains("said-b", StringComparison.Ordinal));
         }
         finally { releaseStartupRead.Set(); }
+    }
+
+    /// <summary>
+    /// A late recovery whose read failed ended there, with the journal still "incomplete" — and
+    /// every close (<c>ForgetAsync</c>) and individual read for the rest of the daemon's life added
+    /// an id to <c>_settledDuringRecovery</c> that only the SUCCESS path ever cleared. The read is
+    /// now retried, and a recovery that cannot finish is abandoned: its settled set is cleared and
+    /// no longer fed. Unknown ids stay unverified — that half of the intent is unchanged.
+    /// </summary>
+    [Fact]
+    public async Task Journal_ARecoveryWhoseReadFails_IsRetried_ThenStopsGrowingItsBookkeeping()
+    {
+        var journal = new AgentSessionJournal("acp") { RecoveryRetryDelays = [TimeSpan.Zero] };
+        var rereads = 0;
+        journal.RereadAllForTest = () =>
+        {
+            Interlocked.Increment(ref rereads);
+            return Task.FromException<IReadOnlyList<RecoveredTranscript>>(new IOException("disk"));
+        };
+
+        await journal.StartLateRecoveryForTest(
+            Task.FromException<IReadOnlyList<RecoveredTranscript>>(new IOException("disk")))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, Volatile.Read(ref rereads));
+        Assert.True(journal.RecoveryAbandoned);
+        Assert.False(journal.RecoveryComplete);
+        for (var i = 0; i < 100; i++) await journal.ForgetAsync($"closed-{i}");
+        Assert.Equal(0, journal.RecoverySetCounts.Settled);
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode("unknown"));
+    }
+
+    /// <summary>A retried read that succeeds completes recovery exactly as a first read would.</summary>
+    [Fact]
+    public async Task Journal_ARecoveryWhoseRetrySucceeds_Completes()
+    {
+        var journal = new AgentSessionJournal("acp") { RecoveryRetryDelays = [TimeSpan.Zero] };
+        journal.RereadAllForTest = () => Task.FromResult<IReadOnlyList<RecoveredTranscript>>([]);
+
+        await journal.StartLateRecoveryForTest(
+            Task.FromException<IReadOnlyList<RecoveredTranscript>>(new IOException("disk")))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(journal.RecoveryComplete);
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("unknown"));
+    }
+
+    /// <summary>
+    /// A bulk read that never returns never fails either, so no retry fires; the sets it would be
+    /// checked against are capped instead. Settled ids past the cap abandon the bulk read;
+    /// proven-absent ids past the cap forget their oldest (which costs only a re-read).
+    /// </summary>
+    [Fact]
+    public async Task Journal_AHungRecovery_KeepsItsBookkeepingUnderTheCap()
+    {
+        const int cap = 8;
+        var journal = new AgentSessionJournal("acp", _store) { MaxRecoverySetEntries = cap };
+        var hung = new TaskCompletionSource<IReadOnlyList<RecoveredTranscript>>();
+        _ = journal.StartLateRecoveryForTest(hung.Task);
+
+        for (var i = 0; i < 40; i++)
+            Assert.False(await journal.TryRecoverAsync($"absent-{i}").WaitAsync(TimeSpan.FromSeconds(10)));
+        for (var i = 0; i < 40; i++) await journal.ForgetAsync($"closed-{i}").WaitAsync(TimeSpan.FromSeconds(10));
+
+        var (settled, provenAbsent) = journal.RecoverySetCounts;
+        Assert.InRange(settled, 0, cap);
+        Assert.InRange(provenAbsent, 0, cap);
+        Assert.True(journal.RecoveryAbandoned);
+        // The newest proven-absent id is still proof; an evicted one is merely unverified again.
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("absent-39"));
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode("absent-0"));
+
+        hung.SetResult([]);
     }
 
     [Fact]

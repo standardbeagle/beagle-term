@@ -11,20 +11,17 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
     private readonly BackgroundProcessManager _backgroundManager;
     private readonly SessionContextManager _sessionContextManager;
     private readonly JsonSerializerOptions _jsonOptions;
-    private readonly ConcurrentDictionary<string, string> _backgroundedExecutions;
 
     public BackgroundExecutionHandler(
         MessageSender sender,
         BackgroundProcessManager backgroundManager,
         SessionContextManager sessionContextManager,
-        JsonSerializerOptions jsonOptions,
-        ConcurrentDictionary<string, string> backgroundedExecutions)
+        JsonSerializerOptions jsonOptions)
     {
         _sender = sender;
         _backgroundManager = backgroundManager;
         _sessionContextManager = sessionContextManager;
         _jsonOptions = jsonOptions;
-        _backgroundedExecutions = backgroundedExecutions;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -65,8 +62,6 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
         }
 
         var process = _backgroundManager.Create(executionId, command, context.Id);
-
-        _backgroundedExecutions[executionId] = process.Id;
 
         if (payload.TryGetProperty("existingOutputs", out var outputsElement) && outputsElement.ValueKind == JsonValueKind.Array)
         {

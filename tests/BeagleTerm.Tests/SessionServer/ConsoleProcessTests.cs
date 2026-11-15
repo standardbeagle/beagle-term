@@ -31,6 +31,169 @@ public class ConsoleProcessTests
         }
     }
 
+    /// <summary>
+    /// History was capped by COUNT only (10,000 entries): ten thousand 1 MB outputs is 10 GB in a
+    /// daemon that lives for days. It now has a byte budget too — the oldest go first — while seqs
+    /// stay monotonic (eviction never renumbers) and the evicted tail is reported, so a client
+    /// filling gaps knows those seqs are gone rather than missing.
+    /// </summary>
+    [Fact]
+    public void History_StaysWithinItsByteBudget_EvictingOldest_WithSeqsMonotonic()
+    {
+        const long budget = 64 * 1024;
+        var console = new ConsoleProcess("test-sm-bytes", maxHistoryBytes: budget);
+        var chunk = new string('o', 4 * 1024);
+
+        for (var i = 0; i < 200; i++) console.AppendOutput($"{i}:{chunk}");
+
+        var history = console.GetHistory();
+        Assert.InRange(console.HistoryBytes, 1, budget);
+        Assert.InRange(history.Count, 2, 199);
+        Assert.Equal(history.Count, console.HistoryCount);
+        Assert.StartsWith("199:", (string)history[^1].Data!);
+        for (var i = 1; i < history.Count; i++) Assert.Equal(history[i - 1].Seq + 1, history[i].Seq);
+        // Exactly the seqs before the oldest kept entry are the evicted ones.
+        Assert.Equal(history[0].Seq - 1, console.EvictedThroughSeq);
+        Assert.Equal(200, history[^1].Seq);
+    }
+
+    /// <summary>
+    /// One entry larger than the per-entry cap is kept as its head plus an explicit marker — the
+    /// same rule as the transcript store's line cap — never kept whole and never silently dropped.
+    /// The next entry still gets the next seq.
+    /// </summary>
+    [Fact]
+    public void History_ASingleHugeEntry_IsTruncatedWithAMarker()
+    {
+        var console = new ConsoleProcess("test-sm-huge");
+        var huge = new string('h', ConsoleHistoryBudget.MaxEntryChars * 3);
+
+        var kept = console.AppendOutput(huge, "x1");
+        var after = console.AppendOutput("small", "x1");
+
+        var text = Assert.IsType<string>(console.GetHistory()[0].Data);
+        Assert.Equal(text, kept.Data);
+        Assert.InRange(text.Length, ConsoleHistoryBudget.MaxEntryChars, ConsoleHistoryBudget.MaxEntryChars + 200);
+        Assert.Contains("truncated in the session history", text, StringComparison.Ordinal);
+        // Charged as what it holds: a UTF-16 string, two bytes a character.
+        Assert.InRange(console.HistoryBytes, 2L * ConsoleHistoryBudget.MaxEntryChars, 2L * ConsoleHistoryBudget.MaxEntryChars + 4096);
+        Assert.Equal(kept.Seq + 1, after.Seq);
+    }
+
+    /// <summary>
+    /// The budget is in BYTES of managed memory. It was charged in characters, so a text timeline
+    /// held twice its budget: 10,000-character outputs were charged 10,162 each and nine fitted in
+    /// 100,000 "bytes" that were really ~180 KB. A string is 22 + 2n bytes (8-aligned) and the entry
+    /// around it 176, so exactly four of them fit now — and the fifth evicts the oldest.
+    /// </summary>
+    [Fact]
+    public void History_ByteBudget_ChargesUtf16AndTheEntry_SoEvictionTriggersAtTheHonestSize()
+    {
+        const long budget = 100_000;
+        var console = new ConsoleProcess("test-sm-honest", maxHistoryBytes: budget);
+        var text = new string('t', 10_000);
+        const long perEntry = 20_024 + ConsoleHistoryBudget.EntryOverhead;
+        Assert.Equal(perEntry, ConsoleHistoryBudget.StringBytes(text.Length) + ConsoleHistoryBudget.EntryOverhead);
+
+        for (var i = 0; i < 4; i++) console.AppendOutput(text, "x1");
+        Assert.Equal(4, console.HistoryCount);
+        Assert.Equal(0, console.EvictedThroughSeq);
+        Assert.Equal(4 * perEntry, console.HistoryBytes);
+
+        console.AppendOutput(text, "x1");
+        Assert.Equal(4, console.HistoryCount);
+        Assert.Equal(1, console.EvictedThroughSeq);
+        Assert.Equal(4 * perEntry, console.HistoryBytes);
+        Assert.Equal(2, console.GetHistory()[0].Seq);
+    }
+
+    /// <summary>
+    /// An object row is charged for its graph — the record, its property dictionary, boxed
+    /// numbers, its own strings — not for the characters it would serialize to; strings every row
+    /// shares (type name, property keys, column and action templates) are charged as references.
+    /// </summary>
+    [Fact]
+    public void History_AnObjectRow_IsChargedForItsGraph_NotItsCharacters()
+    {
+        var row = new BeagleTerm.PowerShell.Types.ObjectData
+        {
+            Id = Guid.NewGuid().ToString(),
+            TypeName = "System.IO.FileInfo",
+            DisplayName = "notes.txt",
+            Kind = BeagleTerm.PowerShell.Types.ObjectKind.FileInfo,
+            Path = @"C:\work\notes.txt",
+            Properties = new() { ["Name"] = "notes.txt", ["Length"] = 5L, ["IsReadOnly"] = false },
+            ColumnValues = ["-a---", "2024-01-02 03:04", "5", "notes.txt"],
+        };
+
+        var (chars, bytes) = ConsoleHistoryBudget.Measure(row);
+
+        long expected = 96 // the ObjectData
+            + ConsoleHistoryBudget.StringBytes(row.Id.Length)
+            + ConsoleHistoryBudget.StringBytes(row.DisplayName.Length)
+            + ConsoleHistoryBudget.StringBytes(row.Path!.Length)
+            + (80 + 48 + 28 * 3) // the property dictionary
+            + ConsoleHistoryBudget.StringBytes("notes.txt".Length) + 24 + 24 // its values
+            + 32 // empty Columns
+            + (32 + 24 + 8 * 4) + row.ColumnValues.Sum(v => ConsoleHistoryBudget.StringBytes(v.Length)) // ColumnValues
+            + 32; // empty Actions
+        Assert.Equal(expected, bytes);
+        Assert.Equal(ConsoleHistoryBudget.Estimate(row), chars); // the per-entry cap's measure is unchanged
+    }
+
+    /// <summary>
+    /// The accounting change moves only WHEN an entry is evicted. A mixed timeline under the default
+    /// budget comes back from the timeline exactly as appended — every kind, payload, execution id
+    /// and seq — with nothing evicted, which is what <c>sm.getHistory</c> projects onto the wire.
+    /// </summary>
+    [Fact]
+    public void History_AMixedTimeline_UnderTheDefaultBudget_IsReturnedExactlyAsAppended()
+    {
+        var console = new ConsoleProcess("test-sm-mixed");
+        var row = new BeagleTerm.PowerShell.Types.ObjectData
+        {
+            Id = "row-1",
+            TypeName = "System.Management.Automation.PSCustomObject",
+            DisplayName = "@{Name=alpha; Count=3}",
+            Kind = BeagleTerm.PowerShell.Types.ObjectKind.Generic,
+            Properties = new() { ["Name"] = "alpha", ["Count"] = 3 },
+        };
+        var block = new BeagleTerm.PowerShell.Types.OutputBlock
+        {
+            Content = "block text",
+            Stream = BeagleTerm.PowerShell.Types.OutputStream.Warning,
+        };
+
+        console.AppendCommand("Get-Thing", "x1");
+        console.AppendOutput("plain line", "x1");
+        console.AppendObject(row, "x1");
+        console.AppendOutput(block, "x1");
+        console.AppendError("an error", "x1");
+        console.AppendComplete(0, "x1");
+        console.AppendSystem("between executions");
+
+        var history = console.GetHistory();
+        Assert.Equal(0, console.EvictedThroughSeq);
+        Assert.Equal(
+            new[]
+            {
+                HistoryEntryKind.Command, HistoryEntryKind.Output, HistoryEntryKind.Object, HistoryEntryKind.Output,
+                HistoryEntryKind.Error, HistoryEntryKind.Complete, HistoryEntryKind.System,
+            },
+            history.Select(e => e.Kind));
+        Assert.Equal(Enumerable.Range(1, 7).Select(i => (long)i), history.Select(e => e.Seq));
+        Assert.Equal(new string?[] { "x1", "x1", "x1", "x1", "x1", "x1", null }, history.Select(e => e.ExecutionId));
+        Assert.Equal("Get-Thing", history[0].Data);
+        Assert.Equal("plain line", history[1].Data);
+        Assert.Same(row, history[2].Data);
+        Assert.Same(block, history[3].Data);
+        Assert.Equal("an error", history[4].Data);
+        Assert.Equal(0, history[5].Data);
+        Assert.Equal(
+            history.Sum(e => ConsoleHistoryBudget.EntryBytes(e.Data)),
+            console.HistoryBytes);
+    }
+
     [Fact]
     public void ConsoleProcess_History_IsAppendOnly()
     {

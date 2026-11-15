@@ -57,6 +57,17 @@ describe('processActivity', () => {
     expect(processActivity.notification('p1')).toBeUndefined();
   });
 
+  it('keeps the notification when the user answers, and drops it when the process exits', () => {
+    processActivity.apply({ processId: 'p1', state: 'needs-input' });
+    processActivity.applyNotify({ processId: 'p1', title: 'Build', body: 'done' });
+    processActivity.answered('p1');
+    expect(processActivity.notification('p1')).toBeDefined();
+
+    processActivity.exited('p1');
+    expect(processActivity.notification('p1')).toBeUndefined();
+    expect(processActivity.get('p1')).toBeUndefined();
+  });
+
   it('tells subscribers every transition in order, including the forget', () => {
     const seen: Array<[string, string | undefined]> = [];
     const notes: string[] = [];

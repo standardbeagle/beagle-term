@@ -180,7 +180,12 @@ export async function measureEcho(
   const target = page.locator(
     ".desktop-content:not(.hidden) .pty-terminal .xterm, .desktop-content:not(.hidden) .inline-pty .xterm"
   );
-  await target.first().click();
+  // Top-left, where the rows are, and bounded. An inline PTY shrinks to its content inside a
+  // clipped wrapper while `.xterm` keeps its full height, so a click on the element's CENTRE
+  // lands on `.output-container` ("intercepts pointer events") — and with no action timeout
+  // playwright retried it until the 15-minute test timeout, holding the batch and its servers
+  // (see focusXterm in fixtures/index.ts, which learned this first).
+  await target.first().click({ position: { x: 20, y: 6 }, timeout: 30_000 });
 
   // Wait for the shell to finish starting: its output stops changing. Keystrokes typed while
   // pwsh is still loading PSReadLine are buffered and echoed together at the prompt, so the
@@ -189,7 +194,7 @@ export async function measureEcho(
   // WSL/SSH. Quiet alone is not enough — pwsh prints its banner and then loads the profile in
   // silence — so the text must also end at a prompt. Bounded: a shell that never settles is
   // measured as it is.
-  const text = () => target.first().innerText().catch(() => "");
+  const text = () => target.first().innerText({ timeout: 5_000 }).catch(() => "");
   let last = await text();
   let stableSince = Date.now();
   for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {

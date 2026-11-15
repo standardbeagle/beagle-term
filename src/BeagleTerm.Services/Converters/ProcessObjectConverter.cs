@@ -26,7 +26,7 @@ internal sealed class ProcessObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleProcessEntry"))
+        if (psObject.TypeNames.Contains("BeagleProcessEntry"))
             return (ObjectKind.ProcessEntry, "processGrid");
 
         return (null, null);

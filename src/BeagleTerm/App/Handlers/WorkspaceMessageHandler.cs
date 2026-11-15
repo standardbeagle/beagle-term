@@ -115,7 +115,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         register("workspace:openTab", HandleWorkspaceOpenTabAsync);
         register("workspace:doctor", HandleWorkspaceDoctorAsync);
         register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
-        register("connections:list", _ => HandleConnectionsListAsync());
+        register("connections:list", HandleConnectionsListAsync);
 
         // Named methods (not lambdas) so the tracker's `-=` can actually remove them: an anonymous
         // lambda keeps no reference and is unremovable even manually.
@@ -647,8 +647,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
     }
 
-    private async Task HandleConnectionsListAsync()
+    private async Task HandleConnectionsListAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var connections = new List<object>
         {
             new { kind = "local", name = "Local PowerShell" }
@@ -688,7 +689,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch { /* SSH config unavailable */ }
 
-        _sender.Send("connections:list:result", new { connections });
+        // Echo the request's ids: the picker matches its answer on them, so an id-less broadcast
+        // could hand one picker's reply to another (and rpc.ts never matches an id-less reply).
+        _sender.Reply("connections:list", ids, new Dictionary<string, object?> { ["connections"] = connections });
     }
 
     /// <summary>

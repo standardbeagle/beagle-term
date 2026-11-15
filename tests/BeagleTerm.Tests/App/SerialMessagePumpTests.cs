@@ -67,6 +67,115 @@ public sealed class SerialMessagePumpTests
         Assert.Equal(["a", "b"], delivered);
     }
 
+    /// <summary>
+    /// A UI thread that stops draining must not let the queue grow without bound: past the cap a
+    /// post is refused and counted, and what was accepted is still delivered, in order.
+    /// </summary>
+    [Fact]
+    public async Task AFullQueue_RefusesAndCounts_AndKeepsWhatItAccepted()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var delivered = new List<string>();
+        var pump = new SerialMessagePump("test", batch =>
+        {
+            entered.Set();
+            release.Wait(Bound);
+            delivered.AddRange(batch);
+        }, maxBatch: 1, maxQueued: 10);
+
+        Assert.True(pump.Post("first"));
+        Assert.True(entered.Wait(Bound), "the first delivery never started");
+
+        var accepted = Enumerable.Range(0, 15).Select(i => (i, ok: pump.Post($"m{i}"))).ToList();
+
+        Assert.Equal(10, accepted.Count(a => a.ok));
+        Assert.Equal(5, pump.Dropped);
+        Assert.Equal(10, pump.Pending);
+
+        release.Set();
+        pump.Dispose();
+        await pump.Completion.WaitAsync(Bound);
+        var expected = new List<string> { "first" };
+        expected.AddRange(accepted.Where(a => a.ok).Select(a => $"m{a.i}"));
+        Assert.Equal(expected, delivered);
+    }
+
+    /// <summary>
+    /// The count cap alone let a wedged UI thread hold 65,536 PTY-chunk frames (~730 MB). The
+    /// character budget refuses once the BACKLOG reaches it — counted like the count cap — while a
+    /// single frame bigger than the budget behind a short backlog is still taken.
+    /// </summary>
+    [Fact]
+    public async Task ACharacterBudget_RefusesOnceTheBacklogReachesIt_ButTakesOneLargeFrame()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var delivered = new List<string>();
+        var pump = new SerialMessagePump("test", batch =>
+        {
+            entered.Set();
+            release.Wait(Bound);
+            delivered.AddRange(batch);
+        }, maxBatch: 1, maxQueuedChars: 100);
+
+        Assert.True(pump.Post("first"));
+        Assert.True(entered.Wait(Bound), "the first delivery never started");
+
+        Assert.True(pump.Post(new string('a', 40)));
+        Assert.True(pump.Post(new string('b', 500)));   // backlog 40 < 100: a large frame goes through
+        Assert.Equal(540, pump.PendingChars);
+        Assert.False(pump.Post("c"));                    // backlog 540 >= 100: refused
+        Assert.False(pump.Post("d"));
+        Assert.Equal(2, pump.Dropped);
+        Assert.Equal(540, pump.PendingChars);
+
+        release.Set();
+        pump.Dispose();
+        await pump.Completion.WaitAsync(Bound);
+        Assert.Equal(["first", new string('a', 40), new string('b', 500)], delivered);
+        Assert.Equal(0, pump.PendingChars);
+    }
+
+    /// <summary>
+    /// A refused message is gone, and the receiver cannot see the gap (a reply it waits for, a
+    /// completion, a slice of a PTY stream). After a refusal the pump delivers its loss notice
+    /// once, behind everything it accepted, so the page rebuilds its state; a pump that never
+    /// refused never sends it.
+    /// </summary>
+    [Fact]
+    public async Task ARefusal_IsAnnouncedOnce_AfterTheBacklogDrains()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var delivered = new List<string>();
+        var pump = new SerialMessagePump("test", batch =>
+        {
+            entered.Set();
+            release.Wait(Bound);
+            lock (delivered) delivered.AddRange(batch);
+        }, maxBatch: 1, maxQueued: 2, lossNotice: "LOST");
+
+        Assert.True(pump.Post("first"));
+        Assert.True(entered.Wait(Bound), "the first delivery never started");
+        Assert.True(pump.Post("a"));
+        Assert.True(pump.Post("b"));
+        Assert.False(pump.Post("refused-1"));
+        Assert.False(pump.Post("refused-2"));
+
+        release.Set();
+        pump.Dispose();
+        await pump.Completion.WaitAsync(Bound);
+        Assert.Equal(["first", "a", "b", "LOST"], delivered);
+
+        var quiet = new List<string>();
+        var calm = new SerialMessagePump("test", batch => { lock (quiet) quiet.AddRange(batch); }, lossNotice: "LOST");
+        Assert.True(calm.Post("x"));
+        calm.Dispose();
+        await calm.Completion.WaitAsync(Bound);
+        Assert.Equal(["x"], quiet);
+    }
+
     [Fact]
     public async Task PostAfterDispose_IsRefused()
     {

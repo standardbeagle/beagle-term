@@ -39,7 +39,7 @@ public sealed class CreateSessionDispatchTests : IDisposable
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new TerminalExecutionHandler(sender, _sm, _container.SessionContextManager,
             _container.BackgroundManager, _container.PtySessionManager, _container.NotificationService,
-            new ConcurrentDictionary<string, string>(), _container.LayoutService);
+            _container.LayoutService);
         handler.Register((t, h) => _routes[t] = h);
     }
 

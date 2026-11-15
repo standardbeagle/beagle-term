@@ -95,9 +95,13 @@ function releaseUnmountedCreate(correlationId: string | undefined) {
  * attach's replay, so what is held up to its closing `*.attached` is history, not live.
  */
 interface HeldSession {
+  /** Kept events are `events[head..]`: eviction advances `head`, so it costs O(1), not a shift. */
   events: { type: string; payload: unknown }[];
+  head: number;
   dropped: number;
   replaying: boolean;
+  /** The ceiling now in force: {@link MAX_HELD_EVENTS}, then {@link MAX_AGED_HELD_EVENTS}. */
+  cap: number;
   dispose: () => void;
 }
 const heldSessions = new Map<string, HeldSession>();
@@ -108,10 +112,39 @@ const heldSessions = new Map<string, HeldSession>();
  * OLDEST go — what the host says last (idle, the closing `*.attached`, a prompt) is what the chat
  * must not miss — and the remount says how many were not kept.
  */
-const MAX_HELD_EVENTS = 20_000;
+export const MAX_HELD_EVENTS = 20_000;
+
+/**
+ * The age-out. A hold is a hand-off across a desktop or tab switch; one no remount has taken for
+ * this long is most likely a chat that will never be shown again (its desktop was shut down, its
+ * overlay replaced), and held at full size it pinned up to {@link MAX_HELD_EVENTS} payloads per
+ * session for the life of the page. Past this age it shrinks to its newest
+ * {@link MAX_AGED_HELD_EVENTS} — the tail is what decides the chat's state on a remount (idle, a
+ * prompt, the closing `*.attached`), and the remount still says how much was not kept. It keeps
+ * listening rather than ending, because a chat that IS shown again must not miss its idle.
+ */
+export const HELD_SESSION_FULL_MS = 10 * 60_000;
+export const MAX_AGED_HELD_EVENTS = 500;
 
 /** How many sessions may be held at once; the oldest hold goes first, as in the process store. */
-const MAX_HELD_SESSIONS = 32;
+export const MAX_HELD_SESSIONS = 32;
+
+function heldCount(held: HeldSession): number {
+  return held.events.length - held.head;
+}
+
+/** Evicts from the head down to `held.cap`, compacting the array once the dead prefix dominates. */
+function trimHeld(held: HeldSession) {
+  const overflow = heldCount(held) - held.cap;
+  if (overflow > 0) {
+    held.head += overflow;
+    held.dropped += overflow;
+  }
+  if (held.head > 1024 && held.head * 2 > held.events.length) {
+    held.events = held.events.slice(held.head);
+    held.head = 0;
+  }
+}
 
 function releaseHeld(sessionId: string): HeldSession | undefined {
   const held = heldSessions.get(sessionId);
@@ -119,6 +152,13 @@ function releaseHeld(sessionId: string): HeldSession | undefined {
   heldSessions.delete(sessionId);
   held.dispose();
   return held;
+}
+
+/** Diagnostics and tests: how many sessions are held, and how many events in all. */
+export function heldSessionCounts(): { sessions: number; events: number } {
+  let events = 0;
+  for (const held of heldSessions.values()) events += heldCount(held);
+  return { sessions: heldSessions.size, events };
 }
 
 /**
@@ -138,9 +178,11 @@ function holdSessionEvents(
     if (oldest !== undefined) releaseHeld(oldest);
   }
   const held: HeldSession = {
-    events: previous?.events ?? [],
+    events: previous ? previous.events.slice(previous.head) : [],
+    head: 0,
     dropped: previous?.dropped ?? 0,
     replaying: previous?.replaying || replaying,
+    cap: MAX_HELD_EVENTS,
     dispose: () => {}
   };
   const unsubs = types.map((type) => onMessage<{ sessionId?: unknown; correlationId?: unknown } | null>(type, (payload) => {
@@ -148,12 +190,19 @@ function holdSessionEvents(
       || (!!correlationId && payload?.correlationId === correlationId);
     if (!ours) return;
     held.events.push({ type, payload });
-    if (held.events.length > MAX_HELD_EVENTS) {
-      held.events.shift();
-      held.dropped++;
-    }
+    if (heldCount(held) > held.cap) trimHeld(held);
   }));
-  held.dispose = () => { for (const unsub of unsubs) unsub(); };
+  const ageOut = setTimeout(() => {
+    held.cap = MAX_AGED_HELD_EVENTS;
+    trimHeld(held);
+    // Release the evicted payloads now, not at the next compaction.
+    held.events = held.events.slice(held.head);
+    held.head = 0;
+  }, HELD_SESSION_FULL_MS);
+  held.dispose = () => {
+    clearTimeout(ageOut);
+    for (const unsub of unsubs) unsub();
+  };
   heldSessions.set(sessionId, held);
 }
 
@@ -270,7 +319,10 @@ export function createAgentChatLifecycle(
     // Unmounted inside an attach's replay: what follows up to its `*.attached` is history.
     if (held.replaying) replaying = true;
     if (held.dropped > 0) hooks.onHeldDropped?.(held.dropped);
-    for (const { type, payload } of held.events) sessionHandlers.get(type)?.(payload);
+    for (let i = held.head; i < held.events.length; i++) {
+      const { type, payload } = held.events[i];
+      sessionHandlers.get(type)?.(payload);
+    }
   }
 
   function settle() {

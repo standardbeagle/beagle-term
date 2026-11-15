@@ -404,6 +404,43 @@ public class AcpChannelTests
         await channel.CloseSessionAsync("gone-1");
     }
 
+    // An agent that died in its handshake was remembered as exited for good: the create failed,
+    // so nobody ever closed it.
+    [Fact]
+    public async Task LocalAcpChannel_FailedCreate_ForgetsAnExitFromItsHandshake()
+    {
+        await using var service = new AcpService();
+        var cwd = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var channel = new LocalAcpChannel(service, (_, _) => cwd.Task);
+
+        var create = channel.CreateSessionAsync(new AcpCreateRequest
+        {
+            SessionId = "s1", CorrelationId = "corr-1", Scope = SessionScope.For("sm-1"),
+        });
+        Raise(service, "SessionExited", "s1");
+        Assert.Equal(1, channel.ExitedRememberedCount);
+
+        cwd.SetResult(null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => create);
+
+        Assert.Equal(0, channel.ExitedRememberedCount);
+    }
+
+    [Fact]
+    public async Task LocalAcpChannel_RemembersExitedSessionsUpToACap_OldestForgottenFirst()
+    {
+        await using var service = new AcpService();
+        using var channel = new LocalAcpChannel(service);
+        var total = LocalAcpChannel.MaxExitedRemembered + 100;
+
+        for (var i = 0; i < total; i++)
+            Raise(service, "SessionExited", $"gone-{i}");
+
+        Assert.Equal(LocalAcpChannel.MaxExitedRemembered, channel.ExitedRememberedCount);
+        await channel.CloseSessionAsync($"gone-{total - 1}"); // newest: still "already over"
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => channel.CloseSessionAsync("gone-0"));
+    }
+
     [Fact]
     public async Task LocalAcpChannel_StopsForwardingAfterDispose()
     {

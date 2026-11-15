@@ -290,20 +290,40 @@ internal sealed class PtyScreen
     /// </remarks>
     public string? TrySerialize()
     {
+        var utf8 = TrySerializeUtf8(out var length);
+        if (utf8 is null) return null;
+        try { return Convert.ToBase64String(utf8, 0, length); }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(utf8); }
+    }
+
+    /// <summary>
+    /// The current screen as the raw UTF-8 of its replayable escape sequences, in a buffer rented
+    /// from <see cref="System.Buffers.ArrayPool{T}.Shared"/> (the first <paramref name="length"/>
+    /// bytes; the caller returns it), or null when it cannot be produced. The attach path's form:
+    /// the bytes go straight into the notification frame as base64 (<see cref="OutputNotificationFrame"/>),
+    /// with no base64 string and no JSON string in between. The serializer itself still returns a
+    /// string — it is the vendored emulator's API.
+    /// </summary>
+    public byte[]? TrySerializeUtf8(out int length)
+    {
+        length = 0;
         try
         {
             var text = XTerm.TerminalSerializer.Serialize(_terminal, new XTerm.TerminalSerializeOptions
             {
                 ScrollbackLines = ScrollbackLines,
             });
+            if (string.IsNullOrEmpty(text)) return null;
 
-            return string.IsNullOrEmpty(text)
-                ? null
-                : Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
+            var utf8 = System.Text.Encoding.UTF8;
+            var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(utf8.GetByteCount(text));
+            length = utf8.GetBytes(text, buffer);
+            return buffer;
         }
         catch (Exception ex)
         {
             ServerLog.Log($"{_ownerId} screen snapshot failed: {ex.GetType().Name}: {ex.Message}");
+            length = 0;
             return null;
         }
     }

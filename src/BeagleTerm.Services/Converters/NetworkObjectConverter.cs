@@ -20,17 +20,17 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleConnectionEntry"))
+        if (psObject.TypeNames.Contains("BeagleConnectionEntry"))
             return (ObjectKind.ConnectionEntry, "networkGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleListenerEntry"))
+        if (psObject.TypeNames.Contains("BeagleListenerEntry"))
             return (ObjectKind.ListenerEntry, "networkGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleInterfaceEntry"))
+        if (psObject.TypeNames.Contains("BeagleInterfaceEntry"))
             return (ObjectKind.InterfaceEntry, "networkGrid");
-        if (psObject.TypeNames.Any(t => t == "BeaglePingResult"))
+        if (psObject.TypeNames.Contains("BeaglePingResult"))
             return (ObjectKind.PingResult, "networkGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleTraceHop"))
+        if (psObject.TypeNames.Contains("BeagleTraceHop"))
             return (ObjectKind.TraceHop, "networkGrid");
-        if (psObject.TypeNames.Any(t => t == "BeaglePortTestResult"))
+        if (psObject.TypeNames.Contains("BeaglePortTestResult"))
             return (ObjectKind.PortTestResult, "networkGrid");
 
         return (null, null);
@@ -38,7 +38,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
 
     private static string GetDisplayName(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleConnectionEntry"))
+        if (psObject.TypeNames.Contains("BeagleConnectionEntry"))
         {
             var proto = GetPsProperty(psObject, "Protocol") ?? "?";
             var localAddr = GetPsProperty(psObject, "LocalAddress") ?? "?";
@@ -48,7 +48,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
             return $"{proto} {localAddr}:{localPort} -> {remoteAddr}:{remotePort}";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleListenerEntry"))
+        if (psObject.TypeNames.Contains("BeagleListenerEntry"))
         {
             var proto = GetPsProperty(psObject, "Protocol") ?? "?";
             var addr = GetPsProperty(psObject, "Address") ?? "*";
@@ -57,14 +57,14 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
             return procName != null ? $"{proto} {addr}:{port} ({procName})" : $"{proto} {addr}:{port}";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleInterfaceEntry"))
+        if (psObject.TypeNames.Contains("BeagleInterfaceEntry"))
         {
             var name = GetPsProperty(psObject, "Name") ?? "unknown";
             var ipv4 = GetPsProperty(psObject, "IPv4Address");
             return ipv4 != null ? $"{name} ({ipv4})" : name;
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeaglePingResult"))
+        if (psObject.TypeNames.Contains("BeaglePingResult"))
         {
             var target = GetPsProperty(psObject, "Target") ?? "?";
             var seq = GetPsProperty(psObject, "Sequence") ?? "?";
@@ -72,7 +72,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
             return ms != null ? $"ping {target} seq={seq} {ms}ms" : $"ping {target} seq={seq} timeout";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleTraceHop"))
+        if (psObject.TypeNames.Contains("BeagleTraceHop"))
         {
             var hop = GetPsProperty(psObject, "HopNumber") ?? "?";
             var addr = GetPsProperty(psObject, "Address") ?? "*";
@@ -82,7 +82,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
             return ms != null ? $"hop {hop}: {display} {ms}ms" : $"hop {hop}: {display} *";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeaglePortTestResult"))
+        if (psObject.TypeNames.Contains("BeaglePortTestResult"))
         {
             var host = GetPsProperty(psObject, "Host") ?? "?";
             var port = GetPsProperty(psObject, "Port") ?? "?";
@@ -96,7 +96,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
 
     private static (List<ColumnDef> columns, List<string> values) GetTableColumns(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleConnectionEntry"))
+        if (psObject.TypeNames.Contains("BeagleConnectionEntry"))
             return (
                 [
                     new ColumnDef { Name = "Protocol", Label = "Proto", Width = 6 },
@@ -118,7 +118,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
                 ]
             );
 
-        if (psObject.TypeNames.Any(t => t == "BeagleListenerEntry"))
+        if (psObject.TypeNames.Contains("BeagleListenerEntry"))
             return (
                 [
                     new ColumnDef { Name = "Protocol", Label = "Proto", Width = 6 },
@@ -136,7 +136,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
                 ]
             );
 
-        if (psObject.TypeNames.Any(t => t == "BeagleInterfaceEntry"))
+        if (psObject.TypeNames.Contains("BeagleInterfaceEntry"))
             return (
                 [
                     new ColumnDef { Name = "Name", Label = "Name" },
@@ -158,7 +158,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
                 ]
             );
 
-        if (psObject.TypeNames.Any(t => t == "BeaglePingResult"))
+        if (psObject.TypeNames.Contains("BeaglePingResult"))
             return (
                 [
                     new ColumnDef { Name = "Sequence", Label = "Seq", Align = ColumnAlign.Right, Width = 4 },
@@ -176,7 +176,7 @@ internal sealed class NetworkObjectConverter : IObjectTypeConverter
                 ]
             );
 
-        if (psObject.TypeNames.Any(t => t == "BeagleTraceHop"))
+        if (psObject.TypeNames.Contains("BeagleTraceHop"))
             return (
                 [
                     new ColumnDef { Name = "HopNumber", Label = "Hop", Align = ColumnAlign.Right, Width = 4 },

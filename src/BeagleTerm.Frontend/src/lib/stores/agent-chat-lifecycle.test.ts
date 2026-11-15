@@ -22,7 +22,10 @@ vi.mock('$lib/stores/messages', () => ({
 
 vi.mock('./agent-close', () => ({ reportUnconfirmedStartClose: (...a: unknown[]) => mockReport(...a) }));
 
-import { createAgentChatLifecycle, type AgentChatAdapter, type PendingStart } from './agent-chat-lifecycle';
+import {
+  createAgentChatLifecycle, heldSessionCounts, HELD_SESSION_FULL_MS, MAX_AGED_HELD_EVENTS,
+  type AgentChatAdapter, type PendingStart
+} from './agent-chat-lifecycle';
 import { interruptions } from './interruptions.svelte';
 
 /** A protocol double: every send is recorded; abandoned creates are answered by `answerCreate`. */
@@ -461,5 +464,33 @@ describe('session events while no chat is mounted', () => {
     b.unmount();
 
     expect(handlers.get('x:delta')?.size ?? 0).toBe(0);
+  });
+
+  it('a hold no remount takes ages out to its newest events, and the remount says what it lost', () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      const first = mount(h);
+      first.lifecycle.adopt('held-7');
+      first.unmount();
+      for (let i = 0; i < 3_000; i++) deliver('x:delta', { sessionId: 'held-7', content: String(i) });
+      const before = heldSessionCounts().events;
+
+      vi.advanceTimersByTime(HELD_SESSION_FULL_MS);
+      expect(heldSessionCounts().events).toBe(before - 3_000 + MAX_AGED_HELD_EVENTS);
+
+      // Still listening: what the agent says last (its idle) is not missed.
+      deliver('x:delta', { sessionId: 'held-7', content: 'idle' });
+
+      const dropped: number[] = [];
+      const next = mount(h, (count) => dropped.push(count));
+      next.lifecycle.adopt('held-7');
+      next.lifecycle.deliverHeld();
+      expect(dropped).toEqual([3_000 - MAX_AGED_HELD_EVENTS + 1]);
+      expect(next.seen).toHaveLength(MAX_AGED_HELD_EVENTS);
+      expect((next.seen.at(-1)!.payload as { content: string }).content).toBe('idle');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -275,6 +275,12 @@ public sealed class SessionContextManager : IDisposable
     /// <summary>Every registered session, each once (aliases are not separate sessions).</summary>
     public IReadOnlyList<BridgeSessionContext> ListSessions() => _bridgeSessions.Values.ToList();
 
+    /// <summary>How many session contexts are registered (diagnostics: <c>perf:snapshot</c>).</summary>
+    public int Count => _bridgeSessions.Count;
+
+    /// <summary>How many session-manager aliases are registered (diagnostics).</summary>
+    public int AliasCount => _sessionManagerAliases.Count;
+
     /// <summary>
     /// Unregister a session (called on session close). Disposes the bridge context if present.
     /// </summary>

@@ -84,8 +84,10 @@ public static class Charsets
     /// <returns>Translated string (may be multi-byte Unicode)</returns>
     public static string TranslateChar(char c, Dictionary<char, string>? charset)
     {
+        // No translating charset (the usual case) or no mapping for c: the character itself, as
+        // the shared string when it has one rather than a new string per call.
         if (charset == null || !charset.TryGetValue(c, out var translated))
-            return c.ToString();
+            return XTerm.Buffer.CellStrings.ForChar(c);
         
         return translated;
     }

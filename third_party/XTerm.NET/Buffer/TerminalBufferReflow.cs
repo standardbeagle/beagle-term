@@ -28,6 +28,11 @@ internal static class TerminalBufferReflow
     private sealed class LogicalLine
     {
         public readonly List<BufferCell> Cells = new List<BufferCell>();
+        /// <summary>
+        /// OSC 8 targets parallel to <see cref="Cells"/>, or null when no row of the line had any.
+        /// May be shorter than <see cref="Cells"/>: a missing tail is unlinked.
+        /// </summary>
+        public List<string?>? Links;
         /// <summary>Offset of the cursor within <see cref="Cells"/>, or -1 when not on this line.</summary>
         public int CursorOffset = -1;
         /// <summary>Prompt marks (OSC 133) of the logical line's first physical row.</summary>
@@ -92,8 +97,22 @@ internal static class TerminalBufferReflow
                 ? oldCols
                 : line.GetTrimmedLength();
 
-            for (var col = 0; col < take; col++)
-                current.Cells.Add(line[col]);
+            if (line.HasHyperlinks)
+            {
+                var links = current.Links ??= new List<string?>();
+                while (links.Count < offsetInLogical)
+                    links.Add(null);
+                for (var col = 0; col < take; col++)
+                {
+                    current.Cells.Add(line[col]);
+                    links.Add(line.GetHyperlink(col));
+                }
+            }
+            else
+            {
+                for (var col = 0; col < take; col++)
+                    current.Cells.Add(line[col]);
+            }
 
             if (row == cursorRow)
             {
@@ -130,6 +149,7 @@ internal static class TerminalBufferReflow
         {
             var startRow = result.Count;
             var cells = logicalLine.Cells;
+            var links = logicalLine.Links;
 
             // An empty logical line is still a line: the program wrote a bare newline and the
             // blank row is part of the layout.
@@ -160,7 +180,8 @@ internal static class TerminalBufferReflow
                 for (var i = 0; i < count; i++)
                 {
                     var cell = cells[offset + i];
-                    line.SetCell(i, ref cell);
+                    var link = links is not null && offset + i < links.Count ? links[offset + i] : null;
+                    line.SetCell(i, ref cell, link);
                 }
 
                 result.Add(line);

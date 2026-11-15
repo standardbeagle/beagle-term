@@ -216,7 +216,16 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                     // instead of throwing, so a "successful" write can still have gone nowhere.
                     replyLanded = !client.IsFaulted;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (OperationCanceledException)
+                {
+                    // The connection was cancelled while the spawn ran (a disconnect). This used
+                    // to escape to the outer catch, which skipped AttachAndStartReading below —
+                    // the ONLY place the read loop starts — so the process ran with no reader:
+                    // its exit was never reported, its operation stayed "running", and its index
+                    // entry was never pruned. It is the failed-reply case, not an error.
+                    replyLanded = false;
+                }
+                catch (Exception ex)
                 {
                     replyLanded = false;
                     RpcErrorScrub.LogFault("process.spawn reply", ex);
@@ -245,6 +254,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             }
 
             managed.AttachAndStartReading(client);
+
+            // The spawn can outlast the disconnect drain, so this client's cleanup may already
+            // have walked the owners and detached its processes — and this one was claimed for a
+            // dead connection after it looked. Cleanup raises its flag before it walks, so
+            // whichever runs second sees the other. Undo by value: a reconnecting client may
+            // already hold it.
+            if (client.DisconnectCleanupStarted)
+            {
+                _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
+                managed.DetachIf(client);
+            }
         }
         catch (ExecutableNotFoundException notFound)
         {
@@ -1070,6 +1090,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             if (!_processIndex.TryRemove(new KeyValuePair<string, ManagedProcess>(processId, managed)))
                 continue;
             _processOwners.TryRemove(processId, out _);
+            // The backstop must also retire what OnProcessExited would have: a process disposed
+            // wholesale (its manager swept or stopped) never reaches it, so its operation record
+            // stayed Running — which Reap never takes — and its suspension entry stayed forever.
+            // Complete is a no-op for a record already finished by the normal path.
+            _operations?.Complete(processId, managed.Model.ExitCode ?? -1, null);
+            lock (_suspensionSent) _suspensionSent.Remove(processId);
             pruned++;
         }
         return pruned;

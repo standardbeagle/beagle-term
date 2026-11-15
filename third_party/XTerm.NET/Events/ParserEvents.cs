@@ -9,6 +9,24 @@ namespace XTerm.Events.Parser;
 public delegate void PrintAsciiRunHandler(ReadOnlySpan<char> run);
 
 /// <summary>
+/// Receives one printed code point (a Unicode scalar value) — the allocation-free twin of
+/// <see cref="PrintEventArgs"/>: no string and no event-args object per character.
+/// </summary>
+public delegate void PrintCodePointHandler(int codePoint);
+
+/// <summary>Receives one C0/C1 control code — the allocation-free twin of <see cref="ExecuteEventArgs"/>.</summary>
+public delegate void ExecuteCodeHandler(int code);
+
+/// <summary>
+/// Receives a CSI sequence — the allocation-free twin of <see cref="CsiEventArgs"/>. The parameters
+/// follow the parser's <c>ShareCsiParams</c> rule, as the classic event's do.
+/// </summary>
+public delegate void CsiSequenceHandler(string identifier, Params parameters);
+
+/// <summary>Receives an ESC sequence — the allocation-free twin of <see cref="EscEventArgs"/>.</summary>
+public delegate void EscSequenceHandler(string finalChar, string collected);
+
+/// <summary>
 /// Event arguments for print operations.
 /// </summary>
 public class PrintEventArgs : EventArgs

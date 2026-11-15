@@ -1485,5 +1485,6 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
         CleanupSsh();
         _state = WorkspaceConnectionState.Disconnected;
+        RaiseClosed();
     }
 }

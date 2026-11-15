@@ -115,8 +115,28 @@ internal sealed class RemoteHostLayout
     /// a daemon out from under the GUI that started it. <c>env</c>, not an assignment prefix:
     /// the command also runs after <c>nohup</c>, and under a user's login shell (fish has no
     /// <c>VAR=x cmd</c> before 3.1).
+    /// <para>
+    /// The same prefix carries <see cref="MallocArenaMax"/>. glibc gives every thread that
+    /// contends on malloc an arena of its own (up to 8 per core), and the daemon's thread pool,
+    /// PTY read loops and PowerShell pipelines made 25-56 MB of mostly-empty arenas on a measured
+    /// host. Two arenas cost nothing measurable in throughput for a few-client daemon. Both ends
+    /// get it: the <c>--attach</c> relay is a .NET process with its own thread pool too. musl
+    /// ignores the variable.
+    /// </para>
+    /// <para>
+    /// And <see cref="DaemonLaunchEnvironment.DisableDebugger"/>: no managed debugger attaches to a
+    /// deployed daemon, and the runtime's <c>clr-debug-pipe-*</c> FIFOs are left in the host's temp
+    /// directory by every kill (3035 runtime leftovers on one test distro made <c>ls /tmp</c> take
+    /// 16s). The diagnostics IPC socket stays on, for <c>dotnet-dump</c>/<c>dotnet-stack</c>; its
+    /// leftovers are swept by the daemon. The daemon removes the variable from its own environment
+    /// at startup, so the user's shells and their programs never inherit it.
+    /// </para>
     /// </summary>
-    public string WithInstance(string command) => $"env {BeagleTermPaths.InstanceVariable}={Instance} {command}";
+    public string WithInstance(string command) =>
+        $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} {command}";
+
+    /// <summary>The glibc arena cap every remote daemon and relay is launched with.</summary>
+    public const string MallocArenaMax = "MALLOC_ARENA_MAX=2";
 
     /// <summary>
     /// Stops THIS instance's daemons that have no pid file. Matched on the install directory, so a

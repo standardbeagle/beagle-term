@@ -32,10 +32,104 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         };
     }
 
+    /// <remarks>
+    /// Runs for EVERY pipeline object, strings included (each converter is asked in turn), so it
+    /// walks the type names by index: <c>FirstOrDefault(lambda)</c> boxed an enumerator per object.
+    /// </remarks>
     private static string? GetPsBashTypeName(PSObject psObject)
     {
-        return psObject.TypeNames.FirstOrDefault(t => t.StartsWith("PsBash."));
+        var names = psObject.TypeNames;
+        for (var i = 0; i < names.Count; i++)
+        {
+            if (names[i] is { } t && t.StartsWith("PsBash.", StringComparison.Ordinal))
+                return t;
+        }
+        return null;
     }
+
+    // Column and action sets shared by every row of a kind. The records are immutable and shared;
+    // each row gets its own List, since ObjectData reaches the user's runspace ($__LastObjects)
+    // where a shared List<T> could be mutated for every later row. See ObjectTypeConverterHelpers.
+    private static readonly ColumnDef[] LsColumns =
+    [
+        new ColumnDef { Name = "Name", Label = "Name" },
+        new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
+        new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
+        new ColumnDef { Name = "Group", Label = "Group", Width = 10 },
+        new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
+    ];
+
+    private static readonly ColumnDef[] FindColumns =
+    [
+        new ColumnDef { Name = "Path", Label = "Path" },
+        new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
+        new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
+        new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
+    ];
+
+    private static readonly ColumnDef[] StatColumns =
+    [
+        new ColumnDef { Name = "Name", Label = "Name" },
+        new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
+        new ColumnDef { Name = "OctalPerms", Label = "Octal", Width = 6 },
+        new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
+        new ColumnDef { Name = "Group", Label = "Group", Width = 10 },
+        new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
+    ];
+
+    private static readonly ColumnDef[] DuColumns =
+    [
+        new ColumnDef { Name = "Path", Label = "Path" },
+        new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "SizeBytes", Label = "Bytes", Align = ColumnAlign.Right, Width = 12 }
+    ];
+
+    private static readonly ColumnDef[] PsColumns =
+    [
+        new ColumnDef { Name = "PID", Label = "PID", Align = ColumnAlign.Right, Width = 8 },
+        new ColumnDef { Name = "User", Label = "User", Width = 12 },
+        new ColumnDef { Name = "CPU", Label = "CPU%", Align = ColumnAlign.Right, Width = 8 },
+        new ColumnDef { Name = "Memory", Label = "Mem%", Align = ColumnAlign.Right, Width = 8 },
+        new ColumnDef { Name = "RSS", Label = "RSS", Align = ColumnAlign.Right, Width = 10 },
+        new ColumnDef { Name = "TTY", Label = "TTY", Width = 8 },
+        new ColumnDef { Name = "Stat", Label = "Stat", Width = 6 },
+        new ColumnDef { Name = "Command", Label = "Command" }
+    ];
+
+    private static readonly ColumnDef[] GrepColumns =
+    [
+        new ColumnDef { Name = "FileName", Label = "File" },
+        new ColumnDef { Name = "LineNumber", Label = "Line", Align = ColumnAlign.Right, Width = 6 },
+        new ColumnDef { Name = "Line", Label = "Content" }
+    ];
+
+    private static readonly ObjectAction[] PsActions =
+    [
+        new ObjectAction
+        {
+            Icon = "⏹", Label = "Kill", Title = "Kill process",
+            ActionType = "execute", Value = "Stop-Process -Force -Id", Arguments = ["PID"]
+        }
+    ];
+
+    private static readonly ObjectAction[] DirEntryActions =
+    [
+        new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location -LiteralPath", Arguments = ["FullPath"] },
+        new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
+    ];
+
+    private static readonly ObjectAction[] FileEntryActions =
+    [
+        new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "view", Value = "{FullPath}" },
+        new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
+        new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
+    ];
+
+    private static readonly ObjectAction[] DatabaseFileEntryActions =
+        [.. FileEntryActions, ObjectTypeConverterHelpers.DatabaseAction("FullPath")];
 
     private static ObjectData ConvertLsEntry(PSObject psObject)
     {
@@ -44,15 +138,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         var fullPath = GetPsProperty(psObject, "FullPath");
 
         return BuildObjectData(psObject, ObjectKind.FileEntry, "fileGrid", name,
-            columns:
-            [
-                new ColumnDef { Name = "Name", Label = "Name" },
-                new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
-                new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
-                new ColumnDef { Name = "Group", Label = "Group", Width = 10 },
-                new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
-                new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
-            ],
+            columns: new(LsColumns),
             columnValues:
             [
                 name,
@@ -75,14 +161,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         var fullPath = GetPsProperty(psObject, "FullPath");
 
         return BuildObjectData(psObject, ObjectKind.FileEntry, "fileGrid", displayPath,
-            columns:
-            [
-                new ColumnDef { Name = "Path", Label = "Path" },
-                new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
-                new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
-                new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
-                new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
-            ],
+            columns: new(FindColumns),
             columnValues:
             [
                 displayPath,
@@ -103,16 +182,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         var fullPath = GetPsProperty(psObject, "FullPath");
 
         return BuildObjectData(psObject, ObjectKind.FileEntry, "fileGrid", name,
-            columns:
-            [
-                new ColumnDef { Name = "Name", Label = "Name" },
-                new ColumnDef { Name = "Permissions", Label = "Permissions", Width = 11 },
-                new ColumnDef { Name = "OctalPerms", Label = "Octal", Width = 6 },
-                new ColumnDef { Name = "Owner", Label = "Owner", Width = 10 },
-                new ColumnDef { Name = "Group", Label = "Group", Width = 10 },
-                new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
-                new ColumnDef { Name = "Modified", Label = "Modified", Width = 20 }
-            ],
+            columns: new(StatColumns),
             columnValues:
             [
                 name,
@@ -134,12 +204,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         var sizeHuman = GetPsProperty(psObject, "SizeHuman") ?? "0 B";
 
         return BuildObjectData(psObject, ObjectKind.DiskUsageEntry, "fileGrid", $"{path} ({sizeHuman})",
-            columns:
-            [
-                new ColumnDef { Name = "Path", Label = "Path" },
-                new ColumnDef { Name = "Size", Label = "Size", Align = ColumnAlign.Right, Width = 10 },
-                new ColumnDef { Name = "SizeBytes", Label = "Bytes", Align = ColumnAlign.Right, Width = 12 }
-            ],
+            columns: new(DuColumns),
             columnValues:
             [
                 path,
@@ -154,17 +219,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         var pid = GetPsProperty(psObject, "PID") ?? "?";
 
         return BuildObjectData(psObject, ObjectKind.ProcessEntry, "processGrid", $"{command} (PID: {pid})",
-            columns:
-            [
-                new ColumnDef { Name = "PID", Label = "PID", Align = ColumnAlign.Right, Width = 8 },
-                new ColumnDef { Name = "User", Label = "User", Width = 12 },
-                new ColumnDef { Name = "CPU", Label = "CPU%", Align = ColumnAlign.Right, Width = 8 },
-                new ColumnDef { Name = "Memory", Label = "Mem%", Align = ColumnAlign.Right, Width = 8 },
-                new ColumnDef { Name = "RSS", Label = "RSS", Align = ColumnAlign.Right, Width = 10 },
-                new ColumnDef { Name = "TTY", Label = "TTY", Width = 8 },
-                new ColumnDef { Name = "Stat", Label = "Stat", Width = 6 },
-                new ColumnDef { Name = "Command", Label = "Command" }
-            ],
+            columns: new(PsColumns),
             columnValues:
             [
                 pid,
@@ -176,14 +231,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
                 GetPsProperty(psObject, "Stat") ?? "",
                 command
             ],
-            actions:
-            [
-                new ObjectAction
-                {
-                    Icon = "⏹", Label = "Kill", Title = "Kill process",
-                    ActionType = "execute", Value = "Stop-Process -Force -Id", Arguments = ["PID"]
-                }
-            ]);
+            actions: new(PsActions));
     }
 
     private static ObjectData ConvertGrepMatch(PSObject psObject)
@@ -195,12 +243,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
             : $"{fileName}:{lineNumber}";
 
         return BuildObjectData(psObject, ObjectKind.FileSearchResult, "fileGrid", displayName,
-            columns:
-            [
-                new ColumnDef { Name = "FileName", Label = "File" },
-                new ColumnDef { Name = "LineNumber", Label = "Line", Align = ColumnAlign.Right, Width = 6 },
-                new ColumnDef { Name = "Line", Label = "Content" }
-            ],
+            columns: new(GrepColumns),
             columnValues:
             [
                 fileName,
@@ -252,20 +295,8 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
             return [];
 
         if (isDir)
-            return
-            [
-                new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location -LiteralPath", Arguments = ["FullPath"] },
-                new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
-            ];
+            return new(DirEntryActions);
 
-        List<ObjectAction> actions =
-        [
-            new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "view", Value = "{FullPath}" },
-            new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
-            new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
-        ];
-        if (ObjectTypeConverterHelpers.IsDatabaseFile(fullPath))
-            actions.Add(ObjectTypeConverterHelpers.DatabaseAction("FullPath"));
-        return actions;
+        return new(ObjectTypeConverterHelpers.IsDatabaseFile(fullPath) ? DatabaseFileEntryActions : FileEntryActions);
     }
 }

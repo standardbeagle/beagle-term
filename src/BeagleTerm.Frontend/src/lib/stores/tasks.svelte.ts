@@ -372,7 +372,18 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     byDesktop = {};
   }
 
-  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, setGitCall: (g: GitCall) => (call = g), setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f) };
+  /**
+   * The desktop was shut down: its tasks go from the page (the backend dropped their layout rows
+   * with the desktop; the worktrees on the host are untouched). They used to stay in `byDesktop`
+   * for the life of the page.
+   */
+  function forgetDesktop(desktopId: string): void {
+    if (!(desktopId in byDesktop)) return;
+    const { [desktopId]: _gone, ...rest } = byDesktop;
+    byDesktop = rest;
+  }
+
+  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, forgetDesktop, setGitCall: (g: GitCall) => (call = g), setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f) };
 }
 
 export const taskStore = createTaskStore();

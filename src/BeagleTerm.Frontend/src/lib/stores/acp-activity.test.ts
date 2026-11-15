@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createAcpActivity } from './acp-activity.svelte';
+import { createAcpActivity, MAX_TOOL_CALL_CONTENT, MAX_TOOL_CALLS } from './acp-activity.svelte';
+import { createAcpChatState, MAX_PLACED_BATCHES } from './acp-chat-state.svelte';
 
 /**
  * The two protocol rules this store exists to honour, and the two ways clients get them wrong:
@@ -329,5 +330,40 @@ describe('against real opencode payloads', () => {
       a.reset();
       expect(a.currentBatchId).toBeNull();
     });
+  });
+});
+
+describe('acp activity retention', () => {
+  it('keeps the newest output of a long-running call behind a marker', () => {
+    const a = createAcpActivity();
+    a.apply('tool_call', { toolCallId: 'long', title: 'subagent', kind: 'other', status: 'in_progress' });
+    for (let i = 0; i < MAX_TOOL_CALL_CONTENT + 30; i++) {
+      a.apply('tool_call_update', { toolCallId: 'long', content: [{ type: 'content', text: `line ${i}` }] });
+    }
+    const content = a.toolCalls[0].content;
+    expect(content).toHaveLength(MAX_TOOL_CALL_CONTENT + 1);
+    expect(content[0].trimmed).toBe(30);
+    expect(content[1].text).toBe('line 30');
+    expect(content.at(-1)!.text).toBe(`line ${MAX_TOOL_CALL_CONTENT + 29}`);
+  });
+
+  it('forgets the oldest finished calls of a long chat, never a running one', () => {
+    const a = createAcpActivity();
+    a.apply('tool_call', { toolCallId: 'running', title: 'build', kind: 'execute', status: 'in_progress' });
+    for (let i = 0; i < MAX_TOOL_CALLS + 50; i++) {
+      a.apply('tool_call', { toolCallId: `c${i}`, title: 'read', kind: 'read', status: 'completed' });
+    }
+    expect(a.toolCalls).toHaveLength(MAX_TOOL_CALLS);
+    expect(a.toolCalls[0].id).toBe('running');
+    expect(a.toolCalls.some((c) => c.id === 'c0')).toBe(false);
+    expect(a.toolCalls.at(-1)!.id).toBe(`c${MAX_TOOL_CALLS + 49}`);
+  });
+
+  it('remembers only the most recent placed batches', () => {
+    const placed = createAcpChatState().placedBatches;
+    for (let i = 0; i < MAX_PLACED_BATCHES + 10; i++) placed.add(`b${i}`);
+    expect(placed.size).toBe(MAX_PLACED_BATCHES);
+    expect(placed.has('b0')).toBe(false);
+    expect(placed.has(`b${MAX_PLACED_BATCHES + 9}`)).toBe(true);
   });
 });

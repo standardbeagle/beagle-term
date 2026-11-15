@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { send, on } from '$lib/stores/messages';
+  import { onMount } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
 
@@ -18,18 +19,43 @@
   let filter = $state('');
   let selectedIndex = $state(0);
   let inputRef = $state<HTMLInputElement>();
+  /** Set when the list request failed or went silent; shown in place of the list with a Retry. */
+  let listError = $state<string | null>(null);
+  let listAbort: AbortController | null = null;
 
-  $effect(() => {
-    const unsub = on<{ connections: Connection[] }>('connections:list:result', (payload) => {
-      // Deduplicate by URI to handle SSH configs with multiple patterns for the same host
-      const seen = new Set<string>();
-      connections = payload.connections.filter((c) => {
-        const key = c.uri ?? `${c.kind}:${c.name}`;
-        return seen.size !== seen.add(key).size;
-      });
+  /**
+   * One correlated `connections:list` request. It used to be a bare send plus a listener on the
+   * `:result` broadcast with no deadline, so a lost reply left the picker empty for as long as it
+   * stayed open — and any other picker's answer was taken as this one's.
+   */
+  async function loadConnections() {
+    listAbort?.abort();
+    const abort = (listAbort = new AbortController());
+    listError = null;
+    const outcome = await tryRequest<{ connections: Connection[] }>('connections:list', {}, {
+      signal: abort.signal
     });
-    send('connections:list', {});
-    return unsub;
+    if (abort.signal.aborted) return;
+    listAbort = null;
+    if (!outcome.ok) {
+      listError = 'Could not load connections.';
+      return;
+    }
+    // Deduplicate by URI to handle SSH configs with multiple patterns for the same host
+    const seen = new Set<string>();
+    connections = (outcome.value.connections ?? []).filter((c) => {
+      const key = c.uri ?? `${c.kind}:${c.name}`;
+      return seen.size !== seen.add(key).size;
+    });
+  }
+
+  onMount(() => {
+    void loadConnections();
+    // Destroyed with the request still out: stop waiting for it (and tell the backend).
+    return () => {
+      listAbort?.abort();
+      listAbort = null;
+    };
   });
 
   const filteredItems = $derived(filterConnections(connections, filter));
@@ -100,6 +126,12 @@
       {:else if filter.trim()}
         <div class="autocomplete-hint">Press Enter to run: {filter}</div>
       {/if}
+      {#if listError}
+        <div class="autocomplete-error" role="alert">
+          {listError}
+          <button class="autocomplete-retry" onclick={() => void loadConnections()}>Retry</button>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
@@ -129,6 +161,12 @@
       {/each}
       {#if filteredItems.length === 0 && filter.trim()}
         <div class="autocomplete-hint">Press Enter to run: {filter}</div>
+      {/if}
+      {#if listError}
+        <div class="autocomplete-error" role="alert">
+          {listError}
+          <button class="autocomplete-retry" onclick={() => void loadConnections()}>Retry</button>
+        </div>
       {/if}
     </div>
   </div>
@@ -244,6 +282,29 @@
     font-size: 13px;
     color: var(--text-tertiary);
     font-style: italic;
+  }
+
+  .autocomplete-error {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    color: var(--intent-error);
+  }
+
+  .autocomplete-retry {
+    padding: 2px 10px;
+    font-size: 12px;
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .autocomplete-retry:hover {
+    background-color: var(--bg-tertiary);
   }
 
   .popup-backdrop {

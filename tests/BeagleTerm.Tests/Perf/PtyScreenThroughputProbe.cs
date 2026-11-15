@@ -14,8 +14,9 @@ namespace BeagleTerm.Tests.Perf;
 /// It matters because the emulator sits IN the PTY read loop: <c>PtyOutputPump.Append</c> feeds
 /// <see cref="PtyScreen"/> under the pump's lock before the chunk is delivered, so the emulator's
 /// speed is a ceiling on live throughput for every PTY — <c>cat</c> of a big file, a build log,
-/// <c>ls -R</c>. The <c>pump</c> rows measure that whole read-loop step (base64 + ring + screen)
-/// so the emulator's share of it is visible, not guessed.
+/// <c>ls -R</c>. The <c>pump</c> rows measure that whole read-loop step (ring + screen; base64 is
+/// now done when a chunk is SENT, not when it is read) so the emulator's share of it is visible,
+/// not guessed.
 /// </para>
 /// <para>
 /// Reported, never asserted (a timing bound in a shared run is a flake generator). Run it in
@@ -63,7 +64,8 @@ public class PtyScreenThroughputProbe
             var pump = Measure(() =>
             {
                 var p = new PtyOutputPump("perf", hasScreen: true, 120, 40,
-                    DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks, d => d);
+                    DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
+                    new OutputNotificationFrame("process.output", "processId", "perf"));
                 for (var r = 0; r < Repeats; r++)
                     foreach (var c in chunks) p.Append(c, c.Length);
             });
@@ -71,7 +73,7 @@ public class PtyScreenThroughputProbe
             var bytes = (double)Repeats * data.Length;
             _out.WriteLine($"{name,-18} {mb,4:F1} MB  screen {mb / screen.Cpu.TotalSeconds,6:F1} MB/s " +
                            $"(wall {mb / screen.Wall.TotalSeconds,6:F1}, alloc {screen.Alloc / bytes,5:F1} B/B)" +
-                           $"   pump(base64+ring+screen) {mb / pump.Cpu.TotalSeconds,6:F1} MB/s " +
+                           $"   pump(ring+screen) {mb / pump.Cpu.TotalSeconds,6:F1} MB/s " +
                            $"(wall {mb / pump.Wall.TotalSeconds,6:F1}, alloc {pump.Alloc / bytes,5:F1} B/B)");
         }
     }

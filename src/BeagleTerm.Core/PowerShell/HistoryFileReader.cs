@@ -25,6 +25,12 @@ internal static class HistoryFileReader
 {
     internal const int DefaultChunkBytes = 64 * 1024;
 
+    /// <summary>
+    /// The most of a history file's tail one read will hold. Enough for thousands of ordinary
+    /// entries; a tail made of a few enormous ones yields fewer entries rather than the whole file.
+    /// </summary>
+    internal const int MaxTailBytes = 4 * 1024 * 1024;
+
     private sealed record CacheEntry(long Length, DateTime LastWriteUtc, IReadOnlyList<string> Entries);
 
     private static readonly object CacheLock = new();
@@ -63,7 +69,8 @@ internal static class HistoryFileReader
     /// <paramref name="initialChunkBytes"/>) until the window holds more than
     /// <paramref name="maxEntries"/> complete entries or reaches the start of the file.
     /// </summary>
-    internal static List<string> ReadTail(string path, int maxEntries, int initialChunkBytes, out long bytesRead)
+    internal static List<string> ReadTail(string path, int maxEntries, int initialChunkBytes, out long bytesRead,
+        int maxWindowBytes = MaxTailBytes)
     {
         bytesRead = 0;
         if (maxEntries <= 0) return [];
@@ -77,7 +84,8 @@ internal static class HistoryFileReader
 
         while (true)
         {
-            var newStart = Math.Max(0, start - chunk);
+            // Never grow the window past maxWindowBytes, even on the doubling step.
+            var newStart = Math.Max(Math.Max(0, start - chunk), end - Math.Max(1, maxWindowBytes));
             chunk *= 2;
 
             // Prepend the newly read range to what is already held.
@@ -91,13 +99,20 @@ internal static class HistoryFileReader
             start = newStart;
 
             var atFileStart = start == 0;
+            var atCap = !atFileStart && buffer.Length >= maxWindowBytes;
             var offset = 0;
             if (!atFileStart)
             {
                 // The window begins mid-line: drop through the first newline. A '\n' byte never
                 // occurs inside a UTF-8 multi-byte sequence, so the cut is always on a character.
                 var newline = Array.IndexOf(buffer, (byte)'\n');
-                if (newline < 0) continue;
+                if (newline < 0)
+                {
+                    // A tail with no line break in the whole window (one enormous entry, or a
+                    // file that is not a history file): give up rather than read the file whole.
+                    if (atCap) return [];
+                    continue;
+                }
                 offset = newline + 1;
             }
             else if (buffer.Length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
@@ -114,6 +129,12 @@ internal static class HistoryFileReader
             // only the ones after it are known to be whole.
             if (entries.Count > maxEntries)
                 return entries.GetRange(entries.Count - maxEntries, maxEntries);
+
+            // The window is as large as it is allowed to get: answer with the entries it holds
+            // that are known to be whole, fewer than asked for, instead of growing toward the
+            // whole file (a few enormous entries at the end used to read all of it into memory).
+            if (atCap)
+                return entries.Count > 1 ? entries.GetRange(1, entries.Count - 1) : [];
         }
     }
 

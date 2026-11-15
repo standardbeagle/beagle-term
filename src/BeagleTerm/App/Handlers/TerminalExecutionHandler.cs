@@ -32,7 +32,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly BackgroundProcessManager _backgroundManager;
     private readonly PtySessionManager _ptySessionManager;
     private readonly NotificationService _notificationService;
-    private readonly ConcurrentDictionary<string, string> _backgroundedExecutions;
     private readonly IDesktopBackend _layout;
     private readonly Action<ISessionBridge>? _wireLocalBridge;
 
@@ -50,11 +49,10 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         BackgroundProcessManager backgroundManager,
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
-        ConcurrentDictionary<string, string> backgroundedExecutions,
         LayoutService layout,
         Action<ISessionBridge>? wireLocalBridge = null)
         : this(sender, sessionManager, sessionContextManager, backgroundManager, ptySessionManager,
-            notificationService, backgroundedExecutions, new LocalDesktopBackend(layout), wireLocalBridge)
+            notificationService, new LocalDesktopBackend(layout), wireLocalBridge)
     {
     }
 
@@ -65,7 +63,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         BackgroundProcessManager backgroundManager,
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
-        ConcurrentDictionary<string, string> backgroundedExecutions,
         IDesktopBackend layout,
         Action<ISessionBridge>? wireLocalBridge = null)
     {
@@ -75,7 +72,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _backgroundManager = backgroundManager;
         _ptySessionManager = ptySessionManager;
         _notificationService = notificationService;
-        _backgroundedExecutions = backgroundedExecutions;
         _layout = layout;
         _wireLocalBridge = wireLocalBridge;
     }
@@ -249,8 +245,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         // in memory that restore would still return.
         try { await _layout.ClearAsync(); }
         catch (DesktopHostException ex) { DiagnosticLog.Log($"[TerminalExecutionHandler] closeAllSessions: desktop clear failed: {ex.Message}"); }
-
-        _backgroundedExecutions.Clear();
 
         // Force GC to reclaim native PowerShell runspace resources immediately.
         // Without this, rapid create/dispose cycles (E2E tests calling closeAllSessions

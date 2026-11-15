@@ -36,7 +36,8 @@ independently:
 - **`TerminalSerializer`** — renders current state as replayable escape sequences. Screen-sized
   rather than history-sized, which is what attach needs.
 - **`BufferCell.Hyperlink`** — OSC 8 was raised as an event and never stored, so links vanished
-  from any redraw.
+  from any redraw. (Locally the link has since moved out of the cell onto the line,
+  `BufferLine.GetHyperlink`; see "Local modifications".)
 - **`Terminal.OscReceived`** — the raw payload of every OSC sequence, before built-in handling, so a
   host can act on notifications/progress/app state the emulator draws nothing for.
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
@@ -82,7 +83,7 @@ a fix that disappears on the next sync and never reaches upstream.
   `Print` cost a string, a `PrintEventArgs`, an event, a charset dictionary lookup and a
   rune-enumerating width calculation per character.
   - `EscapeSequenceParser.Parse(ReadOnlySpan<char>)`: in the Ground state, scans the longest run
-    of 0x20-0x7E (vectorised `IndexOfAnyExceptInRange`) and raises the new `PrintAsciiRun` event
+    of 0x20-0x7E (vectorised; `IndexOfAnyExcept` over a `SearchValues<char>` since 2026-11-14) and raises the new `PrintAsciiRun` event
     (`PrintAsciiRunHandler`, in `Events/ParserEvents.cs`) once for it. Everything else is decoded
     with `Rune.DecodeFromUtf16`, the same decoding `EnumerateRunes` did. With no `PrintAsciiRun`
     subscriber, a run is printed through `OnPrint` per character, exactly as before.
@@ -124,6 +125,102 @@ a fix that disappears on the next sync and never reaches upstream.
   `Terminal`, cleared by OSC 104 / 110-112 and `Reset()`, answered on query, and emitted by
   `TerminalSerializer` (`IncludeColors`). Covered by
   `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`. Ported to the fork as `89a3b62` (feature/byte-feed-and-serializer).
+
+- **Hostile input is bounded** (2026-11-13, robustness). The emulator runs on every PTY's read
+  loop in the daemon, so a program that writes an unterminated or oversized sequence could grow its
+  memory without limit or make each byte cost work proportional to what came before. Following
+  xterm.js's parser conventions:
+  - `EscapeSequenceParser`: OSC payload capped at `MaxOscPayloadChars` (1 Mi chars); an overflowing
+    OSC is dropped, not dispatched, and its builder is released (`ClearOsc` keeps at most 4 KiB of
+    capacity). `OscPut` appends chars directly instead of a string per byte. OSC also ends on C1
+    ST (0x9C), and CAN / SUB abort it without dispatch. CAN / SUB abort any sequence to Ground.
+  - `SosPmApcString` had no exit: it now ends on ST (ESC \ or 0x9C), BEL, CAN or SUB and keeps
+    nothing. DCS (still not interpreted) ends the same way, and the `\` of its `ESC \` no longer
+    prints.
+  - Intermediates (`_collect`) are capped at `MaxCollectChars` (4); a sequence that overflows them
+    is dropped. They are now cleared on entering the Escape state too — before, `ESC ( 0` then
+    `ESC 7` dispatched as `(7` (resetting G0) and a run of charset designations grew `_collect`.
+  - `Params`: at most `MaxLength` (32) parameters, further ones ignored; values saturate at
+    `MaxValue` (2^30 - 1) instead of overflowing negative.
+  - `InputHandler`: a cell holds at most `MaxCellContentChars` (32) chars of base + combining
+    marks, further marks are dropped (each append copied the whole cell: O(n^2)); a combining mark
+    no longer drops the cell's `Hyperlink`. OSC 8 URIs over `MaxHyperlinkUriChars` (2083) and ids
+    over `MaxHyperlinkIdChars` (250) are refused (VTE's limits). ICH / ECH counts are clamped to
+    the columns left.
+  - Internal test seams: `EscapeSequenceParser.OscBufferCapacity`, `CollectLength`, `ParamCount`,
+    `State`. Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalHostileInputTests.cs`.
+
+- **Cell memory and print-path allocation** (2026-11-14, memory). Every daemon PTY in both
+  id-spaces holds a `PtyScreen` (200x50 + 500 lines of scrollback is ordinary) for its whole life,
+  and the emulator ran on every chunk of output. Measured with the probe below (Release, 200x50,
+  scrollback 500, retained bytes per terminal; allocated bytes per terminal fed the stream twice,
+  second pass counted):
+
+  | | before | after |
+  | --- | ---: | ---: |
+  | `BufferCell` | 40 B | 24 B |
+  | retained, empty screen | 816,738 | 252,594 |
+  | retained, 560 lines of ASCII | 4,858,754 | 2,704,510 |
+  | retained, 560 lines of TUI (box drawing, braille, accents, colour) | 6,258,256 | 2,702,188 |
+  | retained, the same plus one `vim` (`?1049h` ... `?1049l`) | 6,379,276 | 2,697,820 |
+  | allocated, 1 MB full-screen TUI redraw | 10,281,544 (9.79 B/B) | 408-776 (0.00) |
+  | allocated, 1.3 MB scrolling TUI lines | 24,626,800 (18.74 B/B) | 0 |
+  | allocated, 1 MB plain ASCII | 240,000 (0.24 B/B) | 0 |
+
+  - **The hyperlink left the cell.** `BufferCell.Hyperlink` cost a reference on every cell to hold
+    null on nearly all of them. It now lives on the line, keyed by column, in a `string?[]` that
+    exists only on a line some link has touched: `BufferLine.GetHyperlink` / `SetHyperlink` /
+    `HasHyperlinks`, and `SetCell(int, ref BufferCell, string?)` to write both. The indexer
+    setter and the two-argument `SetCell` CLEAR the column's link (a cell value no longer carries
+    one). Links travel with their cells through `CopyCellsFrom` (ICH, DCH, IRM), `Resize`
+    (truncated with their columns), `Clone` / `CopyFrom`, and reflow
+    (`TerminalBufferReflow.LogicalLine.Links`); `Fill` (ED, EL, ECH) drops them and a whole-line
+    fill drops the table; `ResetToBlank` (a recycled scrollback line) drops the table.
+    `TerminalSerializer` reads them from the line. `BufferCell.Equals` / `GetHashCode` no longer
+    include a link, so code that coalesces runs must compare `GetHyperlink` too, as the serializer
+    does.
+  - **Width packed with the code point.** `Width` and `CodePoint` are now properties over one int
+    (code point in the low 24 bits — every scalar value fits — width in the high 8). Same API;
+    they are no longer fields, so they cannot be passed by `ref`.
+  - **Shared content strings** (`Buffer/CellStrings.cs`, internal). One string per character for
+    U+0000-00FF and U+2000-28FF (General Punctuation through Braille: box drawing, block
+    elements, geometric shapes, arrows), populated on first use and published with
+    `Interlocked.CompareExchange`, so every cell and every terminal in the process with that
+    character holds the same instance. A one-char string is 24 bytes, as much as the cell. Used by
+    the print path, `BufferCell(int, ...)`, `Charsets.TranslateChar` (which also no longer
+    allocates when no mapping applies) and the classic `Print` event. CJK and emoji are allocated
+    as before.
+  - **Allocation-free parser events.** `EscapeSequenceParser` gains `PrintCodePoint`,
+    `ExecuteCode`, `CsiSequence` and `EscSequence` (delegates in `Events/ParserEvents.cs`),
+    raised beside the classic `Print` / `Execute` / `Csi` / `Esc`, whose `EventArgs` are only
+    allocated when they have a subscriber. `Terminal` subscribes to the new ones only; the
+    classic events still fire for any other subscriber. `InputHandler.PrintCodePoint(int)` is the
+    per-character print (and the reference the ASCII fast-path tests compare against);
+    `Print(string)` remains, on the same helpers. Combining marks are appended from the stack.
+    ESC identifiers and `?`-prefixed CSI identifiers come from cached strings.
+  - **Two per-sequence allocations removed.** `CsiCommandExtensions.ToCsiCommand` called
+    `TrimStart('?', '>')` — a `params char[]` on every CSI sequence received, plus the trimmed
+    substring for private modes — and now skips the prefix by index and looks one-character
+    identifiers up in an array. The DECSET/DECRST handlers' `Enum.IsDefined(typeof(TerminalMode),
+    mode)` boxed the mode; they use the generic overload.
+  - **The Ground-state run scan uses `SearchValues<char>`.** `IndexOfAnyExceptInRange(' ', '~')`
+    allocated 96 B on every call that found a non-printable char when run under the vstest host
+    (0 B in a console app loading the same assembly; cause not pinned down), and the scan runs
+    once per control char, escape and non-ASCII char: the TUI redraw measured 4.1 MB per 268 KB
+    in the test host against 408 B in the console. `IndexOfAnyExcept(SearchValues)` vectorises
+    the same way and measured 0 B in both, so the allocation test holds under `tman testf` too.
+  - **The alternate buffer is lazy and released.** `Terminal` created a full alternate
+    `TerminalBuffer` in its constructor, kept for the terminal's life by every shell that never
+    runs a full-screen program. It is now created by the first `SwitchToAltBuffer` (at the current
+    size) and dropped by `ReleaseAltBuffer` (internal) on leaving mode 1049 — whose entry clears
+    the alternate screen, so nothing visible is lost — and by `Reset()`. Modes 47 and 1047 keep
+    it, since their alternate screen is not cleared on entry. `HasAltBuffer` (internal) is the
+    test seam. See EMULATOR-GAPS.md, "Fixed", for the behaviour difference.
+  - Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalCellMemoryTests.cs` (struct size,
+    link survival through scroll / recycle / reflow / ICH / DCH / IRM / erase, shared strings and
+    their thread safety, event equivalence, an allocation bound, the alternate buffer's lifetime)
+    and `TerminalSerializerGoldenTests.cs` (a mixed screen serialized to the bytes captured before
+    the change). Measured by `tests/BeagleTerm.Tests/Perf/PtyScreenMemoryProbe.cs`.
 
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

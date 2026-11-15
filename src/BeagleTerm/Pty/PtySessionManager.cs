@@ -174,6 +174,9 @@ public sealed class PtySessionManager : IDisposable
     /// </summary>
     public int SessionCount => _sessions.Count;
 
+    /// <summary>Test seam: holds an unstarted session as if it had been created.</summary>
+    internal void AdoptForTest(PtySession session) => _sessions.TryAdd(session.Id, session);
+
     /// <summary>
     /// Closes and disposes a specific session
     /// </summary>
@@ -191,7 +194,26 @@ public sealed class PtySessionManager : IDisposable
         }
 
         UnsubscribeAndDispose(session);
+        RaiseSessionClosed(sessionId);
         return true;
+    }
+
+    /// <summary>
+    /// Fired after <see cref="CloseSession"/> / <see cref="CloseAllSessions"/> removed a session.
+    /// A close detaches the session's events BEFORE disposing it, so <see cref="SessionExited"/>
+    /// never fires for it: anything keyed by session id that cleans up on exit (the
+    /// <c>pty:created</c> marker in <c>PtyEventCoordinator</c>) must also clean up here, or it
+    /// keeps one entry per closed session for the life of the window.
+    /// </summary>
+    public event Action<string>? SessionClosed;
+
+    private void RaiseSessionClosed(string sessionId)
+    {
+        try { SessionClosed?.Invoke(sessionId); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Exception in SessionClosed handler for session {sessionId}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -207,6 +229,7 @@ public sealed class PtySessionManager : IDisposable
             if (_sessions.TryRemove(session.Id, out _))
             {
                 UnsubscribeAndDispose(session);
+                RaiseSessionClosed(session.Id);
             }
         }
     }

@@ -230,6 +230,9 @@ internal sealed class AgentSessionJournal
             }
             lock (_entries)
             {
+                // Abandoned: the settled ids are no longer tracked, so a bulk result cannot be
+                // told apart from a resurrection — nothing from it is applied.
+                if (_recoveryAbandoned) return count;
                 if (_settledDuringRecovery.Contains(sessionId) || _reservedCreates.ContainsKey(sessionId)) continue;
                 if (_entries.TryAdd(sessionId, entry)) count++;
             }
@@ -239,22 +242,136 @@ internal sealed class AgentSessionJournal
 
     private async Task FinishRecoveryAsync(Task<IReadOnlyList<RecoveredTranscript>> remainder)
     {
-        IReadOnlyList<RecoveredTranscript> all;
-        try { all = await remainder.ConfigureAwait(false); }
-        catch (Exception ex)
+        IReadOnlyList<RecoveredTranscript>? all = null;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                all = await remainder.ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"{_kind} transcript recovery read failed (attempt {attempt + 1}): {ex.GetType().Name}: {ex.Message}");
+            }
+
+            // A failed read used to end recovery right here, with _settledDuringRecovery and
+            // _provenAbsent still growing — every close and every individual read for the rest of
+            // the daemon's life added an id that nothing would ever clear. Read again a few times
+            // (a transient failure should still end in a complete inventory), then give up the
+            // bulk read for good.
+            if (attempt >= RecoveryRetryDelays.Count || RecoveryAbandoned) break;
+            try { await Task.Delay(RecoveryRetryDelays[attempt]).ConfigureAwait(false); }
+            catch { break; }
+            remainder = RereadAll();
+        }
+
+        if (all is null)
         {
             // Stays incomplete: unknown ids remain unverified, and an attach reads its own.
-            ServerLog.Log($"{_kind} transcript recovery did not finish: {ex.GetType().Name}: {ex.Message}");
+            AbandonRecovery("its read did not finish");
             return;
         }
+
         var late = AddRecovered(all);
         lock (_entries)
         {
+            // Abandoned while this read ran: AddRecovered skipped it, and incomplete is the
+            // honest state — the settled ids it would have needed are no longer known.
+            if (_recoveryAbandoned) return;
             _recoveryIncomplete = false;
             _settledDuringRecovery.Clear();
             _provenAbsent.Clear();
+            _provenAbsentOrder.Clear();
         }
         ServerLog.Log($"{_kind} transcript recovery finished late; {late} more recovered");
+    }
+
+    /// <summary>
+    /// Ends the bulk recovery read for good. Unknown ids stay unverified (an attach reads its own
+    /// transcript, and an individual read that finds none still proves it gone), but nothing is
+    /// recorded for a bulk read any more: no bulk result will ever be applied, so
+    /// <see cref="_settledDuringRecovery"/> has no reader and is cleared and no longer fed.
+    /// </summary>
+    private void AbandonRecovery(string why)
+    {
+        lock (_entries)
+        {
+            if (_recoveryAbandoned) return;
+            _recoveryAbandoned = true;
+            _settledDuringRecovery.Clear();
+        }
+        ServerLog.Log($"{_kind} transcript recovery abandoned ({why}); unknown ids stay unverified and are read one at a time");
+    }
+
+    /// <summary>
+    /// A fresh full read of the store, for a retry. Waits for the whole read (the startup bound
+    /// was for daemon start, which this is not).
+    /// </summary>
+    private Task<IReadOnlyList<RecoveredTranscript>> RereadAll()
+    {
+        if (RereadAllForTest is { } reread) return reread();
+        var store = _store!;
+        return Task.Run(() =>
+        {
+            var list = store.LoadAll(_kind, out var rest);
+            return rest ?? Task.FromResult(list);
+        });
+    }
+
+    /// <summary>Delays before each retry of a failed recovery read. Instance-settable for tests.</summary>
+    internal IReadOnlyList<TimeSpan> RecoveryRetryDelays { get; set; } =
+        [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2)];
+
+    /// <summary>Test seam: replaces the retry's store read.</summary>
+    internal Func<Task<IReadOnlyList<RecoveredTranscript>>>? RereadAllForTest { get; set; }
+
+    /// <summary>
+    /// Hard cap on each of the recovery bookkeeping sets. <see cref="_settledDuringRecovery"/>
+    /// at the cap abandons the bulk read (a read that slow is not coming back usefully, and a
+    /// set it would consult cannot grow without bound while it hangs); <see cref="_provenAbsent"/>
+    /// at the cap forgets its oldest id, which costs only a re-read if that id is asked again.
+    /// </summary>
+    internal int MaxRecoverySetEntries { get; set; } = 4096;
+
+    /// <summary>Test seam: starts a late recovery from <paramref name="remainder"/> as RecoverFromStore does.</summary>
+    internal Task StartLateRecoveryForTest(Task<IReadOnlyList<RecoveredTranscript>> remainder)
+    {
+        lock (_entries) _recoveryIncomplete = true;
+        return FinishRecoveryAsync(remainder);
+    }
+
+    /// <summary>Sizes of the recovery bookkeeping sets (tests, health).</summary>
+    internal (int Settled, int ProvenAbsent) RecoverySetCounts
+    {
+        get { lock (_entries) return (_settledDuringRecovery.Count, _provenAbsent.Count); }
+    }
+
+    internal bool RecoveryAbandoned
+    {
+        get { lock (_entries) return _recoveryAbandoned; }
+    }
+
+    /// <summary>Records a settled id for a still-pending bulk read. Caller holds <c>_entries</c>.</summary>
+    private void NoteSettledLocked(string sessionId)
+    {
+        if (!_recoveryIncomplete || _recoveryAbandoned) return;
+        _settledDuringRecovery.Add(sessionId);
+        if (_settledDuringRecovery.Count > MaxRecoverySetEntries)
+        {
+            _recoveryAbandoned = true;
+            _settledDuringRecovery.Clear();
+            ServerLog.Log($"{_kind} transcript recovery abandoned (over {MaxRecoverySetEntries} ids settled while it ran)");
+        }
+    }
+
+    /// <summary>Records an id an individual read proved absent, FIFO-capped. Caller holds <c>_entries</c>.</summary>
+    private void NoteProvenAbsentLocked(string sessionId)
+    {
+        if (!_recoveryIncomplete || !_provenAbsent.Add(sessionId)) return;
+        _provenAbsentOrder.Enqueue(sessionId);
+        while (_provenAbsent.Count > MaxRecoverySetEntries && _provenAbsentOrder.TryDequeue(out var oldest))
+            _provenAbsent.Remove(oldest);
     }
 
     /// <summary>
@@ -272,8 +389,10 @@ internal sealed class AgentSessionJournal
         get { lock (_entries) return !_recoveryIncomplete; }
     }
 
-    // All three guarded by _entries.
+    // All guarded by _entries.
     private bool _recoveryIncomplete;
+    private bool _recoveryAbandoned;
+    private readonly Queue<string> _provenAbsentOrder = new();
 
     /// <summary>
     /// Ids decided while an incomplete recovery was still reading — forgotten (their file is
@@ -324,11 +443,11 @@ internal sealed class AgentSessionJournal
             if (entry is null)
             {
                 // Read in queue order after every earlier write: there is no such transcript.
-                if (_recoveryIncomplete) _provenAbsent.Add(sessionId);
+                NoteProvenAbsentLocked(sessionId);
                 return false;
             }
             if (_entries.ContainsKey(sessionId) || _reservedCreates.ContainsKey(sessionId)) return false;
-            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
+            NoteSettledLocked(sessionId);
             return _entries.TryAdd(sessionId, entry);
         }
     }
@@ -523,7 +642,7 @@ internal sealed class AgentSessionJournal
         {
             _reservedCreates.Remove(sessionId);
             // Its file is gone: a recovery read still running must not bring it back.
-            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
+            NoteSettledLocked(sessionId);
             // Only the entry whose transcript was deleted: an id can be registered again while
             // the delete is in flight, and that session is not the one being closed.
             return entry is not null

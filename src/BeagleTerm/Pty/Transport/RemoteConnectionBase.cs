@@ -78,6 +78,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>Fired when the bridge connection is lost. Raised at most once per bridge.</summary>
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+    /// <inheritdoc cref="ISessionBridge.Closed"/>
+    public event EventHandler? Closed;
+
+    private int _closedRaised;
+
+    /// <summary>
+    /// Raises <see cref="Closed"/> at most once. Each subclass's <see cref="Dispose"/> calls it
+    /// last, after its own teardown — a deliberate teardown unsubscribes the read loop first, so
+    /// <see cref="Disconnected"/> is never raised for it and this is the only signal it ends.
+    /// </summary>
+    protected void RaiseClosed()
+    {
+        if (Interlocked.Exchange(ref _closedRaised, 1) != 0) return;
+        try { Closed?.Invoke(this, EventArgs.Empty); }
+        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"[{GetType().Name}] Closed handler threw: {ex.Message}"); }
+    }
+
     public abstract void Dispose();
 
     // --- Subclass hooks -----------------------------------------------------

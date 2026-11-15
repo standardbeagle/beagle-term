@@ -38,6 +38,8 @@ public class TerminalAsciiFastPathTests
 
     private static BufferCell Cell(XTermTerminal t, int x, int y) => t.Buffer.Lines[t.Buffer.YBase + y]![x];
 
+    private static string? Link(XTermTerminal t, int x, int y) => t.Buffer.Lines[t.Buffer.YBase + y]!.GetHyperlink(x);
+
     [Fact]
     public void FastPath_IsOnByDefault()
     {
@@ -170,10 +172,10 @@ public class TerminalAsciiFastPathTests
 
         Feed(t, "ab\x1b]8;;https://example.test\x1b\\cd\x1b]8;;\x1b\\ef");
 
-        Assert.Null(Cell(t, 1, 0).Hyperlink);
-        Assert.Equal("https://example.test", Cell(t, 2, 0).Hyperlink);
-        Assert.Equal("https://example.test", Cell(t, 3, 0).Hyperlink);
-        Assert.Null(Cell(t, 4, 0).Hyperlink);
+        Assert.Null(Link(t, 1, 0));
+        Assert.Equal("https://example.test", Link(t, 2, 0));
+        Assert.Equal("https://example.test", Link(t, 3, 0));
+        Assert.Null(Link(t, 4, 0));
     }
 
     [Fact]
@@ -288,11 +290,12 @@ public class TerminalAsciiFastPathTests
             Assert.True(el.Length == al.Length, $"{context}: line {y} length");
             for (var x = 0; x < el.Length; x++)
             {
-                if (el[x] != al[x])
+                // The link is the line's, not the cell's (BufferCell's remarks), so compare it too.
+                if (el[x] != al[x] || el.GetHyperlink(x) != al.GetHyperlink(x))
                 {
                     Assert.Fail($"{context}: cell ({x},{y}) expected '{el[x].Content}' w{el[x].Width} " +
-                                $"cp{el[x].CodePoint} link={el[x].Hyperlink} attr={el[x].Attributes.Fg}/{el[x].Attributes.Bg}, " +
-                                $"was '{al[x].Content}' w{al[x].Width} cp{al[x].CodePoint} link={al[x].Hyperlink} " +
+                                $"cp{el[x].CodePoint} link={el.GetHyperlink(x)} attr={el[x].Attributes.Fg}/{el[x].Attributes.Bg}, " +
+                                $"was '{al[x].Content}' w{al[x].Width} cp{al[x].CodePoint} link={al.GetHyperlink(x)} " +
                                 $"attr={al[x].Attributes.Fg}/{al[x].Attributes.Bg}");
                 }
             }

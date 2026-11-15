@@ -51,7 +51,10 @@ function fromBytes(data: Uint8Array): string {
   return new TextDecoder().decode(data);
 }
 
-import { processStore, bytesToBase64 } from './process.svelte';
+import {
+  processStore, bytesToBase64,
+  PENDING_SPAWN_SILENCE_MS, MAX_PENDING_SPAWNS, MAX_RETAINED_EXITED_PROCESSES
+} from './process.svelte';
 import { interruptions } from './interruptions.svelte';
 
 describe('processStore', () => {
@@ -866,6 +869,74 @@ describe('processStore', () => {
       // Subsequent messages are ignored
       emit('process:spawned', { correlationId: 'x', processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1' });
       expect(processStore.getProcess('proc-2')).toBeUndefined();
+    });
+  });
+
+  // A page stays open for days; none of the per-process bookkeeping may outlive what it tracks.
+  describe('retention', () => {
+    function spawned(processId: string): void {
+      const cid = processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      emit('process:spawned', { correlationId: cid, processId, pid: 1, sessionManagerId: 'sm-1' });
+    }
+
+    it('drops a process id from the output listeners when its last subscriber leaves', () => {
+      const a = processStore.onOutput('proc-1', () => {});
+      const b = processStore.onOutput('proc-1', () => {});
+      expect(processStore.retainedCounts().outputListeners).toBe(1);
+      a();
+      expect(processStore.retainedCounts().outputListeners).toBe(1);
+      b();
+      expect(processStore.retainedCounts().outputListeners).toBe(0);
+      b(); // idempotent
+      expect(processStore.retainedCounts().outputListeners).toBe(0);
+    });
+
+    it('forgets a spawn whose reply never comes, on silence', () => {
+      vi.useFakeTimers();
+      try {
+        processStore.spawnProcess('sm-1', 'bash', 80, 24);
+        expect(processStore.retainedCounts().pendingSpawns).toBe(1);
+        vi.advanceTimersByTime(PENDING_SPAWN_SILENCE_MS + 1);
+        expect(processStore.retainedCounts()).toMatchObject({ pendingSpawns: 0, pendingSpawnDeadlines: 0 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('forgets a spawn the backend refused', () => {
+      const cid = processStore.spawnProcess('sm-1', 'nope', 80, 24);
+      emit('process:error', { correlationId: cid, error: 'not found' });
+      expect(processStore.retainedCounts()).toMatchObject({ pendingSpawns: 0, pendingSpawnDeadlines: 0 });
+    });
+
+    it('forgets the deadline of an answered spawn', () => {
+      spawned('proc-1');
+      expect(processStore.retainedCounts()).toMatchObject({ pendingSpawns: 0, pendingSpawnDeadlines: 0 });
+    });
+
+    it('caps spawns in flight, evicting the oldest', () => {
+      for (let i = 0; i < MAX_PENDING_SPAWNS + 10; i++) processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      expect(processStore.retainedCounts().pendingSpawns).toBe(MAX_PENDING_SPAWNS);
+      expect(processStore.retainedCounts().pendingSpawnDeadlines).toBe(MAX_PENDING_SPAWNS);
+    });
+
+    it('keeps only the most recent exited processes, and never a running one', () => {
+      spawned('alive');
+      const total = MAX_RETAINED_EXITED_PROCESSES + 20;
+      for (let i = 0; i < total; i++) {
+        spawned(`p-${i}`);
+        emit('process:exited', { processId: `p-${i}`, exitCode: 0 });
+      }
+      expect(processStore.retainedCounts().processes).toBe(MAX_RETAINED_EXITED_PROCESSES + 1);
+      expect(processStore.getProcess('alive')?.state).toBe('running');
+      expect(processStore.getProcess('p-0')).toBeUndefined();
+      expect(processStore.getProcess(`p-${total - 1}`)?.state).toBe('exited');
+    });
+
+    it('treats a confirmed kill as the end of the process', () => {
+      spawned('proc-k');
+      emit('process:killed', { processId: 'proc-k' });
+      expect(processStore.getProcess('proc-k')?.state).toBe('exited');
     });
   });
 });

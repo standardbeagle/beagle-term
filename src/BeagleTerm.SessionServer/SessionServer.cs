@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Management.Automation.Runspaces;
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Layout;
@@ -607,6 +606,18 @@ public sealed class SessionServer : IAsyncDisposable
     {
         Volatile.Write(ref _idleSinceTicks, 0);
         _idleKeptLogged = false;
+        _idleTrim?.Active();
+    }
+
+    // Compacts and trims memory once the daemon has been client-less for a while. Only Program
+    // enables it, for the reason it alone enables the spare host: the suite creates servers
+    // constantly, and each would schedule blocking collections in the test host.
+    private IdleMemoryTrimmer? _idleTrim;
+
+    internal void EnableIdleMemoryTrim()
+    {
+        if (!MemoryTrim.Enabled) return;
+        _idleTrim = new IdleMemoryTrimmer(() => _clients.IsEmpty);
     }
 
     private bool _idleKeptLogged;
@@ -647,7 +658,11 @@ public sealed class SessionServer : IAsyncDisposable
     private void NoteClientDisconnected()
     {
         // Only the transition to fully client-less (re)starts the idle clock.
-        if (_clients.IsEmpty) Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks);
+        if (_clients.IsEmpty)
+        {
+            Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks);
+            _idleTrim?.BecameIdle();
+        }
     }
 
     private void CheckIdle()
@@ -1308,127 +1323,37 @@ public sealed class SessionServer : IAsyncDisposable
             droppedWrites = _transcripts?.DroppedWrites ?? 0L
         };
 
+        var resources = HealthResources.Snapshot(_sessionManagers.Values, _operations,
+            _capabilities.FileTree.WatchCount, _capabilities.Db.ClientContainerCount,
+            _smHandler.TrackedExecutionCount);
+        var memory = HealthResources.Memory();
+
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers, persistence },
+                    sessionManagers, detachedSessionManagers, persistence, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers, persistence },
+                    sessionManagers, detachedSessionManagers, persistence, resources, memory },
                 cancellationToken);
         }
     }
 
-    private static readonly object _probeLock = new();
-    private static (string Status, string? Reason)? _lastProbeResult;
-    private static DateTime _lastProbeTime = DateTime.MinValue;
-    private static Task<(string Status, string? Reason)>? _probeInFlight;
-    private static readonly TimeSpan ProbeCacheTtl = TimeSpan.FromSeconds(5);
+    // Process-wide, as the probe it replaces was: readiness is a fact about this process's
+    // PowerShell SDK, not about one SessionServer instance.
+    private static readonly ReadinessProbe Readiness = ReadinessProbe.CreateDefault();
 
     /// <summary>
-    /// Probes whether the server can actually create new sessions by opening and immediately
-    /// closing a PowerShell runspace. Returns ("ok", null) when healthy, or ("degraded", reason)
-    /// when the process is alive but unable to serve new sessions (e.g., runspace pool exhausted).
-    /// Results are cached for 5 seconds so the open/close is not paid on every health call.
-    ///
-    /// <para>
-    /// The open runs through <see cref="PowerShellWarmup.Serialize"/>, because opening a runspace
-    /// alongside a host under construction (the daemon's prewarm, or an early <c>sm.connect</c>)
-    /// contends with it. That gate can be held for seconds, and a health answer must not be: while
-    /// a probe is in flight, the call answers immediately from the last completed probe — or,
-    /// before any has completed, "ok" — since a host being BUILT in this process is liveness,
-    /// not degradation. The probe keeps running and caches its result for the next call. Only
-    /// one probe is ever in flight, and no caller ever waits on it.
-    /// </para>
+    /// Whether the server can still create new sessions: ("ok", null), or ("degraded", reason)
+    /// when the process is alive but cannot serve new sessions. Recent evidence answers first,
+    /// and a real probe never blocks the caller — see <see cref="ReadinessProbe"/>.
     /// </summary>
-    internal static (string Status, string? Reason) ProbeReadiness()
-    {
-        Task<(string Status, string? Reason)> probe;
-        (string Status, string? Reason)? lastKnown;
-        bool started;
-        lock (_probeLock)
-        {
-            if (_lastProbeResult.HasValue && DateTime.UtcNow - _lastProbeTime < ProbeCacheTtl)
-            {
-                return _lastProbeResult.Value;
-            }
-
-            lastKnown = _lastProbeResult;
-            started = _probeInFlight is null || _probeInFlight.IsCompleted;
-            if (started)
-            {
-                _probeInFlight = Task.Run(RunReadinessProbe);
-                _probeWaitLogged = false;
-            }
-            probe = _probeInFlight!;
-        }
-
-        // A completed probe answers directly. RunReadinessProbe never throws (it maps faults to
-        // "degraded"), so Result is safe here. An in-flight one is NOT waited for: health is on
-        // the null ordering key precisely so it never parks a dispatch thread, and a watchdog
-        // polling it through a 6.5s cold prewarm used to pin one thread-pool thread per caller
-        // for ProbeWaitBudget each and log the same "still waiting" line every time.
-        if (probe.IsCompleted)
-            return probe.Result;
-
-        (string Status, string? Reason) answer = lastKnown ?? ("ok", (string?)null);
-        bool log;
-        lock (_probeLock)
-        {
-            log = !_probeWaitLogged;
-            _probeWaitLogged = true;
-        }
-        if (log)
-        {
-            ServerLog.Log("health probe still waiting on host construction; answering " +
-                $"'{answer.Status}' from {(lastKnown is null ? "liveness" : "the last completed probe")} " +
-                "until it completes (logged once per probe)");
-        }
-        return answer;
-    }
-
-    // Whether the "still waiting" line has been logged for the current in-flight probe.
-    private static bool _probeWaitLogged;
-
-    private static (string Status, string? Reason) RunReadinessProbe()
-    {
-        try
-        {
-            PowerShellWarmup.Serialize("probe", () =>
-            {
-                using var runspace = RunspaceFactory.CreateRunspace();
-                runspace.Open();
-                try { runspace.Close(); } catch { }
-                return true;
-            });
-            var result = ("ok", (string?)null);
-            CacheProbeResult(result);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            // Opaque reason on the wire; the exception text (paths, loader internals) stays in
-            // the server log — health is answered to any authenticated client.
-            RpcErrorScrub.LogFault("health probe", ex);
-            var result = ("degraded", (string?)"Runspace creation failed");
-            CacheProbeResult(result);
-            return result;
-        }
-    }
-
-    private static void CacheProbeResult((string Status, string? Reason) result)
-    {
-        lock (_probeLock)
-        {
-            _lastProbeResult = result;
-            _lastProbeTime = DateTime.UtcNow;
-        }
-    }
+    internal static (string Status, string? Reason) ProbeReadiness() => Readiness.Check();
 
     private async Task HandleAuth(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -1472,6 +1397,7 @@ public sealed class SessionServer : IAsyncDisposable
         _abandonedSweepTimer?.Dispose();
         _activityPublisher?.Dispose();
         _idleTimer?.Dispose();
+        _idleTrim?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
         // throwing step used to skip the rest — including closing and unlinking the listener, so
@@ -1600,23 +1526,37 @@ internal sealed class ServerClient : IAsyncDisposable
     private readonly NetworkStream? _stream;
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
+    // Where UTF-8 frames (WriteUtf8Async) go: the socket's stream, or the test writer's own.
+    private readonly Stream _rawOut;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     /// <summary>
     /// Safety cap on writes queued behind the one in progress. NOT the dead-peer detector — that
-    /// is <see cref="SendTimeout"/> on the write itself, plus the char budget below. Notifications
+    /// is <see cref="SendTimeout"/> on the write itself, plus the byte budget below. Notifications
     /// are fire-and-forget single writes (one <c>sm.output</c> per line, a filetree flush of up to
     /// 256 events, a burst of agent deltas), so a legitimate burst behind one slow write runs to
     /// hundreds or thousands; at 64 this cap dropped healthy clients mid-burst. It exists only to
     /// bound the queued closures of responses, whose text is not counted until serialized.
     /// </summary>
     internal const int MaxPendingWrites = 32_768;
-    internal const long MaxPendingWriteChars = 128L * 1024 * 1024;
 
-    /// <summary>Per-instance char budget; <see cref="MaxPendingWriteChars"/> unless a test narrows it.</summary>
-    internal long PendingWriteCharBudget { get; init; } = MaxPendingWriteChars;
+    /// <summary>
+    /// Bytes of queued frames a client may hold before it is dropped, counted as what they
+    /// retain: a queued string line is two bytes a char, a UTF-8 frame one a byte. It was 128M
+    /// CHARS (~256 MB of strings per client) when every frame was a string; PTY output now waits
+    /// as UTF-8 and each pump keeps at most one frame in flight, so 32 MB still clears any real
+    /// burst while bounding what one stalled client can pin.
+    /// </summary>
+    internal const long MaxPendingWriteBytes = 32L * 1024 * 1024;
+
+    /// <summary>Per-instance byte budget; <see cref="MaxPendingWriteBytes"/> unless a test narrows it.</summary>
+    internal long PendingWriteByteBudget { get; init; } = MaxPendingWriteBytes;
     private int _pendingWrites;
-    private long _pendingWriteChars;
+    private long _pendingWriteBytes;
     private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
+
+    // One send-timeout source per client, re-armed per write under _writeLock, instead of a new
+    // CancellationTokenSource and timer for every frame. Replaced only once it has fired.
+    private CancellationTokenSource _sendTimeout = new();
 
     /// <summary>
     /// Ceiling on a single newline-delimited frame. Sized to clear the largest legitimate inbound
@@ -1715,6 +1655,7 @@ internal sealed class ServerClient : IAsyncDisposable
         _stream = new NetworkStream(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
         _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
+        _rawOut = _stream;
     }
 
     /// <summary>
@@ -1725,6 +1666,7 @@ internal sealed class ServerClient : IAsyncDisposable
         Id = Guid.NewGuid().ToString("N");
         _reader = reader;
         _writer = writer;
+        _rawOut = writer.BaseStream;
     }
 
     /// <summary>
@@ -1797,13 +1739,13 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
     {
-        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeResponse(id, result), 0, cancellationToken);
+        await WriteCoreAsync(() => JsonRpcProtocol.SerializeResponse(id, result), null, default, 0, cancellationToken);
     }
 
     public async Task WriteErrorAsync(object? id, int code, string message,
         CancellationToken cancellationToken = default)
     {
-        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message), 0, cancellationToken);
+        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message), null, default, 0, cancellationToken);
     }
 
     /// <summary>
@@ -1813,7 +1755,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message, object? data,
         CancellationToken cancellationToken)
     {
-        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), 0, cancellationToken);
+        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), null, default, 0, cancellationToken);
     }
 
     // The reply forms: a JSON-RPC notification carries no id and must get no answer, so these
@@ -1832,22 +1774,38 @@ internal sealed class ServerClient : IAsyncDisposable
         => request.IsNotification ? Task.CompletedTask : WriteErrorAsync(request.Id, code, message, data, cancellationToken);
 
     public Task WriteLineAsync(string line, CancellationToken cancellationToken)
-        => WriteSerializedAsync(() => line, line.Length, cancellationToken);
+        => WriteCoreAsync(null, line, default, 2L * line.Length, cancellationToken);
 
-    private async Task WriteSerializedAsync(Func<string> serialize, int retainedChars,
-        CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes one already-framed, newline-terminated UTF-8 line (<see cref="OutputNotificationFrame"/>)
+    /// straight to the transport, under the same write lock, budget and send timeout as every other
+    /// frame, so it is ordered against them and torn by none. The caller keeps
+    /// <paramref name="frame"/> alive until the returned task completes and may reuse it after.
+    /// Like <see cref="WriteLineAsync"/> it never throws for a dead transport: check
+    /// <see cref="IsFaulted"/> afterwards.
+    /// </summary>
+    public Task WriteUtf8Async(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+        => WriteCoreAsync(null, null, frame, frame.Length, cancellationToken);
+
+    /// <summary>
+    /// The one write path. Exactly one of <paramref name="serialize"/> (a response, serialized only
+    /// once the writer is free), <paramref name="line"/> (a string line) or
+    /// <paramref name="utf8"/> (a UTF-8 frame) is the frame.
+    /// </summary>
+    private async Task WriteCoreAsync(Func<string>? serialize, string? line, ReadOnlyMemory<byte> utf8,
+        long retainedBytes, CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
         var count = Interlocked.Increment(ref _pendingWrites);
-        var chars = Interlocked.Add(ref _pendingWriteChars, retainedChars);
+        var bytes = Interlocked.Add(ref _pendingWriteBytes, retainedBytes);
         var lockTaken = false;
         try
         {
-            if (count > MaxPendingWrites || chars > PendingWriteCharBudget)
+            if (count > MaxPendingWrites || bytes > PendingWriteByteBudget)
             {
                 Console.Error.WriteLine($"Client {Id}: outbound backlog exceeded " +
-                    $"({count} writes, {chars} chars); dropping connection");
+                    $"({count} writes, {bytes} bytes); dropping connection");
                 MarkFaulted();
                 return;
             }
@@ -1860,7 +1818,6 @@ internal sealed class ServerClient : IAsyncDisposable
             await _writeLock.WaitAsync(cancellationToken);
             lockTaken = true;
             if (IsFaulted) return;
-            var line = serialize();
 
             // Bound the send: a half-open client (GUI died / VPN dropped without a FIN) leaves
             // the socket write blocked once its buffer fills. Without a timeout that write — and
@@ -1871,8 +1828,19 @@ internal sealed class ServerClient : IAsyncDisposable
             // that has started is written whole. A handler token can now be one request's
             // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
             // line on a connection that stays open — every later frame unparseable.
-            using var timeoutCts = new CancellationTokenSource(SendTimeout);
-            await _writer.WriteLineAsync(line.AsMemory(), timeoutCts.Token);
+            var timeout = ArmSendTimeout();
+            if (serialize is null && line is null)
+            {
+                // Past the StreamWriter, so whatever it holds must reach the stream first. The
+                // production writer auto-flushes every line, so this is only a test writer's case.
+                if (!_writer.AutoFlush) await _writer.FlushAsync(timeout);
+                await _rawOut.WriteAsync(utf8, timeout);
+            }
+            else
+            {
+                line ??= serialize!();
+                await _writer.WriteLineAsync(line.AsMemory(), timeout);
+            }
         }
         catch (OperationCanceledException) when (lockTaken)
         {
@@ -1890,13 +1858,26 @@ internal sealed class ServerClient : IAsyncDisposable
         finally
         {
             Interlocked.Decrement(ref _pendingWrites);
-            Interlocked.Add(ref _pendingWriteChars, -retainedChars);
+            Interlocked.Add(ref _pendingWriteBytes, -retainedBytes);
             // Semaphore may already be disposed if DisposeAsync raced us; swallow that.
             if (lockTaken)
             {
                 try { _writeLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    /// <summary>
+    /// The send timeout for the write about to start. Under <see cref="_writeLock"/> only.
+    /// <see cref="CancellationTokenSource.TryReset"/> stops the previous write's timer and fails
+    /// only if it ever fired — then that source is spent and a new one replaces it, so a timer
+    /// already queued can never cancel the next frame.
+    /// </summary>
+    private CancellationToken ArmSendTimeout()
+    {
+        if (!_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource();
+        _sendTimeout.CancelAfter(SendTimeout);
+        return _sendTimeout.Token;
     }
 
     /// <summary>

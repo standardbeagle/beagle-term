@@ -284,6 +284,32 @@ export function createDesktopRestore(deps: RestoreDeps) {
     detachedBindings.delete(desktopId);
   }
 
+  /**
+   * The desktop was shut down: nothing of it is left to rebind or re-verify. Its records used to
+   * stay in `recordedByDesktop` until a reload — one entry per desktop ever shut down in the page.
+   */
+  function forgetDesktop(desktopId: string) {
+    detachedBindings.delete(desktopId);
+    recordedByDesktop.delete(desktopId);
+  }
+
+  /**
+   * An agent chat's record was forgotten (it exited, was closed, failed to reattach): a reconnect
+   * must not re-verify it. Before this a chat closed in the page stayed in the set a reconnect
+   * re-verifies, and could be queued for restore again.
+   */
+  function dropAgent(sessionId: string) {
+    for (const [desktopId, entry] of recordedByDesktop) {
+      if (!entry.agents.some((a) => a.sessionId === sessionId)) continue;
+      recordedByDesktop.set(desktopId, { ...entry, agents: entry.agents.filter((a) => a.sessionId !== sessionId) });
+    }
+  }
+
+  /** Diagnostics and tests: how many desktops' records are held. */
+  function recordedDesktopCount(): number {
+    return recordedByDesktop.size;
+  }
+
   function shutdownBindings(desktopId: string) {
     return Array.from(detachedBindings.get(desktopId) ?? [], ([id, binding]) => ({
       id, sessionId: binding.sessionId, sessionManagerId: binding.sessionManagerId
@@ -2129,6 +2155,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     renderRestoredLayout,
     rememberDetached,
     forgetDetached,
+    forgetDesktop,
+    dropAgent,
+    recordedDesktopCount,
     shutdownBindings,
     rebindProcess,
     noteInlinePty,

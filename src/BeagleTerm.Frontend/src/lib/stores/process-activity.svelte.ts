@@ -110,6 +110,19 @@ function createProcessActivityStore() {
     for (const l of listeners) l.activity?.(id, undefined);
   }
 
+  /**
+   * The process ended: nothing of it is kept. `forget` alone (also the "user answered" path, which
+   * must not lose the latest notification) left one notification per process that ever raised one,
+   * for the life of the page.
+   */
+  function retire(id: string) {
+    forget(id);
+    if (!(id in notifications)) return;
+    const { [id]: _gone, ...rest } = notifications;
+    notifications = rest;
+    flushSync();
+  }
+
   return {
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
@@ -117,6 +130,8 @@ function createProcessActivityStore() {
     },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
+    /** The process exited (`process:exited`): its state and its latest notification both go. */
+    exited: retire,
     apply,
     applyNotify,
     /** The latest notification this process raised, if any. */
@@ -132,7 +147,7 @@ function createProcessActivityStore() {
       unsubs = [
         on<ActivityPayload>('process:activity', apply),
         on<NotifyPayload>('process:notify', applyNotify),
-        on<{ processId?: string }>('process:exited', (p) => p.processId && forget(p.processId))
+        on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId))
       ];
     },
     stop() {

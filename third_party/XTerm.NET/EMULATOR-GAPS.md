@@ -17,12 +17,15 @@ symptom to look for.
 | OSC 1 (icon name) | `HandleOsc` | Ignored | None in practice. |
 | OSC 9, 777, 1337 and any other OSC | `HandleOsc` | `Debug.WriteLine` only | Not interpreted. The raw payload is still delivered by `Terminal.OscReceived`, which is how a host reacts to notifications, progress or prompt marks. |
 | OSC 133 (shell integration) | `HandleOsc` → `ShellIntegration` | Only `A` (prompt start) is kept: `BufferLine.IsPromptStart`, re-emitted by `TerminalSerializer`. `B`, `C` and `D;<code>` are ignored | Command-end status is not recorded anywhere. A resize that reflows a line drops its mark. |
-| DCS (device control strings) | `EscapeSequenceParser` | **Not parsed.** The event is `[Obsolete]`, kept for source compatibility | Sixel, DECRQSS and tmux passthrough do nothing. |
+| DCS (device control strings) | `EscapeSequenceParser` | **Not parsed.** The event is `[Obsolete]`, kept for source compatibility. The payload is skipped up to ST / CAN / SUB | Sixel, DECRQSS and tmux passthrough do nothing. |
+| SOS / PM / APC strings | `EscapeSequenceParser` | Skipped up to ST / BEL / CAN / SUB, payload discarded | Deliberate: nothing here consumes them, and keeping a payload is an unbounded buffer. |
+| An OSC longer than `MaxOscPayloadChars`, more than 4 intermediates, more than 32 params | `EscapeSequenceParser` | Sequence dropped (params past 32 ignored) | Deliberate bounds against hostile output. |
+| More than 32 chars of combining marks on one cell; OSC 8 URI over 2083 / id over 250 chars | `InputHandler` | Further marks dropped; link not started | Deliberate bounds (VTE uses the same link limits). |
 
 ## Implemented, for contrast
 
 OSC 0/2 (title, raises `TitleChanged`), OSC 7 (cwd, raises `DirectoryChanged`), OSC 8 (hyperlinks,
-stored per cell), and the OSC 52 set path up to decoding.
+stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set path up to decoding.
 
 ## Fixed, to record when porting to the fork
 
@@ -36,6 +39,20 @@ stored per cell), and the OSC 52 set path up to decoding.
 - Insert mode (`CSI 4 h`) and ICH (`CSI n @`) shifted a line with a forward overlapping copy and
   smeared the line (`abcdef` + `XY` read `XYaaaaaaaa`). Fixed 2026-10-16; see `README.md`, "Local
   modifications".
+
+- Parser bounds and terminators (2026-11-13): SOS/PM/APC never ended (everything after one was
+  swallowed); `ESC \` after a DCS printed a `\`; ESC intermediates leaked into the next ESC
+  sequence (`ESC ( 0` `ESC 7` reset G0); a combining mark dropped its cell's hyperlink; huge
+  params wrapped negative. See `README.md`, "Local modifications", "Hostile input is bounded".
+
+- Alternate buffer lifetime (2026-11-14). The alternate buffer is created on first use and
+  released on leaving mode 1049 and on `Reset()` (RIS). Behaviour differences, all toward xterm:
+  each `CSI ? 1049 h` now enters a FRESH alternate buffer, so state a previous full-screen program
+  left on it — a scroll region (DECSTBM), line attributes, a cursor saved with DECSC
+  while in the alternate screen — no longer carries into the next one (the visible contents never
+  did: 1049 clears on entry); and RIS no longer leaves the old alternate screen's contents behind
+  for a later `CSI ? 47 h`. Modes 47 and 1047 keep their alternate buffer across switches as
+  before. See `README.md`, "Local modifications", "Cell memory and print-path allocation".
 
 ## Rule for new entries
 

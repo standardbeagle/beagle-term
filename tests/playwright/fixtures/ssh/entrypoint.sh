@@ -10,17 +10,20 @@ echo "==> SSH fixture starting (AUTH_MODE=${SSH_AUTH_MODE:-unknown})"
 # BEAGLETERM_INSTANCE, which picks its socket directory. setup.sh deploys the E2E backend's
 # instance (`e2e`); a daemon started from that directory WITHOUT the variable would bind the
 # default instance's socket, where the e2e backend never looks.
+# MALLOC_ARENA_MAX=2 and DOTNET_EnableDiagnostics_Debugger=0 mirror RemoteHostLayout.WithInstance,
+# so a fixture-started daemon has the same glibc arena cap, and leaves no clr-debug-pipe FIFOs in
+# /tmp when it is killed, like one the app launches.
 start_daemon() {
     local dir="$1" instance="$2"
     local dll="$dir/BeagleTerm.SessionServer.dll" bin="$dir/workspace-server"
     if [ -f "$dll" ]; then
         echo "==> Starting workspace server daemon (framework-dependent, instance $instance)..."
-        su -c "BEAGLETERM_INSTANCE=$instance PSHOME=/opt/microsoft/powershell/7 dotnet $dll --daemon" testuser &
+        su -c "BEAGLETERM_INSTANCE=$instance MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 PSHOME=/opt/microsoft/powershell/7 dotnet $dll --daemon" testuser &
         sleep 1
         echo "==> Workspace server started."
     elif [ -x "$bin" ]; then
         echo "==> Starting workspace server daemon (self-contained, instance $instance)..."
-        su -c "BEAGLETERM_INSTANCE=$instance $bin --daemon" testuser &
+        su -c "BEAGLETERM_INSTANCE=$instance MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 $bin --daemon" testuser &
         sleep 1
         echo "==> Workspace server started."
     fi

@@ -29,11 +29,11 @@ internal sealed class FileSystemObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleFileEntry"))
+        if (psObject.TypeNames.Contains("BeagleFileEntry"))
             return (ObjectKind.FileEntry, "fileGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleFileSearchResult"))
+        if (psObject.TypeNames.Contains("BeagleFileSearchResult"))
             return (ObjectKind.FileSearchResult, "fileGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleDiskUsageEntry"))
+        if (psObject.TypeNames.Contains("BeagleDiskUsageEntry"))
             return (ObjectKind.DiskUsageEntry, "fileGrid");
 
         return (null, null);

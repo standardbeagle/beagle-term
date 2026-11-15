@@ -33,6 +33,32 @@ export interface AcpPermissionPrompt {
   failure?: string;
 }
 
+/**
+ * Batch ids remembered as already marked. One is added per run of tools for the chat's whole life;
+ * only the CURRENT batch is ever looked up again (a batch closes for good when the agent writes),
+ * so the oldest can go.
+ */
+export const MAX_PLACED_BATCHES = 256;
+
+/** A Set that forgets its oldest entries beyond `cap`. */
+export class RecentSet<T> extends Set<T> {
+  private readonly cap: number;
+
+  constructor(cap: number) {
+    super();
+    this.cap = cap;
+  }
+
+  override add(value: T): this {
+    super.add(value);
+    if (this.size > this.cap) {
+      const oldest = this.values().next();
+      if (!oldest.done) this.delete(oldest.value);
+    }
+    return this;
+  }
+}
+
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
@@ -42,7 +68,7 @@ export function createAcpChatState() {
     /** Live view of the agent's work, built from the raw acp:update stream. */
     activity: createAcpActivity(),
     /** Tool batches already given a marker in the transcript. */
-    placedBatches: new Set<string>(),
+    placedBatches: new RecentSet<string>(MAX_PLACED_BATCHES) as Set<string>,
     /** The prompt on screen, or null. */
     get pendingPermission() { return pendingPermission; },
     set pendingPermission(v) { pendingPermission = v; },

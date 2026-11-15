@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using BeagleTerm.Utilities;
 using Microsoft.Win32.SafeHandles;
 
 namespace BeagleTerm.Pty.Transport;
@@ -324,7 +325,7 @@ internal static class DetachedProcessLauncher
             foreach (var argument in psi.ArgumentList)
             {
                 builder.Append(' ');
-                AppendArgument(builder, argument);
+                WindowsCommandLine.AppendArgument(builder, argument);
             }
             return builder.ToString();
         }
@@ -332,39 +333,6 @@ internal static class DetachedProcessLauncher
         private static void AppendQuoted(StringBuilder builder, string value)
         {
             builder.Append('"').Append(value).Append('"');
-        }
-
-        private static void AppendArgument(StringBuilder builder, string argument)
-        {
-            if (argument.Length > 0 && argument.IndexOfAny([' ', '\t', '"']) < 0)
-            {
-                builder.Append(argument);
-                return;
-            }
-
-            builder.Append('"');
-            for (var i = 0; i < argument.Length; i++)
-            {
-                var backslashes = 0;
-                while (i < argument.Length && argument[i] == '\\')
-                {
-                    backslashes++;
-                    i++;
-                }
-
-                if (i == argument.Length)
-                {
-                    // Trailing backslashes precede the closing quote, so they must be doubled.
-                    builder.Append('\\', backslashes * 2);
-                    break;
-                }
-
-                if (argument[i] == '"')
-                    builder.Append('\\', backslashes * 2 + 1).Append('"');
-                else
-                    builder.Append('\\', backslashes).Append(argument[i]);
-            }
-            builder.Append('"');
         }
 
         [StructLayout(LayoutKind.Sequential)]

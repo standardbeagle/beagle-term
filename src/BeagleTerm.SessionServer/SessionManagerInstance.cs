@@ -62,7 +62,7 @@ internal sealed class SessionManagerInstance : IDisposable
     public bool RunspaceAbandoned => _runspaceAbandoned;
     public bool IsStopping { get { lock (_processAdmission) return _stopping; } }
     internal Func<PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
-        = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
+        = PortaPtySpawn.SpawnAsync;
     private readonly ConsoleProcess _console;
     // Serializes command execution per session. The PowerShell runspace is non-reentrant:
     // two concurrent ExecuteAsync calls would issue overlapping BeginInvoke on one runspace,
@@ -283,7 +283,10 @@ internal sealed class SessionManagerInstance : IDisposable
             services: BeagleServices.Registrations,
             environmentVariables: environment,
             defaultPsBashRcContent: defaultPsBashRc,
-            sessionEnvironment: sessionEnvironment);
+            sessionEnvironment: sessionEnvironment,
+            // What ~/.bashrc defines, as bash itself read it: InitializeShellConfig waited for the
+            // probe, and a spare is built after a connect did.
+            shellAliases: UserShellEnvironment.Current?.ShellAliases);
 
     /// <summary>
     /// A session's own environment store (see the class remarks). Per host, never shared: a spare
@@ -1473,7 +1476,15 @@ internal sealed class ConsoleProcess
     private const int MaxHistoryEntries = 10000;
 
     private readonly object _lock = new();
-    private readonly Queue<HistoryEntryModel> _history = new();
+    // Each entry with the estimated size it is charged against the byte budget
+    // (ConsoleHistoryBudget): a count cap alone let one huge payload sit in a never-swept
+    // manager until ten thousand later entries evicted it.
+    private readonly Queue<(HistoryEntryModel Entry, long Bytes)> _history = new();
+    private readonly long _maxBytes;
+    private long _bytes;
+    // The highest seq evicted by either cap (0 = none). Seqs never go backwards, so a client
+    // holding entries at or below it knows the daemon no longer has what lay before them.
+    private long _evictedThroughSeq;
     private long _nextSeq = 1;
 
     /// <summary>The store this timeline is mirrored into, once bound; null keeps it memory-only.</summary>
@@ -1577,7 +1588,7 @@ internal sealed class ConsoleProcess
                 Seed(recovered);
 
             // Publish persistence only after its reset is accepted, before any live append.
-            var snapshot = _history.Select(Serialize).ToList();
+            var snapshot = _history.Select(s => Serialize(s.Entry)).ToList();
             try
             {
                 store.Reset(TranscriptKind, key, header, snapshot);
@@ -1606,14 +1617,14 @@ internal sealed class ConsoleProcess
 
     private void Seed(RecoveredTranscript recovered)
     {
-        var entries = new List<HistoryEntryModel>(recovered.Lines.Count);
+        var entries = new List<(HistoryEntryModel Entry, long Bytes)>(recovered.Lines.Count);
         foreach (var line in recovered.Lines)
         {
             try
             {
                 var p = JsonSerializer.Deserialize<PersistedEntry>(line, PersistJson);
                 if (p is null || !Enum.TryParse<HistoryEntryKind>(p.Kind, ignoreCase: true, out var kind)) continue;
-                entries.Add(new HistoryEntryModel
+                entries.Add((new HistoryEntryModel
                 {
                     Id = p.Id,
                     Seq = p.Seq,
@@ -1621,7 +1632,7 @@ internal sealed class ConsoleProcess
                     Kind = kind,
                     Data = p.Data,
                     ExecutionId = p.ExecutionId
-                });
+                }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId)));
             }
             catch (JsonException) { /* one bad line does not cost the transcript */ }
         }
@@ -1631,25 +1642,34 @@ internal sealed class ConsoleProcess
         // file written before appends were enqueued atomically with their seq can hold N+1 ahead
         // of N, and re-sequencing in file order would make that swap permanent. Stable, so a
         // file that is already in order (every one written since) is left exactly as it is.
-        entries = entries.OrderBy(e => e.Seq).ToList();
+        entries = entries.OrderBy(e => e.Entry.Seq).ToList();
 
-        // Newest MaxHistoryEntries only, re-sequenced from 1: the recovered seqs are only
-        // meaningful relative to one another, and a fresh monotonic run is what GetHistory promises.
-        var start = Math.Max(0, entries.Count - MaxHistoryEntries);
+        // The newest entries that fit BOTH caps, re-sequenced from 1: the recovered seqs are only
+        // meaningful relative to one another, and a fresh monotonic run is what GetHistory
+        // promises. The byte budget is the line's own length — it is already serialized.
+        var start = entries.Count;
+        long seeded = 0;
+        while (start > 0 && entries.Count - start < MaxHistoryEntries
+               && (start == entries.Count || seeded + entries[start - 1].Bytes <= _maxBytes))
+        {
+            start--;
+            seeded += entries[start].Bytes;
+        }
         var open = new HashSet<string>(StringComparer.Ordinal);
         for (var i = start; i < entries.Count; i++)
         {
-            var e = entries[i];
+            var (e, bytes) = entries[i];
             if (e.ExecutionId is { } xid)
             {
                 if (e.Kind == HistoryEntryKind.Command) open.Add(xid);
                 else if (e.Kind == HistoryEntryKind.Complete) open.Remove(xid);
             }
-            _history.Enqueue(new HistoryEntryModel
+            _history.Enqueue((new HistoryEntryModel
             {
                 Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind,
                 Data = e.Data, ExecutionId = e.ExecutionId
-            });
+            }, bytes));
+            _bytes += bytes;
         }
 
         foreach (var xid in open)
@@ -1681,8 +1701,10 @@ internal sealed class ConsoleProcess
         data = payload, executionId = e.ExecutionId
     }, PersistJson);
 
-    public ConsoleProcess(string sessionManagerId)
+    /// <param name="maxHistoryBytes">The timeline's byte budget; null takes <see cref="ConsoleHistoryBudget.MaxBytes"/>.</param>
+    public ConsoleProcess(string sessionManagerId, long? maxHistoryBytes = null)
     {
+        _maxBytes = maxHistoryBytes is > 0 ? maxHistoryBytes.Value : ConsoleHistoryBudget.MaxBytes;
         Model = new ProcessModel
         {
             Id = $"console-{sessionManagerId}",
@@ -1733,11 +1755,11 @@ internal sealed class ConsoleProcess
     /// </summary>
     public int? CompletionOf(string executionId)
     {
-        HistoryEntryModel[] entries;
+        (HistoryEntryModel Entry, long Bytes)[] entries;
         lock (_lock) entries = _history.ToArray();
         for (var i = entries.Length - 1; i >= 0; i--)
         {
-            var e = entries[i];
+            var e = entries[i].Entry;
             if (e.Kind != HistoryEntryKind.Complete
                 || !string.Equals(e.ExecutionId, executionId, StringComparison.Ordinal)) continue;
             return e.Data switch
@@ -1758,9 +1780,23 @@ internal sealed class ConsoleProcess
     {
         lock (_lock)
         {
-            return new List<HistoryEntryModel>(_history);
+            var copy = new List<HistoryEntryModel>(_history.Count);
+            foreach (var (entry, _) in _history) copy.Add(entry);
+            return copy;
         }
     }
+
+    /// <summary>Estimated bytes the timeline holds (see <see cref="ConsoleHistoryBudget"/>).</summary>
+    public long HistoryBytes { get { lock (_lock) return _bytes; } }
+
+    /// <summary>Entries the timeline holds.</summary>
+    public int HistoryCount { get { lock (_lock) return _history.Count; } }
+
+    /// <summary>
+    /// The highest seq either cap has evicted (0 = nothing evicted). Seqs stay monotonic across
+    /// eviction: what is missing below this is gone from the daemon, not renumbered.
+    /// </summary>
+    public long EvictedThroughSeq { get { lock (_lock) return _evictedThroughSeq; } }
 
     /// <summary>
     /// The user's "clear": forgets every entry up to now EXCEPT those of an execution that is
@@ -1794,32 +1830,37 @@ internal sealed class ConsoleProcess
             // written before the execution is released, and a clear landing in between must not
             // keep a finished command.
             var running = new Dictionary<string, bool>(StringComparer.Ordinal);
-            foreach (var e in _history)
+            foreach (var (e, _) in _history)
                 if (e.Kind == HistoryEntryKind.Complete && e.ExecutionId is { } done)
                     running[done] = false;
 
-            var kept = new List<HistoryEntryModel>();
-            foreach (var e in _history)
+            var kept = new List<(HistoryEntryModel Entry, long Bytes)>();
+            foreach (var slot in _history)
             {
-                if (e.ExecutionId is not { } xid) continue;
+                if (slot.Entry.ExecutionId is not { } xid) continue;
                 if (!running.TryGetValue(xid, out var live))
                     running[xid] = live = isRunning(xid);
-                if (live) kept.Add(e);
+                if (live) kept.Add(slot);
             }
             cleared = _history.Count - kept.Count;
 
             // Before the timeline is touched: a refused reset throws and leaves everything as it was.
             if (_store is { } store && _storeKey is { } key && _storeHeader is { } header)
             {
-                persisted = store.ResetAsync(TranscriptKind, key, header, kept.Select(Serialize).ToList(), ct);
+                persisted = store.ResetAsync(TranscriptKind, key, header, kept.Select(s => Serialize(s.Entry)).ToList(), ct);
                 _persistedThroughSeq = throughSeq;
             }
 
             _history.Clear();
-            foreach (var e in kept) _history.Enqueue(e);
+            _bytes = 0;
+            foreach (var slot in kept)
+            {
+                _history.Enqueue(slot);
+                _bytes += slot.Bytes;
+            }
 
             // Nothing recovered is left to draw a line under.
-            if (Recovery is { } recovery && !kept.Any(e => e.Seq <= recovery.ThroughSeq))
+            if (Recovery is { } recovery && !kept.Any(s => s.Entry.Seq <= recovery.ThroughSeq))
                 Recovery = null;
         }
 
@@ -1834,6 +1875,10 @@ internal sealed class ConsoleProcess
         // critical section. They used to be split (seq under the lock, serialize outside it,
         // enqueue under it again), so two concurrent appenders could persist N+1 before N, and
         // Seed re-sequences in file order: a restart made that swap permanent.
+        //
+        // Capped and weighed first, also outside the lock: an over-size payload is kept (and
+        // persisted) truncated, so the huge original is neither retained nor serialized here.
+        data = ConsoleHistoryBudget.Cap(data, out var bytes);
         JsonElement? payload = null;
         var serialized = false;
         var persist = true;
@@ -1855,7 +1900,7 @@ internal sealed class ConsoleProcess
 
         lock (_lock)
         {
-            var entry = AppendLocked(kind, data, executionId);
+            var entry = AppendLocked(kind, data, executionId, bytes);
             // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
             // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never
             // blocks (the store's writer does the I/O).
@@ -1876,7 +1921,12 @@ internal sealed class ConsoleProcess
     private static JsonElement? SerializePayload(object? data) =>
         data is null ? null : JsonSerializer.SerializeToElement(data, PersistJson);
 
-    private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null)
+    /// <param name="bytes">
+    /// The entry's estimated retained bytes, when the caller has already capped and weighed it
+    /// (<see cref="Append"/>); null weighs it here, for the daemon's own small system entries.
+    /// </param>
+    private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null,
+        long? bytes = null)
     {
         var entry = new HistoryEntryModel
         {
@@ -1887,9 +1937,18 @@ internal sealed class ConsoleProcess
             Data = data,
             ExecutionId = executionId
         };
-        _history.Enqueue(entry);
-        if (_history.Count > MaxHistoryEntries)
-            _history.Dequeue();
+        var size = bytes ?? ConsoleHistoryBudget.EntryBytes(data);
+        _history.Enqueue((entry, size));
+        _bytes += size;
+        // Oldest first, until both caps hold. The newest entry always stays: it is under the
+        // per-entry cap, which is far below any sane budget, and dropping what was just appended
+        // would make the append a silent no-op.
+        while (_history.Count > MaxHistoryEntries || (_bytes > _maxBytes && _history.Count > 1))
+        {
+            var (evicted, evictedBytes) = _history.Dequeue();
+            _bytes -= evictedBytes;
+            _evictedThroughSeq = evicted.Seq;
+        }
         return entry;
     }
 }

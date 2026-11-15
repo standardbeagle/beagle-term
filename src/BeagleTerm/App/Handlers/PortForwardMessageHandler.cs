@@ -76,9 +76,59 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             {
                 if (!set.TryRemove(sessionManagerId, out _) || !set.IsEmpty) continue;
                 _watchers.TryRemove(key, out _);
+                _orphanedOwners.TryRemove(key, out _);
                 if (_services.TryRemove(key, out var svc)) svc.Dispose();
             }
         }
+    }
+
+    // A connection key whose service was let go because its connection closed, with the owner
+    // to rebuild it for when the manager reconnects that key. Only keys somebody still watches.
+    private readonly ConcurrentDictionary<string, string> _orphanedOwners = new();
+
+    /// <summary>
+    /// The connection under a service is gone (a deliberate disconnect, a failed host, the
+    /// reconnect loop replacing it). The service used to stay in the table for as long as anyone
+    /// watched the key — pinning the dead connection, holding its forwards' local listeners open
+    /// on a tunnel that could carry nothing, and being handed back to the next request on that
+    /// key, which then talked to a disposed connection. Now it is disposed and dropped; a reconnect
+    /// rebuilds it for the same owner, and any later forward:* request rebuilds it on demand.
+    /// </summary>
+    private void OnServiceConnectionClosed(PortForwardService service)
+    {
+        lock (_lifecycle)
+        {
+            var key = service.ConnectionKey;
+            if (!_services.TryGetValue(key, out var current) || !ReferenceEquals(current, service)) return;
+            _services.TryRemove(key, out _);
+            if (_watchers.TryGetValue(key, out var set) && !set.IsEmpty)
+                _orphanedOwners[key] = service.SessionManagerId;
+            service.Dispose();
+        }
+    }
+
+    /// <summary>Services held, and keys awaiting a rebuild (diagnostics / tests).</summary>
+    internal (int Services, int Orphaned, int WatchedKeys) Counts
+        => (_services.Count, _orphanedOwners.Count, _watchers.Count);
+
+    /// <summary>Test seam: start a service for <paramref name="sessionManagerId"/> over a given connection.</summary>
+    internal void StartServiceForTest(string sessionManagerId, string connectionKey, WorkspaceConnection connection)
+    {
+        lock (_lifecycle)
+        {
+            AddWatcher(connectionKey, sessionManagerId);
+            StartService(sessionManagerId, connectionKey, connection);
+        }
+    }
+
+    /// <summary>Builds, records and starts the service for a key. Caller holds <see cref="_lifecycle"/>.</summary>
+    private PortForwardService StartService(string owner, string connectionKey, WorkspaceConnection connection)
+    {
+        _orphanedOwners.TryRemove(connectionKey, out _);
+        var svc = BuildService(owner, connectionKey, connection);
+        _services[connectionKey] = svc;
+        svc.Start();
+        return svc;
     }
 
     /// <summary>
@@ -91,18 +141,24 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     {
         lock (_lifecycle)
         {
-            if (!_services.TryRemove(e.Key, out var old)) return;
-            var owner = old.SessionManagerId;
-            old.Dispose();
-            var svc = BuildService(owner, e.Key, e.NewConnection);
-            _services[e.Key] = svc;
-            svc.Start();
+            string owner;
+            if (_services.TryRemove(e.Key, out var old))
+            {
+                owner = old.SessionManagerId;
+                old.Dispose();
+            }
+            else if (!_orphanedOwners.TryRemove(e.Key, out owner!))
+            {
+                return;
+            }
+            StartService(owner, e.Key, e.NewConnection);
         }
     }
 
     private PortForwardService BuildService(string sessionManagerId, string connectionKey, WorkspaceConnection connection)
         => new(sessionManagerId, connectionKey, connection,
-            (type, payload) => FanOut(connectionKey, sessionManagerId, type, payload), _policy);
+            (type, payload) => FanOut(connectionKey, sessionManagerId, type, payload), _policy,
+            OnServiceConnectionClosed);
 
     private void FanOut(string connectionKey, string owner, string type, object? payload)
     {
@@ -226,10 +282,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             }
 
             AddWatcher(key, sessionManagerId);
-            var svc = BuildService(sessionManagerId, key, connection);
-            _services[key] = svc;
-            svc.Start();
-            return svc;
+            return StartService(sessionManagerId, key, connection);
         }
     }
 
@@ -249,6 +302,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
                 svc.Dispose();
             _services.Clear();
             _watchers.Clear();
+            _orphanedOwners.Clear();
         }
     }
 }

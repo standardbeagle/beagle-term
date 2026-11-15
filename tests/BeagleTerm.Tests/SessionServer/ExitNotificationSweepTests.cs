@@ -61,6 +61,65 @@ public class ExitNotificationSweepTests
         Assert.Equal(1, handler.PruneExitedProcesses());
     }
 
+    /// <summary>
+    /// Output reached EOF while the child lived on (the read loop then gives up waiting for an
+    /// exit), and the child exited later. Only the read loop ever reported an exit, and it had
+    /// already ended without a code — so <c>onExited</c> never ran: no <c>process.exited</c>, an
+    /// operation record stuck at Running, a suspension entry never removed. The exit event now
+    /// reports when it arrives second.
+    /// </summary>
+    [Fact]
+    public async Task ExitAfterTheReadLoopEnded_IsStillReported_Once()
+    {
+        var pty = new EofThenLaterExitPty();
+        var reports = 0;
+        var reported = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var process = new ManagedProcess(NewModel("p-late-exit"), pty, onExited: (_, _, code) =>
+        {
+            Interlocked.Increment(ref reports);
+            reported.TrySetResult(code);
+        })
+        { ExitWaitPolls = 1 };
+        process.AttachAndStartReading(null);
+
+        // The read loop ends with nothing known: not reported, and not prunable (not Exited).
+        await WaitUntilAsync(() => process.ExitReported, TimeSpan.FromSeconds(5));
+        Assert.NotEqual(ProcessModelState.Exited, process.Model.State);
+        Assert.False(reported.Task.IsCompleted);
+
+        pty.ExitNow(9);
+
+        Assert.Equal(9, await reported.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(process.ExitReported);
+        pty.ExitNow(9); // a duplicate event changes nothing
+        Assert.Equal(1, Volatile.Read(ref reports));
+
+        process.Dispose();
+    }
+
+    /// <summary>
+    /// A process disposed wholesale (its manager swept or stopped) never reaches OnProcessExited,
+    /// and the prune took its index entry but left its operation record Running — a state Reap
+    /// never collects — for the daemon's lifetime.
+    /// </summary>
+    [Fact]
+    public void Prune_OfADisposedProcess_FinishesItsOperationRecord()
+    {
+        var operations = new OperationStore();
+        var pty = new OpenReaderPty();
+        var process = new ManagedProcess(NewModel("p-swept"), pty, onExited: null);
+        var handler = new ProcessRpcHandler(new(), new(), operations: operations);
+        handler.SeedProcessForTest(process);
+        operations.Begin("process", "p-swept", "sm", "pwsh");
+        process.AttachAndStartReading(null);
+
+        process.Dispose();
+
+        Assert.Equal(1, handler.PruneExitedProcesses());
+        Assert.Equal(0, operations.RunningCount);
+        Assert.True(operations.Get(OperationStore.IdForProcess("p-swept"))!.IsDone);
+    }
+
     private static ProcessModel NewModel(string id) => new()
     {
         Id = id,
@@ -100,6 +159,30 @@ public class ExitNotificationSweepTests
             ProcessExited?.Invoke(this, (PtyExitedEventArgs)Activator.CreateInstance(
                 typeof(PtyExitedEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
                 binder: null, args: new object[] { code }, culture: null)!);
+    }
+
+    /// <summary>A PTY whose output is at EOF at once while its child stays alive until <see cref="ExitNow"/>.</summary>
+    private sealed class EofThenLaterExitPty : IPtyConnection
+    {
+        private volatile bool _exited;
+
+        public Stream ReaderStream => Stream.Null;
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4243;
+        public int ExitCode => 9;
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+        public bool WaitForExit(int ms) => _exited;
+        public void Kill() { }
+        public void Resize(int cols, int rows) { }
+        public void Dispose() { }
+
+        public void ExitNow(int code)
+        {
+            _exited = true;
+            ProcessExited?.Invoke(this, (PtyExitedEventArgs)Activator.CreateInstance(
+                typeof(PtyExitedEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null, args: new object[] { code }, culture: null)!);
+        }
     }
 
     private sealed class BlockingReader : Stream

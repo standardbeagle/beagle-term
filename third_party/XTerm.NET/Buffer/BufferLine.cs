@@ -10,6 +10,16 @@ namespace XTerm.Buffer;
 public class BufferLine : IEnumerable<BufferCell>
 {
     private BufferCell[] _cells;
+
+    /// <summary>
+    /// OSC 8 hyperlink target per column, or null for the whole line when no cell on it has ever
+    /// carried one since it was last blanked — which is nearly every line. Kept beside
+    /// <see cref="_cells"/> rather than in each cell (see <see cref="BufferCell"/>'s remarks), and
+    /// moved with the cells by every operation that moves them: copy, fill, resize, clone,
+    /// recycle. Every cell in a link run shares one string reference.
+    /// </summary>
+    private string?[]? _links;
+
     private int _length;
     private bool _isWrapped;
     private LineAttribute _lineAttribute;
@@ -97,7 +107,9 @@ public class BufferLine : IEnumerable<BufferCell>
     }
 
     /// <summary>
-    /// Gets or sets a cell at a specific column.
+    /// Gets or sets a cell at a specific column. Setting a cell clears the column's hyperlink —
+    /// a cell value does not carry one; use <see cref="SetCell(int, ref BufferCell, string?)"/>
+    /// to write both.
     /// </summary>
     public BufferCell this[int index]
     {
@@ -112,21 +124,81 @@ public class BufferLine : IEnumerable<BufferCell>
             if (index >= 0 && index < _length)
             {
                 _cells[index] = value;
+                if (_links is not null)
+                    _links[index] = null;
                 Cache = null;
             }
         }
     }
 
     /// <summary>
-    /// Sets a cell at a specific column.
+    /// Sets a cell at a specific column, clearing the column's hyperlink.
     /// </summary>
     public void SetCell(int index, ref BufferCell cell)
     {
         if (index >= 0 && index < _length)
         {
             _cells[index] = cell;
+            if (_links is not null)
+                _links[index] = null;
             Cache = null;
         }
+    }
+
+    /// <summary>
+    /// Sets a cell and its OSC 8 hyperlink target (null for none) at a specific column.
+    /// </summary>
+    public void SetCell(int index, ref BufferCell cell, string? hyperlink)
+    {
+        if (index >= 0 && index < _length)
+        {
+            _cells[index] = cell;
+            SetLinkUnchecked(index, hyperlink);
+            Cache = null;
+        }
+    }
+
+    /// <summary>
+    /// The OSC 8 hyperlink target of the cell at <paramref name="index"/>, or null when it is not
+    /// part of a link (or the column is out of range).
+    /// </summary>
+    /// <remarks>
+    /// Line state keyed by column rather than cell state, but the meaning is the same: OSC 8 opens
+    /// a run, the cells written inside it carry the target, and the closing sequence ends the run.
+    /// Without it stored, a link exists only as a transient event — it cannot be hit-tested,
+    /// survive a redraw, or be serialized.
+    /// </remarks>
+    public string? GetHyperlink(int index)
+    {
+        var links = _links;
+        return links is not null && (uint)index < (uint)_length ? links[index] : null;
+    }
+
+    /// <summary>Sets the OSC 8 hyperlink target (null for none) of the cell at <paramref name="index"/>.</summary>
+    public void SetHyperlink(int index, string? hyperlink)
+    {
+        if (index >= 0 && index < _length)
+        {
+            SetLinkUnchecked(index, hyperlink);
+            Cache = null;
+        }
+    }
+
+    /// <summary>
+    /// True when the line keeps a hyperlink table — some cell on it has carried a link since it
+    /// was last blanked. False means <see cref="GetHyperlink"/> is null for every column.
+    /// </summary>
+    public bool HasHyperlinks => _links is not null;
+
+    private void SetLinkUnchecked(int index, string? hyperlink)
+    {
+        if (hyperlink is null)
+        {
+            if (_links is not null)
+                _links[index] = null;
+            return;
+        }
+        (_links ??= new string?[_cells.Length])[index] = hyperlink;
     }
 
     /// <summary>
@@ -163,6 +235,14 @@ public class BufferLine : IEnumerable<BufferCell>
             Array.Copy(_cells, newCells, cols);
             _cells = newCells;
         }
+        if (_links is not null)
+        {
+            // Truncating drops the links of the columns cut off; extending leaves the new ones
+            // unlinked, as the fill cell has no link.
+            var newLinks = new string?[cols];
+            Array.Copy(_links, newLinks, Math.Min(cols, _length));
+            _links = newLinks;
+        }
         Cache = null;
         _length = cols;
     }
@@ -174,6 +254,7 @@ public class BufferLine : IEnumerable<BufferCell>
     internal void ResetToBlank(BufferCell fillCell, bool isWrapped)
     {
         Array.Fill(_cells, fillCell, 0, _length);
+        _links = null;
         _isWrapped = isWrapped;
         _lineAttribute = LineAttribute.Normal;
         ClearPromptMarks();
@@ -181,7 +262,7 @@ public class BufferLine : IEnumerable<BufferCell>
     }
 
     /// <summary>
-    /// Fills a range of cells with a specific cell.
+    /// Fills a range of cells with a specific cell. The filled columns lose their hyperlinks.
     /// </summary>
     public void Fill(BufferCell fillCell, int startCol = 0, int endCol = -1)
     {
@@ -192,14 +273,35 @@ public class BufferLine : IEnumerable<BufferCell>
         {
             _cells[i] = fillCell;
         }
+
+        if (_links is not null)
+        {
+            if (startCol <= 0 && endCol >= _length)
+            {
+                _links = null; // the whole line: no link survives, so no table is needed
+            }
+            else
+            {
+                for (int i = Math.Max(startCol, 0); i < endCol && i < _length; i++)
+                    _links[i] = null;
+            }
+        }
         Cache = null;
     }
 
     /// <summary>
-    /// Copies cells from another line.
+    /// Copies cells, with their hyperlinks, from another line (or this one: <paramref name="applyInReverse"/>
+    /// copies back to front, for an overlapping shift right).
     /// </summary>
     public void CopyCellsFrom(BufferLine src, int srcCol, int destCol, int length, bool applyInReverse)
     {
+        // Links travel with their cells. With neither line holding a table there is nothing to
+        // move; with only the destination holding one, the copied-over columns lose theirs.
+        if (src._links is not null)
+            _links ??= new string?[_cells.Length];
+        var srcLinks = src._links;
+        var links = _links;
+
         if (applyInReverse)
         {
             for (int i = length - 1; i >= 0; i--)
@@ -207,6 +309,8 @@ public class BufferLine : IEnumerable<BufferCell>
                 if (destCol + i < _length && srcCol + i < src._length)
                 {
                     _cells[destCol + i] = src._cells[srcCol + i];
+                    if (links is not null)
+                        links[destCol + i] = srcLinks?[srcCol + i];
                 }
             }
         }
@@ -217,6 +321,8 @@ public class BufferLine : IEnumerable<BufferCell>
                 if (destCol + i < _length && srcCol + i < src._length)
                 {
                     _cells[destCol + i] = src._cells[srcCol + i];
+                    if (links is not null)
+                        links[destCol + i] = srcLinks?[srcCol + i];
                 }
             }
         }
@@ -271,6 +377,7 @@ public class BufferLine : IEnumerable<BufferCell>
         {
             newLine._cells[i] = _cells[i];
         }
+        newLine._links = (string?[]?)_links?.Clone();
         newLine.Cache = this.Cache;
         return newLine;
     }
@@ -290,6 +397,7 @@ public class BufferLine : IEnumerable<BufferCell>
         {
             _cells[i] = line._cells[i];
         }
+        _links = (string?[]?)line._links?.Clone();
         _isWrapped = line._isWrapped;
         _lineAttribute = line._lineAttribute;
         this.Cache = line.Cache;

@@ -31,6 +31,15 @@ public interface ISessionBridge : IDisposable
 
     /// <summary>Fired when the bridge connection is lost.</summary>
     event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+    /// <summary>
+    /// Fired once when the bridge is disposed, deliberately or not. Distinct from
+    /// <see cref="Disconnected"/>, which reports a LOST link and is deliberately not raised for a
+    /// teardown (the connection unsubscribes its own read loop before closing). Anything that keeps
+    /// per-bridge state must release it on this too, or every deliberate disconnect leaves an entry
+    /// behind. The default, for a bridge that never reports it, raises nothing.
+    /// </summary>
+    event EventHandler? Closed { add { } remove { } }
 }
 
 /// <summary>

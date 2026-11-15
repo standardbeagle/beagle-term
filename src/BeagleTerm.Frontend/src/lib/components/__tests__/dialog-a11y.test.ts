@@ -34,7 +34,10 @@ vi.mock('$lib/stores/messages', () => ({
     if (!handlers.has(type)) handlers.set(type, new Set());
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
-  })
+  }),
+  // The autocomplete requests its list through rpc.ts, which needs these too.
+  onConnectionChange: vi.fn(() => () => {}),
+  discardQueued: vi.fn()
 }));
 
 import AuthDialog from '../AuthDialog.svelte';
@@ -160,15 +163,21 @@ describe('modal dialogs', () => {
       mode: 'popup',
       onSelectConnection: vi.fn(), onRunCommand: vi.fn(), onClose: vi.fn()
     });
-    // The $effect that subscribes to the list runs a tick after mount; emit into it, then let
-    // the re-render land.
+    // The list is a correlated request sent on mount; answer it with the request's id, then
+    // let the re-render land.
     await settled();
+    const request = mockSend.mock.calls.find(([type]) => type === 'connections:list');
+    expect(request).toBeDefined();
+    const { correlationId } = request![1] as { correlationId: string };
     handlers.get('connections:list:result')?.forEach((h) => h({
+      correlationId,
       connections: [
         { kind: 'ssh', name: 'prod', uri: 'ssh://prod' },
         { kind: 'wsl', name: 'Ubuntu', uri: 'wsl://Ubuntu' }
       ]
     }));
+    // The reply resolves a promise the component awaits; let it resume before rendering.
+    await Promise.resolve();
     await tick();
     pretendVisible(root);
 

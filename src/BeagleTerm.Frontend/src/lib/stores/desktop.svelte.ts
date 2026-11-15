@@ -47,14 +47,14 @@ import { restartInlinePty } from './inline-pty-restart';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { taskStore } from './tasks.svelte';
+import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { effectiveSplit, paneOf, renderableExecutions } from './desktop-executions';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
 export { insertBySortOrder };
-
-const MAX_OUTPUTS = 10000;
 
 /** What an inline terminal spawned — enough to send the same spawn again (see registerInlineSpawn). */
 export interface InlineSpawnRequest {
@@ -472,8 +472,8 @@ function createDesktopStore() {
       desktopUnreadCounts = n;
     }
 
-    const newOutputs = [...exec.outputs, ...items];
-    if (newOutputs.length > MAX_OUTPUTS) newOutputs.splice(0, newOutputs.length - MAX_OUTPUTS);
+    // Bounded by count and by size (execution-output-cap.ts): one huge record keeps its tail.
+    const newOutputs = appendCappedOutputs(exec.outputs, items);
 
     const newExec = { ...exec, outputs: newOutputs };
     const newExecs = current.executions.map((e) => (e.id === executionId ? newExec : e));
@@ -603,13 +603,7 @@ function createDesktopStore() {
     hasProcessStates: () => processStates.size > 0,
     processStateEntries: () => processStates.entries(),
     getDesktopUnreadCount: (id) => desktopUnreadCounts.get(id) ?? 0,
-    clearDesktopUnread: (id) => {
-      if (desktopUnreadCounts.has(id)) {
-        const n = new Map(desktopUnreadCounts);
-        n.delete(id);
-        desktopUnreadCounts = n;
-      }
-    },
+    clearDesktopUnread: (id) => clearDesktopUnread(id),
     incrementDesktopUnread: (id, count) => {
       const prev = desktopUnreadCounts.get(id) ?? 0;
       const n = new Map(desktopUnreadCounts);
@@ -726,7 +720,27 @@ function createDesktopStore() {
       membership.rememberDetached(desktop);
     }
     attentionStore.forgetDesktop(id);
+    // Unread is a TAB badge, and the tab is gone; output while detached never counts (see
+    // appendOutputToExecution). The dock and the split stay: they are how the desktop is shown,
+    // and a reattach brings back the same processes under the same ids.
+    clearDesktopUnread(id);
     core.closeDesktop(id);
+  }
+
+  function clearDesktopUnread(id: string) {
+    if (!desktopUnreadCounts.has(id)) return;
+    const n = new Map(desktopUnreadCounts);
+    n.delete(id);
+    desktopUnreadCounts = n;
+  }
+
+  /** Forgets a desktop's split preference, in this page and in the browser profile. */
+  function forgetSplitPref(desktopId: string) {
+    if (desktopId in splitRatios) {
+      const { [desktopId]: _gone, ...rest } = splitRatios;
+      splitRatios = rest;
+    }
+    try { localStorage.removeItem(SPLIT_KEY + desktopId); } catch { /* best effort */ }
   }
 
   /**
@@ -757,13 +771,19 @@ function createDesktopStore() {
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
+    // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
+    // written back on every save for a desktop that no longer exists), its tab badge, its split.
+    dockStore.forgetDesktop(id);
+    clearDesktopUnread(id);
+    forgetSplitPref(id);
     // Its processes are gone, tab or detached: so is everything the page held for them. A shut
     // down desktop used to leave every process's transcript, routes and terminal bindings behind.
     const processIds = desktop
       ? desktop.processes.map((p) => p.id)
       : membership.detachedProcessIds(id);
     for (const processId of processIds) retireProcessRuntime(processId);
-    restore.forgetDetached(id);
+    restore.forgetDesktop(id);
+    taskStore.forgetDesktop(id);
     membership.forgetDetached(id);
     core.forgetDesktop(id);
     return true;
@@ -771,6 +791,7 @@ function createDesktopStore() {
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */
   function forgetAgentSession(sessionId: string) {
+    restore.dropAgent(sessionId);
     send('desktop:forgetAttachment', { id: sessionId });
   }
 
@@ -1641,6 +1662,8 @@ function createDesktopStore() {
     for (const executionId of [...pendingInlineSpawns.keys()]) clearInlineSpawn(executionId);
     abandonedInlineSpawns.clear();
     processStates = new Map();
+    desktopUnreadCounts = new Map();
+    splitRatios = {};
     desktops = [];
     activeDesktopId = null;
     // Everything else this store remembers goes too. Leaving these behind meant a re-initialize

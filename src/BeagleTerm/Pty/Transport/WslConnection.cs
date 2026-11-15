@@ -1158,5 +1158,6 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _state = WslConnectionState.Disconnected;
         CleanupProcess();
+        RaiseClosed();
     }
 }

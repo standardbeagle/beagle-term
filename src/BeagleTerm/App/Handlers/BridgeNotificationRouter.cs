@@ -101,6 +101,10 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// Whether a wired manager still exists — a second guard for a host-wide notice, behind the
     /// forgetting that <paramref name="registry"/> drives.
     /// </param>
+    /// <param name="fastPath">
+    /// Whether <see cref="HotMethods"/> take the fast frame (<see cref="BridgeFastPath"/>); null
+    /// takes the process-wide switch.
+    /// </param>
     /// <param name="registry">
     /// When given, a manager that leaves it is forgotten on every bridge. Ids used to be wired and
     /// never removed, so a bridge two tabs had shared stayed ambiguous after one of them closed,
@@ -111,8 +115,10 @@ internal sealed class BridgeNotificationRouter : IDisposable
         IReadOnlyDictionary<string, string> methodToFrontendType,
         IReadOnlySet<string>? hostWideMethods = null,
         Func<string, bool>? isLive = null,
-        SessionTransportRegistry? registry = null)
+        SessionTransportRegistry? registry = null,
+        bool? fastPath = null)
     {
+        _fastPath = fastPath ?? BridgeFastPath.Enabled;
         _sender = sender;
         _methodToFrontendType = methodToFrontendType;
         _hostWideMethods = hostWideMethods ?? new HashSet<string>();
@@ -241,6 +247,17 @@ internal sealed class BridgeNotificationRouter : IDisposable
                 }
 
                 var sessionManagerId = entry.SessionManagerId;
+
+                // Fast path: a chunk of output is written straight into its frontend frame —
+                // the same frame the slow path below builds, without re-parsing the params into
+                // a dictionary and serializing that again (BridgeFastPath). The routing decisions
+                // above (host-wide fan-out, the one-manager injection rule) are untouched.
+                if (_fastPath && p.ValueKind == JsonValueKind.Object && HotMethods.Contains(e.Method)
+                    && TrySendFast(frontendType, p, sessionManagerId))
+                {
+                    return;
+                }
+
                 if (sessionManagerId is not null && p.ValueKind == JsonValueKind.Object)
                 {
                     string? rawExecutionId = null;
@@ -259,6 +276,10 @@ internal sealed class BridgeNotificationRouter : IDisposable
         };
 
         EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => Unwire(bridge);
+        // A deliberate disconnect (TeardownBridge, the stale-connection removal in a connect)
+        // unsubscribes the read loop before closing, so Disconnected never fires for it and the
+        // entry — with its subscriptions and the bridge itself — used to stay here for good.
+        EventHandler onClosed = (_, _) => Unwire(bridge);
 
         lock (entry.Subscriptions)
         {
@@ -268,8 +289,38 @@ internal sealed class BridgeNotificationRouter : IDisposable
             entry.Subscriptions.Add(_tracker.Track(
                 () => bridge.Disconnected += onDisconnected,
                 () => bridge.Disconnected -= onDisconnected));
+            entry.Subscriptions.Add(_tracker.Track(
+                () => bridge.Closed += onClosed,
+                () => bridge.Closed -= onClosed));
         }
     }
+
+    /// <summary>
+    /// The notifications that arrive once per chunk of output, and so take the fast path. The
+    /// daemon's method names: <c>sm.output</c> → <c>sm:output</c>, <c>sm.object</c> →
+    /// <c>sm:object</c>, <c>sm.error</c> → <c>sm:exec:error</c> (SmHandler);
+    /// <c>process.output</c> → <c>process:output</c> (ProcessHandler). A method missing from a
+    /// router's map is never forwarded, so listing all of them here is harmless.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> HotMethods = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "sm.output", "sm.object", "sm.error", "process.output",
+    };
+
+    private readonly bool _fastPath;
+
+    /// <summary>
+    /// The fast frame for an object payload. The slow path's two object cases, both covered:
+    /// with one known manager, the params plus <c>sessionId</c> if absent (the
+    /// <see cref="CorrelationTuple"/>'s <c>executionId</c> is read FROM the params, so merging it
+    /// never adds anything); with none, the params as they are. False sends nothing and the caller
+    /// takes the slow path — a fast-path fault degrades to the old cost, never to a lost chunk.
+    /// </summary>
+    private bool TrySendFast(string frontendType, JsonElement p, string? sessionManagerId) =>
+        _sender.TrySendObjectFrame(frontendType, p, sessionManagerId, executionId: null);
+
+    /// <summary>How many bridges have forwarding wired (diagnostics and tests).</summary>
+    internal int WiredBridgeCount => _wiredBridges.Count;
 
     public void Dispose() => _tracker.Dispose();
 }

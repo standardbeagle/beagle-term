@@ -20,11 +20,11 @@ internal sealed class DbObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleDbSession"))
+        if (psObject.TypeNames.Contains("BeagleDbSession"))
             return (ObjectKind.DbSession, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleDbQueryResult"))
+        if (psObject.TypeNames.Contains("BeagleDbQueryResult"))
             return (ObjectKind.DbQueryResult, "dbResultGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleDbTable"))
+        if (psObject.TypeNames.Contains("BeagleDbTable"))
             return (ObjectKind.DbTable, null);
 
         return (null, null);

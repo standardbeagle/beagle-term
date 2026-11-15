@@ -323,6 +323,37 @@ public sealed class FileTreeWatchTests : IDisposable
     }
 
     /// <summary>
+    /// The watch's native half (Directory.Exists + the watcher's construction) runs under the
+    /// 30s list/stat deadline, and disconnect cleanup runs after a 5s drain — so cleanup can walk
+    /// this client's watches before the install lands. The install re-checked only server-wide
+    /// shutdown, and the watch then lived (an inotify instance, a timer, a dead client's
+    /// notifications) until the daemon exited. Cleanup is modelled here as having already started
+    /// and walked, which is exactly the state such a late install finds.
+    /// </summary>
+    [Fact]
+    public async Task Watch_InstalledAfterItsClientsDisconnectCleanup_IsUndone()
+    {
+        var client = new CapturingClient();
+        client.ServerClient.MarkDisconnectCleanupStarted();
+        _handler.CleanupClient(client.Id);
+
+        var installs = 0;
+        _handler.WatchInstalledForTest = () => Interlocked.Increment(ref installs);
+        try
+        {
+            await DispatchWatchOnlyAsync(client, requestId: 2).WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            _handler.WatchInstalledForTest = null;
+        }
+
+        // It reached the install (the race is real) and then took itself back out.
+        Assert.Equal(1, Volatile.Read(ref installs));
+        Assert.Equal(0, _handler.WatchCount);
+    }
+
+    /// <summary>
     /// Runs <paramref name="work"/> on a dedicated thread (TaskCreationOptions.LongRunning
     /// bypasses the thread pool). A test that orchestrates handler-internal ordering must not
     /// depend on the same pool the surrounding suite is contending for.

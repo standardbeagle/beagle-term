@@ -137,6 +137,9 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             _correlationIds.TryRemove(request.SessionId, out _);
             // Nothing was created, so nothing held belongs to a chat: drop it, and stop holding.
             lock (_holdGate) _held.Remove(request.SessionId);
+            // An agent that died in its handshake was recorded as exited; nobody will close a
+            // session that was never created, so that record would be kept for good.
+            _exited.TryRemove(request.SessionId, out _);
             throw;
         }
     }
@@ -212,9 +215,44 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     /// <summary>
     /// Sessions whose agent exited on its own, so a later close can tell "already over" from
-    /// "never held". Removed by that close; bounded by the sessions this process ever ran.
+    /// "never held". Removed by that close or by a failed create, and capped at
+    /// <see cref="MaxExitedRemembered"/> (oldest forgotten first): an exited chat the user never
+    /// closes would otherwise be remembered for the life of the session server.
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _exited = new();
+    private readonly Queue<string> _exitedOrder = new(); // guarded by _exitedGate
+    private readonly object _exitedGate = new();
+
+    /// <summary>
+    /// Exited sessions remembered for <see cref="CloseSessionAsync"/>. Forgetting one only means a
+    /// late close of it is answered "not found" instead of "already over".
+    /// </summary>
+    public const int MaxExitedRemembered = 1024;
+
+    internal int ExitedRememberedCount => _exited.Count;
+
+    private void RememberExited(string sessionId)
+    {
+        lock (_exitedGate)
+        {
+            if (!_exited.TryAdd(sessionId, 0))
+                return;
+            _exitedOrder.Enqueue(sessionId);
+
+            // Every remembered id has an entry in the order queue, so this always terminates
+            // at the cap. Entries for ids a close already removed are skipped as they come up.
+            while (_exited.Count > MaxExitedRemembered && _exitedOrder.TryDequeue(out var oldest))
+                _exited.TryRemove(oldest, out _);
+
+            // Closes leave stale entries behind; never let them outnumber the live ones.
+            if (_exitedOrder.Count > 2 * MaxExitedRemembered)
+            {
+                var live = _exitedOrder.Where(_exited.ContainsKey).ToList();
+                _exitedOrder.Clear();
+                foreach (var id in live) _exitedOrder.Enqueue(id);
+            }
+        }
+    }
 
     public Task AbortAsync(string sessionId, CancellationToken ct = default)
     {
@@ -307,7 +345,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     // yet and would otherwise drop the one event telling it the agent is gone.
     private void OnExited(string sessionId)
     {
-        _exited[sessionId] = 0;
+        RememberExited(sessionId);
         Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
     }
 
@@ -327,7 +365,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
         _tracker.Dispose();
         _correlationIds.Clear();
-        _exited.Clear();
+        lock (_exitedGate)
+        {
+            _exited.Clear();
+            _exitedOrder.Clear();
+        }
         lock (_holdGate) _held.Clear();
     }
 }

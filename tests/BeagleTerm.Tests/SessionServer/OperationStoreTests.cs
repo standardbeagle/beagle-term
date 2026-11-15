@@ -207,4 +207,60 @@ public class OperationStoreTests
         Assert.Same(running, store.Get("op-running"));
         Assert.Null(store.Get("op-done-0"));
     }
+
+    /// <summary>
+    /// The cap is a hard promise. Records stuck at Running (an exit nobody reported) are never
+    /// reaped, and "never evict a running one" let the store grow past MaxRecords for the daemon's
+    /// lifetime. With nothing finished to drop, the OLDEST running record goes.
+    /// </summary>
+    [Fact]
+    public void Begin_AtTheCapWithEveryRecordRunning_StaysAtTheCap_EvictingTheOldest()
+    {
+        var store = NewStore();
+        for (var i = 0; i < OperationStore.MaxRecords; i++)
+        {
+            store.Begin("process", $"stuck-{i}", "sm1", null);
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        Assert.Equal(OperationStore.MaxRecords, store.RunningCount);
+
+        var fresh = store.Begin("process", "fresh", "sm1", null);
+
+        Assert.Equal(OperationStore.MaxRecords, store.Count);
+        Assert.Null(store.Get("op-stuck-0"));
+        Assert.NotNull(store.Get("op-stuck-1"));
+        Assert.Same(fresh, store.Get("op-fresh"));
+    }
+
+    /// <summary>
+    /// An evicted running record must SETTLE, not vanish: a waiter on it used to sit out its whole
+    /// timeout (operation.wait allows an hour) and a subscriber was never told anything. It ends as
+    /// Lost — the record is gone, not the process — and is announced once, like any other ending.
+    /// </summary>
+    [Fact]
+    public async Task EvictingARunningRecord_SettlesItsWaiters_AndAnnouncesItAsLost()
+    {
+        var store = NewStore();
+        var announced = new List<OperationStore.Operation>();
+        store.Finished = announced.Add;
+        var oldest = store.Begin("process", "stuck-0", "sm1", null);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        for (var i = 1; i < OperationStore.MaxRecords; i++) store.Begin("process", $"stuck-{i}", "sm1", null);
+
+        var waiter = store.WaitAsync(oldest, TimeSpan.FromHours(1), CancellationToken.None);
+        Assert.False(waiter.IsCompleted);
+
+        store.Begin("process", "fresh", "sm1", null);
+
+        Assert.True(await waiter.WaitAsync(Bound));
+        Assert.Equal(OperationStore.States.Lost, oldest.State);
+        Assert.True(oldest.IsDone);
+        Assert.NotNull(oldest.FinishedAt);
+        Assert.Same(oldest, Assert.Single(announced));
+
+        // A late exit for the evicted resource is not a second ending.
+        store.Complete("stuck-0", 0, null);
+        Assert.Equal(OperationStore.States.Lost, oldest.State);
+        Assert.Single(announced);
+    }
 }

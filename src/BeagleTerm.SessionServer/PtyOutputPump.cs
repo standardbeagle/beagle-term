@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -47,7 +49,14 @@ internal sealed class PtyOutputPump
     private readonly PtyScreen _screen;
     private readonly bool _hasScreen;
     private readonly string _label;
-    private readonly Func<string, string> _serializeOutput;
+    private readonly OutputNotificationFrame _frame;
+
+    /// <summary>
+    /// Most raw bytes one notification carries when a backlog drains as a run of chunks
+    /// (<see cref="DetachOutputRing.TryPeekRun"/>). A page: a run never crosses one, and its frame
+    /// (~44 KB of base64, in a 64 KB pooled buffer) stays off the large object heap.
+    /// </summary>
+    internal const int MaxCoalescedBytes = DetachOutputRing.PageSize;
 
     // Serializes the two deliverers (the resume paint/replay, and the post-append drain).
     // Dropped, never disposed: disposing a SemaphoreSlim abandons its queued async waiters (an
@@ -76,13 +85,13 @@ internal sealed class PtyOutputPump
 
     /// <param name="label">"Session id" / "Process id" — names the PTY in the daemon log.</param>
     /// <param name="hasScreen">Screen mode (a terminal) or pipes mode (a line protocol).</param>
-    /// <param name="serializeOutput">Builds the output notification for one base64 chunk.</param>
+    /// <param name="frame">The output notification each chunk (or run of chunks) is sent as.</param>
     public PtyOutputPump(string label, bool hasScreen, int cols, int rows,
-        long ringMaxBytes, int ringMaxChunks, Func<string, string> serializeOutput)
+        long ringMaxBytes, int ringMaxChunks, OutputNotificationFrame frame)
     {
         _label = label;
         _hasScreen = hasScreen;
-        _serializeOutput = serializeOutput;
+        _frame = frame;
         // A pipe's ring is replayed from its head, so the head is kept on a line boundary.
         _ring = new DetachOutputRing(ringMaxBytes, ringMaxChunks, lineProtocol: !hasScreen);
         _screen = new PtyScreen(label, cols, rows);
@@ -107,6 +116,9 @@ internal sealed class PtyOutputPump
     public int BufferedChunkCount { get { lock (_lock) return _ring.Count; } }
 
     public long DroppedBytes { get { lock (_lock) return _ring.DroppedBytes; } }
+
+    /// <summary>Storage the ring holds (pages + slots), as opposed to what it buffers. Diagnostics and tests.</summary>
+    internal long RingRetainedBytes { get { lock (_lock) return _ring.RetainedBytes; } }
 
     /// <summary>Exposed for the dispose-does-not-strand-a-waiter test only.</summary>
     internal SemaphoreSlim DeliverGateForTest => _deliverGate;
@@ -248,25 +260,34 @@ internal sealed class PtyOutputPump
         try
         {
             ServerClient? client = null;
-            string? snapshot = null;
+            byte[]? snapshot = null;
+            int snapshotLength = 0;
             long watermark = -1;
             if (_hasScreen)
             {
                 lock (_lock)
                 {
                     client = _client;
-                    snapshot = client is null ? null : _screen.TrySerialize();
+                    snapshot = client is null ? null : _screen.TrySerializeUtf8(out snapshotLength);
                     // Captured with the snapshot, under the lock that also guards Append and the
                     // screen feed: it names exactly the chunks this snapshot reflects.
                     watermark = _ring.NewestSeq;
                 }
             }
 
-            if (client is not null && snapshot is not null && await TrySendAsync(client, snapshot))
+            if (snapshot is not null)
             {
-                // Only what the snapshot covers: chunks appended DURING the send are on neither
-                // the painted screen nor anywhere else if the whole ring is cleared.
-                lock (_lock) _ring.DropThrough(watermark);
+                byte[] frame;
+                int frameLength;
+                try { frame = _frame.Rent(snapshot.AsSpan(0, snapshotLength), out frameLength); }
+                finally { ArrayPool<byte>.Shared.Return(snapshot); }
+
+                if (await TrySendAsync(client!, frame, frameLength))
+                {
+                    // Only what the snapshot covers: chunks appended DURING the send are on neither
+                    // the painted screen nor anywhere else if the whole ring is cleared.
+                    lock (_lock) _ring.DropThrough(watermark);
+                }
             }
         }
         finally
@@ -284,15 +305,14 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Takes one chunk read from the PTY into the ring (and the screen, in screen mode) under one
-    /// lock, so the two can never disagree about what has been seen. Returns it as the base64 the
-    /// ring holds. Call <see cref="DeliverAsync"/> after it.
+    /// lock, so the two can never disagree about what has been seen. The ring copies the bytes;
+    /// the caller may reuse <paramref name="buffer"/> at once. Call <see cref="DeliverAsync"/> after it.
     /// </summary>
-    public string Append(byte[] buffer, int count)
+    public void Append(byte[] buffer, int count)
     {
-        var data = Convert.ToBase64String(buffer, 0, count);
         lock (_lock)
         {
-            _ring.Append(data, count);
+            _ring.Append(buffer.AsSpan(0, count));
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
             //
@@ -310,7 +330,6 @@ internal sealed class PtyOutputPump
         // so a stamp that led the feed let a poll in between pair the new time with the old screen
         // and keep that wrong verdict until the next chunk.
         Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
-        return data;
     }
 
     /// <summary>
@@ -340,6 +359,14 @@ internal sealed class PtyOutputPump
     /// Drains the ring to the holder. A no-op while nobody holds it, while forwarding is paused,
     /// and while a claim's hold is pending. A chunk counts as delivered only once its send is
     /// confirmed, so a send into a dead transport keeps the tail for the next attach.
+    ///
+    /// <para>
+    /// A backlog drains as runs of adjacent chunks (up to <see cref="MaxCoalescedBytes"/> each),
+    /// one notification per run: every consumer appends a notification's bytes to one stream
+    /// (xterm's writer, the <c>/claude</c> line splitter with its streaming decoder), so fewer,
+    /// larger notifications carry exactly the same bytes in the same order. The live case — the
+    /// client keeps up — is one chunk per notification, as before.
+    /// </para>
     /// </summary>
     public async Task DeliverAsync()
     {
@@ -348,65 +375,25 @@ internal sealed class PtyOutputPump
         {
             while (true)
             {
-                ServerClient client;
-                long droppedBytes;
-                long unannouncedPipeBytes = 0;
-                long claimEpoch;
-                bool hasChunk;
-                string data = "";
-                long seq = -1;
-                lock (_lock)
+                var next = TakeNext();
+                if (next.UnannouncedPipeBytes > 0)
                 {
-                    if (!_forwarding || _client is not { } attached)
-                        return; // detached, backgrounded or never attached: the ring keeps it
-                    if (_paintPending)
-                        return; // claimed but not yet resumed: the paint / reply must land first
-                    client = attached;
-                    claimEpoch = _claimEpoch;
-
-                    // A truncation marker goes first, where the gap occurred. Only PEEKED here and
-                    // committed after a confirmed send, so a failed send does not swallow it.
-                    droppedBytes = _ring.PendingDropBytes;
-                    // Screen mode only: a pipe's bytes are its line protocol, and a human-readable
-                    // marker spliced into them is a corrupt line in someone's JSONL. Settle the
-                    // counter so it does not accumulate, and say so in the daemon log instead.
-                    if (!_hasScreen && droppedBytes > 0)
-                    {
-                        _ring.CommitDropMarker(droppedBytes);
-                        unannouncedPipeBytes = droppedBytes;
-                        droppedBytes = 0;
-                    }
-                    // Screen mode consumes the ring; pipes mode reads past a watermark and keeps it.
-                    hasChunk = droppedBytes == 0 && (_hasScreen
-                        ? _ring.TryPeek(out data, out seq)
-                        : _ring.TryPeekAfter(_deliveredThroughSeq, out data, out seq));
-                    if (droppedBytes == 0 && !hasChunk && unannouncedPipeBytes == 0)
-                        return; // fully drained
-                }
-
-                if (unannouncedPipeBytes > 0)
-                {
-                    ServerLog.Log($"{_label}: pipes ring evicted {unannouncedPipeBytes} bytes; " +
+                    ServerLog.Log($"{_label}: pipes ring evicted {next.UnannouncedPipeBytes} bytes; " +
                         "no marker is written into a protocol stream");
-                    if (!hasChunk) return;
                 }
+                if (next.Frame is null) return; // fully drained, or nobody to deliver to
 
-                if (droppedBytes > 0)
-                {
-                    if (!await TrySendAsync(client, DetachOutputRing.BuildDropMarkerData(droppedBytes)))
-                        return; // not committed — retried on the next attach
-                    lock (_lock) _ring.CommitDropMarker(droppedBytes);
-                    continue; // the marker does not consume a chunk
-                }
+                if (!await TrySendAsync(next.Client!, next.Frame, next.FrameLength))
+                    return; // not committed: the marker or the chunks stay, replayed on the next attach
 
-                if (!await TrySendAsync(client, data))
-                    return; // write failed: the chunk stays, replayed on the next attach
                 lock (_lock)
                 {
-                    if (_hasScreen)
-                        _ring.RemoveOldest(seq);
-                    else if (claimEpoch == _claimEpoch && seq > _deliveredThroughSeq)
-                        _deliveredThroughSeq = seq;
+                    if (next.MarkerBytes > 0)
+                        _ring.CommitDropMarker(next.MarkerBytes); // the marker does not consume a chunk
+                    else if (_hasScreen)
+                        _ring.RemoveThrough(next.Seq);
+                    else if (next.ClaimEpoch == _claimEpoch && next.Seq > _deliveredThroughSeq)
+                        _deliveredThroughSeq = next.Seq;
                 }
             }
         }
@@ -416,24 +403,79 @@ internal sealed class PtyOutputPump
         }
     }
 
+    /// <summary>What one pass of the drain sends: a frame and what a confirmed send of it settles.</summary>
+    private readonly record struct PendingSend(
+        ServerClient? Client, byte[]? Frame, int FrameLength, long Seq, long MarkerBytes,
+        long ClaimEpoch, long UnannouncedPipeBytes);
+
     /// <summary>
-    /// Sends one output notification. A dead transport (the VPN blip this buffer exists for)
-    /// releases the client so the unsent chunk is retained and replayed on reattach, rather than
-    /// consumed and lost. False when the send failed.
+    /// Under the lock: decides what goes next and builds its frame. The frame is built HERE, not
+    /// after the lock is released, because the ring's span is only valid until the next append —
+    /// an eviction can hand its page back to the pool.
     /// </summary>
-    private async Task<bool> TrySendAsync(ServerClient client, string data)
+    private PendingSend TakeNext()
+    {
+        lock (_lock)
+        {
+            if (!_forwarding || _client is not { } client)
+                return default; // detached, backgrounded or never attached: the ring keeps it
+            if (_paintPending)
+                return default; // claimed but not yet resumed: the paint / reply must land first
+
+            // A truncation marker goes first, where the gap occurred. Only PEEKED here and
+            // committed after a confirmed send, so a failed send does not swallow it.
+            var droppedBytes = _ring.PendingDropBytes;
+            long unannouncedPipeBytes = 0;
+            // Screen mode only: a pipe's bytes are its line protocol, and a human-readable
+            // marker spliced into them is a corrupt line in someone's JSONL. Settle the
+            // counter so it does not accumulate, and say so in the daemon log instead.
+            if (!_hasScreen && droppedBytes > 0)
+            {
+                _ring.CommitDropMarker(droppedBytes);
+                unannouncedPipeBytes = droppedBytes;
+                droppedBytes = 0;
+            }
+
+            if (droppedBytes > 0)
+            {
+                var marker = _frame.Rent(DetachOutputRing.BuildDropMarker(droppedBytes), out var markerLength);
+                return new PendingSend(client, marker, markerLength, -1, droppedBytes, _claimEpoch, 0);
+            }
+
+            // Screen mode consumes the ring (everything in it is undelivered, so read from the
+            // head); pipes mode reads past a watermark and keeps it.
+            if (!_ring.TryPeekRun(_hasScreen ? -1 : _deliveredThroughSeq, MaxCoalescedBytes,
+                    out var run, out var seq))
+                return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
+
+            var frame = _frame.Rent(run, out var frameLength);
+            return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes);
+        }
+    }
+
+    /// <summary>
+    /// Sends one output notification and returns <paramref name="frame"/> to the pool. A dead
+    /// transport (the VPN blip this buffer exists for) releases the client so the unsent chunk is
+    /// retained and replayed on reattach, rather than consumed and lost. False when the send failed.
+    /// </summary>
+    private async Task<bool> TrySendAsync(ServerClient client, byte[] frame, int length)
     {
         try
         {
-            await client.WriteLineAsync(_serializeOutput(data), CancellationToken.None);
+            await client.WriteUtf8Async(frame.AsMemory(0, length), CancellationToken.None);
         }
         catch (Exception ex)
         {
-            // Defensive: WriteLineAsync swallows transport errors today, but don't rely on it.
+            // Defensive: the write swallows transport errors today, but don't rely on it.
             ServerLog.Log($"{_label} output delivery threw: {ex.Message}");
         }
+        finally
+        {
+            // The write has completed (or failed): nothing reads the frame any more.
+            ArrayPool<byte>.Shared.Return(frame);
+        }
 
-        // WriteLineAsync marks the client faulted (and returns) on a dead transport.
+        // The write marks the client faulted (and returns) on a dead transport.
         if (client.IsFaulted)
         {
             lock (_lock)

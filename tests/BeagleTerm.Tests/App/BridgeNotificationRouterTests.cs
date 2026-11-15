@@ -327,6 +327,31 @@ public class BridgeNotificationRouterTests
         Assert.Equal("s-existing", payload.GetProperty("sessionId").GetString());
     }
 
+    /// <summary>
+    /// A bridge closed deliberately (a disconnect, a connect replacing a stale connection) never
+    /// raises Disconnected — the read loop is unsubscribed first — so its entry, subscriptions and
+    /// the bridge object itself stayed in the table for the life of the window, one per disconnect.
+    /// </summary>
+    [Fact]
+    public void DeliberatelyClosedBridge_IsUnwired_AndReleased()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridges = Enumerable.Range(0, 5).Select(_ => new FakeBridge()).ToList();
+        foreach (var b in bridges) router.WireIfNeeded(b, sessionManagerId: Guid.NewGuid().ToString());
+        Assert.Equal(5, router.WiredBridgeCount);
+
+        foreach (var b in bridges) b.FireClosed();
+
+        Assert.Equal(0, router.WiredBridgeCount);
+        Assert.All(bridges, b =>
+        {
+            Assert.Equal(0, b.NotificationSubscribers);
+            Assert.Equal(0, b.DisconnectedSubscribers);
+            Assert.Equal(0, b.ClosedSubscribers);
+        });
+    }
+
     private sealed class RecordingTransport : IMessageTransport
     {
         private readonly ConcurrentQueue<string> _messages = new();
@@ -346,8 +371,14 @@ public class BridgeNotificationRouterTests
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+        public event EventHandler? Closed;
+
         public int NotificationSubscribers => NotificationReceived?.GetInvocationList().Length ?? 0;
         public int DisconnectedSubscribers => Disconnected?.GetInvocationList().Length ?? 0;
+        public int ClosedSubscribers => Closed?.GetInvocationList().Length ?? 0;
+
+        /// <summary>A deliberate close: no Disconnected, only Closed (as Dispose raises it).</summary>
+        public void FireClosed() => Closed?.Invoke(this, EventArgs.Empty);
 
         public void FireNotification(string method, JsonElement @params)
         {

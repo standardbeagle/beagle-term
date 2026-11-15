@@ -35,11 +35,19 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
 
     public event Action<string>? MessageReceived;
 
+    /// <summary>Sent after the outbound queue dropped messages; the page reloads on it (messages.ts).</summary>
+    internal const string OverflowedNotice = """{"type":"transport:overflowed","payload":{}}""";
+
     public PhotinoTransport(PhotinoWindow window)
     {
         _window = window;
         _inbound = new SerialMessagePump("PhotinoTransport.inbound", DeliverInbound);
-        _outbound = new SerialMessagePump("PhotinoTransport.outbound", DeliverOutbound);
+        // A message the outbound pump refuses is gone — a reply, a completion, a slice of a PTY
+        // stream — and the page cannot see the gap. Over WebSocket the same overflow reaps the
+        // client, and its reconnect restores the page from the backend; this native bridge has no
+        // reconnect, so the pump tells the page to reload instead, once the backlog has drained.
+        _outbound = new SerialMessagePump("PhotinoTransport.outbound", DeliverOutbound,
+            lossNotice: OverflowedNotice);
         _window.RegisterWebMessageReceivedHandler(OnMessageReceived);
     }
 

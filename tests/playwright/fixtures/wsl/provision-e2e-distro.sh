@@ -110,6 +110,26 @@ EOF
     chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.bashrc"
 fi
 
+# A personal alias the way a developer writes one: in ~/.bashrc, for a program on the interactive
+# PATH only. `cdsp` (alias for `claude --dangerously-skip-permissions`) was "not found on the
+# host's PATH" on every host with no ~/.psbashrc, because ps-bash read aliases from that file
+# alone. alias-pty-routing.spec types `bt-cdsp` and expects the program, its TTY and its pinned
+# flag. bt-argv waits for a line so the terminal is still there to be read.
+install -d -o "$E2E_USER" -g "$E2E_USER" "$E2E_HOME/.local" "$E2E_HOME/.local/bin"
+cat > "$E2E_HOME/.local/bin/bt-argv" <<'EOF'
+#!/bin/sh
+[ -t 0 ] && echo "TTY:true" || echo "TTY:false"
+for a in "$@"; do printf 'ARGV:%s\n' "$a"; done
+read -r _
+EOF
+chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.local/bin/bt-argv"
+chmod 0755 "$E2E_HOME/.local/bin/bt-argv"
+marker='# beagle-e2e: bashrc alias (bt-cdsp)'
+grep -qF "$marker" "$E2E_HOME/.bashrc" 2>/dev/null || \
+    printf '\n%s\nexport PATH="$HOME/.local/bin:$PATH"\nalias bt-cdsp='"'"'bt-argv --dangerously-skip-permissions'"'"'\n' \
+        "$marker" >> "$E2E_HOME/.bashrc"
+chown "$E2E_USER:$E2E_USER" "$E2E_HOME/.bashrc"
+
 echo "$E2E_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/$E2E_USER"
 chmod 0440 "/etc/sudoers.d/$E2E_USER"
 

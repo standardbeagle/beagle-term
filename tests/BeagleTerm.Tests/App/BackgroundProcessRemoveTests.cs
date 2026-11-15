@@ -29,8 +29,7 @@ public sealed class BackgroundProcessRemoveTests
         var transport = new CreateSessionDispatchTests.RecordingTransport();
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         var handler = new BackgroundExecutionHandler(new MessageSender(transport, options),
-            container.BackgroundManager, container.SessionContextManager, options,
-            new ConcurrentDictionary<string, string>());
+            container.BackgroundManager, container.SessionContextManager, options);
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 

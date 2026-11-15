@@ -62,6 +62,21 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     }
 
     /// <summary>
+    /// <see cref="TryReport(Action)"/> with its state passed in, so a caller reporting once per
+    /// output line or object can use a static lambda instead of allocating a closure (and its
+    /// delegate) per report. Same lock, same contract.
+    /// </summary>
+    public bool TryReport<TState>(TState state, Action<TState> report)
+    {
+        lock (_reportLock)
+        {
+            if (IsSettled) return false;
+            report(state);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Claims the one terminal report and makes it (<paramref name="report"/>) under the same lock
     /// <see cref="TryReport"/> takes, so it is the last thing reported about this execution.
     /// False: someone already made it, and <paramref name="report"/> did not run.

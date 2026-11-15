@@ -48,7 +48,26 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
 
         WireSessionExited();
         WireSessionUnverified();
+        WireSessionClosed();
         StartSweepTimer();
+    }
+
+    /// <summary>
+    /// A CLOSED session never raises <c>SessionExited</c> — <c>CloseSession</c> detaches its events
+    /// before disposing it — so its <c>pty:created</c> marker and backgrounded flag were dropped by
+    /// nothing, one entry per closed terminal for the life of the window. A deferred exit is left
+    /// alone: it still owes the frontend its <c>pty:exited</c>, and its own timer flushes it.
+    /// </summary>
+    private void WireSessionClosed()
+    {
+        Action<string> handler = sessionId =>
+        {
+            _ptyCreatedSent.TryRemove(sessionId, out _);
+            _backgroundedPtySessions.TryRemove(sessionId, out _);
+        };
+        _tracker.Track(
+            () => _ptySessionManager.SessionClosed += handler,
+            () => _ptySessionManager.SessionClosed -= handler);
     }
 
     public ConcurrentDictionary<string, bool> BackgroundedPtySessions => _backgroundedPtySessions;

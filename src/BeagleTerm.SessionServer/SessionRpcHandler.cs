@@ -120,7 +120,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
     /// <summary>The PTY spawn. Test seam, as <see cref="SessionManagerInstance.SpawnPtyAsync"/>.</summary>
     internal Func<Porta.Pty.PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
-        = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
+        = PortaPtySpawn.SpawnAsync;
 
     private async Task HandleSessionCreate(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

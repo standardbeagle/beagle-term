@@ -1,14 +1,7 @@
-import { SvelteMap } from 'svelte/reactivity';
 import { on, send } from './messages';
 import { tryRequest } from './rpc';
 import type {
-  TerminalMode,
-  TerminalModeReason,
-  PtyModeChangedPayload,
-  PtyRichOutputPayload,
   PtyResolveCommandResultPayload,
-  IframeRequestPayload,
-  IframeReleasePayload,
   WorkspaceConnectionStatus,
   WorkspaceRemoteSession,
   WorkspaceSessionsPayload,
@@ -45,33 +38,17 @@ export interface PtyResolveOutcome {
 }
 
 /**
- * Cap on retained rich-output chunks per session. Bounds memory on long-lived sessions
- * (the buffer was previously pushed to without limit). Mirrors desktop store MAX_OUTPUTS.
- */
-const MAX_RICH_OUTPUT_CHUNKS = 10000;
-
-/**
- * Store for managing low-level PTY I/O: terminal mode tracking, rich output buffers, iframe state.
- * PTY session lifecycle (create, exit, background, foreground) is now managed by desktop store.
- * Uses Svelte 5 runes for reactive state management.
+ * Store for PTY command routing (`resolveCommand`) and workspace connection tracking.
+ * PTY session lifecycle (create, exit, background, foreground) is managed by the desktop store.
+ *
+ * It used to also keep, per `pty:*` session, the terminal mode (`pty:modeChanged`), a buffer of
+ * every `pty:richOutput` chunk (up to 10 000 per session), and iframe requests — none of which had
+ * a reader anywhere in the app, and none of which was ever deleted when its session ended. A
+ * long-lived page accumulated a capped buffer for every legacy PTY session it ever saw. They are
+ * gone; `pty-unverified.ts` still listens to `pty:richOutput` as evidence of life, which is the
+ * one use the event has.
  */
 function createPtyStore() {
-  // Track terminal mode per session (sessionId -> mode state).
-  // SvelteMap (not a $state-wrapped plain Map): Svelte 5 does NOT proxy Map/Set mutations, so
-  // in-place .set/.delete/.clear on a plain $state Map never triggers derived/effect updates
-  // (e.g. hasActiveIframe below would go stale). SvelteMap makes each mutation reactive.
-  const sessionModes = new SvelteMap<string, { mode: TerminalMode; reason: TerminalModeReason }>();
-
-  // Rich output buffer per session (for hybrid rendering)
-  const richOutputBuffers = new SvelteMap<string, string[]>();
-
-  // Iframe state per session (sessionId -> iframe request payload)
-  const iframeStates = new SvelteMap<string, IframeRequestPayload>();
-
-  // Callbacks for mode changes and rich output
-  const modeChangeCallbacks: Array<(sessionId: string, mode: TerminalMode, reason: TerminalModeReason) => void> = [];
-  const richOutputCallbacks: Array<(sessionId: string, data: string) => void> = [];
-
   // Aborted by cleanup() so in-flight resolves settle with the store rather than outliving it.
   // Recreated by initialize(), since an AbortSignal cannot be un-aborted.
   let lifetime = new AbortController();
@@ -82,9 +59,6 @@ function createPtyStore() {
   // Unsubscribe functions for cleanup
   let unsubscribes: (() => void)[] = [];
 
-  // Derived state
-  const hasActiveIframe = $derived(iframeStates.size > 0);
-
   /**
    * Initialize the store by subscribing to PTY I/O events from the backend.
    * Should be called once on component mount.
@@ -93,52 +67,9 @@ function createPtyStore() {
     // Clean up any existing subscriptions
     cleanup();
 
-    // Subscribe to pty:modeChanged events (terminal mode transitions)
-    unsubscribes.push(
-      on<PtyModeChangedPayload>('pty:modeChanged', (payload) => {
-        const { sessionId, mode, reason } = payload;
-
-        // Update mode tracking
-        sessionModes.set(sessionId, { mode, reason });
-
-        // Notify callbacks
-        modeChangeCallbacks.forEach((cb) => cb(sessionId, mode, reason));
-      })
-    );
-
-    // Subscribe to pty:richOutput events (stripped ANSI output for rich mode)
-    unsubscribes.push(
-      on<PtyRichOutputPayload>('pty:richOutput', (payload) => {
-        const { sessionId, data } = payload;
-
-        // Buffer the rich output, bounding it so a long-lived session can't grow without limit.
-        const buffer = richOutputBuffers.get(sessionId) ?? [];
-        buffer.push(data);
-        if (buffer.length > MAX_RICH_OUTPUT_CHUNKS)
-          buffer.splice(0, buffer.length - MAX_RICH_OUTPUT_CHUNKS);
-        richOutputBuffers.set(sessionId, buffer);
-
-        // Notify callbacks
-        richOutputCallbacks.forEach((cb) => cb(sessionId, data));
-      })
-    );
-
     // Command-type resolution — correlation, the silence deadline (restarted by
     // `pty:resolveCommand:progress` and by the generic `rpc:progress`), and the fail-fast on a
     // dropped link all live in `rpc.ts` now. See `resolveCommand`.
-
-    // Subscribe to iframe request/release events
-    unsubscribes.push(
-      on<IframeRequestPayload>('pty:iframe:request', (payload) => {
-        iframeStates.set(payload.sessionId, payload);
-      })
-    );
-
-    unsubscribes.push(
-      on<IframeReleasePayload>('pty:iframe:release', (payload) => {
-        iframeStates.delete(payload.sessionId);
-      })
-    );
 
     // Subscribe to workspace:sessions events (remote session list)
     unsubscribes.push(
@@ -213,82 +144,12 @@ function createPtyStore() {
     unsubscribes.forEach((unsub) => unsub());
     unsubscribes = [];
 
-    // Clear mode, buffer, iframe, and workspace state
-    sessionModes.clear();
-    richOutputBuffers.clear();
-    iframeStates.clear();
+    // Clear workspace state
     workspaceConnections.clear();
 
     // Settle any in-flight resolve rather than leaving it attached to a store that is gone.
     lifetime.abort();
     lifetime = new AbortController();
-  }
-
-  /**
-   * Get the current mode for a session.
-   */
-  function getSessionMode(sessionId: string): TerminalMode {
-    return sessionModes.get(sessionId)?.mode ?? 'rich';
-  }
-
-  /**
-   * Get the rich output buffer for a session.
-   */
-  function getRichOutputBuffer(sessionId: string): string[] {
-    return richOutputBuffers.get(sessionId) ?? [];
-  }
-
-  /**
-   * Clear the rich output buffer for a session.
-   */
-  function clearRichOutputBuffer(sessionId: string): void {
-    richOutputBuffers.set(sessionId, []);
-  }
-
-  /**
-   * Subscribe to mode changes for a session.
-   * Returns an unsubscribe function.
-   */
-  function onModeChange(
-    callback: (sessionId: string, mode: TerminalMode, reason: TerminalModeReason) => void
-  ): () => void {
-    modeChangeCallbacks.push(callback);
-    return () => {
-      const index = modeChangeCallbacks.indexOf(callback);
-      if (index !== -1) {
-        modeChangeCallbacks.splice(index, 1);
-      }
-    };
-  }
-
-  /**
-   * Subscribe to rich output for a session.
-   * Returns an unsubscribe function.
-   */
-  function onRichOutput(callback: (sessionId: string, data: string) => void): () => void {
-    richOutputCallbacks.push(callback);
-    return () => {
-      const index = richOutputCallbacks.indexOf(callback);
-      if (index !== -1) {
-        richOutputCallbacks.splice(index, 1);
-      }
-    };
-  }
-
-  /**
-   * Get the iframe state for a session.
-   */
-  function getIframeState(sessionId: string): IframeRequestPayload | undefined {
-    return iframeStates.get(sessionId);
-  }
-
-  /**
-   * Get the first active iframe state (for overlay rendering).
-   */
-  function getFirstActiveIframe(): IframeRequestPayload | undefined {
-    const entries = iframeStates.entries();
-    const first = entries.next();
-    return first.done ? undefined : first.value[1];
   }
 
   /**
@@ -389,28 +250,12 @@ function createPtyStore() {
   }
 
   return {
-    // Derived state
-    get hasActiveIframe() {
-      return hasActiveIframe;
-    },
-
     // Methods - lifecycle
     initialize,
     cleanup,
 
-    // Methods - mode management
-    getSessionMode,
-    getRichOutputBuffer,
-    clearRichOutputBuffer,
-    onModeChange,
-    onRichOutput,
-
     // Methods - command analysis
     resolveCommand,
-
-    // Methods - iframe management
-    getIframeState,
-    getFirstActiveIframe,
 
     // Methods - workspace management
     get workspaceConnections() {

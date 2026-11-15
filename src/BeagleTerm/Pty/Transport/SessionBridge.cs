@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.Services.Diagnostics;
@@ -92,13 +94,20 @@ internal sealed class SessionBridge : ISessionBridge
     /// <param name="maxFrameChars">
     /// Ceiling on one inbound frame (see <see cref="BoundedLineReader"/>); tests lower it.
     /// </param>
+    /// <param name="fastPath">
+    /// One parse per line, framed as UTF-8 (see <see cref="BridgeFastPath"/>); null takes the
+    /// process-wide switch.
+    /// </param>
     public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay, TimeProvider? time = null,
-        int maxFrameChars = BoundedLineReader.MaxFrameChars)
+        int maxFrameChars = BoundedLineReader.MaxFrameChars, bool? fastPath = null)
     {
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         // Bounded: a peer that never sends a newline must end this bridge, not exhaust the GUI.
-        _readLine = new BoundedLineReader(reader, maxFrameChars).ReadLineAsync;
+        var lines = new BoundedLineReader(reader, maxFrameChars);
+        _readLine = lines.ReadLineAsync;
+        _fastPath = fastPath ?? BridgeFastPath.Enabled;
+        if (_fastPath) _readUtf8 = lines.ReadLineUtf8Async;
         _writeLine = (line, ct) => writer.WriteLineAsync(line.AsMemory(), ct);
         _hostDisplay = hostDisplay;
     }
@@ -110,14 +119,23 @@ internal sealed class SessionBridge : ISessionBridge
         Func<CancellationToken, Task<string?>> readLine,
         Func<string, CancellationToken, Task> writeLine,
         string hostDisplay,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        bool? fastPath = null)
     {
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         _readLine = readLine;
+        _fastPath = fastPath ?? BridgeFastPath.Enabled;
         _writeLine = writeLine;
         _hostDisplay = hostDisplay;
     }
+
+    // Fast path (BridgeFastPath): lines framed as UTF-8 when this bridge owns the reader, and
+    // classified with ONE parse instead of a failed response parse followed by a request parse
+    // that cloned the params. Null when the bridge was handed a string reader (SSH) or the fast
+    // path is off; a string line is then transcoded once into a pooled buffer.
+    private readonly bool _fastPath;
+    private readonly Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>?>>? _readUtf8;
 
     /// <summary>Starts the background read loop.</summary>
     public void StartReading(CancellationToken ct = default)
@@ -292,6 +310,24 @@ internal sealed class SessionBridge : ISessionBridge
         {
             while (!ct.IsCancellationRequested)
             {
+                if (_readUtf8 is not null)
+                {
+                    ReadOnlyMemory<byte>? next;
+                    try
+                    {
+                        next = await _readUtf8(ct);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (IOException) { break; }
+
+                    if (next is not { } utf8)
+                        break;
+
+                    LastActivityUtc = _time.GetUtcNow().UtcDateTime;
+                    ProcessLine(utf8.Span);
+                    continue;
+                }
+
                 string? line;
                 try
                 {
@@ -306,58 +342,8 @@ internal sealed class SessionBridge : ISessionBridge
                 // Any line proves the daemon is alive — stamp activity for the health watchdog.
                 LastActivityUtc = _time.GetUtcNow().UtcDateTime;
 
-                // Try as response first (has "id" + "result"/"error"). Note every
-                // notification pays this failed parse before the request parse below —
-                // "bridge.parse" measures the combined cost on the PTY echo path.
-                var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
-                var response = JsonRpcProtocol.TryParseResponse(line);
-                if (response is not null)
-                {
-                    if (PerfTrace.IsEnabled) PerfTrace.RecordSince("bridge.parse", parseStart, "response");
-                    DispatchResponse(response);
-                    continue;
-                }
-
-                // Try as notification/request (has "method")
-                var request = JsonRpcProtocol.TryParseRequest(line);
-                if (PerfTrace.IsEnabled)
-                    PerfTrace.RecordSince("bridge.parse", parseStart, request?.Method ?? "unparseable");
-                if (request is { Method: ProgressMethod })
-                {
-                    ExtendDeadline(request.Params);
-                    continue;
-                }
-
-                if (request is not null)
-                {
-                    if (request.Method is "output" or "ps.output")
-                    {
-                        _outputNotificationCount++;
-                        if (_outputNotificationCount == 1)
-                            DiagnosticLog.Log($"Bridge [{_hostDisplay}] first output notification received");
-                    }
-                    else
-                    {
-                        DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification: {request.Method}");
-                    }
-                    try
-                    {
-                        // Notification fan-out runs inline on the read loop, so a slow
-                        // subscriber stalls every subsequent frame from this bridge —
-                        // including the next chunk of PTY echo. Measured per method.
-                        using var _perf = PerfTrace.Span("bridge.notify", request.Method);
-                        NotificationReceived?.Invoke(this,
-                            new WorkspaceNotificationEventArgs(request.Method, request.Params));
-                    }
-                    catch (Exception handlerEx)
-                    {
-                        DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification handler threw on {request.Method}: {handlerEx.GetType().Name}: {handlerEx.Message}");
-                    }
-                }
-                else
-                {
-                    DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(line.Length > 200 ? line[..200] + "..." : line)}");
-                }
+                if (_fastPath) ProcessLine(line);
+                else ProcessLineSlow(line);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -369,7 +355,7 @@ internal sealed class SessionBridge : ISessionBridge
         }
         finally
         {
-            DiagnosticLog.Log($"Bridge [{_hostDisplay}] read loop ended, outputNotifications={_outputNotificationCount}");
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] read loop ended, outputNotifications={_outputNotificationCount} ({string.Join(",", _streamingSeen)})");
 
             // The loop is unwinding: Dispose, reachable synchronously from the Disconnected
             // handler below (connection → manager → connection.Dispose → TeardownBridge), must
@@ -385,6 +371,236 @@ internal sealed class SessionBridge : ISessionBridge
 
             Disconnected?.Invoke(this,
                 new TransportDisconnectedEventArgs($"Session bridge to {_hostDisplay} closed"));
+        }
+    }
+
+    /// <summary>
+    /// The original classification, kept behind <c>BEAGLE_BRIDGE_FASTPATH=off</c>: a response
+    /// parse that every notification fails, then a request parse that clones its params.
+    /// </summary>
+    private void ProcessLineSlow(string line)
+    {
+        var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
+        var response = JsonRpcProtocol.TryParseResponse(line);
+        if (response is not null)
+        {
+            if (PerfTrace.IsEnabled) PerfTrace.RecordSince("bridge.parse", parseStart, "response");
+            DispatchResponse(response);
+            return;
+        }
+
+        var request = JsonRpcProtocol.TryParseRequest(line);
+        if (PerfTrace.IsEnabled)
+            PerfTrace.RecordSince("bridge.parse", parseStart, request?.Method ?? "unparseable");
+
+        if (request is not null)
+            DispatchNotification(request.Method, request.Params);
+        else
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(line.Length > 200 ? line[..200] + "..." : line)}");
+    }
+
+    /// <summary>A string line (the SSH reader's) on the fast path: transcoded once, pooled.</summary>
+    private void ProcessLine(string line)
+    {
+        var byteCount = Encoding.UTF8.GetByteCount(line);
+        var rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, byteCount));
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(line, rented);
+            ProcessLine(rented.AsSpan(0, written));
+        }
+        finally
+        {
+            // Safe: ClassifyFrame's document owns a copy of what it keeps.
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private void ProcessLine(ReadOnlySpan<byte> utf8)
+    {
+        var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
+        var kind = ClassifyFrame(utf8, out var response, out var method, out var @params);
+        if (PerfTrace.IsEnabled)
+        {
+            PerfTrace.RecordSince("bridge.parse", parseStart, kind switch
+            {
+                FrameKind.Response => "response",
+                FrameKind.Notification => method!,
+                _ => "unparseable",
+            });
+        }
+
+        switch (kind)
+        {
+            case FrameKind.Response:
+                DispatchResponse(response!);
+                break;
+            case FrameKind.Notification:
+                DispatchNotification(method!, @params);
+                break;
+            default:
+                var head = Encoding.UTF8.GetString(utf8[..Math.Min(utf8.Length, 200)]);
+                DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(utf8.Length > 200 ? head + "..." : head)}");
+                break;
+        }
+    }
+
+    internal enum FrameKind { Unparseable, Response, Notification }
+
+    /// <summary>
+    /// Classifies one line with a single parse, by the same rules as
+    /// <see cref="JsonRpcProtocol.TryParseResponse"/> then <see cref="JsonRpcProtocol.TryParseRequest"/>:
+    /// a <c>"jsonrpc":"2.0"</c> object with an <c>id</c> is a response (whether or not it carries
+    /// <c>result</c>/<c>error</c>); otherwise one with a string <c>method</c> is a notification;
+    /// anything else, including trailing text after the value, is unparseable.
+    ///
+    /// <para>
+    /// The document is <see cref="JsonElement.ParseValue"/>'s, which owns a copy of the bytes and
+    /// is never pooled, so <paramref name="params"/> and the response's elements stay valid for
+    /// as long as a subscriber holds them — exactly what the <c>Clone()</c> in the slow path bought,
+    /// without the second parse. Where the slow path THREW on a well-formed but odd line (a JSON
+    /// array, a non-string <c>jsonrpc</c>, a fractional id — none caught, so the read loop and the
+    /// bridge died), this answers unparseable, or a response with no usable id.
+    /// </para>
+    /// </summary>
+    internal static FrameKind ClassifyFrame(ReadOnlySpan<byte> utf8, out JsonRpcResponse? response,
+        out string? method, out JsonElement? @params)
+    {
+        response = null;
+        method = null;
+        @params = null;
+
+        JsonElement root;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8);
+            root = JsonElement.ParseValue(ref reader);
+            // JsonDocument.Parse rejects text after the value; ParseValue alone would not.
+            if (reader.Read()) return FrameKind.Unparseable;
+        }
+        catch (JsonException)
+        {
+            return FrameKind.Unparseable;
+        }
+
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("jsonrpc"u8, out var version)
+            || version.ValueKind != JsonValueKind.String
+            || !version.ValueEquals("2.0"u8))
+        {
+            return FrameKind.Unparseable;
+        }
+
+        if (root.TryGetProperty("id"u8, out var idElement))
+        {
+            object? id = idElement.ValueKind switch
+            {
+                JsonValueKind.Number when idElement.TryGetInt64(out var n) => n,
+                JsonValueKind.String => idElement.GetString(),
+                _ => null,
+            };
+
+            JsonElement? result = null;
+            JsonRpcError? error = null;
+            if (root.TryGetProperty("result"u8, out var r))
+            {
+                result = r;
+            }
+            else if (root.TryGetProperty("error"u8, out var e) && e.ValueKind == JsonValueKind.Object)
+            {
+                var code = e.TryGetProperty("code"u8, out var c) && c.ValueKind == JsonValueKind.Number
+                    && c.TryGetInt32(out var parsedCode)
+                    ? parsedCode : JsonRpcProtocol.InternalError;
+                var message = e.TryGetProperty("message"u8, out var m) && m.ValueKind == JsonValueKind.String
+                    ? m.GetString() ?? "Unknown error" : "Unknown error";
+                JsonElement? data = e.TryGetProperty("data"u8, out var d) ? d : null;
+                error = new JsonRpcError(code, message, data);
+            }
+            else if (root.TryGetProperty("error"u8, out _))
+            {
+                // A non-object error: the slow path threw reading it. Report it as an error with
+                // no detail rather than as a success.
+                error = new JsonRpcError(JsonRpcProtocol.InternalError, "Unknown error");
+            }
+
+            response = new JsonRpcResponse(id, result, error);
+            return FrameKind.Response;
+        }
+
+        if (!root.TryGetProperty("method"u8, out var methodElement) || methodElement.ValueKind != JsonValueKind.String)
+            return FrameKind.Unparseable;
+
+        method = KnownMethod(methodElement) ?? methodElement.GetString()!;
+        if (root.TryGetProperty("params"u8, out var p)) @params = p;
+        return FrameKind.Notification;
+    }
+
+    /// <summary>
+    /// Methods frequent enough that a fresh string per line for the name is worth avoiding; the
+    /// constant is handed out instead (they compare equal either way).
+    /// </summary>
+    private static readonly (string Name, byte[] Utf8)[] KnownMethods =
+        new[]
+        {
+            ProgressMethod, "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.error",
+            "sm.complete", "process.exited", "process.activity",
+        }
+        .Select(name => (name, Encoding.UTF8.GetBytes(name)))
+        .ToArray();
+
+    private static string? KnownMethod(JsonElement methodElement)
+    {
+        foreach (var (name, utf8) in KnownMethods)
+        {
+            if (methodElement.ValueEquals(utf8)) return name;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Streams that arrive once per chunk of output. They are counted, not logged one line each:
+    /// a line per chunk flooded DiagnosticLog's bounded queue (which drops writes when full) and
+    /// evicted the lines worth reading. The first of each is logged, and the total is in the
+    /// read-loop-ended line.
+    /// </summary>
+    private static readonly HashSet<string> StreamingMethods = new(StringComparer.Ordinal)
+    {
+        "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.error",
+    };
+
+    // Read-loop only (single thread): which streaming methods have had their first line logged.
+    private readonly HashSet<string> _streamingSeen = new(StringComparer.Ordinal);
+
+    private void DispatchNotification(string method, JsonElement? @params)
+    {
+        if (method == ProgressMethod)
+        {
+            ExtendDeadline(@params);
+            return;
+        }
+
+        if (StreamingMethods.Contains(method))
+        {
+            _outputNotificationCount++;
+            if (_streamingSeen.Add(method))
+                DiagnosticLog.Log($"Bridge [{_hostDisplay}] first {method} notification received");
+        }
+        else
+        {
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification: {method}");
+        }
+
+        try
+        {
+            // Notification fan-out runs inline on the read loop, so a slow
+            // subscriber stalls every subsequent frame from this bridge —
+            // including the next chunk of PTY echo. Measured per method.
+            using var _perf = PerfTrace.Span("bridge.notify", method);
+            NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, @params));
+        }
+        catch (Exception handlerEx)
+        {
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification handler threw on {method}: {handlerEx.GetType().Name}: {handlerEx.Message}");
         }
     }
 
@@ -487,5 +703,11 @@ internal sealed class SessionBridge : ISessionBridge
         // caller should have seen. A SemaphoreSlim whose AvailableWaitHandle was never touched
         // owns no unmanaged resource, so leaving it to the GC costs nothing; a late writer now
         // fails on the closed transport with the real error.
+
+        try { Closed?.Invoke(this, EventArgs.Empty); }
+        catch { /* a subscriber's failure must not fail the dispose */ }
     }
+
+    /// <inheritdoc cref="ISessionBridge.Closed"/>
+    public event EventHandler? Closed;
 }

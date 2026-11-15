@@ -22,7 +22,7 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {},
 }));
 
-const { transferStore } = await import('./transfer.svelte');
+const { transferStore, MAX_FINISHED_TRANSFERS } = await import('./transfer.svelte');
 
 function emit(type: string, payload: unknown) {
   for (const handler of [...(listeners.get(type) ?? [])]) handler(payload);
@@ -179,5 +179,44 @@ describe('transferStore wire contract', () => {
     emit('transfer:error', { transferId: 't-r3', error: 'Access denied' });
 
     await expect(pending).resolves.toEqual({ ok: false, transferId: 't-r3', error: 'Access denied' });
+  });
+});
+
+describe('transferStore retention', () => {
+  beforeEach(() => {
+    transferStore.destroy();
+    transferStore.transfers = new Map();
+    sent.length = 0;
+    transferStore.initialize();
+  });
+
+  it('keeps only the most recent ended transfers, and never evicts a running one', () => {
+    emit('transfer:started', { transferId: 'running', fileName: 'big', operation: 'upload', totalBytes: 10 });
+    const total = MAX_FINISHED_TRANSFERS + 20;
+    for (let i = 0; i < total; i++) {
+      const id = `t${i}`;
+      emit('transfer:started', { transferId: id, fileName: id, operation: 'download', totalBytes: 1 });
+      if (i % 2 === 0) emit('transfer:complete', { transferId: id, bytesTransferred: 1, duration: 1 });
+      else emit('transfer:error', { transferId: id, error: 'nope' });
+    }
+
+    expect(transferStore.transfers.size).toBe(MAX_FINISHED_TRANSFERS + 1);
+    expect(transferStore.get('running')?.status).toBe('active');
+    expect(transferStore.get(`t${total - 1}`)).toBeDefined();
+    expect(transferStore.get('t0')).toBeUndefined();
+  });
+
+  it('counts refused, cancelled and link-lost transfers against the same cap', () => {
+    for (let i = 0; i < MAX_FINISHED_TRANSFERS + 5; i++) {
+      emit('transfer:error', { transferId: `refused-${i}`, error: 'missing file' });
+    }
+    emit('transfer:started', { transferId: 'c', fileName: 'c', operation: 'upload', totalBytes: 1 });
+    transferStore.cancel('c');
+    emit('transfer:started', { transferId: 'l', fileName: 'l', operation: 'upload', totalBytes: 1 });
+    for (const handler of [...connectionHandlers]) handler({ status: 'disconnected' });
+
+    expect(transferStore.transfers.size).toBe(MAX_FINISHED_TRANSFERS);
+    expect(transferStore.get('c')?.status).toBe('cancelled');
+    expect(transferStore.get('l')?.status).toBe('error');
   });
 });

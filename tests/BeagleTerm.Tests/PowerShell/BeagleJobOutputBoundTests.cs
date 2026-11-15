@@ -183,6 +183,43 @@ public class BeagleJobOutputBoundTests
         Assert.Equal(8, job.Receive(keep: true).DroppedCount);
         Assert.Equal(8, job.Receive().DroppedCount);
     }
+
+    /// <summary>
+    /// The entry cap bounds a COUNT; ten thousand one-megabyte strings are ten gigabytes. Output is
+    /// capped by estimated bytes too, and a consuming read gives the budget back.
+    /// </summary>
+    [Fact]
+    public void LargeEntries_AreBoundedByBytes_AndAConsumingReadFreesTheBudget()
+    {
+        using var job = NewJob();
+        var big = new string('x', 1024 * 1024); // ~2 MB each
+        for (int i = 0; i < 40; i++)
+            job.RecordOutputForTest(big);
+
+        Assert.True(job.RetainedBytes <= BeagleJob.MaxRetainedBytes, $"retained {job.RetainedBytes:N0} bytes");
+        var first = job.Receive();
+        Assert.InRange(first.Output.Count, 1, 39);
+        Assert.Equal(40 - first.Output.Count, first.DroppedCount);
+        Assert.Equal(0, job.RetainedBytes);
+
+        job.RecordOutputForTest(big);
+        Assert.Single(job.Receive().Output);
+    }
+
+    [Fact]
+    public void ErrorsAndWarnings_ShareTheByteBudget()
+    {
+        using var job = NewJob();
+        var big = new string('e', 1024 * 1024);
+        for (int i = 0; i < 20; i++)
+        {
+            job.RecordErrorForTest(big);
+            job.RecordWarningForTest(big);
+        }
+
+        Assert.True(job.RetainedBytes <= BeagleJob.MaxRetainedBytes, $"retained {job.RetainedBytes:N0} bytes");
+        Assert.True(job.Receive().DroppedCount > 0);
+    }
 }
 
 /// <summary>

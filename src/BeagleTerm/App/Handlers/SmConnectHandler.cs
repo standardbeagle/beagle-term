@@ -280,11 +280,16 @@ internal sealed class SmConnectHandler : IMessageHandler
             connectedSmId = smIdEl.GetString();
             if (connectedSmId is not null)
             {
-                _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig());
+                var daemonInstanceId = BridgeRefusals.DaemonInstanceId(result);
+                // The key the daemon indexes this manager under: the request's sessionKey, else
+                // (a shared, URI-keyed manager) the URI it was asked for.
+                _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig(),
+                    sessionKey ?? "uri:" + (connectionUri ?? connectionKind ?? ""), daemonInstanceId);
                 // The daemon these sessions were started under, so a later reconcile can tell
                 // that daemon restarting from a session ending (SessionReconciler).
                 _registry.Daemons.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
-                    BridgeRefusals.DaemonInstanceId(result));
+                    daemonInstanceId);
+                RetireSuperseded(bridge, connectedSmId);
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 _wire(bridge, connectedSmId);
             }
@@ -316,6 +321,30 @@ internal sealed class SmConnectHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
+    }
+
+    /// <summary>
+    /// Retires the managers <paramref name="connectedSmId"/> replaced (see
+    /// <see cref="SessionTransportRegistry.Supersession"/>). One answered by a different daemon
+    /// instance on the same connection is gone with that daemon and is retired at once; one that
+    /// merely shares this manager's key on the same daemon is asked about first
+    /// (<see cref="SessionManagerRetirement.RetireIfGoneAsync"/>), in the background so the probe
+    /// never delays <c>sm:connected</c>.
+    /// </summary>
+    private void RetireSuperseded(ISessionBridge bridge, string connectedSmId)
+    {
+        var (retired, suspects) = _registry.Supersession(connectedSmId);
+        foreach (var id in retired)
+        {
+            DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
+            _registry.Unregister(id);
+        }
+        if (suspects.Count == 0) return;
+        _ = Task.Run(async () =>
+        {
+            foreach (var id in suspects)
+                await SessionManagerRetirement.RetireIfGoneAsync(_registry, bridge, id).ConfigureAwait(false);
+        });
     }
 
     /// <summary>

@@ -44,7 +44,7 @@ public class CreateSessionCostProbe
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new TerminalExecutionHandler(sender, sm, container.SessionContextManager,
             container.BackgroundManager, container.PtySessionManager, container.NotificationService,
-            new ConcurrentDictionary<string, string>(), container.LayoutService);
+            container.LayoutService);
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 

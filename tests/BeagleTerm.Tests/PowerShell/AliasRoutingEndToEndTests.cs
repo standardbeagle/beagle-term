@@ -39,13 +39,15 @@ public class AliasRoutingEndToEndTests
         finally { try { Directory.Delete(home, true); } catch { } }
     }
 
-    private static (PowerShellHost host, string home) HostWithRc(string rc)
+    private static (PowerShellHost host, string home) HostWithRc(string rc,
+        IReadOnlyDictionary<string, string>? shellAliases = null)
     {
         var home = Path.Combine(Path.GetTempPath(), "beagle-alias-e2e-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, ".psbashrc"), rc);
         return (new PowerShellHost("alias-e2e",
-            environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home }), home);
+            environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home },
+            shellAliases: shellAliases), home);
     }
 
     [Fact]
@@ -59,6 +61,73 @@ public class AliasRoutingEndToEndTests
             Assert.Equal("env BT_X=1 definitely-not-installed-tui --flag", decision.ExpandedCommand);
         }
         finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    // ~/.bashrc's aliases, as bash read them (the daemon's shell probe), become the session's: `cdsp`
+    // on an SSH host whose only definition is in ~/.bashrc was "not found on the host's PATH".
+    // Names this session already runs itself stay its own, and the host's ~/.psbashrc wins.
+    [Fact]
+    public void ShellAliases_AreImported_ExceptOverThisSessionsOwnCommands_AndThePsBashRcWins()
+    {
+        var (host, home) = HostWithRc("alias both='from-psbashrc-tui'\n", new Dictionary<string, string>
+        {
+            ["cdsp"] = "BT_X=1 definitely-not-installed-tui --dangerously-skip-permissions",
+            ["ls"] = "ls --color=auto",
+            ["grep"] = "grep --color=auto",
+            ["both"] = "from-bashrc-tui",
+        });
+        try
+        {
+            var rs = host.GetRunspace();
+            Assert.Contains("cdsp", host.ImportedShellAliases);
+            Assert.DoesNotContain("ls", host.ImportedShellAliases);
+            Assert.DoesNotContain("grep", host.ImportedShellAliases);
+
+            Assert.Equal(
+                new[] { "env", "BT_X=1", "definitely-not-installed-tui", "--dangerously-skip-permissions", "-c" },
+                CommandAliasResolver.ResolveLaunch("cdsp -c", rs, Launch()));
+            Assert.Equal(new[] { "from-psbashrc-tui" }, CommandAliasResolver.ResolveLaunch("both", rs, Launch()));
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    // Ubuntu's stock ~/.bashrc, as `alias -p` prints it. `alert`'s body is `$([ $? = 0 ] ...)`, which
+    // ps-bash's alias builtin could not take: the whole set went in one call, so that one alias cost
+    // the user every other one, `cdsp` included, on every stock Ubuntu host.
+    [Fact]
+    public void ShellAliases_OneThatPsBashCannotDefine_DoesNotCostTheOthers()
+    {
+        const string stockUbuntu = """
+            alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo error)" "$(history|tail -n1|sed -e '\''s/^\s*[0-9]\+\s*//;s/[;&|]\s*alert$//'\'')"'
+            alias bt-cdsp='definitely-not-installed-tui --dangerously-skip-permissions'
+            alias egrep='egrep --color=auto'
+            alias grep='grep --color=auto'
+            alias la='ls -A'
+            alias ls='ls --color=auto'
+            """;
+        var aliases = BeagleTerm.Utilities.UserShellEnvironment.ParseAliasDefinitions(stockUbuntu);
+        Assert.Equal(6, aliases.Count);
+
+        var (host, home) = HostWithRc("", aliases);
+        try
+        {
+            Assert.Contains("bt-cdsp", host.ImportedShellAliases);
+            Assert.Contains("la", host.ImportedShellAliases);
+            Assert.DoesNotContain("ls", host.ImportedShellAliases);
+            Assert.DoesNotContain("grep", host.ImportedShellAliases);
+            Assert.Equal(
+                new[] { "definitely-not-installed-tui", "--dangerously-skip-permissions", "-c" },
+                CommandAliasResolver.ResolveLaunch("bt-cdsp -c", host.GetRunspace(), Launch()));
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    [Fact]
+    public void ShellAliases_AreNotImported_WithoutAProfile()
+    {
+        using var host = new PowerShellHost("alias-noprofile", noPsBashProfile: true,
+            shellAliases: new Dictionary<string, string> { ["cdsp"] = "claude" });
+        Assert.Empty(host.ImportedShellAliases);
     }
 
     private static LaunchContext Launch(string cwd = "/w")

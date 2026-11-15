@@ -130,6 +130,20 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
         // passed the check together.
         SweepIdleConnections(client.Id);
         var owned = _connections.GetOrAdd(client.Id, _ => new ClientConnections());
+
+        // The classify/sniff above is synchronous file I/O and can outlast the disconnect drain,
+        // so this client's cleanup may already have removed its container — and GetOrAdd just
+        // made a fresh one under a dead client id, which nothing would ever remove (the idle
+        // sweep closes connections, never containers). Cleanup raises its flag before it walks,
+        // so a container added after its walk is seen here and taken back out.
+        if (client.DisconnectCleanupStarted)
+        {
+            CleanupClient(client.Id);
+            await client.WriteErrorAsync(request.Id, DbErrorCodes.ConnectionUnavailable,
+                DbErrorMessages.ConnectionUnavailable, cancellationToken);
+            return;
+        }
+
         if (!owned.TryReserve())
         {
             await client.WriteErrorAsync(request.Id, DbErrorCodes.ConnectionLimit,
@@ -227,6 +241,9 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     /// <summary>How many connections a client holds (committed, not reserved). For tests.</summary>
     internal int ConnectionCount(string clientId) =>
         _connections.TryGetValue(clientId, out var owned) ? owned.Count : 0;
+
+    /// <summary>Clients holding a connection container (health, tests). Keyed by client id.</summary>
+    internal int ClientContainerCount => _connections.Count;
 
     /// <summary>Closes every connection (of one client, or of all) unused for the idle window.</summary>
     internal void SweepIdleConnections(string? clientId = null)

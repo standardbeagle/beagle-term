@@ -142,8 +142,15 @@ public sealed class ResultObjectWindow
     {
         null => 0,
         string s => StringSize(s),
-        System.Collections.IEnumerable e when value is not string =>
-            e.Cast<object?>().Sum(ValueSize),
+        System.Collections.IEnumerable e when value is not string => SequenceSize(e),
         _ => 16
     };
+
+    // What `e.Cast<object?>().Sum(ValueSize)` computed, without its iterator and delegate per value.
+    private static long SequenceSize(System.Collections.IEnumerable items)
+    {
+        long total = 0;
+        foreach (var item in items) total += ValueSize(item);
+        return total;
+    }
 }

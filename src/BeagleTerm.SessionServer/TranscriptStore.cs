@@ -243,6 +243,26 @@ internal sealed class TranscriptStore : IAsyncDisposable
         Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
     }
 
+    /// <summary>
+    /// Appends <paramref name="raw"/> as one base64 line — byte for byte what
+    /// <c>Append(kind, key, Convert.ToBase64String(raw))</c> writes (base64 has no newline to
+    /// escape and is ASCII, so its UTF-8 is its chars), encoded straight into the queued record
+    /// with no string in between. A pipes process's per-chunk transcript line.
+    /// </summary>
+    public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw)
+    {
+        var encoded = (long)System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(raw.Length) + 1;
+        if (encoded > MaxLineBytes || encoded > _maxFileBytes)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        var bytes = new byte[encoded];
+        System.Buffers.Text.Base64.EncodeToUtf8(raw, bytes, out _, out var written);
+        bytes[written] = (byte)'\n';
+        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
+    }
+
     public void Delete(string kind, string key) => Enqueue(new DeleteOp(PathFor(kind, key)));
 
     /// <summary>

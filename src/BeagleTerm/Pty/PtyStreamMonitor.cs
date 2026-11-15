@@ -104,8 +104,29 @@ public sealed class PtyStreamMonitor
                     _buffer.Clear();
                     _buffer.Append(remainder);
                 }
+
+                // A partial line is held until its newline (or a prompt) arrives, and every chunk
+                // re-reads all of it: output that never ends a line (a progress bar, a stream of
+                // dots, a binary dump) grew this without bound and made each chunk cost the whole
+                // backlog — quadratic in the line's length. Past the cap the partial line is
+                // emitted as it stands; rich output then shows it split, and nothing is lost.
+                if (_buffer.Length > MaxPendingChars)
+                {
+                    var pending = AnsiParser.StripSequences(_buffer.ToString());
+                    _buffer.Clear();
+                    if (!string.IsNullOrEmpty(pending)) RichOutput?.Invoke(pending);
+                }
             }
         }
+    }
+
+    /// <summary>The longest partial line held back in rich mode before it is emitted anyway.</summary>
+    internal const int MaxPendingChars = 4096;
+
+    /// <summary>Characters currently held back (tests).</summary>
+    internal int PendingLength
+    {
+        get { lock (_lock) return _buffer.Length; }
     }
 
     /// <summary>

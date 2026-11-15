@@ -20,11 +20,11 @@ internal sealed class ApiObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleApiSession"))
+        if (psObject.TypeNames.Contains("BeagleApiSession"))
             return (ObjectKind.ApiSession, null);
-        if (psObject.TypeNames.Any(t => t == "BeagleApiResponse"))
+        if (psObject.TypeNames.Contains("BeagleApiResponse"))
             return (ObjectKind.ApiResponse, "apiResponse");
-        if (psObject.TypeNames.Any(t => t == "BeagleApiHistory"))
+        if (psObject.TypeNames.Contains("BeagleApiHistory"))
             return (ObjectKind.ApiHistoryEntry, null);
 
         return (null, null);

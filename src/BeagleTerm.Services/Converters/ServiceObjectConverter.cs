@@ -30,9 +30,9 @@ internal sealed class ServiceObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleServiceEntry"))
+        if (psObject.TypeNames.Contains("BeagleServiceEntry"))
             return (ObjectKind.ServiceEntry, "serviceGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleServiceLog"))
+        if (psObject.TypeNames.Contains("BeagleServiceLog"))
             return (ObjectKind.ServiceLog, "serviceGrid");
 
         return (null, null);
@@ -47,7 +47,7 @@ internal sealed class ServiceObjectConverter : IObjectTypeConverter
 
     private static (List<ColumnDef> columns, List<string> values) GetTableColumns(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleServiceLog"))
+        if (psObject.TypeNames.Contains("BeagleServiceLog"))
             return (
                 [
                     new ColumnDef { Name = "Timestamp", Label = "Time", Width = 20 },

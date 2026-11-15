@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Text;
+using XTerm.Buffer;
 using XTerm.Common;
 using XTerm.Events.Parser;
 
@@ -14,9 +16,47 @@ public class EscapeSequenceParser
     private ParserState _state;
     private readonly Params _params;
     private readonly StringBuilder _collect;
-    private readonly StringBuilder _osc;
+    private StringBuilder _osc;
     private readonly StringBuilder _dcs;
-    
+
+    // ---- Hard caps. The parser runs in the session daemon's PTY read loop for every terminal, so
+    // ---- nothing a program prints — a hostile escape sequence, or `cat` of a binary — may make it
+    // ---- accumulate without bound. Past a cap the sequence is dropped, never grown.
+
+    /// <summary>
+    /// Longest OSC payload, in UTF-16 chars, that is kept. A longer one stops accumulating at the
+    /// cap and is dropped when it terminates (xterm.js does the same, at 10 MB). OSC 52 / 1337
+    /// payloads are the only legitimate large ones, and neither is used by this emulator.
+    /// </summary>
+    public const int MaxOscPayloadChars = 1 << 20;
+
+    /// <summary>
+    /// Capacity above which the OSC builder is replaced rather than cleared after a sequence, so
+    /// one large payload does not pin its buffer for the life of the terminal.
+    /// </summary>
+    private const int OscRetainedCapacity = 4096;
+
+    /// <summary>
+    /// Most intermediates / private markers collected for one ESC or CSI sequence. Real ones use at
+    /// most two (<c>CSI ? $ p</c>); a sequence with more is not one any handler knows, so it is
+    /// dropped rather than dispatched.
+    /// </summary>
+    public const int MaxCollectChars = 4;
+
+    private const int Can = 0x18;
+    private const int Sub = 0x1A;
+    private const int StC1 = 0x9C;
+
+    private bool _oscOverflow;
+    private bool _collectOverflow;
+    private bool _paramsFull;
+
+    /// <summary>What the parser is holding right now — for the bounds tests.</summary>
+    internal int OscBufferCapacity => _osc.Capacity;
+    internal int CollectLength => _collect.Length;
+    internal int ParamCount => _params.Length;
+    internal ParserState State => _state;
+
     // Parser events - Standard C# event pattern
     /// <summary>
     /// Fired when printable characters are parsed.
@@ -73,6 +113,26 @@ public class EscapeSequenceParser
     /// </remarks>
     public event PrintAsciiRunHandler? PrintAsciiRun;
 
+    // The allocation-free events. Each is raised BESIDE its classic EventArgs twin (the classic
+    // event allocates its args only when it has a subscriber, so an owner that subscribes to these
+    // alone pays nothing per character). A handler must not be subscribed to both twins, or it runs
+    // twice.
+
+    /// <summary>
+    /// Raised with the code point for every character <see cref="Print"/> is raised for — no
+    /// string and no <see cref="PrintEventArgs"/> per character.
+    /// </summary>
+    public event PrintCodePointHandler? PrintCodePoint;
+
+    /// <summary>Raised with the code for every control <see cref="Execute"/> is raised for.</summary>
+    public event ExecuteCodeHandler? ExecuteCode;
+
+    /// <summary>Raised for every sequence <see cref="Csi"/> is raised for, with the same arguments.</summary>
+    public event CsiSequenceHandler? CsiSequence;
+
+    /// <summary>Raised for every sequence <see cref="Esc"/> is raised for, with the same arguments.</summary>
+    public event EscSequenceHandler? EscSequence;
+
     /// <summary>
     /// When true, <see cref="Csi"/> handlers receive the parser's own <see cref="Params"/>
     /// instance rather than a copy, valid only for the duration of the call: the parser resets
@@ -91,6 +151,19 @@ public class EscapeSequenceParser
     public void Parse(string data) => Parse(data.AsSpan());
 
     /// <summary>
+    /// Printable ASCII (0x20-0x7E), for the Ground-state run scan.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="SearchValues{T}"/> rather than <c>IndexOfAnyExceptInRange(' ', '~')</c>: the
+    /// range overload allocated 96 B on every call that FOUND a non-printable char when run under
+    /// the vstest host (0 B in a console app with the same assembly), and that call happens once
+    /// per control char, escape and non-ASCII char, ~15 B per input byte of a TUI redraw. This
+    /// overload measured 0 B in both, and vectorises the same way.
+    /// </remarks>
+    private static readonly SearchValues<char> PrintableAscii = SearchValues.Create(
+        " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
+
+    /// <summary>
     /// Parses input data code point by code point, with runs of printable ASCII in the Ground
     /// state handed over in bulk (<see cref="PrintAsciiRun"/>).
     /// </summary>
@@ -102,7 +175,7 @@ public class EscapeSequenceParser
             if (_state == ParserState.Ground)
             {
                 var rest = data[i..];
-                var run = rest.IndexOfAnyExceptInRange((char)0x20, (char)0x7E);
+                var run = rest.IndexOfAnyExcept(PrintableAscii);
                 if (run < 0) run = rest.Length;
                 if (run > 0)
                 {
@@ -142,18 +215,51 @@ public class EscapeSequenceParser
                     {
                         Transition(ParserState.Escape);
                     }
+                    else if ((code == Can || code == Sub) && currentState != ParserState.Ground)
+                    {
+                        // CAN/SUB abort the sequence in progress (VT500, xterm.js).
+                        Transition(ParserState.Ground);
+                    }
                     return;
 
                 case ParserState.OscString:
-                    if (code == 0x1B || code == 0x07) // ESC or BEL
+                    if (code == 0x1B || code == 0x07 || code == StC1) // ESC, BEL or 8-bit ST
                     {
                         DispatchOsc();
                         Transition(code == 0x1B ? ParserState.Escape : ParserState.Ground);
+                    }
+                    else if (code == Can || code == Sub)
+                    {
+                        // Aborted: nothing is dispatched.
+                        Transition(ParserState.Ground);
                     }
                     else if (code >= 0x20)
                     {
                         OscPut(code);
                     }
+                    return;
+
+                case ParserState.SosPmApcString:
+                    // SOS / PM / APC payloads are not interpreted and never accumulated. Before this
+                    // the state had no exit at all, so a stray ESC _ swallowed every later byte the
+                    // terminal received until a full reset.
+                    if (code == 0x1B)
+                        Transition(ParserState.Escape); // ESC \ (ST) then dispatches as a no-op ESC
+                    else if (code == 0x07 || code == StC1 || code == Can || code == Sub)
+                        Transition(ParserState.Ground);
+                    return;
+
+                case ParserState.DcsEntry:
+                case ParserState.DcsParam:
+                case ParserState.DcsIgnore:
+                case ParserState.DcsPassthrough:
+                    // DCS is not parsed (EMULATOR-GAPS.md); its payload is discarded, never kept.
+                    // ESC goes to Escape, not Ground, so the '\' of an ESC \ terminator is consumed
+                    // as part of the ST rather than printed.
+                    if (code == 0x1B)
+                        Transition(ParserState.Escape);
+                    else if (code == StC1 || code == Can || code == Sub)
+                        Transition(ParserState.Ground);
                     return;
             }
         }
@@ -278,16 +384,8 @@ public class EscapeSequenceParser
                 OscPut(code);
                 break;
 
-            case ParserState.DcsEntry:
-            case ParserState.DcsParam:
-            case ParserState.DcsIgnore:
-            case ParserState.DcsPassthrough:
-                // DCS handling (simplified)
-                if (code == 0x9C || code == 0x1B) // ST or ESC
-                {
-                    Transition(ParserState.Ground);
-                }
-                break;
+            // DcsEntry..DcsPassthrough and SosPmApcString: every printable is discarded; their
+            // terminators are all controls, handled above.
         }
     }
 
@@ -302,8 +400,7 @@ public class EscapeSequenceParser
             case ParserState.CsiIgnore:
                 if (newState != ParserState.CsiParam && newState != ParserState.CsiIntermediate && newState != ParserState.CsiIgnore)
                 {
-                    _params.Reset();
-                    _collect.Clear();
+                    ClearSequence();
                 }
                 break;
         }
@@ -313,17 +410,40 @@ public class EscapeSequenceParser
         // Entry actions
         switch (newState)
         {
+            case ParserState.Escape:
+                // ESC starts a new sequence (xterm.js: CLEAR). Without this an ESC sequence's
+                // intermediates were never cleared: `ESC ( B` left "(" behind, the next `ESC 7`
+                // dispatched as "(7", and a run of them grew the collect buffer without bound.
+                ClearSequence();
+                break;
+
             case ParserState.CsiEntry:
             case ParserState.DcsEntry:
-                _params.Reset();
-                _collect.Clear();
+                ClearSequence();
                 _params.AddParam(0);
                 break;
 
             case ParserState.OscString:
-                _osc.Clear();
+                ClearOsc();
                 break;
         }
+    }
+
+    private void ClearSequence()
+    {
+        _params.Reset();
+        _collect.Clear();
+        _collectOverflow = false;
+        _paramsFull = false;
+    }
+
+    private void ClearOsc()
+    {
+        if (_osc.Capacity > OscRetainedCapacity)
+            _osc = new StringBuilder();
+        else
+            _osc.Clear();
+        _oscOverflow = false;
     }
 
     /// <summary>
@@ -331,7 +451,8 @@ public class EscapeSequenceParser
     /// </summary>
     protected virtual void OnPrint(int code)
     {
-        Print?.Invoke(this, new PrintEventArgs(char.ConvertFromUtf32(code)));
+        PrintCodePoint?.Invoke(code);
+        Print?.Invoke(this, new PrintEventArgs(CellStrings.Get(code)));
     }
 
     /// <summary>
@@ -357,11 +478,17 @@ public class EscapeSequenceParser
     /// </summary>
     protected virtual void OnExecute(int code)
     {
+        ExecuteCode?.Invoke(code);
         Execute?.Invoke(this, new ExecuteEventArgs(code));
     }
 
     private void Collect(int code)
     {
+        if (_collect.Length >= MaxCollectChars)
+        {
+            _collectOverflow = true; // the sequence will be dropped at its final byte
+            return;
+        }
         _collect.Append((char)code);
     }
 
@@ -369,31 +496,61 @@ public class EscapeSequenceParser
     {
         if (code == 0x3B) // ;
         {
+            if (_params.Length >= Params.MaxLength)
+            {
+                // Past the cap every further parameter of this sequence is ignored (xterm.js
+                // rejects them the same way); the first MaxLength still dispatch.
+                _paramsFull = true;
+                return;
+            }
             _params.AddParam(0);
         }
         else if (code >= 0x30 && code <= 0x39) // 0-9
         {
+            if (_paramsFull)
+                return;
+
             var digit = code - 0x30;
-            
-            // Get current value of last parameter and update it
+
+            // Get current value of last parameter and update it, saturating rather than
+            // overflowing into a negative count (xterm.js clamps too).
             var currentValue = _params.GetParam(_params.Length - 1, 0);
-            var newValue = currentValue * 10 + digit;
+            var newValue = currentValue > (Params.MaxValue - digit) / 10
+                ? Params.MaxValue
+                : currentValue * 10 + digit;
             _params.UpdateLastParam(newValue);
         }
     }
 
     private void DispatchCsi(int code)
     {
+        if (_collectOverflow)
+            return; // more intermediates than any real sequence has: not one we know
         // Clone params so handlers get their own copy — unless the owner has said its handlers
         // never keep them (ShareCsiParams).
         var paramsClone = ShareCsiParams ? _params : _params.Clone();
         // Collected characters come BEFORE the final character (e.g., "?" before "h" gives "?h").
         // With nothing collected — nearly every sequence: SGR, cursor movement, erase — the
         // identifier is the final character alone, and that string is cached rather than built.
-        var identifier = _collect.Length == 0 && code < FinalCharStrings.Length
-            ? FinalCharStrings[code]
-            : _collect.ToString() + (char)code;
+        string identifier;
+        if (code < FinalCharStrings.Length && _collect.Length == 0)
+            identifier = FinalCharStrings[code];
+        else if (code < FinalCharStrings.Length && _collect.Length == 1 && _collect[0] == '?')
+            identifier = PrivateFinalCharStrings[code]; // DEC private modes: ?h ?l ?r ?s ...
+        else
+            identifier = _collect.ToString() + (char)code;
         OnCsi(identifier, paramsClone);
+    }
+
+    /// <summary>'?' followed by each possible final character — the DEC private-mode identifiers.</summary>
+    private static readonly string[] PrivateFinalCharStrings = CreatePrivateFinalCharStrings();
+
+    private static string[] CreatePrivateFinalCharStrings()
+    {
+        var strings = new string[0x7F];
+        for (var c = 0; c < strings.Length; c++)
+            strings[c] = "?" + (char)c;
+        return strings;
     }
 
     /// <summary>One cached string per possible CSI final character (0x40-0x7E).</summary>
@@ -412,13 +569,24 @@ public class EscapeSequenceParser
     /// </summary>
     protected virtual void OnCsi(string identifier, Params parameters)
     {
+        CsiSequence?.Invoke(identifier, parameters);
         Csi?.Invoke(this, new CsiEventArgs(identifier, parameters));
     }
 
     private void DispatchEsc(int code)
     {
-        var finalChar = ((char)code).ToString();
-        OnEsc(finalChar, _collect.ToString());
+        if (_collectOverflow)
+            return;
+        // Cached strings for the common shapes: no intermediate (ESC 7, ESC M, ESC =) or one
+        // (the charset designations, ESC ( B, ESC ) 0, and ESC # 8).
+        var finalChar = code < FinalCharStrings.Length ? FinalCharStrings[code] : ((char)code).ToString();
+        var collected = _collect.Length switch
+        {
+            0 => string.Empty,
+            1 when _collect[0] < FinalCharStrings.Length => FinalCharStrings[_collect[0]],
+            _ => _collect.ToString(),
+        };
+        OnEsc(finalChar, collected);
     }
 
     /// <summary>
@@ -426,17 +594,42 @@ public class EscapeSequenceParser
     /// </summary>
     protected virtual void OnEsc(string finalChar, string collected)
     {
+        EscSequence?.Invoke(finalChar, collected);
         Esc?.Invoke(this, new EscEventArgs(finalChar, collected));
     }
 
     private void OscPut(int code)
     {
-        _osc.Append(char.ConvertFromUtf32(code));
+        if (_oscOverflow)
+            return;
+
+        var needed = code > 0xFFFF ? 2 : 1;
+        if (_osc.Length + needed > MaxOscPayloadChars)
+        {
+            // Stop accumulating and let the buffer go now, not at the terminator — which may
+            // never come. The sequence is dropped when (if) it terminates.
+            ClearOsc();
+            _oscOverflow = true;
+            return;
+        }
+
+        if (needed == 1)
+        {
+            _osc.Append((char)code);
+        }
+        else
+        {
+            Span<char> pair = stackalloc char[2];
+            new System.Text.Rune(code).EncodeToUtf16(pair);
+            _osc.Append(pair);
+        }
     }
 
     private void DispatchOsc()
     {
-        OnOsc(_osc.ToString());
+        if (!_oscOverflow)
+            OnOsc(_osc.ToString());
+        ClearOsc();
     }
 
     /// <summary>
@@ -453,9 +646,8 @@ public class EscapeSequenceParser
     public void Reset()
     {
         _state = ParserState.Ground;
-        _params.Reset();
-        _collect.Clear();
-        _osc.Clear();
+        ClearSequence();
+        ClearOsc();
         _dcs.Clear();
     }
 }

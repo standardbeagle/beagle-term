@@ -25,6 +25,30 @@ public class PipeProcessConnectionTests
             ? ("powershell.exe", ["-NoProfile", "-Command", $"exit {code}"])
             : ("/bin/sh", ["-c", $"exit {code}"]);
 
+    /// <summary>
+    /// The stderr drain used <c>ReadLineAsync</c>, which accumulates until a newline however far
+    /// away it is: a child writing megabytes with no newline grew one string in the daemon without
+    /// bound. Each logged line is now capped, the excess counted, and line framing kept.
+    /// </summary>
+    [Fact]
+    public async Task StderrDrain_CapsANewlineFreeFlood_AndKeepsLineFraming()
+    {
+        const int cap = 100;
+        var flood = new string('x', 1_000_000);
+        var lines = new List<string>();
+
+        await PipeProcessConnection.DrainLinesAsync(
+            new StringReader("short\r\n" + flood + "\nlast"), cap, lines.Add)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("short", lines[0]);
+        Assert.StartsWith(new string('x', cap) + " [beagleterm: ", lines[1]);
+        Assert.Contains($"{flood.Length - cap} more characters dropped", lines[1]);
+        Assert.True(lines[1].Length < cap + 80);
+        Assert.Equal("last", lines[2]);
+    }
+
     [Fact]
     public async Task RoundTripsALineOverStdioWhileStayingAlive()
     {

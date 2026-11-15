@@ -133,15 +133,15 @@ public class RemoteHostLayoutTests
             "'/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll", "BeagleTerm.SessionServer.dll", 10);
         // Both launch branches: setsid, and the nohup fallback (where an assignment prefix would
         // have been taken for the command name).
-        Assert.Contains("then setsid env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", start);
-        Assert.Contains("nohup env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet'", start);
+        Assert.Contains("then setsid env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", start);
+        Assert.Contains("nohup env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet'", start);
         Assert.Contains("_EXP=\"$(cd ~ && pwd)/.beagle-term-dev/BeagleTerm.SessionServer.dll\"", start);
 
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
+            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"));
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev ~/.beagle-term-dev/workspace-server --attach",
+            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term-dev/workspace-server --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
     }
 
@@ -149,8 +149,69 @@ public class RemoteHostLayoutTests
     public void DefaultInstance_IsPinnedToo_SoAHostProfileCannotMoveItsDaemon()
     {
         using var _ = RemoteHostLayout.UseForTest(null);
-        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default ~/.beagle-term/workspace-server",
+        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term/workspace-server",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
+    }
+
+    /// <summary>
+    /// Every kill of a remote daemon or relay left its <c>clr-debug-pipe-*</c> FIFOs in the host's
+    /// temp directory. The launch turns the managed debugger transport off on both launch branches
+    /// and the relay, for every instance — and ONLY that knob: the diagnostics IPC socket is what
+    /// <c>dotnet-dump</c>/<c>dotnet-stack</c> attach to, and a blanket <c>EnableDiagnostics=0</c>
+    /// would take it too.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("dev")]
+    public void DaemonAndRelay_DisableOnlyTheManagedDebuggerTransport(string? instance)
+    {
+        using var _ = RemoteHostLayout.UseForTest(instance);
+
+        var start = RemoteConnectionBase.DaemonStartScript("~/.beagle-term/workspace-server", "workspace-server", 10);
+        var relays = new[]
+        {
+            WslConnection.BuildAttachCommand(useFdInvocation: false, null),
+            WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"),
+        };
+
+        Assert.Contains("setsid env BEAGLETERM_INSTANCE=", start);
+        foreach (var script in relays.Append(start))
+        {
+            Assert.Contains($" {DaemonLaunchEnvironment.DisableDebugger} ", script);
+            Assert.DoesNotContain("DOTNET_EnableDiagnostics=", script);
+            Assert.DoesNotContain("DOTNET_EnableDiagnostics_IPC", script);
+        }
+        // Both daemon branches carry it (setsid and the nohup fallback).
+        Assert.Equal(2, CountOf(start, DaemonLaunchEnvironment.DisableDebugger));
+    }
+
+    private static int CountOf(string haystack, string needle)
+    {
+        var count = 0;
+        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
+             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+            count++;
+        return count;
+    }
+
+    /// <summary>
+    /// glibc's per-thread malloc arenas were 25-56 MB of a measured daemon's private memory. The
+    /// cap rides the same <c>env</c> prefix as the instance, so the daemon AND the SSH relay get
+    /// it on both launch branches, for every instance.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("dev")]
+    public void DaemonAndRelay_CapMallocArenas(string? instance)
+    {
+        using var _ = RemoteHostLayout.UseForTest(instance);
+
+        var start = RemoteConnectionBase.DaemonStartScript(
+            "~/.beagle-term/workspace-server", "workspace-server", 10);
+        Assert.Contains($"setsid env BEAGLETERM_INSTANCE={instance ?? "default"} MALLOC_ARENA_MAX=2 ", start);
+        Assert.Contains($"nohup env BEAGLETERM_INSTANCE={instance ?? "default"} MALLOC_ARENA_MAX=2 ", start);
+        Assert.Contains(" MALLOC_ARENA_MAX=2 ", WslConnection.BuildAttachCommand(useFdInvocation: false, null));
+        Assert.Contains(" MALLOC_ARENA_MAX=2 ", WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"));
     }
 
     // ---- kill patterns: one instance never reaches another's daemon ------------------------

@@ -323,7 +323,10 @@ public class DesktopShutdownTests
         Reply(manager, """{"stopped":true,"found":true}""");
         await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry).StopAsync(
             Desktop(Process("raw") with { Type = "pty" }), [new("raw", null, "sm-live")]);
-        Assert.Equal(2, manager.Bridge.SentRequests.Count);
+        // Then the retirement probe for the bound id; an unrecognised answer keeps it registered.
+        Assert.Equal(3, manager.Bridge.SentRequests.Count);
+        Assert.Equal("sm.reconcile", manager.Bridge.SentRequests[2].Method);
+        Assert.True(registry.TryGet("sm-live", out _));
         var request = manager.Bridge.SentRequests[1];
         Assert.Equal("sm.stop", request.Method);
         Assert.Equal("sm-live", JsonSerializer.SerializeToElement(request.Params).GetProperty("sessionManagerId").GetString());

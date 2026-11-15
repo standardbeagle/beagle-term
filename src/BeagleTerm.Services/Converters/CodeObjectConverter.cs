@@ -20,15 +20,15 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSymbol"))
+        if (psObject.TypeNames.Contains("BeagleCodeSymbol"))
             return (ObjectKind.CodeSymbolEntry, "codeGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeFunction"))
+        if (psObject.TypeNames.Contains("BeagleCodeFunction"))
             return (ObjectKind.CodeFunctionEntry, "codeGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeType"))
+        if (psObject.TypeNames.Contains("BeagleCodeType"))
             return (ObjectKind.CodeTypeEntry, "codeGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSearchResult"))
+        if (psObject.TypeNames.Contains("BeagleCodeSearchResult"))
             return (ObjectKind.CodeSearchResult, "codeGrid");
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeComplexity"))
+        if (psObject.TypeNames.Contains("BeagleCodeComplexity"))
             return (ObjectKind.CodeComplexityReport, "codeGrid");
 
         return (null, null);
@@ -36,7 +36,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
 
     private static string GetDisplayName(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSymbol"))
+        if (psObject.TypeNames.Contains("BeagleCodeSymbol"))
         {
             var name = GetPsProperty(psObject, "Name") ?? "?";
             var kind = GetPsProperty(psObject, "Kind") ?? "?";
@@ -46,7 +46,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
             return $"{kind} {name} ({fileName}:{line})";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeFunction"))
+        if (psObject.TypeNames.Contains("BeagleCodeFunction"))
         {
             var name = GetPsProperty(psObject, "Name") ?? "?";
             var complexity = GetPsProperty(psObject, "CyclomaticComplexity") ?? "?";
@@ -56,7 +56,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
             return $"{name}() cc={complexity} ({fileName}:{line})";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeType"))
+        if (psObject.TypeNames.Contains("BeagleCodeType"))
         {
             var name = GetPsProperty(psObject, "Name") ?? "?";
             var kind = GetPsProperty(psObject, "Kind") ?? "?";
@@ -64,7 +64,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
             return $"{kind} {name} ({members} members)";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSearchResult"))
+        if (psObject.TypeNames.Contains("BeagleCodeSearchResult"))
         {
             var file = GetPsProperty(psObject, "FilePath") ?? "?";
             var fileName = System.IO.Path.GetFileName(file);
@@ -74,7 +74,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
             return $"{fileName}:{line} {truncated}";
         }
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeComplexity"))
+        if (psObject.TypeNames.Contains("BeagleCodeComplexity"))
         {
             var file = GetPsProperty(psObject, "FilePath") ?? "?";
             var fileName = System.IO.Path.GetFileName(file);
@@ -88,7 +88,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
 
     private static (List<ColumnDef> columns, List<string> values) GetTableColumns(PSObject psObject)
     {
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSymbol"))
+        if (psObject.TypeNames.Contains("BeagleCodeSymbol"))
             return (
                 [
                     new ColumnDef { Name = "Name", Label = "Name", Width = 30 },
@@ -107,7 +107,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
                     GetPsProperty(psObject, "Visibility") ?? "",
                 ]);
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeFunction"))
+        if (psObject.TypeNames.Contains("BeagleCodeFunction"))
             return (
                 [
                     new ColumnDef { Name = "Name", Label = "Name", Width = 30 },
@@ -128,7 +128,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
                     GetPsProperty(psObject, "ParameterCount") ?? "",
                 ]);
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeType"))
+        if (psObject.TypeNames.Contains("BeagleCodeType"))
             return (
                 [
                     new ColumnDef { Name = "Name", Label = "Name", Width = 30 },
@@ -149,7 +149,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
                     GetPsProperty(psObject, "MethodCount") ?? "",
                 ]);
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeSearchResult"))
+        if (psObject.TypeNames.Contains("BeagleCodeSearchResult"))
             return (
                 [
                     new ColumnDef { Name = "FilePath", Label = "File", Width = 40 },
@@ -166,7 +166,7 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
                     GetPsProperty(psObject, "Language") ?? "",
                 ]);
 
-        if (psObject.TypeNames.Any(t => t == "BeagleCodeComplexity"))
+        if (psObject.TypeNames.Contains("BeagleCodeComplexity"))
             return (
                 [
                     new ColumnDef { Name = "FilePath", Label = "File", Width = 40 },

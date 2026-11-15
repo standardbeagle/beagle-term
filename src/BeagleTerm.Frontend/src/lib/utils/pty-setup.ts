@@ -13,6 +13,7 @@ import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
 import { isTerminalCopyChord, isTerminalPasteChord, unclaimedTerminalKey } from './terminal-focus';
 import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
+import { addPromptMark } from './prompt-marks';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
@@ -122,7 +123,8 @@ export function createPtyInstance(
 
   // OSC 133 prompt marks, from shells with integration enabled. Each prompt start leaves a marker
   // on its line; Ctrl+Shift+Up/Down scroll to the previous/next one. Markers dispose themselves
-  // when their line scrolls out of the buffer, so the list is filtered by `isDisposed` on use.
+  // when their line scrolls out of the buffer; `addPromptMark` drops those entries as new prompts
+  // arrive (and caps the list), so it does not grow one entry per command for the terminal's life.
   const prompts: Array<{ marker: IMarker; code?: number }> = [];
   let lastPrompt: { marker: IMarker; code?: number } | undefined;
   // Dot a prompt line green for success, red for any other status.
@@ -153,7 +155,7 @@ export function createPtyInstance(
     if (kind === 'A') {
       const marker = terminal.registerMarker(0);
       lastPrompt = marker ? { marker } : undefined;
-      if (lastPrompt) prompts.push(lastPrompt);
+      if (lastPrompt) addPromptMark(prompts, lastPrompt);
     } else if (kind === 'D' && lastPrompt && !lastPrompt.marker.isDisposed) {
       // The command that started at the last prompt has finished (a status the shell did not
       // give leaves no dot).
@@ -176,7 +178,7 @@ export function createPtyInstance(
       const marker = terminal.registerMarker(mark.line - cursor);
       if (!marker) continue;
       const prompt: { marker: IMarker; code?: number } = { marker };
-      prompts.push(prompt);
+      addPromptMark(prompts, prompt);
       if (mark.code !== undefined) markStatus(prompt, mark.code);
     }
   };

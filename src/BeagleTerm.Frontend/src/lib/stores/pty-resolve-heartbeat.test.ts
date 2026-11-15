@@ -139,3 +139,21 @@ describe('resolveCommand deadline', () => {
     await expect(pending).resolves.toMatchObject({ recommendPty: false });
   });
 });
+
+/**
+ * The store used to keep a per-session terminal mode, a buffer of every `pty:richOutput` chunk
+ * (up to 10 000 per session) and iframe requests — with no reader anywhere, and no delete when a
+ * session ended. Nothing it does now is keyed by a PTY session, so nothing can accumulate.
+ */
+describe('per-session PTY state', () => {
+  beforeEach(async () => {
+    handlers.clear();
+    (await import('./pty.svelte')).ptyStore.initialize();
+  });
+
+  it('does not subscribe to per-session PTY streams it has no reader for', () => {
+    for (const type of ['pty:richOutput', 'pty:modeChanged', 'pty:iframe:request', 'pty:iframe:release']) {
+      expect(handlers.get(type)?.size ?? 0, type).toBe(0);
+    }
+  });
+});

@@ -20,14 +20,46 @@ public sealed class BackgroundProcessManager
     public event Action<string, TerminalOutput>? OutputReceived;
 
     /// <summary>
-    /// Create a new background process
+    /// Create a new background process. An eviction needs no announcement of its own: the
+    /// <c>background:created</c> sent for this process makes the list re-read the table.
     /// </summary>
     public BackgroundProcess Create(string executionId, string command, string sessionId)
     {
         var process = new BackgroundProcess(executionId, command, sessionId);
-        _processes[process.Id] = process;
+        lock (_evictionGate)
+        {
+            while (_processes.Count >= MaxProcesses && EvictOne()) { }
+            _processes[process.Id] = process;
+        }
         ProcessAdded?.Invoke(process);
         return process;
+    }
+
+    /// <summary>
+    /// The most background processes kept. Completed ones were evicted only by an explicit remove,
+    /// and each keeps up to <see cref="BackgroundProcess.MaxRetainedOutputs"/> outputs, so the
+    /// table grew for the life of the window. Past the cap the oldest COMPLETED process goes first;
+    /// only when every one is still running does the oldest running one go (its later output is
+    /// then dropped, which is better than the window running out of memory).
+    /// </summary>
+    internal const int MaxProcesses = 128;
+
+    private readonly object _evictionGate = new();
+
+    /// <summary>How many background processes are held (diagnostics).</summary>
+    public int Count => _processes.Count;
+
+    private bool EvictOne()
+    {
+        BackgroundProcess? victim = null;
+        foreach (var candidate in _processes.Values)
+        {
+            if (victim is null
+                || (!candidate.IsRunning && victim.IsRunning)
+                || (candidate.IsRunning == victim.IsRunning && candidate.StartTime < victim.StartTime))
+                victim = candidate;
+        }
+        return victim is not null && _processes.TryRemove(victim.Id, out _);
     }
 
     /// <summary>

@@ -82,6 +82,23 @@ export type TransferOutcome =
 
 const MAX_SPEED_SAMPLES = 5;
 
+/**
+ * Ceiling on ended (complete, failed, cancelled) transfers kept. Nothing in the app removes one:
+ * the tray hides an ended transfer rather than deleting it, because the same entry is what an
+ * inline transfer widget and a listing row in the scrollback read. So every transfer a long-lived
+ * page ever ran stayed here. The oldest ended ones go first; an active transfer is never evicted.
+ */
+export const MAX_FINISHED_TRANSFERS = 50;
+
+/** Evicts the oldest ended transfers from `next` beyond {@link MAX_FINISHED_TRANSFERS}. */
+function retireFinished(next: Map<string, TransferEntry>): void {
+  const ended = [...next.values()].filter((t) => t.status !== 'active');
+  const overflow = ended.length - MAX_FINISHED_TRANSFERS;
+  if (overflow <= 0) return;
+  ended.sort((a, b) => (a.completedAt ?? a.startedAt) - (b.completedAt ?? b.startedAt));
+  for (const t of ended.slice(0, overflow)) next.delete(t.transferId);
+}
+
 class TransferStore {
   transfers = $state<Map<string, TransferEntry>>(new Map());
 
@@ -144,6 +161,7 @@ class TransferStore {
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
+        retireFinished(next);
         this.transfers = next;
       }),
 
@@ -173,6 +191,7 @@ class TransferStore {
             };
         const next = new Map(this.transfers);
         next.set(transferId, updated);
+        retireFinished(next);
         this.transfers = next;
       }),
 
@@ -187,7 +206,10 @@ class TransferStore {
           next ??= new Map(this.transfers);
           next.set(id, { ...entry, status: 'error', error: TRANSFER_LINK_LOST, completedAt: Date.now() });
         }
-        if (next) this.transfers = next;
+        if (next) {
+          retireFinished(next);
+          this.transfers = next;
+        }
       })
     );
   }
@@ -291,6 +313,7 @@ class TransferStore {
     if (entry && entry.status === 'active') {
       const next = new Map(this.transfers);
       next.set(transferId, { ...entry, status: 'cancelled', completedAt: Date.now() });
+      retireFinished(next);
       this.transfers = next;
     }
     this._waiters.get(transferId)?.({ ok: false, transferId, error: 'Cancelled' });

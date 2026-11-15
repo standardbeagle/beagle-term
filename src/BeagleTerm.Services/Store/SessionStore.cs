@@ -692,6 +692,14 @@ public sealed class SessionStore : IDisposable
 
     // -- PTY Sessions ---------------------------------------------------------
 
+    /// <summary>
+    /// Most <c>pty_sessions</c> rows kept. The GUI upserts its live PTY sessions here at shutdown
+    /// and nothing reads them back, and session ids are fresh per run, so without a bound the
+    /// table gained a row per terminal per run for the life of the install. Each upsert keeps the
+    /// newest rows (by <c>last_attached_at</c>) and deletes the rest.
+    /// </summary>
+    public const int MaxPtySessionRows = 200;
+
     public void UpsertPtySession(PtySessionRecord session)
     {
         const string sql = """
@@ -725,6 +733,16 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@createdAt", session.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@lastAttachedAt", session.LastAttachedAt.ToString("o"));
             cmd.ExecuteNonQuery();
+
+            using var prune = _connection.CreateCommand();
+            prune.CommandText = """
+                DELETE FROM pty_sessions WHERE id NOT IN (
+                    SELECT id FROM pty_sessions
+                    ORDER BY last_attached_at DESC, id DESC
+                    LIMIT @keep)
+                """;
+            prune.Parameters.AddWithValue("@keep", MaxPtySessionRows);
+            prune.ExecuteNonQuery();
         }
     }
 

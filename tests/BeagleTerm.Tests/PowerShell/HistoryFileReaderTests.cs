@@ -85,6 +85,38 @@ public class HistoryFileReaderTests : IDisposable
             $"read {bytesRead} of {length} bytes to return 500 entries; the read must not scale with the file");
     }
 
+    // A tail with no line break (one enormous pasted entry, or not a history file at all) used to
+    // grow the window until it held the whole file.
+    [Fact]
+    public void TailRead_NewlineLessTail_StopsAtTheWindowCap()
+    {
+        File.WriteAllText(_file, "Get-Date\n" + new string('a', 1_000_000));
+
+        var entries = HistoryFileReader.ReadTail(_file, 500, 1024, out var bytesRead, maxWindowBytes: 64 * 1024);
+
+        Assert.True(bytesRead <= 64 * 1024, $"read {bytesRead} bytes; the window cap is 65536");
+        Assert.Empty(entries);
+    }
+
+    [Fact]
+    public void TailRead_FewHugeEntries_ReturnsTheWholeOnesWithinTheCap()
+    {
+        var huge = new string('b', 20_000);
+        var sb = new StringBuilder();
+        for (var i = 0; i < 200; i++) sb.Append("Get-Item ").Append(i).Append('\n');
+        for (var i = 0; i < 10; i++) sb.Append(huge).Append(i).Append('\n');
+        File.WriteAllText(_file, sb.ToString());
+
+        var entries = HistoryFileReader.ReadTail(_file, 500, 1024, out var bytesRead, maxWindowBytes: 64 * 1024);
+
+        Assert.True(bytesRead <= 64 * 1024, $"read {bytesRead} bytes; the window cap is 65536");
+        Assert.NotEmpty(entries);
+        Assert.Equal(huge + "9", entries[^1]);
+        // Every entry returned is whole: it is a suffix of the oracle, in order.
+        var oracle = FullParse(_file, 500);
+        Assert.Equal(oracle.TakeLast(entries.Count), entries);
+    }
+
     [Fact]
     public void ReadHistoryFile_ServesAnUnchangedFileFromCache_AndSeesAnAppend()
     {

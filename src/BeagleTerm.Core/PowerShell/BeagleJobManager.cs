@@ -23,8 +23,23 @@ public sealed class BeagleJob : IDisposable
     /// </summary>
     public const int MaxRetainedPerStream = 10_000;
 
+    /// <summary>
+    /// Estimated bytes retained across all three streams. The entry cap alone bounds the COUNT, and
+    /// entries are not alike: ten thousand <c>Get-Content -Raw</c> results are ten thousand files.
+    /// Past this an entry is refused and counted as dropped, the same as past the entry cap.
+    /// </summary>
+    public const long MaxRetainedBytes = 16L * 1024 * 1024;
+
+    /// <summary>Size charged for a retained object whose size cannot be read off it.</summary>
+    internal const int NominalObjectBytes = 256;
+
     private readonly Runspace _runspace;
     private readonly System.Management.Automation.PowerShell _powershell;
+    // Set once the runspace and pipeline have been let go (see ReleaseExecution). A finished job
+    // keeps only its retained output: a runspace per finished job, held until someone ran
+    // Remove-Job, was the largest thing a session accumulated.
+    private int _executionReleased;
+    private long _retainedBytes;
     private readonly PSDataCollection<PSObject> _sdkOutput = new();
     private readonly EventSubscriptionTracker _subscriptions = new();
     private readonly ConcurrentQueue<object> _output = new();
@@ -126,18 +141,49 @@ public sealed class BeagleJob : IDisposable
             }
         }
 
-        // Set working directory if provided
-        if (!string.IsNullOrEmpty(workingDirectory))
+        try
         {
-            using var setLocationPs = System.Management.Automation.PowerShell.Create();
-            setLocationPs.Runspace = _runspace;
-            setLocationPs.AddCommand("Set-Location").AddParameter("Path", workingDirectory);
-            setLocationPs.Invoke();
-        }
+            // Set working directory if provided
+            if (!string.IsNullOrEmpty(workingDirectory))
+            {
+                using var setLocationPs = System.Management.Automation.PowerShell.Create();
+                setLocationPs.Runspace = _runspace;
+                setLocationPs.AddCommand("Set-Location").AddParameter("LiteralPath", workingDirectory);
+                setLocationPs.Invoke();
+            }
 
-        _powershell = System.Management.Automation.PowerShell.Create();
-        _powershell.Runspace = _runspace;
+            _powershell = System.Management.Automation.PowerShell.Create();
+            _powershell.Runspace = _runspace;
+        }
+        catch
+        {
+            // The job never existed for anyone to Remove-Job: its open runspace would leak.
+            try { _runspace.Close(); } catch { /* best effort */ }
+            _runspace.Dispose();
+            _sdkOutput.Dispose();
+            throw;
+        }
     }
+
+    /// <summary>True once the job's runspace and pipeline have been released.</summary>
+    internal bool ExecutionReleased => Volatile.Read(ref _executionReleased) == 1;
+
+    /// <summary>Estimated bytes held in the three streams right now.</summary>
+    public long RetainedBytes => Interlocked.Read(ref _retainedBytes);
+
+    /// <summary>
+    /// What one retained entry is charged against <see cref="MaxRetainedBytes"/>. Must give the
+    /// same answer at enqueue and at dequeue, so it reads only immutable shape (a string's length,
+    /// an array's length), never contents that could change.
+    /// </summary>
+    internal static long EstimateBytes(object? item) => item switch
+    {
+        null => 8,
+        string s => 24L + 2L * s.Length,
+        byte[] b => 24L + b.LongLength,
+        Array a => 24L + 8L * a.LongLength,
+        _ => NominalObjectBytes,
+    };
 
     /// <summary>
     /// Enqueues onto a capped stream, counting (not storing) anything past
@@ -151,12 +197,28 @@ public sealed class BeagleJob : IDisposable
         // irrelevant to the OOM this prevents.
         if (queue.Count >= MaxRetainedPerStream)
         {
-            Interlocked.Increment(ref _droppedCount);
-            Interlocked.Increment(ref _droppedTotal);
+            CountDropped();
+            return;
+        }
+
+        // Charge first, refund on refusal: concurrent writers can never together exceed the cap.
+        var size = EstimateBytes(item);
+        if (Interlocked.Add(ref _retainedBytes, size) > MaxRetainedBytes)
+        {
+            Interlocked.Add(ref _retainedBytes, -size);
+            CountDropped();
             return;
         }
         queue.Enqueue(item);
     }
+
+    private void CountDropped()
+    {
+        Interlocked.Increment(ref _droppedCount);
+        Interlocked.Increment(ref _droppedTotal);
+    }
+
+    private void Refund(object? item) => Interlocked.Add(ref _retainedBytes, -EstimateBytes(item));
 
     // Test seams: drive the cap without spinning up a real runspace pipeline per case.
     internal void RecordOutputForTest(object item) => EnqueueCapped(_output, item);
@@ -168,7 +230,33 @@ public sealed class BeagleJob : IDisposable
     /// job is idle between writes: every record is moved out as it arrives (see <see cref="Start"/>).
     /// </summary>
     internal int SdkRetainedCount =>
+        ExecutionReleased ? _sdkRetainedAtRelease : CountSdkRetained();
+
+    private int CountSdkRetained() =>
         _sdkOutput.Count + _powershell.Streams.Error.Count + _powershell.Streams.Warning.Count;
+
+    // What the SDK collections still held when the pipeline was released, before the final
+    // drain — so SdkRetainedCount keeps proving drain-on-arrival rather than reading zero
+    // because the collections were disposed.
+    private int _sdkRetainedAtRelease;
+
+    private void DrainOutput()
+    {
+        foreach (var item in _sdkOutput.ReadAll())
+            EnqueueCapped(_output, item?.BaseObject ?? item?.ToString() ?? "null");
+    }
+
+    private void DrainErrors()
+    {
+        foreach (var error in _powershell.Streams.Error.ReadAll())
+            EnqueueCapped(_errors, error.Exception?.Message ?? error.ToString());
+    }
+
+    private void DrainWarnings()
+    {
+        foreach (var warning in _powershell.Streams.Warning.ReadAll())
+            EnqueueCapped(_warnings, warning.Message);
+    }
 
     /// <summary>
     /// Start executing the job asynchronously
@@ -181,24 +269,9 @@ public sealed class BeagleJob : IDisposable
         // returns). Reading by index left every record in the SDK's own list for the life of the
         // job, so the cap on our queues bounded the copy and not the original: a job that never
         // stopped emitting grew the daemon's heap exactly as if there were no cap at all.
-        EventHandler<DataAddedEventArgs> onOutput = (sender, _) =>
-        {
-            foreach (var item in ((PSDataCollection<PSObject>)sender!).ReadAll())
-                EnqueueCapped(_output, item?.BaseObject ?? item?.ToString() ?? "null");
-            SignalOutput();
-        };
-        EventHandler<DataAddedEventArgs> onError = (sender, _) =>
-        {
-            foreach (var error in ((PSDataCollection<ErrorRecord>)sender!).ReadAll())
-                EnqueueCapped(_errors, error.Exception?.Message ?? error.ToString());
-            SignalOutput();
-        };
-        EventHandler<DataAddedEventArgs> onWarning = (sender, _) =>
-        {
-            foreach (var warning in ((PSDataCollection<WarningRecord>)sender!).ReadAll())
-                EnqueueCapped(_warnings, warning.Message);
-            SignalOutput();
-        };
+        EventHandler<DataAddedEventArgs> onOutput = (_, _) => OnStreamData(DrainOutput);
+        EventHandler<DataAddedEventArgs> onError = (_, _) => OnStreamData(DrainErrors);
+        EventHandler<DataAddedEventArgs> onWarning = (_, _) => OnStreamData(DrainWarnings);
 
         _subscriptions.Track(() => _sdkOutput.DataAdded += onOutput, () => _sdkOutput.DataAdded -= onOutput);
         _subscriptions.Track(
@@ -214,6 +287,41 @@ public sealed class BeagleJob : IDisposable
         _powershell.InvokeAsync<PSObject, PSObject>(null, _sdkOutput)
             .ContinueWith(OnPipelineFinished, CancellationToken.None,
                 TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    private void OnStreamData(Action drain)
+    {
+        // Once released, ReleaseExecution's own final drain has (or will have) taken everything.
+        if (ExecutionReleased) return;
+        try { drain(); }
+        catch (ObjectDisposedException) { /* released under us: the final drain covered it */ }
+        SignalOutput();
+    }
+
+    /// <summary>
+    /// Lets go of everything a finished job no longer needs — its pipeline and runspace — keeping
+    /// only the retained output, so <c>Receive-Job</c> works exactly as before. Runs once, from
+    /// whichever comes first: the pipeline's completion, Stop, or Dispose.
+    /// </summary>
+    private void ReleaseExecution()
+    {
+        if (Interlocked.Exchange(ref _executionReleased, 1) == 1) return;
+
+        try
+        {
+            _sdkRetainedAtRelease = CountSdkRetained();
+            // Anything a stream raised no DataAdded for (or that raced the flag) is kept, not lost.
+            DrainOutput();
+            DrainErrors();
+            DrainWarnings();
+        }
+        catch (ObjectDisposedException) { /* best effort */ }
+
+        _subscriptions.Dispose();
+        try { _powershell.Dispose(); } catch { /* best effort */ }
+        try { _runspace.Close(); } catch { /* best effort */ }
+        try { _runspace.Dispose(); } catch { /* best effort */ }
+        try { _sdkOutput.Dispose(); } catch { /* best effort */ }
     }
 
     private void OnPipelineFinished(Task<PSDataCollection<PSObject>> pipeline)
@@ -236,6 +344,10 @@ public sealed class BeagleJob : IDisposable
             catch (ObjectDisposedException) { hadErrors = false; }
             final = hadErrors ? BeagleJobState.Failed : BeagleJobState.Completed;
         }
+
+        // Released BEFORE the transition is announced: whoever is woken by Finished (WaitJob,
+        // the manager's eviction) sees a job that holds nothing but its output.
+        ReleaseExecution();
         TryFinish(final);
     }
 
@@ -282,7 +394,11 @@ public sealed class BeagleJob : IDisposable
     {
         if (State != BeagleJobState.Running) return;
         _stopRequested = true;
-        _powershell.Stop();
+        // Stop() returns once the pipeline has stopped. The pipeline may have finished — and
+        // been released — between the state check and here.
+        try { _powershell.Stop(); }
+        catch (ObjectDisposedException) { }
+        ReleaseExecution();
         TryFinish(BeagleJobState.Stopped);
     }
 
@@ -315,16 +431,19 @@ public sealed class BeagleJob : IDisposable
                 {
                     output.Add(item);
                     _outputConsumed++;
+                    Refund(item);
                 }
                 while (_errors.TryDequeue(out var error))
                 {
                     errors.Add(error);
                     _errorsConsumed++;
+                    Refund(error);
                 }
                 while (_warnings.TryDequeue(out var warning))
                 {
                     warnings.Add(warning);
                     _warningsConsumed++;
+                    Refund(warning);
                 }
 
                 // Consume the tally with the data: this reader has been told, so a later read must
@@ -384,11 +503,7 @@ public sealed class BeagleJob : IDisposable
         // cancellation — and WaitJob callers are released rather than left on a dead job.
         _stopRequested = true;
         TryFinish(BeagleJobState.Stopped, notify: false);
-
-        _subscriptions.Dispose();
-        _powershell.Dispose();
-        try { _runspace.Close(); } catch { /* best effort */ }
-        _runspace.Dispose();
+        ReleaseExecution();
     }
 }
 
@@ -472,11 +587,70 @@ public sealed class BeagleJobManager : IDisposable
 
     private readonly SessionEnvironment? _ownerEnvironment;
 
+    /// <summary>
+    /// Finished jobs kept per manager. Nothing removes a finished job but <c>Remove-Job</c>, and a
+    /// session that starts a job every few minutes for a week would otherwise keep all of them.
+    /// Past the cap the OLDEST finished job is removed (raising <see cref="JobRemoved"/>); a running
+    /// job is never evicted.
+    /// </summary>
+    public const int MaxFinishedJobs = 50;
+
+    /// <summary>
+    /// Estimated retained output across all finished jobs of a manager
+    /// (<see cref="BeagleJob.RetainedBytes"/>); oldest finished jobs are evicted past it.
+    /// </summary>
+    public const long MaxFinishedRetainedBytes = 64L * 1024 * 1024;
+
+    private readonly object _evictLock = new();
+
+    // Test seams: exercising the real caps would take fifty runspaces.
+    internal int FinishedJobLimit { get; set; } = MaxFinishedJobs;
+    internal long FinishedBytesLimit { get; set; } = MaxFinishedRetainedBytes;
+
     private void OnJobStateChanged(BeagleJob job)
     {
         if (_disposed) return;
         try { JobStateChanged?.Invoke(job); }
         catch (Exception ex) { Console.Error.WriteLine($"Job state notification error: {ex.Message}"); }
+        EvictFinishedJobs();
+    }
+
+    /// <summary>
+    /// Removes the oldest finished jobs until both <see cref="MaxFinishedJobs"/> and
+    /// <see cref="MaxFinishedRetainedBytes"/> hold. Their unread output goes with them — the
+    /// price of a bound; the newest are the ones a user is about to Receive-Job.
+    /// </summary>
+    internal void EvictFinishedJobs()
+    {
+        var evicted = new List<BeagleJob>();
+        lock (_evictLock)
+        {
+            var finished = _jobs.Values
+                .Where(j => j.State is not (BeagleJobState.Running or BeagleJobState.NotStarted))
+                .OrderBy(j => j.EndTime ?? DateTime.MinValue)
+                .ThenBy(j => j.Id)
+                .ToList();
+            var count = finished.Count;
+            var bytes = finished.Sum(j => j.RetainedBytes);
+
+            foreach (var job in finished)
+            {
+                if (count <= FinishedJobLimit && bytes <= FinishedBytesLimit)
+                    break;
+                count--;
+                bytes -= job.RetainedBytes;
+                if (_jobs.TryRemove(new KeyValuePair<int, BeagleJob>(job.Id, job)))
+                    evicted.Add(job);
+            }
+        }
+
+        foreach (var job in evicted)
+        {
+            var instanceId = job.InstanceId;
+            job.Dispose();
+            try { JobRemoved?.Invoke(instanceId); }
+            catch (Exception ex) { Console.Error.WriteLine($"Job removed notification error: {ex.Message}"); }
+        }
     }
 
     /// <summary>
@@ -504,7 +678,18 @@ public sealed class BeagleJobManager : IDisposable
         _jobs[id] = job;
 
         JobCreated?.Invoke(job);
-        job.Start();
+        try
+        {
+            job.Start();
+        }
+        catch
+        {
+            // A job whose pipeline never started would sit Running, holding its runspace, forever.
+            _jobs.TryRemove(id, out _);
+            job.Dispose();
+            JobRemoved?.Invoke(job.InstanceId);
+            throw;
+        }
 
         return job;
     }

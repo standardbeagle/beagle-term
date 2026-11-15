@@ -37,9 +37,20 @@ public static class UserShellEnvironment
     /// <summary>Where the probe stands. <see cref="NotApplicable"/> on Windows, which has no rc files.</summary>
     public enum Status { NotApplicable, Pending, Ready, Failed }
 
-    /// <summary>What the user's shell reported: every exported variable, by name.</summary>
-    public sealed record Snapshot(IReadOnlyDictionary<string, string> Variables, string Shell, TimeSpan Elapsed)
+    /// <summary>
+    /// What the user's shell reported: every exported variable, by name, and the aliases its rc
+    /// files defined (<see cref="ShellAliases"/>).
+    /// </summary>
+    public sealed record Snapshot(IReadOnlyDictionary<string, string> Variables, string Shell, TimeSpan Elapsed,
+        IReadOnlyDictionary<string, string>? Aliases = null)
     {
+        /// <summary>
+        /// The aliases the user's interactive shell has once its rc files ran — <c>alias cdsp='claude
+        /// --dangerously-skip-permissions'</c> in <c>~/.bashrc</c>. A session imports them so a line
+        /// typed in BeagleTerm means what it means in the user's own terminal on that host.
+        /// </summary>
+        public IReadOnlyDictionary<string, string> ShellAliases => Aliases ?? EmptyAliases;
+
         public string? Path => Variables.TryGetValue("PATH", out var path) ? path : null;
 
         public string[] PathEntries => SplitPath(Path);
@@ -49,7 +60,11 @@ public static class UserShellEnvironment
     /// One probe's outcome. <see cref="Variables"/> is non-null exactly when the shell reported;
     /// <see cref="Failure"/> says why it did not, in fixed text plus numbers (it is logged and shown).
     /// </summary>
-    internal readonly record struct ProbeResult(IReadOnlyDictionary<string, string>? Variables, string? Failure);
+    internal readonly record struct ProbeResult(IReadOnlyDictionary<string, string>? Variables, string? Failure,
+        IReadOnlyDictionary<string, string>? Aliases = null);
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyAliases =
+        new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>
     /// How long the shell gets to report. Generous on purpose: the probe runs in the background,
@@ -63,6 +78,7 @@ public static class UserShellEnvironment
     internal static readonly TimeSpan FailedProbeBackoff = TimeSpan.FromSeconds(60);
 
     private const string Marker = "__BEAGLE_SHELL_ENV__";
+    private const string AliasMarker = "__BEAGLE_SHELL_ALIASES__";
 
     /// <summary>This process's one prober. Tests build their own (<see cref="Prober"/>) rather than share it.</summary>
     internal static Prober Shared { get; private set; } = new();
@@ -215,7 +231,7 @@ public static class UserShellEnvironment
                 _inflight = null;
                 if (result.Variables is { } variables)
                 {
-                    snapshot = _snapshot = new Snapshot(variables, shell, elapsed);
+                    snapshot = _snapshot = new Snapshot(variables, shell, elapsed, result.Aliases);
                     _failedAt = null;
                     _lastFailure = null;
                 }
@@ -235,18 +251,19 @@ public static class UserShellEnvironment
             }
 
             log?.Invoke($"user shell environment probe ({shell}) reported {snapshot.Variables.Count} variables " +
-                $"in {elapsed.TotalMilliseconds:F0}ms");
+                $"and {snapshot.ShellAliases.Count} aliases in {elapsed.TotalMilliseconds:F0}ms");
             try { onReady?.Invoke(snapshot); }
             catch (Exception ex) { log?.Invoke($"user shell environment could not be applied: {ex.GetType().Name}"); }
             return snapshot;
         }
 
         /// <summary>Installs a report as if the shell had made it. Test seam.</summary>
-        internal void Set(IReadOnlyDictionary<string, string> variables)
+        internal void Set(IReadOnlyDictionary<string, string> variables,
+            IReadOnlyDictionary<string, string>? aliases = null)
         {
             lock (_gate)
             {
-                _snapshot = new Snapshot(variables, "test-shell", TimeSpan.Zero);
+                _snapshot = new Snapshot(variables, "test-shell", TimeSpan.Zero, aliases);
                 _failedAt = null;
                 _lastFailure = null;
             }
@@ -364,12 +381,14 @@ public static class UserShellEnvironment
 
     /// <summary>
     /// Runs <paramref name="shell"/> interactively (rc files) as a login shell (profile files),
-    /// stdin closed so it cannot stop on the tty, and reads its exported environment after a
-    /// marker — an rc file may print anything before it.
+    /// stdin closed so it cannot stop on the tty, and reads its aliases and then its exported
+    /// environment, each after a marker — an rc file may print anything before them.
     /// </summary>
     internal static ProbeResult RunProbe(string shell, TimeSpan timeout)
     {
-        var script = $"printf '\\n%s\\n' {Marker}; env -0 2>/dev/null || env";
+        // Aliases first: the environment section runs to the end of the output.
+        var script = $"printf '\\n%s\\n' {AliasMarker}; alias -p 2>/dev/null || alias 2>/dev/null; " +
+                     $"printf '\\n%s\\n' {Marker}; env -0 2>/dev/null || env";
         var result = ProcessRunner.RunCappedAsync(shell, ["-ilc", script], CancellationToken.None,
             new ProcessRunner.Options
             {
@@ -379,7 +398,7 @@ public static class UserShellEnvironment
             }).GetAwaiter().GetResult();
 
         if (ParseReport(result.Stdout) is { } variables)
-            return new ProbeResult(variables, null);
+            return new ProbeResult(variables, null, ParseAliasReport(result.Stdout));
 
         return new ProbeResult(null, result.TimedOut
             ? $"the shell did not answer within {timeout.TotalSeconds:F0}s"
@@ -413,15 +432,116 @@ public static class UserShellEnvironment
         return variables.ContainsKey("PATH") ? variables : null;
     }
 
+    /// <summary>
+    /// The aliases between the alias marker and the environment marker: <c>alias -p</c>'s output,
+    /// <c>alias name='value'</c> per alias with a quote written <c>'\''</c> (bash), or the same
+    /// without the <c>alias</c> keyword (dash, zsh's plain <c>alias</c>). An entry that does not
+    /// read as one — fish's <c>alias name 'value'</c>, a name no shell would accept — is skipped.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> ParseAliasReport(string stdout)
+    {
+        var end = stdout.LastIndexOf("\n" + Marker + "\n", StringComparison.Ordinal);
+        if (end < 0) return EmptyAliases;
+        var at = stdout.LastIndexOf(AliasMarker + "\n", end, StringComparison.Ordinal);
+        if (at < 0) return EmptyAliases;
+        return ParseAliasDefinitions(stdout[(at + AliasMarker.Length + 1)..end]);
+    }
+
+    private static readonly Regex AliasName = new(@"^[A-Za-z0-9_.][A-Za-z0-9_.:+,@%!-]*$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Reads <c>[alias ]name=value</c> entries, one per line except where a quoted value spans
+    /// lines. The value is one shell word: single quotes, double quotes (with <c>\</c> escaping
+    /// <c>$ ` " \</c> and a newline) and backslash escapes are removed as the shell would.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> ParseAliasDefinitions(string text)
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var i = 0;
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length) break;
+
+            var lineEnd = text.IndexOf('\n', i);
+            if (lineEnd < 0) lineEnd = text.Length;
+            if (string.CompareOrdinal(text, i, "alias ", 0, 6) == 0)
+            {
+                i += 6;
+                while (i < lineEnd && text[i] is ' ' or '\t') i++;
+                if (string.CompareOrdinal(text, i, "-- ", 0, 3) == 0) i += 3;
+            }
+
+            var eq = text.IndexOf('=', i, lineEnd - i);
+            if (eq <= i) { i = lineEnd; continue; }
+            var name = text[i..eq];
+            if (!AliasName.IsMatch(name)) { i = lineEnd; continue; }
+
+            if (ReadShellWord(text, eq + 1) is not { } word) { i = lineEnd; continue; }
+            aliases[name] = word.Value;
+            i = word.Next;
+        }
+        return aliases;
+    }
+
+    /// <summary>One shell word starting at <paramref name="start"/>; null on an unterminated quote.</summary>
+    private static (string Value, int Next)? ReadShellWord(string text, int start)
+    {
+        var value = new System.Text.StringBuilder();
+        var i = start;
+        while (i < text.Length)
+        {
+            var c = text[i];
+            if (c is ' ' or '\t' or '\n' or '\r') break;
+            if (c == '\'')
+            {
+                var close = text.IndexOf('\'', i + 1);
+                if (close < 0) return null;
+                value.Append(text, i + 1, close - i - 1);
+                i = close + 1;
+            }
+            else if (c == '"')
+            {
+                i++;
+                while (true)
+                {
+                    if (i >= text.Length) return null;
+                    var d = text[i];
+                    if (d == '"') { i++; break; }
+                    if (d == '\\' && i + 1 < text.Length && text[i + 1] is '$' or '`' or '"' or '\\' or '\n')
+                    {
+                        if (text[i + 1] != '\n') value.Append(text[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    value.Append(d);
+                    i++;
+                }
+            }
+            else if (c == '\\' && i + 1 < text.Length)
+            {
+                if (text[i + 1] != '\n') value.Append(text[i + 1]);
+                i += 2;
+            }
+            else
+            {
+                value.Append(c);
+                i++;
+            }
+        }
+        return (value.ToString(), i);
+    }
+
     /// <summary>Replaces the shared prober with a fresh one. Test seam.</summary>
     internal static void ResetForTest() => Shared = new Prober();
 
     /// <summary>Installs a report in the shared prober as if the shell had made it. Test seam.</summary>
-    internal static void SetForTest(IReadOnlyDictionary<string, string> variables)
+    internal static void SetForTest(IReadOnlyDictionary<string, string> variables,
+        IReadOnlyDictionary<string, string>? aliases = null)
     {
         // Applicable regardless of platform, so a test can stand in for a Unix host on Windows.
         var prober = new Prober(applicable: true);
-        prober.Set(variables);
+        prober.Set(variables, aliases);
         Shared = prober;
     }
 }

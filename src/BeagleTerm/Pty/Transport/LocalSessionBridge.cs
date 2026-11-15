@@ -786,5 +786,11 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         _serverProcess?.Dispose();
 
         DiagnosticLog.Log("[LocalSessionBridge] Disposed (daemon left running for reconnect)");
+
+        try { Closed?.Invoke(this, EventArgs.Empty); }
+        catch (Exception ex) { DiagnosticLog.Log($"[LocalSessionBridge] Closed handler threw: {ex.Message}"); }
     }
+
+    /// <inheritdoc cref="ISessionBridge.Closed"/>
+    public event EventHandler? Closed;
 }

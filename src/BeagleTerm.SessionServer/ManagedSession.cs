@@ -104,7 +104,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // and only one of them showed a full-screen program correctly.
         _pump = new PtyOutputPump($"Session {id}", hasScreen: true, cols, rows,
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
-            data => JsonRpcProtocol.SerializeNotification("output", new { sessionId = id, data }));
+            new OutputNotificationFrame("output", "sessionId", id));
         _connection.ProcessExited += OnProcessExited;
     }
 

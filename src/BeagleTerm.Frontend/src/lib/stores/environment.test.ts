@@ -20,7 +20,7 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
-import { environmentStore } from './environment.svelte';
+import { environmentStore, MAX_ENVIRONMENT_SESSIONS } from './environment.svelte';
 
 const baseEnv = {
   user: 'testuser',
@@ -193,6 +193,29 @@ describe('environmentStore', () => {
 
       emit('environment:info', { ...baseEnv, cwd: '/after-cleanup' });
       expect(environmentStore.info?.cwd).toBe('/before-cleanup');
+    });
+  });
+
+  describe('retention', () => {
+    it('forgets a session manager on sm:disconnected', () => {
+      emit('environment:info', { ...baseEnv, cwd: '/gone', sessionId: 'sm-gone' });
+      emit('environment:info', { ...baseEnv, cwd: '/kept', sessionId: 'sm-kept' });
+
+      emit('sm:disconnected', { sessionManagerId: 'sm-gone' });
+
+      expect(environmentStore.getSessionInfo('sm-gone')).toBeNull();
+      expect(environmentStore.getSessionInfo('sm-kept')?.cwd).toBe('/kept');
+    });
+
+    it('caps the sessions it holds, evicting the least recently updated', () => {
+      for (let i = 0; i < MAX_ENVIRONMENT_SESSIONS + 30; i++) {
+        environmentStore.setCwd(`cap-${i}`, `/d${i}`);
+        // Keep the first one fresh: it must survive the eviction.
+        environmentStore.setCwd('cap-0', '/fresh');
+      }
+      expect(environmentStore.sessionCount).toBeLessThanOrEqual(MAX_ENVIRONMENT_SESSIONS);
+      expect(environmentStore.getSessionInfo('cap-0')?.cwd).toBe('/fresh');
+      expect(environmentStore.getSessionInfo('cap-1')).toBeNull();
     });
   });
 

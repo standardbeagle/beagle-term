@@ -17,6 +17,8 @@ public sealed class PowerShellHost : IDisposable
     private readonly PowerShellExecutionEngine _executionEngine;
     private readonly PowerShellCompletionEngine _completionEngine;
     private bool _disposed;
+    // 1 while this host is counted in PowerShellActivity.LiveHosts; cleared once, atomically.
+    private int _counted;
 
     // PsBash runtime module load status — tracked so callers can surface errors
     private bool _psBashModuleLoaded;
@@ -102,7 +104,8 @@ public sealed class PowerShellHost : IDisposable
         IReadOnlyDictionary<string, string>? environmentVariables = null,
         bool noPsBashProfile = false,
         string? defaultPsBashRcContent = null,
-        SessionEnvironment? sessionEnvironment = null)
+        SessionEnvironment? sessionEnvironment = null,
+        IReadOnlyDictionary<string, string>? shellAliases = null)
     {
         Id = Guid.NewGuid().ToString();
         Name = name ?? $"Session-{Id[..8]}";
@@ -193,13 +196,14 @@ public sealed class PowerShellHost : IDisposable
         // cold): it is the same provider call without building and invoking a pipeline.
         try
         {
-            _runspace.SessionStateProxy.Path.SetLocation(initialPath);
+            // SetLocation(string) globs: a home such as C:\Users\a[1] is a wildcard pattern to it.
+            _runspace.SessionStateProxy.Path.SetLocation(System.Management.Automation.WildcardPattern.Escape(initialPath));
         }
         catch
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
-            ps.AddCommand("Set-Location").AddParameter("Path", initialPath);
+            ps.AddCommand("Set-Location").AddParameter("LiteralPath", initialPath);
             ps.Invoke();
         }
 
@@ -253,8 +257,13 @@ public sealed class PowerShellHost : IDisposable
         // Invoke-Bash* functions the rc transpiles to already exist. For a remote
         // SSH/WSL session this PowerShellHost runs inside the SessionServer on the
         // remote host, so it reads that host's ~/.psbashrc — tmux-architecture correct.
+        // The aliases the user's own shell defined (~/.bashrc on a Linux host) go in first, so
+        // the host's ~/.psbashrc, sourced next, can still redefine any of them.
         if (!noPsBashProfile)
+        {
+            ImportShellAliases(shellAliases);
             SourcePsBashRc(environmentVariables, defaultPsBashRcContent);
+        }
         var rcMs = Split();
 
         if (sessionEnvironment is not null)
@@ -278,6 +287,11 @@ public sealed class PowerShellHost : IDisposable
             DisposeOwnedServices();
             throw;
         }
+
+        // Counted only once construction has succeeded: a constructor that throws leaves no
+        // instance to dispose, so counting it earlier would leak one per failure.
+        _counted = 1;
+        PowerShellActivity.HostConstructed();
     }
 
     /// <summary>
@@ -711,6 +725,105 @@ public sealed class PowerShellHost : IDisposable
         return Path.Combine(home, ".psbashrc");
     }
 
+    /// <summary>The user-shell aliases this host defined, by name (<see cref="ImportShellAliases"/>).</summary>
+    public IReadOnlyList<string> ImportedShellAliases { get; private set; } = [];
+
+    /// <summary>
+    /// Defines the aliases the user's interactive shell reported
+    /// (<c>UserShellEnvironment.Snapshot.ShellAliases</c>) as ps-bash aliases, the same as an
+    /// <c>alias</c> line in <c>~/.psbashrc</c> would.
+    ///
+    /// <para>
+    /// ps-bash cannot source a real <c>~/.bashrc</c>: the average one sources
+    /// <c>/usr/share/bash-completion/bash_completion</c>, <c>nvm.sh</c> or a conda hook, evals
+    /// <c>dircolors</c> and <c>lesspipe</c>, sets <c>shopt</c>s and a prompt — bash programs, not
+    /// configuration. So bash runs it (the daemon's environment probe already does, once), and
+    /// what it leaves behind is imported: its PATH and exports into the process, its aliases here.
+    /// Before this, an alias in <c>~/.bashrc</c> existed only for a host that also had a
+    /// <c>~/.psbashrc</c> repeating it — <c>cdsp</c> on an SSH host was "not found on PATH".
+    /// </para>
+    /// <para>
+    /// An alias is skipped when its name is already one of this session's commands: one the
+    /// transpiler emulates (<c>ls</c>, <c>grep</c>, <c>cd</c>) or a function or alias already in
+    /// the runspace. Ubuntu's stock <c>alias ls='ls --color=auto'</c>
+    /// exists to colour GNU ls's text; taken literally it would replace ps-bash's typed listing.
+    /// Shell functions are not imported: their bodies are bash programs, which is the problem
+    /// this avoids.
+    /// </para>
+    /// </summary>
+    private void ImportShellAliases(IReadOnlyDictionary<string, string>? aliases)
+    {
+        if (!_psBashModuleLoaded || aliases is null || aliases.Count == 0) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            // The Alias: and Function: drives, not Get-Command: a name Get-Command does not know
+            // sends it through module auto-discovery (~0.6s for a stock alias set), and a name
+            // only a not-yet-loaded module defines is not this session's command anyway.
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var ps = System.Management.Automation.PowerShell.Create())
+            {
+                ps.Runspace = _runspace;
+                ps.AddScript(
+                    "param([string[]]$names) foreach ($n in $names) { " +
+                    "if ((Test-Path -LiteralPath \"Alias:$n\") -or (Test-Path -LiteralPath \"Function:$n\")) { $n } }")
+                    .AddArgument(aliases.Keys.ToArray());
+                foreach (var found in ps.Invoke())
+                    if (found?.BaseObject is string n) taken.Add(n);
+            }
+            var lookupMs = sw.ElapsedMilliseconds;
+
+            var imported = new List<string>();
+            var kept = new List<string>();
+            var refused = new List<string>();
+            foreach (var (name, value) in aliases.OrderBy(a => a.Key, StringComparer.Ordinal))
+            {
+                if (taken.Contains(name) || IsTranspilerCommand(name)) { kept.Add(name); continue; }
+
+                // One at a time: ps-bash's alias builtin can fail on an alias's text (0.14 throws
+                // on Ubuntu's stock `alert`, whose body holds `$([ $? = 0 ] ...)`), and one it
+                // cannot read must not cost the user every other alias. The definition is bound
+                // as an argument, never written into a script: it is the user's bash.
+                try
+                {
+                    using var ps = System.Management.Automation.PowerShell.Create();
+                    ps.Runspace = _runspace;
+                    ps.AddCommand("Invoke-BashAlias").AddArgument($"{name}={value}");
+                    ps.Invoke();
+                    if (ps.HadErrors) { refused.Add(name); continue; }
+                    imported.Add(name);
+                }
+                catch (Exception)
+                {
+                    refused.Add(name);
+                }
+            }
+            ImportedShellAliases = imported;
+            StageLogger?.Invoke(
+                $"PowerShellHost '{Name}' imported {imported.Count} of {aliases.Count} aliases from the user's shell " +
+                $"in {sw.ElapsedMilliseconds}ms (lookup={lookupMs})" +
+                (kept.Count > 0 ? $"; kept this session's own {string.Join(", ", kept)}" : "") +
+                (refused.Count > 0 ? $"; ps-bash could not define {string.Join(", ", refused)}" : ""));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ps-bash] shell aliases: {ex.Message}");
+        }
+    }
+
+    /// <summary>Whether ps-bash runs <paramref name="name"/> itself rather than as a program.</summary>
+    private static bool IsTranspilerCommand(string name)
+    {
+        try
+        {
+            return !string.Equals(BashTranspiler.Transpile(name).Trim(), name, StringComparison.Ordinal);
+        }
+        catch
+        {
+            return true; // a word the transpiler cannot read as a command is not one to alias
+        }
+    }
+
     /// <summary>
     /// Which <c>.psbashrc</c> this host sourced: <c>host</c> (the machine's own ~/.psbashrc),
     /// <c>default</c> (the GUI's configured default, sent because the machine has none), or
@@ -959,6 +1072,11 @@ public sealed class PowerShellHost : IDisposable
 
     public void Dispose()
     {
+        // Exactly once even under concurrent Dispose calls, which the plain _disposed flag below
+        // does not guarantee: a double decrement would read as a host that was never built.
+        if (Interlocked.Exchange(ref _counted, 0) == 1)
+            PowerShellActivity.HostDisposed();
+
         if (_disposed) return;
         _disposed = true;
 

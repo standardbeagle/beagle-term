@@ -216,6 +216,58 @@ export interface AiChatSession {
 }
 
 /**
+ * Ceilings on what one chat keeps on screen, by count and by text. A chat lives as long as its
+ * agent, which is days on a page left open; every message stayed in `messages` (and in the DOM, one
+ * node per message) for all of it, and a provider's per-token work — finding the streaming message,
+ * closing it at turn end — walked the whole list. The OLDEST go, behind one marker that says how
+ * many; the newest message is always kept, however large.
+ *
+ * Nothing reads the full list back: restore and replay rebuild a chat from the host's journal (or
+ * the `/claude` pipe's transcript), which this never touches, and there is no export of it. So a
+ * trim is what this page shows, never what the agent's host keeps.
+ */
+export const MAX_CHAT_MESSAGES = 1_000;
+export const MAX_CHAT_CHARS = 4_000_000;
+
+/** The id of the marker standing where trimmed messages were; at most one per chat, always first. */
+export const TRIMMED_MARKER_ID = 'ai-chat-trimmed-marker';
+
+function trimmedMarker(count: number): ChatMessage {
+  return {
+    id: TRIMMED_MARKER_ID,
+    role: 'system',
+    content: `${count} earlier message${count === 1 ? '' : 's'} trimmed from this view.`,
+    timestamp: new Date()
+  };
+}
+
+/**
+ * Applies {@link MAX_CHAT_MESSAGES} / {@link MAX_CHAT_CHARS} to a transcript. `alreadyTrimmed` is
+ * how many earlier trims removed; the result's `trimmed` is the new running total. Returns the
+ * same array when nothing needs to go.
+ */
+export function trimChatMessages(
+  messages: ChatMessage[],
+  alreadyTrimmed: number,
+  limits: { maxMessages?: number; maxChars?: number } = {}
+): { messages: ChatMessage[]; trimmed: number } {
+  const maxMessages = limits.maxMessages ?? MAX_CHAT_MESSAGES;
+  const maxChars = limits.maxChars ?? MAX_CHAT_CHARS;
+  const body = messages[0]?.id === TRIMMED_MARKER_ID ? messages.slice(1) : messages;
+  let chars = 0;
+  for (const m of body) chars += m.content.length;
+  let drop = 0;
+  // The newest is never dropped: it may be the one streaming.
+  while (body.length - drop > 1 && (body.length - drop > maxMessages || chars > maxChars)) {
+    chars -= body[drop].content.length;
+    drop++;
+  }
+  if (drop === 0) return { messages, trimmed: alreadyTrimmed };
+  const trimmed = alreadyTrimmed + drop;
+  return { messages: [trimmedMarker(trimmed), ...body.slice(drop)], trimmed };
+}
+
+/**
  * Says, in the transcript, that `count` of the oldest events the agent sent while this chat was
  * unmounted were not kept (the lifecycle's hold overflowed — agent-chat-lifecycle.ts). Called
  * before what WAS kept is delivered, so the notice sits where the hole is; the message being
@@ -284,6 +336,13 @@ export function createAiChatSession(
   let _lastResponse = $state('');
 
   let _messages: ChatMessage[] = $state([]);
+  // Plain: how many messages the cap has trimmed so far (the marker's count).
+  let _trimmed = 0;
+  function setMessages(v: ChatMessage[]) {
+    const result = trimChatMessages(v, _trimmed);
+    _trimmed = result.trimmed;
+    _messages = result.messages;
+  }
   let _sessionId: string | null = $state(null);
   // Regenerated on every open() — a single reused id let a late reply from a previously-closed
   // chat bind a freshly-opened chat to the dead session. See .claude/rules/correlation-ids.md.
@@ -315,6 +374,7 @@ export function createAiChatSession(
     _status = defaultStatus;
     _lastResponse = '';
     _messages = [];
+    _trimmed = 0;
     _sessionId = null;
     _inputValue = '';
     _isConnected = false;
@@ -339,7 +399,7 @@ export function createAiChatSession(
     get isForeground() { return _init !== null && !_backgrounded; },
 
     get messages() { return _messages; },
-    set messages(v) { _messages = v; },
+    set messages(v) { setMessages(v); },
     get sessionId() { return _sessionId; },
     set sessionId(v) { _sessionId = v; },
     get correlationId() { return _correlationId; },
@@ -392,10 +452,10 @@ export function createAiChatSession(
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _turnAbandoned = true;
-      _messages = [
+      setMessages([
         ..._messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
         { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
-      ];
+      ]);
       _status = 'Stopped';
       _lastActivityAt = Date.now();
     },
@@ -417,6 +477,7 @@ export function createAiChatSession(
       _status = defaultStatus;
       _lastResponse = '';
       _messages = [];
+      _trimmed = 0;
       _sessionId = null;
       _inputValue = '';
       _isConnected = false;

@@ -75,7 +75,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// nobody and the terminal stayed "running" after its shell had gone.
     /// </summary>
     internal bool ExitReported =>
-        Volatile.Read(ref _disposed) == 1 || _readTask is { IsCompleted: true };
+        Volatile.Read(ref _disposed) == 1
+        || Volatile.Read(ref _exitReported) == 1
+        // The read loop ended without knowing an exit: nothing has been told and nothing is
+        // pending to tell — until the exit event lands, which sets the code first, so this turns
+        // false again until that report has run (see ReportExitOnce).
+        || (_readTask is { IsCompleted: true } && PendingExitCode is null);
+
+    // Exactly-once exit report. The read loop reported only if it knew the exit code when it
+    // ended; the PTY exit event never reported at all. So output that reached EOF while its child
+    // lived on — a shell that closed its stdout, a daemonising child that kept the PTY's slave
+    // closed, a read loop that gave up after 5s of waiting — left the exit unreported for good:
+    // no process.exited to the owner, an operation record stuck at Running, a suspension entry
+    // never removed. Whichever of the two ends second now reports, and only once.
+    private int _readEnded;
+    private int _exitReportClaimed;
+    private int _exitReported;
+
+    /// <summary>
+    /// How many 100ms polls the read loop spends, after EOF, waiting for the exit event (5s).
+    /// Per instance so a test can shorten it without touching any other process.
+    /// </summary>
+    internal int ExitWaitPolls { get; set; } = 50;
 
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
@@ -216,7 +237,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var id = model.Id;
         _pump = new PtyOutputPump($"Process {id}", hasScreen, model.Cols, model.Rows,
             detachBufferMaxBytes, detachBufferMaxChunks,
-            data => JsonRpcProtocol.SerializeNotification("process.output", new { processId = id, data }));
+            new OutputNotificationFrame("process.output", "processId", id));
 
         _connection.ProcessExited += OnProcessExited;
         if (hasScreen) _pump.OscObserver = OnOsc;
@@ -714,10 +735,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var data = _pump.Append(buffer, bytesRead);
+                _pump.Append(buffer, bytesRead);
                 // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
-                // slow disk can never stall delivery.
-                _transcripts?.Append(TranscriptKind, Model.Id, data);
+                // slow disk can never stall delivery. The line is the chunk's base64, encoded
+                // straight from the read buffer (the ring holds raw bytes).
+                _transcripts?.AppendBase64(TranscriptKind, Model.Id, buffer.AsSpan(0, bytesRead));
                 await _pump.DeliverAsync();
             }
         }
@@ -730,7 +752,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Wait for exit event if it hasn't arrived yet
         if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
         {
-            for (int i = 0; i < 50 && PendingExitCode is null; i++)
+            for (int i = 0; i < ExitWaitPolls && PendingExitCode is null; i++)
             {
                 // The connection starts watching its child in its own constructor, so a command that
                 // exits at once raises ProcessExited BEFORE this class subscribes and the event is
@@ -765,6 +787,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             catch { }
         }
 
+        // Publish "the read has ended" BEFORE reading the code; the exit event writes the code
+        // (under _exitLock, a full fence) BEFORE reading this flag. Whichever runs second sees
+        // the other's write, so at least one of the two reports.
+        Interlocked.Exchange(ref _readEnded, 1);
+
         if (PendingExitCode is { } exitCode)
         {
             if (Model.State != ProcessModelState.Exited)
@@ -772,7 +799,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
                 Model.ExitCode = exitCode;
             }
-            _onExited?.Invoke(Model.SessionManagerId, Id, exitCode);
+            ReportExitOnce(exitCode);
         }
     }
 
@@ -782,6 +809,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         Model.ExitCode = e.ExitCode;
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+
+        // The read loop already ended without a code, so it reported nothing and never will.
+        if (Volatile.Read(ref _readEnded) == 1 && Volatile.Read(ref _disposed) == 0)
+            ReportExitOnce(e.ExitCode);
+    }
+
+    private void ReportExitOnce(int exitCode)
+    {
+        if (Interlocked.Exchange(ref _exitReportClaimed, 1) == 1) return;
+        try
+        {
+            _onExited?.Invoke(Model.SessionManagerId, Id, exitCode);
+        }
+        finally
+        {
+            // Set only after the callback: ExitReported gates the index prune, and a prune
+            // landing between the claim and the callback would drop the owner it notifies.
+            Volatile.Write(ref _exitReported, 1);
+        }
     }
 
     public void Dispose()
