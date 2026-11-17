@@ -1,3 +1,11 @@
+/* Nobody can see the page (minimized window, hidden tab): stop every animation rather than let
+   spinners and pulsing rings repaint for no one. Set by lib/stores/page-visibility.svelte.ts. */
+:root[data-dormant] *,
+:root[data-dormant] *::before,
+:root[data-dormant] *::after {
+  animation-play-state: paused !important;
+}
+
 :root {
   /* === Intent slots (fallback = dark; theme store overrides at runtime) ===
      The runtime theme store (src/lib/theme/theme.svelte.ts) sets every slot on

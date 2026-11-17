@@ -54,6 +54,14 @@ public sealed class AppHost : IDisposable
         _window.WindowFocusIn += (_, _) => _attention.NoteFocused();
         _window.WindowFocusOut += (_, _) => _attention.WindowFocused = false;
 
+        // WebView2 does not mark the page hidden when this window is minimized (only the host can,
+        // through a controller Photino does not expose), so the page would keep every animation,
+        // clock and preview poll running for nobody. Tell it; page-visibility.svelte.ts pauses them.
+        // Deduplicated: a plain resize also arrives as "restored".
+        _window.RegisterMinimizedHandler((_, _) => ReportMinimized(true));
+        _window.RegisterRestoredHandler((_, _) => ReportMinimized(false));
+        _window.RegisterMaximizedHandler((_, _) => ReportMinimized(false));
+
         _router = new MessageRouter(_transport, _sessionManager, _attention);
 
         if (!string.IsNullOrEmpty(devUrl))
@@ -178,6 +186,20 @@ public sealed class AppHost : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"[AppHost] close failed: {ex.Message}"); }
         });
     }
+
+    private bool _minimized;
+
+    /// <summary>Raised on the UI thread; <see cref="PhotinoTransport.Send"/> only enqueues.</summary>
+    private void ReportMinimized(bool minimized)
+    {
+        if (_minimized == minimized) return;
+        _minimized = minimized;
+        _transport.Send(WindowStateMessage(minimized));
+    }
+
+    internal static string WindowStateMessage(bool minimized) => minimized
+        ? """{"type":"window:state","payload":{"minimized":true}}"""
+        : """{"type":"window:state","payload":{"minimized":false}}""";
 
     /// <summary>Set once, on the UI thread, when the window is created. Zero until then.</summary>
     private volatile nint _hwnd;

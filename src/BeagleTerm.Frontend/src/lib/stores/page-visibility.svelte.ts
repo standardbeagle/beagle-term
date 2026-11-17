@@ -1,0 +1,84 @@
+/**
+ * Whether anyone can see this page: false while the document is hidden OR the native window is
+ * minimized.
+ *
+ * Both, because neither is enough alone. `document.hidden` covers a browser tab in dev mode, but
+ * WebView2 does not set it when the window hosting it is minimized — only the host can, through the
+ * controller's visibility, and Photino does not expose that. So the host reports its own minimize
+ * and restore (`window:state`, sent by AppHost; wired in main.ts) and this store combines the two.
+ *
+ * Periodic work that only exists to be looked at reads this and stops while nobody can look:
+ * the activity clock (elapsed times, "gone quiet"), the docked-terminal preview poll (a screenful
+ * per docked terminal every 2s, carried through the GUI's message pump and the window's UI thread),
+ * and CSS animations (`:root[data-dormant]` in global.css pauses them). State that DECIDES
+ * something — attention, activity state — keeps its own inputs and is re-read the moment the page
+ * is visible again.
+ *
+ * No imports beyond svelte, so the stores that read it stay cheap to unit-test.
+ */
+import { flushSync } from 'svelte';
+
+export type VisibilitySource = {
+  isVisible(): boolean;
+  subscribe(listener: (visible: boolean) => void): () => void;
+};
+
+export function createPageVisibility(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined) {
+  let documentHidden = $state(doc?.hidden === true);
+  let minimized = $state(false);
+  const listeners = new Set<(visible: boolean) => void>();
+  let last = doc?.hidden !== true;
+  let started = false;
+
+  const compute = () => !documentHidden && !minimized;
+
+  function applyDormant(visible: boolean) {
+    if (!doc) return;
+    if (visible) doc.documentElement.removeAttribute('data-dormant');
+    else doc.documentElement.setAttribute('data-dormant', '');
+  }
+
+  function changed() {
+    const now = compute();
+    if (now === last) return;
+    last = now;
+    applyDormant(now);
+    for (const listener of [...listeners]) {
+      try { listener(now); } catch (err) { console.error('[page-visibility] listener failed', err); }
+    }
+  }
+
+  return {
+    /** Reactive. */
+    get visible() {
+      return compute();
+    },
+    isVisible(): boolean {
+      return compute();
+    },
+    /** Called with the new value on every change. Returns an unsubscribe. For plain modules. */
+    subscribe(listener: (visible: boolean) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    /** The host's report (`window:state`). */
+    setMinimized(value: boolean) {
+      minimized = value;
+      flushSync();
+      changed();
+    },
+    /** Starts following `document.visibilitychange`. Idempotent. */
+    start() {
+      if (started || !doc) return;
+      started = true;
+      applyDormant(compute());
+      doc.addEventListener('visibilitychange', () => {
+        documentHidden = doc.hidden === true;
+        flushSync();
+        changed();
+      });
+    }
+  };
+}
+
+export const pageVisibility = createPageVisibility();
