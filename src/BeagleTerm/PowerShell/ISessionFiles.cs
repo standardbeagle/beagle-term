@@ -9,9 +9,11 @@ namespace BeagleTerm.PowerShell;
 public interface ISessionFiles
 {
     /// <summary>
-    /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage).
+    /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage,
+    /// resolvedPath) — the last the absolute path the session's host resolved <paramref name="path"/>
+    /// to (a relative one against the session's live cwd), or null when the host did not say.
     /// </summary>
-    Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+    Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
         string path, CancellationToken ct = default);
 
     /// <summary>

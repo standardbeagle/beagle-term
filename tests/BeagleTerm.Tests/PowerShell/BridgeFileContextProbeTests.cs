@@ -24,7 +24,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = false, isDirectory = false, size = 0 });
 
-        var (exists, size, error) = await context.Files.ProbeFileAsync("/no/such/file");
+        var (exists, size, error, _) = await context.Files.ProbeFileAsync("/no/such/file");
 
         Assert.False(exists);
         Assert.Equal(0, size);
@@ -37,7 +37,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = true, isDirectory = false, size = 4096 });
 
-        var (exists, size, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
+        var (exists, size, _, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
 
         Assert.True(exists);
         Assert.Equal(4096, size);
@@ -51,7 +51,7 @@ public sealed class BridgeFileContextProbeTests
         bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
             new JsonRpcError(JsonRpcProtocol.InternalError, "Internal error")));
 
-        var (exists, _, error) = await context.Files.ProbeFileAsync("/tmp/x");
+        var (exists, _, error, _) = await context.Files.ProbeFileAsync("/tmp/x");
 
         Assert.False(exists);
         Assert.Equal("Internal error", error);
@@ -76,12 +76,45 @@ public sealed class BridgeFileContextProbeTests
         Assert.Contains("\"maxBytes\":6", JsonSerializer.Serialize(@params));
     }
 
-    private static (BridgeSessionContext Context, FakeBridge Bridge) Build()
+    private static (BridgeSessionContext Context, FakeBridge Bridge) Build(string? sessionManagerId = null)
     {
         var manager = new FakeBridgeManager();
         var context = new BridgeSessionContext(manager,
             new WslTransportConfig { Distro = "Ubuntu" }, "probe-session");
+        if (sessionManagerId is not null)
+            context.SessionManagerId = sessionManagerId;
         return (context, manager.Bridge);
+    }
+
+    // The host resolves a relative path against the live cwd of the session the request names, so
+    // every file.* request carries the context's session manager id — whatever the transport — and
+    // the probe hands back the absolute path the host resolved it to.
+    [Fact]
+    public async Task EveryRequest_NamesTheSessionManager_AndTheProbeReturnsTheResolvedPath()
+    {
+        var (context, bridge) = Build("sm-42");
+        var files = context.Files;
+        Enqueue(bridge, new { exists = true, isDirectory = false, size = 3, path = "/home/u/docs/README.md" });
+        Enqueue(bridge, new { content = "abc", isNew = false, size = 3, truncated = false });
+        Enqueue(bridge, new { content = Convert.ToBase64String([1]), mimeType = "text/plain" });
+        Enqueue(bridge, new { content = "abc", isNew = false });
+        Enqueue(bridge, new { success = true, path = "/home/u/docs/README.md" });
+
+        var (exists, _, _, resolved) = await files.ProbeFileAsync("README.md");
+        await files.ReadFileContentAsync("README.md", 10);
+        await files.ServeFileAsync("README.md");
+        await files.ReadFileAsync("README.md", null);
+        await files.WriteFileAsync("README.md", null, new FileEditWriteRequest("abc"));
+
+        Assert.True(exists);
+        Assert.Equal("/home/u/docs/README.md", resolved);
+        Assert.Equal(5, bridge.SentRequests.Count);
+        Assert.All(bridge.SentRequests, sent =>
+        {
+            var payload = JsonSerializer.SerializeToElement(sent.Params);
+            Assert.Equal("README.md", payload.GetProperty("path").GetString());
+            Assert.Equal("sm-42", payload.GetProperty("sessionManagerId").GetString());
+        });
     }
 
     [Theory]
@@ -153,7 +186,7 @@ public sealed class BridgeFileContextProbeTests
         var deadline = new TaskCompletionSource();
         deadline.SetCanceled();
         bridge.RequestGate = deadline;
-        var (_, _, error) = await context.Files.ProbeFileAsync("f");
+        var (_, _, error, _) = await context.Files.ProbeFileAsync("f");
         Assert.False(string.IsNullOrEmpty(error));
 
         using var cts = new CancellationTokenSource();

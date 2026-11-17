@@ -415,7 +415,7 @@ public class FileMessageHandlerTests : IDisposable
             return Task.FromResult(new FileEditWrite(true, resolved, null));
         }
 
-        public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
             string path, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(

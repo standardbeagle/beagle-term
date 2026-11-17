@@ -13,14 +13,25 @@ namespace BeagleTerm.PowerShell;
 internal sealed class BridgeFileContext : ISessionFiles
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
+    private readonly Func<string?> _sessionManagerId;
 
     internal const string TruncatedForEditMessage =
         "The file could not be read completely (it changed while being read, or has no fixed size), so it cannot be edited safely";
 
-    public BridgeFileContext(Func<CancellationToken, Task<ISessionBridge>> getBridge)
+    /// <param name="getBridge">The bridge to the session's host.</param>
+    /// <param name="sessionManagerId">
+    /// The session manager this context is, as the host's daemon knows it (null when unknown). Sent
+    /// with every request so the daemon resolves a relative path against THAT session's live cwd —
+    /// the one resolution point (<c>FileRpcHandler.ResolveRequestPath</c>). An explicit <c>cwd</c>
+    /// still wins over it.
+    /// </param>
+    public BridgeFileContext(Func<CancellationToken, Task<ISessionBridge>> getBridge, Func<string?>? sessionManagerId = null)
     {
         _getBridge = getBridge;
+        _sessionManagerId = sessionManagerId ?? (() => null);
     }
+
+    private string? SessionManagerId => _sessionManagerId();
 
     /// <summary>
     /// One request to the host. A daemon error is already allowlisted on its side
@@ -49,7 +60,7 @@ internal sealed class BridgeFileContext : ISessionFiles
 
     public Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
         string path, long offset, long length, CancellationToken ct = default)
-        => CallAsync<(byte[]?, string?, long, string?)>("file.serve", new { path, offset, length }, result =>
+        => CallAsync<(byte[]?, string?, long, string?)>("file.serve", new { path, sessionManagerId = SessionManagerId, offset, length }, result =>
         {
             var base64 = StringOf(result, "content");
             // A daemon that predates ranges ignores offset/length and sends the whole file,
@@ -63,7 +74,7 @@ internal sealed class BridgeFileContext : ISessionFiles
 
     public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default)
-        => CallAsync<(byte[]?, string?, string?)>("file.serve", new { path }, result =>
+        => CallAsync<(byte[]?, string?, string?)>("file.serve", new { path, sessionManagerId = SessionManagerId }, result =>
         {
             var base64 = StringOf(result, "content");
             if (base64 is null)
@@ -73,7 +84,7 @@ internal sealed class BridgeFileContext : ISessionFiles
 
     public Task<FileEditRead> ReadFileAsync(
         string path, string? cwd, CancellationToken ct = default)
-        => CallAsync("file.read", new { path, cwd }, result =>
+        => CallAsync("file.read", new { path, cwd, sessionManagerId = SessionManagerId }, result =>
         {
             var error = StringOf(result, "error");
             if (error is not null) return FileEditRead.Failed(error);
@@ -105,7 +116,7 @@ internal sealed class BridgeFileContext : ISessionFiles
         string path, string? cwd, FileEditWriteRequest request, CancellationToken ct = default)
         => CallAsync("file.write", new
         {
-            path, cwd, content = request.Content, encoding = "utf8",
+            path, cwd, sessionManagerId = SessionManagerId, content = request.Content, encoding = "utf8",
             expectedVersion = request.ExpectedVersion,
             textEncoding = request.TextEncoding,
             newline = request.Newline,
@@ -139,7 +150,7 @@ internal sealed class BridgeFileContext : ISessionFiles
     public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
         string path, string? cwd, byte[] content, CancellationToken ct = default)
         => CallAsync<(bool, string?, string?)>("file.write",
-            new { path, cwd, content = Convert.ToBase64String(content), encoding = "base64" },
+            new { path, cwd, sessionManagerId = SessionManagerId, content = Convert.ToBase64String(content), encoding = "base64" },
             result => (IsTrue(result, "success"), StringOf(result, "path"), StringOf(result, "error")),
             error => (false, null, error), ct);
 
@@ -150,12 +161,16 @@ internal sealed class BridgeFileContext : ISessionFiles
     /// every nonexistent path to exist at zero bytes — the viewer then opened an empty pane
     /// instead of saying "not found". It also pulled the whole file across the bridge, and
     /// reported its length in UTF-16 characters where callers expect bytes.
+    /// <para>
+    /// <c>ResolvedPath</c> is the absolute path the host resolved the request to (null from a daemon
+    /// that predates it): a relative path is resolved there, against this session's live cwd.
+    /// </para>
     /// </summary>
-    public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+    public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
         string path, CancellationToken ct = default)
-        => CallAsync<(bool, long, string?)>("file.stat", new { path },
-            result => (IsTrue(result, "exists"), Int64Of(result, "size"), null),
-            error => (false, 0L, error), ct);
+        => CallAsync<(bool, long, string?, string?)>("file.stat", new { path, sessionManagerId = SessionManagerId },
+            result => (IsTrue(result, "exists"), Int64Of(result, "size"), null, StringOf(result, "path")),
+            error => (false, 0L, error, null), ct);
 
     /// <summary>
     /// Reads at most <paramref name="maxSize"/> bytes. The ceiling is enforced on the host, so a
@@ -164,7 +179,7 @@ internal sealed class BridgeFileContext : ISessionFiles
     /// </summary>
     public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
         string path, long maxSize, CancellationToken ct = default)
-        => CallAsync<(string?, bool, long, string?)>("file.read", new { path, maxBytes = maxSize },
+        => CallAsync<(string?, bool, long, string?)>("file.read", new { path, sessionManagerId = SessionManagerId, maxBytes = maxSize },
             result => (StringOf(result, "content"), IsTrue(result, "truncated"), Int64Of(result, "size"), null),
             error => (null, false, 0L, error), ct);
 }

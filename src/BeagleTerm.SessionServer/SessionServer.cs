@@ -35,6 +35,13 @@ public sealed class SessionServer : IAsyncDisposable
     internal SessionManagerRegistry ManagerRegistryForTest => _managerRegistry;
 
     /// <summary>
+    /// The live cwd of a session manager this daemon holds, or null. What <c>file.*</c> resolves a
+    /// relative path against when a request names its session (<see cref="FileRpcHandler"/>).
+    /// </summary>
+    private string? ManagerCwd(string sessionManagerId)
+        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Cwd : null;
+
+    /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
     /// in-memory: a restart takes every PTY, runspace and agent chat with it, and leaves the
     /// reattach index empty.
@@ -178,7 +185,7 @@ public sealed class SessionServer : IAsyncDisposable
         AuthKey = TerminalSocketAuth.GenerateKey();
         _transcripts = OpenTranscripts();
         _psHandler = new PsRpcHandler(_managerRegistry);
-        _fileHandler = new FileRpcHandler();
+        _fileHandler = new FileRpcHandler(ManagerCwd);
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
@@ -237,7 +244,7 @@ public sealed class SessionServer : IAsyncDisposable
             _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
         _psHandler = new PsRpcHandler(_managerRegistry);
-        _fileHandler = new FileRpcHandler();
+        _fileHandler = new FileRpcHandler(ManagerCwd);
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);

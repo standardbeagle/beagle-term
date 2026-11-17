@@ -68,8 +68,12 @@ internal sealed class ViewMessageHandler : IMessageHandler
                 return;
             }
 
+            // The path goes to the host as typed, and the host resolves it: a relative path against
+            // the live cwd of the session the request names (FileRpcHandler.ResolveRequestPath) —
+            // the session the user typed it into, on whatever host that is. It used to resolve
+            // against $HOME, so `/view README.md` beside the user said "File not found".
             var context = _contextResolver(sessionId);
-            var (exists, size, error) = await context.Files.ProbeFileAsync(path);
+            var (exists, size, error, resolvedPath) = await context.Files.ProbeFileAsync(path);
 
             if (!exists)
             {
@@ -78,17 +82,22 @@ internal sealed class ViewMessageHandler : IMessageHandler
                 return;
             }
 
-            var mimeType = MimeTypes.GetMimeType(path);
+            // From here on the file is addressed by the absolute path the host answered with, so
+            // every later request — the preview URL, view:readFile, the persisted viewer, a reload —
+            // names the same file however the session's cwd moves. An older daemon does not say;
+            // the path as sent is then all there is.
+            var canonical = string.IsNullOrEmpty(resolvedPath) ? path : resolvedPath;
+            var mimeType = MimeTypes.GetMimeType(canonical);
             var viewerType = GetViewerType(mimeType);
 
             // Every preview loads from the loopback file server. It answers Range requests (a video
             // seeks, a file past the whole-file cap plays) and, unlike the packaged page's custom
             // scheme, it serves asynchronously off the window's UI thread: a custom-scheme request is
             // answered ON the UI thread, so a remote file there froze the whole window until it arrived.
-            var fileUrl = _media?.UrlFor(path, string.IsNullOrEmpty(sessionId) ? null : sessionId);
+            var fileUrl = _media?.UrlFor(canonical, string.IsNullOrEmpty(sessionId) ? null : sessionId);
 
             _sender.ReplyAs("view:info", ids, Fields(
-                ("path", path),
+                ("path", canonical),
                 ("mimeType", mimeType),
                 ("size", size),
                 ("viewerType", viewerType),

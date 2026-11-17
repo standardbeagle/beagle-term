@@ -182,6 +182,38 @@ public class ViewMessageHandlerTests
         finally { Directory.Delete(dir, true); }
     }
 
+    // The host resolves a relative path (against the session's live cwd) and says where it landed;
+    // view:info carries THAT path, and the preview URL names it, so the viewer, the persisted
+    // attachment and every later request address the file absolutely — a later `cd` moves nothing.
+    [Fact]
+    public async Task ViewOpen_RelativePath_RepliesWithTheHostResolvedPath()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "docs"));
+        try
+        {
+            var readme = Path.Combine(dir, "docs", "README.md");
+            File.WriteAllText(readme, "# hi");
+            using var media = new MediaServer(new ViewFileServer(), null!);
+            var routes = new Dictionary<string, Func<JsonElement, Task>>();
+            new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, media)
+                .Register((type, h) => routes[type] = h);
+
+            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
+                new { path = Path.Combine("docs", "README.md"), sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
+
+            var (type, payload) = Assert.Single(GetMessages());
+            Assert.Equal("view:info", type);
+            Assert.True(payload.GetProperty("exists").GetBoolean());
+            Assert.Equal(readme, payload.GetProperty("path").GetString());
+            Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+            var url = payload.GetProperty("fileUrl").GetString()!;
+            Assert.Contains("path=" + Uri.EscapeDataString(readme), url);
+            Assert.Contains("&session=sm-1", url);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task ViewOpen_ExistingFile_ReturnsInfo()
     {
@@ -322,13 +354,17 @@ public class ViewMessageHandlerTests
         public string Id => "test";
         public string? Host => null;
 
-        public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+        /// <summary>Stands in for the host's session cwd: what a relative path resolves against.</summary>
+        public string? SessionCwd { get; init; }
+
+        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
             string path, CancellationToken ct = default)
         {
-            if (!File.Exists(path))
-                return Task.FromResult((false, 0L, (string?)"File not found"));
-            var info = new FileInfo(path);
-            return Task.FromResult((true, info.Length, (string?)null));
+            var resolved = SessionCwd is not null && !Path.IsPathRooted(path) ? Path.Combine(SessionCwd, path) : path;
+            if (!File.Exists(resolved))
+                return Task.FromResult((false, 0L, (string?)"File not found", (string?)null));
+            var info = new FileInfo(resolved);
+            return Task.FromResult((true, info.Length, (string?)null, (string?)info.FullName));
         }
 
         public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(

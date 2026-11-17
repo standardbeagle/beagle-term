@@ -522,6 +522,170 @@ public sealed class FileRpcHandlerTests : IDisposable
 
     // --- helpers ------------------------------------------------------------
 
+    // --- resolution against a named session's live cwd ----------------------
+    //
+    // `file.*` is the one resolution point for a path a user typed: the request names its session
+    // (`sessionManagerId`) and the daemon resolves a relative path against THAT manager's live cwd,
+    // whatever transport the session rides. `/view README.md` used to resolve against $HOME.
+
+    private FileRpcHandler HandlerWithSessions(params (string Id, string Cwd)[] sessions)
+    {
+        var map = sessions.ToDictionary(s => s.Id, s => s.Cwd);
+        return new FileRpcHandler(id => map.TryGetValue(id, out var cwd) ? cwd : null);
+    }
+
+    [Fact]
+    public async Task Stat_RelativePath_ResolvesAgainstTheNamedSessionsCwd_AndRepliesWithTheAbsolutePath()
+    {
+        var docs = Directory.CreateDirectory(Path.Combine(_root, "docs")).FullName;
+        File.WriteAllText(Path.Combine(docs, "README.md"), "# hi");
+
+        var response = await DispatchAsync("file.stat",
+            new { path = "README.md", sessionManagerId = "sm-1" }, HandlerWithSessions(("sm-1", docs)));
+
+        var result = response.GetProperty("result");
+        Assert.True(result.GetProperty("exists").GetBoolean());
+        Assert.Equal(Path.Combine(docs, "README.md"), result.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task ReadAndServe_RelativePath_ResolveAgainstTheNamedSessionsCwd()
+    {
+        var docs = Directory.CreateDirectory(Path.Combine(_root, "docs")).FullName;
+        File.WriteAllText(Path.Combine(docs, "README.md"), "beside the user");
+        var handler = HandlerWithSessions(("sm-1", docs));
+
+        var read = await DispatchAsync("file.read", new { path = "README.md", sessionManagerId = "sm-1" }, handler);
+        var serve = await DispatchAsync("file.serve", new { path = "README.md", sessionManagerId = "sm-1" }, handler);
+
+        Assert.Equal("beside the user", read.GetProperty("result").GetProperty("content").GetString());
+        Assert.Equal("beside the user", Encoding.UTF8.GetString(
+            Convert.FromBase64String(serve.GetProperty("result").GetProperty("content").GetString()!)));
+    }
+
+    [Fact]
+    public async Task Write_RelativePath_LandsInTheNamedSessionsCwd()
+    {
+        var docs = Directory.CreateDirectory(Path.Combine(_root, "docs")).FullName;
+
+        var response = await DispatchAsync("file.write",
+            new { path = "new.txt", sessionManagerId = "sm-1", content = "x" }, HandlerWithSessions(("sm-1", docs)));
+
+        Assert.False(response.TryGetProperty("error", out _), response.GetRawText());
+        Assert.Equal("x", File.ReadAllText(Path.Combine(docs, "new.txt")));
+    }
+
+    [Fact]
+    public async Task ExplicitCwd_WinsOverTheNamedSession()
+    {
+        var pinned = Directory.CreateDirectory(Path.Combine(_root, "pinned")).FullName;
+        var live = Directory.CreateDirectory(Path.Combine(_root, "live")).FullName;
+        File.WriteAllText(Path.Combine(pinned, "f.txt"), "pinned");
+        File.WriteAllText(Path.Combine(live, "f.txt"), "live");
+
+        var result = (await DispatchAsync("file.stat",
+            new { path = "f.txt", cwd = pinned, sessionManagerId = "sm-1" },
+            HandlerWithSessions(("sm-1", live)))).GetProperty("result");
+
+        Assert.Equal(Path.Combine(pinned, "f.txt"), result.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task AbsolutePath_NeverConsultsTheSession_SoItOutlivesIt()
+    {
+        var file = Path.Combine(_root, "abs.txt");
+        File.WriteAllText(file, "x");
+        var asked = 0;
+        var handler = new FileRpcHandler(_ => { asked++; return null; });
+
+        var result = (await DispatchAsync("file.stat",
+            new { path = file, sessionManagerId = "gone" }, handler)).GetProperty("result");
+
+        Assert.True(result.GetProperty("exists").GetBoolean());
+        Assert.Equal(file, result.GetProperty("path").GetString());
+        Assert.Equal(0, asked);
+    }
+
+    [Theory]
+    [InlineData("~/notes.md")]
+    [InlineData(@"~\notes.md")]
+    public void Tilde_ExpandsToTheHostsHome_EvenWithASessionNamed(string path)
+    {
+        var asked = 0;
+        var resolved = FileRpcHandler.ResolveRequestPath(path, null, "sm-1", _ => { asked++; return _root; });
+
+        Assert.Equal(Path.Combine(FileRpcHandler.HomeDirectory, "notes.md"), resolved);
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task BareTilde_StatsTheHomeDirectory()
+    {
+        var result = (await DispatchAsync("file.stat", new { path = "~", sessionManagerId = "sm-1" },
+            HandlerWithSessions(("sm-1", _root)))).GetProperty("result");
+
+        Assert.True(result.GetProperty("isDirectory").GetBoolean());
+        Assert.Equal(Path.GetFullPath(FileRpcHandler.HomeDirectory), result.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public void Tilde_IsNotExpandedForAnotherUser()
+    {
+        // `~alice/x` names another user's home; it stays a relative name under the cwd rather than
+        // being quietly read as ours.
+        Assert.Equal(Path.Combine(_root, "~alice", "x"), FileRpcHandler.ResolveRemotePath("~alice/x", _root));
+    }
+
+    [Theory]
+    [InlineData("file.stat")]
+    [InlineData("file.read")]
+    [InlineData("file.serve")]
+    [InlineData("file.write")]
+    public async Task UnknownSession_IsAnAllowlistedError_NeverAFallBackToHome(string method)
+    {
+        var response = await DispatchAsync(method,
+            new { path = "README.md", sessionManagerId = "sm-gone", content = "x" }, HandlerWithSessions(("sm-1", _root)));
+
+        Assert.False(response.TryGetProperty("result", out _), response.GetRawText());
+        var error = response.GetProperty("error");
+        Assert.Equal(FileRpcHandler.SessionGoneMessage, error.GetProperty("message").GetString());
+        Assert.Equal("sm-gone", error.GetProperty("data").GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public void RelativePath_WithNoSessionAndNoCwd_StillResolvesAgainstHome()
+    {
+        // An older client names neither; it keeps the historical base.
+        Assert.Equal(Path.Combine(FileRpcHandler.HomeDirectory, "notes.md"),
+            FileRpcHandler.ResolveRequestPath("notes.md", null, null, _ => throw new InvalidOperationException()));
+    }
+
+    [Fact]
+    public async Task Stat_AMiss_DoesNotSayWhereItLooked()
+    {
+        var result = (await DispatchAsync("file.stat", new { path = "absent.md", sessionManagerId = "sm-1" },
+            HandlerWithSessions(("sm-1", _root)))).GetProperty("result");
+
+        Assert.False(result.GetProperty("exists").GetBoolean());
+        Assert.False(result.TryGetProperty("path", out _));
+    }
+
+    [Theory]
+    [InlineData("../outside.txt")]
+    [InlineData(@"a\..\..\outside.txt")]
+    public async Task EscapeAttempt_AgainstTheNamedSessionsCwd_IsRefused(string path)
+    {
+        var docs = Directory.CreateDirectory(Path.Combine(_root, "docs")).FullName;
+        File.WriteAllText(Path.Combine(_root, "outside.txt"), "secret");
+
+        var response = await DispatchAsync("file.read",
+            new { path, sessionManagerId = "sm-1" }, HandlerWithSessions(("sm-1", docs)));
+
+        Assert.True(response.TryGetProperty("error", out var error), response.GetRawText());
+        Assert.DoesNotContain("secret", response.GetRawText());
+        Assert.DoesNotContain(_root, error.GetRawText());
+    }
+
     private static async Task<JsonElement> ResultAsync(string method, object parameters)
     {
         var response = await DispatchAsync(method, parameters);

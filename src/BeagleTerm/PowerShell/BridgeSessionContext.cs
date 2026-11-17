@@ -92,7 +92,8 @@ public sealed class BridgeSessionContext : ISessionContext
         _sessionId = sessionId ?? throw new ArgumentNullException(nameof(sessionId));
         _connectionKey = ComputeConnectionKey(config);
 
-        _fileContext = new BridgeFileContext(GetBridgeAsync);
+        _fileContext = new BridgeFileContext(GetBridgeAsync,
+            () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
         _aiContext = new BridgeAiContext(GetBridgeAsync);
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 

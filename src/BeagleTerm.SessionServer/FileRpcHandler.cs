@@ -82,14 +82,34 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<string, Task>? BeforeReplaceForTest { get; set; }
 
+    /// <summary>
+    /// The live working directory of a session manager this daemon holds, by id; null when it
+    /// holds no such manager. The daemon is the one place that knows where a session is
+    /// (<c>SessionManagerInstance.Cwd</c>, refreshed after every command), so a relative path a
+    /// client names alongside its <c>sessionManagerId</c> is resolved HERE, against that, rather
+    /// than against a copy each GUI feature kept of its own.
+    /// </summary>
+    private readonly Func<string, string?>? _managerCwd;
+
+    /// <summary>Public (allowlisted) message for a <c>sessionManagerId</c> this daemon does not hold.</summary>
+    internal const string SessionGoneMessage = "The session is no longer available";
+
+    /// <summary>Public (allowlisted) message for a session whose working directory is not known yet.</summary>
+    internal const string CwdUnknownMessage = "The session's working directory is not known yet";
+
     public FileRpcHandler() : this(null, null) { }
+
+    /// <param name="managerCwd">Looks up a held session manager's live cwd (see <see cref="_managerCwd"/>).</param>
+    public FileRpcHandler(Func<string, string?> managerCwd) : this(null, null, managerCwd) { }
 
     /// <param name="budget">Shared in-flight budget; null for a private one of the default size.</param>
     /// <param name="budgetWait">How long a call waits for budget before answering busy.</param>
-    internal FileRpcHandler(ByteBudget? budget, TimeSpan? budgetWait)
+    /// <param name="managerCwd">Looks up a held session manager's live cwd; null resolves no manager.</param>
+    internal FileRpcHandler(ByteBudget? budget, TimeSpan? budgetWait, Func<string, string?>? managerCwd = null)
     {
         _budget = budget ?? new ByteBudget(DefaultInFlightBudgetBytes);
         BudgetWait = budgetWait ?? DefaultBudgetWait;
+        _managerCwd = managerCwd;
         Register("file.stat", HandleFileStat);
         Register("file.read", HandleFileRead);
         Register("file.write", HandleFileWrite);
@@ -107,7 +127,6 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
 
         var path = request.GetStringParam("path");
-        var cwd = request.GetStringParam("cwd");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -118,15 +137,20 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         try
         {
-            var resolved = ResolveRemotePath(path, cwd);
+            var resolved = ResolveRequestPath(request, path);
 
+            // `path` is the absolute path an existing file resolved to on this host: the caller learns
+            // the canonical path from the host instead of computing one, and addresses every later
+            // request (serve, read) by it, so a later `cd` cannot move what it is looking at.
             if (Directory.Exists(resolved))
             {
                 await client.WriteResponseAsync(request.Id,
-                    new { exists = true, isDirectory = true, size = 0L }, cancellationToken);
+                    new { exists = true, isDirectory = true, size = 0L, path = resolved }, cancellationToken);
                 return;
             }
 
+            // A miss does not say where it looked — the same rule file.serve keeps for its not-found
+            // error: for a relative request that would hand back the session's cwd for any probe.
             if (!File.Exists(resolved))
             {
                 await client.WriteResponseAsync(request.Id,
@@ -136,7 +160,11 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
             var info = new FileInfo(resolved);
             await client.WriteResponseAsync(request.Id,
-                new { exists = true, isDirectory = false, size = info.Length }, cancellationToken);
+                new { exists = true, isDirectory = false, size = info.Length, path = resolved }, cancellationToken);
+        }
+        catch (SessionPathException gone)
+        {
+            await WriteSessionPathErrorAsync(client, request, gone, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -151,7 +179,6 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
 
         var path = request.GetStringParam("path");
-        var cwd = request.GetStringParam("cwd");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -167,7 +194,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         try
         {
-            var resolved = ResolveRemotePath(path, cwd);
+            var resolved = ResolveRequestPath(request, path);
 
             if (!File.Exists(resolved))
             {
@@ -252,6 +279,10 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 },
                 cancellationToken);
         }
+        catch (SessionPathException gone)
+        {
+            await WriteSessionPathErrorAsync(client, request, gone, cancellationToken);
+        }
         catch (Exception ex)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.read", ex,
@@ -265,7 +296,6 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
 
         var path = request.GetStringParam("path");
-        var cwd = request.GetStringParam("cwd");
         var content = request.GetStringParam("content");
 
         if (string.IsNullOrEmpty(path))
@@ -334,7 +364,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                     $"Content exceeds the {MaxFileBytes / (1024 * 1024)} MB limit", cancellationToken);
                 return;
             }
-            var resolved = ResolveRemotePath(path, cwd);
+            var resolved = ResolveRequestPath(request, path);
 
             // Something already there that is not a regular file (a FIFO, a device, a directory)
             // is refused rather than replaced: the atomic rename would swap a regular file in for
@@ -394,6 +424,10 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 new { success = true, path = resolved, version = FileTextCodec.VersionOf(bytes) },
                 cancellationToken);
         }
+        catch (SessionPathException gone)
+        {
+            await WriteSessionPathErrorAsync(client, request, gone, cancellationToken);
+        }
         catch (Exception ex)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.write", ex,
@@ -438,7 +472,6 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
 
         var path = request.GetStringParam("path");
-        var cwd = request.GetStringParam("cwd");
 
         if (string.IsNullOrEmpty(path))
         {
@@ -449,7 +482,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         try
         {
-            var resolved = ResolveRemotePath(path, cwd);
+            var resolved = ResolveRequestPath(request, path);
 
             if (!File.Exists(resolved))
             {
@@ -511,6 +544,10 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             await client.WriteResponseAsync(request.Id,
                 new { content = Convert.ToBase64String(bytes), mimeType, size = bytes.LongLength },
                 cancellationToken);
+        }
+        catch (SessionPathException gone)
+        {
+            await WriteSessionPathErrorAsync(client, request, gone, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -689,6 +726,11 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         if (ContainsTraversal(path))
             throw new ArgumentException($"Path traversal ('..') is not permitted: {path}");
 
+        // `~` is the host user's home, the same expansion a shell on this host would make. Without
+        // it `~/notes.md` resolved to a directory literally named `~` under the cwd.
+        if (IsHomeRelative(path))
+            path = Path.Combine(HomeDirectory, path.Length > 2 ? path[2..] : string.Empty);
+
         if (Path.IsPathRooted(path))
             return Path.GetFullPath(path);
 
@@ -712,6 +754,66 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         return resolved;
     }
+
+    /// <summary>The home directory of the user this daemon runs as.</summary>
+    internal static string HomeDirectory => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    /// <summary><c>~</c>, <c>~/…</c> or <c>~\…</c>. <c>~user</c> is not expanded (it names another user).</summary>
+    private static bool IsHomeRelative(string path)
+        => path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The one place a <c>file.*</c> path is resolved: what every handler here calls with its request.
+    ///
+    /// <para>
+    /// The base for a relative path, in order: the request's explicit <c>cwd</c> (an editor or a git
+    /// panel that pinned a directory); else the live cwd of the session manager the request names
+    /// (<c>sessionManagerId</c>) — the session the user typed the path into, so <c>/view README.md</c>
+    /// opens the README beside them on whatever host that session runs; else, for a request that
+    /// names neither, $HOME (older clients). A named manager this daemon does not hold is an error
+    /// (<see cref="SessionGoneMessage"/>), never a quiet fall back to $HOME: that fallback is how a
+    /// file in the cwd came back "File not found".
+    /// </para>
+    /// <para>
+    /// The manager is consulted only when the path needs a base. An absolute or <c>~</c> path names
+    /// its file on its own, so it keeps working after the session that opened it is gone — a viewer
+    /// restored from its pinned absolute path, a download of a listed file.
+    /// </para>
+    /// </summary>
+    internal static string ResolveRequestPath(
+        string path, string? cwd, string? sessionManagerId, Func<string, string?>? managerCwd)
+    {
+        if (string.IsNullOrEmpty(cwd) && !string.IsNullOrEmpty(sessionManagerId)
+            && !IsHomeRelative(path) && !Path.IsPathRooted(path) && !ContainsTraversal(path))
+        {
+            var live = managerCwd?.Invoke(sessionManagerId)
+                ?? throw new SessionPathException(SessionGoneMessage, sessionManagerId);
+            if (!Path.IsPathRooted(live))
+                throw new SessionPathException(CwdUnknownMessage, sessionManagerId);
+            cwd = live;
+        }
+        return ResolveRemotePath(path, cwd);
+    }
+
+    private string ResolveRequestPath(JsonRpcRequest request, string path)
+        => ResolveRequestPath(path, request.GetStringParam("cwd"), request.GetStringParam("sessionManagerId"), _managerCwd);
+
+    /// <summary>A path that cannot be resolved because of the session it names; the message is public.</summary>
+    internal sealed class SessionPathException(string publicMessage, string sessionManagerId) : Exception(publicMessage)
+    {
+        public string SessionManagerId { get; } = sessionManagerId;
+    }
+
+    /// <summary>
+    /// Answers a <see cref="SessionPathException"/> with its allowlisted message, carrying the id and
+    /// this daemon's instance id like every other "session manager not found" so the GUI can tell a
+    /// daemon restart from a refusal.
+    /// </summary>
+    private static Task WriteSessionPathErrorAsync(ServerClient client, JsonRpcRequest request,
+        SessionPathException error, CancellationToken cancellationToken)
+        => client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error.Message,
+            new { sessionManagerId = error.SessionManagerId, daemonInstanceId = SessionServer.InstanceId },
+            cancellationToken);
 
     /// <summary>True if any segment of the path is "..", on either separator style.</summary>
     private static bool ContainsTraversal(string path)
