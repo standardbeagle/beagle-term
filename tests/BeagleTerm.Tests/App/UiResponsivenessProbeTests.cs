@@ -68,11 +68,32 @@ public sealed class UiResponsivenessProbeTests
             _ => Interlocked.Increment(ref lines),
             interval: TimeSpan.FromMilliseconds(10),
             // Far above any scheduling hiccup, so a loaded test host cannot make this flaky.
-            threshold: TimeSpan.FromSeconds(30));
+            threshold: TimeSpan.FromSeconds(30),
+            memoryEvery: TimeSpan.Zero);
         probe.Start();
 
         await enough.Task.WaitAsync(Bound);
         Assert.Equal(0, Volatile.Read(ref lines));
+    }
+
+    [Fact]
+    public async Task MemoryIsWrittenOnItsOwnSchedule_StalledOrNot()
+    {
+        var memory = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var probe = new UiResponsivenessProbe(
+            work => work(),
+            () => "",
+            line => { if (line.Contains("memory:")) memory.TrySetResult(line); },
+            interval: TimeSpan.FromMilliseconds(10),
+            threshold: TimeSpan.FromSeconds(30),
+            memoryEvery: TimeSpan.FromMilliseconds(50));
+        probe.Start();
+
+        var line = await memory.Task.WaitAsync(Bound);
+        Assert.Contains("private", line);
+        Assert.Contains("gen2", line);
+        Assert.Contains("LOH", line);
+        Assert.Contains("handles", line);
     }
 
     [Fact]

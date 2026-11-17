@@ -22,6 +22,14 @@ namespace BeagleTerm.App;
 /// Rate-limited: at most one line per <c>reportEvery</c>, except that a freeze reported as ongoing
 /// always gets its closing line. The sink is <see cref="DiagnosticLog"/>, which only enqueues.
 /// </para>
+///
+/// <para>
+/// It also writes one memory line every <c>memoryEvery</c> (15 minutes), stalled or not. The
+/// installed GUI reached 2 GB private bytes over two days with a 139 MB working set and nothing
+/// recorded how it got there; a line per quarter hour says whether the growth is the managed heap
+/// (and which generation), committed-but-free GC memory, or native memory the GC never sees
+/// (private bytes rising while the heap does not), without attaching anything to the process.
+/// </para>
 /// </summary>
 internal sealed class UiResponsivenessProbe : IDisposable
 {
@@ -34,6 +42,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
     private readonly ManualResetEventSlim _stop = new();
     private readonly Thread _thread;
     private readonly Timer _watchdog;
+    private readonly Timer? _memory;
+    private readonly TimeSpan _memoryEvery;
     private readonly object _gate = new();
 
     private long _inFlightSince;      // Stopwatch timestamp of the probe in flight; 0 when none
@@ -46,7 +56,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
     /// <param name="describe">State worth knowing at the moment of a stall; called only when reporting.</param>
     /// <param name="report">The log sink; must not block.</param>
     public UiResponsivenessProbe(Action<Action> invokeOnUi, Func<string> describe, Action<string> report,
-        TimeSpan? interval = null, TimeSpan? threshold = null, TimeSpan? reportEvery = null)
+        TimeSpan? interval = null, TimeSpan? threshold = null, TimeSpan? reportEvery = null,
+        TimeSpan? memoryEvery = null)
     {
         _invokeOnUi = invokeOnUi;
         _describe = describe;
@@ -56,12 +67,54 @@ internal sealed class UiResponsivenessProbe : IDisposable
         _reportEvery = reportEvery ?? TimeSpan.FromSeconds(10);
         _thread = new Thread(Loop) { IsBackground = true, Name = "ui-responsiveness-probe" };
         _watchdog = new Timer(_ => CheckInFlight(), null, Timeout.Infinite, Timeout.Infinite);
+        _memoryEvery = memoryEvery ?? TimeSpan.FromMinutes(15);
+        if (_memoryEvery > TimeSpan.Zero)
+            _memory = new Timer(_ => ReportMemory(), null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void ReportMemory()
+    {
+        string line;
+        try { line = DescribeMemory(); }
+        catch (Exception ex) { line = $"unavailable: {ex.Message}"; }
+        _report($"[UiProbe] memory: {line}");
+    }
+
+    /// <summary>
+    /// Where the process's memory is: private bytes against the GC's own accounting, per generation,
+    /// plus handles and threads (a native leak usually drags one of them along).
+    /// </summary>
+    internal static string DescribeMemory()
+    {
+        long privateBytes = -1, workingSet = -1;
+        int handles = -1, threads = -1;
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            privateBytes = self.PrivateMemorySize64;
+            workingSet = self.WorkingSet64;
+            handles = self.HandleCount;
+            threads = self.Threads.Count;
+        }
+        catch { /* reported as -1 */ }
+
+        static long Mb(long bytes) => bytes < 0 ? -1 : bytes / (1024 * 1024);
+        var gc = GC.GetGCMemoryInfo(GCKind.Any);
+        var gens = gc.GenerationInfo;
+        long Gen(int i) => i < gens.Length ? Mb(gens[i].SizeAfterBytes) : -1;
+        return $"private {Mb(privateBytes)} MB, working set {Mb(workingSet)} MB, " +
+               $"GC heap {Mb(gc.HeapSizeBytes)} MB (committed {Mb(gc.TotalCommittedBytes)} MB, " +
+               $"fragmented {Mb(gc.FragmentedBytes)} MB; gen0 {Gen(0)} / gen1 {Gen(1)} / gen2 {Gen(2)} / " +
+               $"LOH {Gen(3)} / POH {Gen(4)} MB after the last GC), " +
+               $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, " +
+               $"handles {handles}, threads {threads}";
     }
 
     public void Start()
     {
         _thread.Start();
         _watchdog.Change(_threshold, _threshold);
+        _memory?.Change(_memoryEvery, _memoryEvery);
     }
 
     private void Loop()
@@ -162,5 +215,6 @@ internal sealed class UiResponsivenessProbe : IDisposable
     {
         _stop.Set();
         _watchdog.Dispose();
+        _memory?.Dispose();
     }
 }
