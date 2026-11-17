@@ -108,6 +108,93 @@ public class ActivityPublisherTests
         Assert.Contains("proceed", p.GetProperty("evidence").GetString());
     }
 
+    private static async Task<DateTime> WaitForOutputAfterAsync(ManagedProcess p, DateTime after)
+    {
+        for (var i = 0; i < 200 && !(p.LastOutputAt > after); i++) await Task.Delay(10);
+        return p.LastOutputAt is { } at && at > after ? at : throw new TimeoutException("no new output seen");
+    }
+
+    private static List<string?> States(MemoryStream sink) =>
+        Sent(sink).Select(e => e.GetProperty("params").GetProperty("state").GetString()).ToList();
+
+    [Fact]
+    public async Task APromptThatRepaints_IsPushedOnce_NotOncePerFrame()
+    {
+        // Each flip needs-input → working → needs-input raised the tab, the taskbar and the chime again.
+        var (pub, pty, sink, proc, _, _) = Rig("claude");
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(sink, 1);
+        Assert.Equal(new string?[] { "needs-input" }, States(sink));
+
+        for (var frame = 0; frame < 5; frame++)
+        {
+            pty.Feed("\u001b[2J\u001b[H" + ClaudePrompt); // the same dialog, repainted in place
+            at = await WaitForOutputAfterAsync(proc, at);
+            pub.Poll(at + TimeSpan.FromMilliseconds(100));
+        }
+
+        Assert.Equal(new string?[] { "needs-input" }, States(sink));
+    }
+
+    [Fact]
+    public async Task ClaudeMidTurn_GoneQuiet_IsWorking_NeverNeedsInput()
+    {
+        // A permission dialog the user already answered is still on the live end of the screen, and
+        // Claude has gone back to work below it — then said nothing for a while, as it does mid-turn.
+        var (pub, pty, sink, proc, _, _) = Rig("claude");
+        pty.Feed(ClaudePrompt + "● Bash(rm -rf build)\r\n  ⎿  (No content)\r\n\r\n✻ Cooking… (12s)\r\n\r\n" +
+                 "  ⏵⏵ accept edits on · esc to interrupt\r\n");
+        var at = await WaitForOutputAsync(proc);
+
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        pub.Poll(at + TimeSpan.FromSeconds(6));
+        pub.Poll(at + TimeSpan.FromMinutes(2));
+
+        await SentEventually(sink, 1);
+        Assert.Equal(new string?[] { "working" }, States(sink));
+    }
+
+    [Fact]
+    public async Task AStdinPromptInAPlainShell_IsPushed_AndTheAnswerTakesItDown()
+    {
+        var (pub, pty, sink, proc, _, _) = Rig("bash");
+        proc.ProcessTable = () => []; // the test host's own process tree is not this pane's
+        pty.Feed("Need to get 1,024 kB of archives.\r\nDo you want to continue? [Y/n] ");
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        var asked = Assert.Single(await SentEventually(sink, 1)).GetProperty("params");
+        Assert.Equal("needs-input", asked.GetProperty("state").GetString());
+        Assert.Equal("Do you want to continue? [Y/n]", asked.GetProperty("evidence").GetString());
+
+        // The user answers; apt carries on.
+        pty.Feed("y\r\nSetting up curl (8.5.0) ...\r\n");
+        at = await WaitForOutputAfterAsync(proc, at);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+
+        await SentEventually(sink, 2);
+        Assert.Equal(new string?[] { "needs-input", "unknown" }, States(sink));
+    }
+
+    [Fact]
+    public async Task AShellLoopPrintingYesNo_IsNeverNeedsInput()
+    {
+        // Output that says "y/n" without asking anything — a grep over a transcript, a progress line.
+        var (pub, pty, sink, proc, _, _) = Rig("bash");
+        proc.ProcessTable = () => []; // the test host's own process tree is not this pane's
+        var at = DateTime.MinValue;
+        for (var i = 0; i < 5; i++)
+        {
+            pty.Feed($"transcript.jsonl:{i}: answered y/n\r\n\rscanning y/n answers: {i * 20}%");
+            at = await WaitForOutputAfterAsync(proc, at);
+            pub.Poll(at + TimeSpan.FromMilliseconds(100));
+            pub.Poll(at + TimeSpan.FromSeconds(3));
+        }
+
+        Assert.DoesNotContain("needs-input", States(sink));
+    }
+
     [Fact]
     public async Task ANewOwner_IsToldTheCurrentState_ItMissedWhileTheGuiWasClosed()
     {

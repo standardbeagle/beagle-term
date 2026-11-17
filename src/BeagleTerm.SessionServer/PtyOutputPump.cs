@@ -342,6 +342,17 @@ internal sealed class PtyOutputPump
         lock (_lock) return _screen.TryTailText(maxLines, maxChars);
     }
 
+    /// <summary>
+    /// The screen tail and the cursor's row, read under one hold of the lock so both describe the same
+    /// frame. Either is null for a pipe or when it cannot be produced; the row is null on the alternate
+    /// screen (see <see cref="PtyScreen.TryCursorLine"/>).
+    /// </summary>
+    public (string? Tail, string? CursorLine) TryScreenTailAndCursor(int maxLines, int maxChars)
+    {
+        if (!_hasScreen) return (null, null);
+        lock (_lock) return (_screen.TryTailText(maxLines, maxChars), _screen.TryCursorLine());
+    }
+
     /// <summary>The visible screen with its geometry, or null for a pipe / when it cannot be produced.</summary>
     internal ScreenViewport? TryScreenViewport()
     {

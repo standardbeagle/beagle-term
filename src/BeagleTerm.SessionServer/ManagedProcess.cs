@@ -114,6 +114,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private long _activityForTicks = -1;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
     private string? _activityForProgram;
+    // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
+    // screen holds through its own repaints instead of flickering to working and back.
+    private ActivityClassifier.Verdict? _lastClassified;
 
     // The agent running under this pane's shell, found by walking its process tree. Re-checked every
     // AgentLookupInterval, because a snapshot of the process table is the one costly step and a user
@@ -195,8 +198,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ActivityClassifier.Verdict match;
         if (stale)
         {
-            var tail = _pump.TryScreenTail(ActivityClassifier.InspectedLines, 4096);
-            var computed = ActivityClassifier.MatchPrompt(program, tail);
+            var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.InspectedLines, 4096);
+            var computed = ActivityClassifier.MatchPrompt(program, tail, cursorLine);
             lock (_activityLock)
             {
                 _activityMatch = computed;
@@ -210,7 +213,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lock (_activityLock) match = _activityMatch;
         }
 
-        return ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value);
+        lock (_activityLock)
+        {
+            var verdict = ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value, _lastClassified);
+            _lastClassified = verdict;
+            return verdict;
+        }
     }
 
     public ManagedProcess(ProcessModel model, IPtyConnection connection,

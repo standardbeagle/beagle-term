@@ -160,6 +160,26 @@ internal sealed class PtyScreen
     }
 
     /// <summary>
+    /// The text of the row the cursor is on, right-trimmed — where a program that is waiting on a line
+    /// of input has left its prompt. Null while the alternate screen is active (a full-screen program's
+    /// cursor row is part of its drawing, not a prompt) or when it cannot be produced.
+    /// </summary>
+    public string? TryCursorLine()
+    {
+        try
+        {
+            if (_terminal.IsAlternateBufferActive) return null;
+            var buffer = _terminal.Buffer;
+            return buffer.GetLine(buffer.YBase + buffer.Y)?.TranslateToString(trimRight: true) ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen cursor line failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// What the terminal shows right now — the visible rows, top to bottom, at the PTY's own
     /// geometry — so a card can draw a miniature of the SAME shape rather than a tail of text.
     /// Rows keep their position (blank ones too): that is what makes the copy proportional.
