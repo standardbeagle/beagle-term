@@ -370,6 +370,8 @@
     <Terminal
       bind:this={overlay.terminalRef}
       {desktopId}
+      {overlay}
+      layerHidden={hasOverlay}
       onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
       onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
       onDatabaseRequest={(path, sessionManagerId, ownerProcessId) =>

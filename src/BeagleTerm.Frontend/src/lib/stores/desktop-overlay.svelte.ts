@@ -83,7 +83,7 @@ export interface DesktopOverlayState {
   // Iframe overlay
   iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
-  terminalRef: { focusInput: () => void } | undefined;
+  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean } | undefined;
   /**
    * The ACTIVE chat of each kind — the one the overlay shows — or an idle placeholder session
    * when the desktop has none. Kept so the callers that only ever meant "the chat on screen"
@@ -230,7 +230,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _viewerCache = $state<ViewerCache | null>(null);
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
-  let _terminalRef = $state<{ focusInput: () => void } | undefined>(undefined);
+  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean } | undefined>(undefined);
 
   // Idle stand-ins for "the active chat of this kind" when there is none. Never opened.
   const placeholders: Record<AgentChatKind, AiChatSession> = {

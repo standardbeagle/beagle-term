@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, setContext, flushSync } from 'svelte';
+  import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
@@ -34,6 +34,10 @@ import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import LiveShelf from './LiveShelf.svelte';
+  import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
+  import { followsAfterResize } from '$lib/utils/live-shelf';
+  import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -891,9 +895,13 @@ import type { Execution } from '$lib/types';
      * desktop process holding that session (the binding that survives a reconnect).
      */
     onDatabaseRequest?: (path: string, sessionManagerId: string | null, ownerProcessId: string | null) => void;
+    /** This desktop's overlay: the live shelf lists its agent chats that are busy out of sight. */
+    overlay?: DesktopOverlayState;
+    /** True while an editor, viewer or chat covers this terminal (its layer is `visibility: hidden`). */
+    layerHidden?: boolean;
   }
 
-  let { desktopId, onPtyRequest, onViewRequest, onDatabaseRequest }: Props = $props();
+  let { desktopId, onPtyRequest, onViewRequest, onDatabaseRequest, overlay, layerHidden = false }: Props = $props();
 
   // Execution list scoped to this Terminal's own desktop (stable across other
   // desktops' switches). See desktopStore.executionsForDesktop for why this
@@ -1243,6 +1251,42 @@ import type { Execution } from '$lib/types';
     });
   });
 
+  // --- Live shelf: what is still running but out of view (LiveShelf.svelte) ---
+  // A shelf takes its height from the scroller under it, so one that follows the bottom is
+  // re-pinned whenever a shelf's height changes, or the newest output sits under the fold. A
+  // scroller the user had left that the resize put back at the bottom follows again: a shrinking
+  // shelf grows the scroller without a scroll event (followsAfterResize).
+  function repinFollowing() {
+    tick().then(() => {
+      for (const el of [outputContainer, mainPaneEl, splitPaneEl]) {
+        if (!el) continue;
+        const follow = followsAfterResize(el, followsBottom.get(el), BOTTOM_SLACK_PX);
+        followsBottom.set(el, follow);
+        if (follow) el.scrollTop = el.scrollHeight;
+      }
+    });
+  }
+  // The shelf runs only while this terminal is on screen. A background desktop is mounted with
+  // `display: none` and a covered terminal is `visibility: hidden`: listing their blocks would poll
+  // previews and hold the clock for stubs nobody can see, and Ctrl+Alt+L would scroll a terminal
+  // the user cannot see and call that a success.
+  const shelfActive = $derived((!desktopId || desktopId === desktopStore.activeDesktopId) && !layerHidden);
+  // What the observer recorded while this terminal was hidden is stale, and a block still out of
+  // view would not be reported again (an observer reports changes): ask afresh on reveal.
+  $effect(() => {
+    if (shelfActive) untrack(() => liveShelfVisibility.rescan());
+  });
+  let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
+  let splitShelf: { jumpFirst: () => boolean } | undefined = $state();
+  const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+
+  /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
+  export function jumpToLive(): boolean {
+    if (!shelfActive) return false;
+    const shelf = splitActive && foregroundId === splitPaneProcessId ? splitShelf : mainShelf;
+    return shelf?.jumpFirst() ?? false;
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
     // Every mounted desktop's Terminal shares this window-level keydown listener (desktops are
     // CSS-hidden, not unmounted). Only the active desktop's terminal must react — otherwise
@@ -1267,7 +1311,8 @@ import type { Execution } from '$lib/types';
     }
 
     // Ctrl+L to clear terminal output
-    if (event.ctrlKey && event.key === 'l') {
+    // Not with Alt: Ctrl+Alt+L is the live shelf's jump, which must never clear the history.
+    if (event.ctrlKey && !event.altKey && event.key === 'l') {
       event.preventDefault();
       // clear() ends the inline PTYs of the blocks it removes (the unmount that follows is a
       // detach, not a kill) — the same path `cls` takes, so neither can orphan a process.
@@ -1375,6 +1420,11 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
+  {#if !splitActive}
+    <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
+      foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
+      active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+  {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="output-container"
@@ -1392,7 +1442,7 @@ import type { Execution } from '$lib/types';
       />
     {/if}
     {#snippet execSlot(execution: Execution, parked: boolean)}
-      <div class="exec-slot" class:parked>
+      <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
       <ExecutionBlock
         {execution}
         isFullscreen={fullscreenExecutionId === execution.id}
@@ -1413,10 +1463,18 @@ import type { Execution } from '$lib/types';
     {/snippet}
     {#if splitActive}
       <div class="panes" data-testid="split-panes" bind:this={panesEl}>
+        <!-- Each side is a column: its shelf pinned above its own scroller. -->
+        <!-- The column takes the pointer, so a click on this pane's shelf focuses this pane too. -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
-          style:flex="{splitRatio} 1 0" bind:this={mainPaneEl} onscroll={trackFollow} onpointerdown={() => focusPane(mainPaneProcessId)}>
-          {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+        <div class="pane-col" style:flex="{splitRatio} 1 0" onpointerdown={() => focusPane(mainPaneProcessId)}>
+          <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={mainPaneProcessId}
+            foregroundProcessId={foregroundId} scroller={() => mainPaneEl} {liveSessionOf} {overlay}
+            active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
+            bind:this={mainPaneEl} onscroll={trackFollow}>
+            {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+          </div>
         </div>
         <!-- A focusable separator is the ARIA window-splitter pattern. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -1429,9 +1487,15 @@ import type { Execution } from '$lib/types';
             if (e.key === 'ArrowRight') { e.preventDefault(); desktopStore.setSplitRatio(desktopId, splitRatio + 0.05); }
           }}></div>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
-          style:flex="{1 - splitRatio} 1 0" bind:this={splitPaneEl} onscroll={trackFollow} onpointerdown={() => focusPane(splitPaneProcessId)}>
-          {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+        <div class="pane-col" style:flex="{1 - splitRatio} 1 0" onpointerdown={() => focusPane(splitPaneProcessId)}>
+          <LiveShelf bind:this={splitShelf} rendered={renderedExecutions} pane="split" paneProcessId={splitPaneProcessId}
+            foregroundProcessId={foregroundId} scroller={() => splitPaneEl} {liveSessionOf} {overlay}
+            active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
+            bind:this={splitPaneEl} onscroll={trackFollow}>
+            {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+          </div>
         </div>
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
       </div>
@@ -1517,7 +1581,8 @@ import type { Execution } from '$lib/types';
   .panes { flex: 1; display: flex; gap: var(--spacing-sm); min-height: 0; }
   .split-handle { flex: 0 0 6px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0.5; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 1; }
-  .pane { flex: 1 1 0; min-width: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
+  .pane-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
   .pane.focused { border-color: var(--accent-color, var(--border-color)); }
   .output-container {
     flex: 1;

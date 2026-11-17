@@ -299,6 +299,11 @@
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': jumpToBlocked(); break;
+      case 'shelf:jump':
+        if (!terminalRef?.jumpToLive?.()) {
+          notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
+        }
+        break;
       case 'pane:split': if (desktopStore.activeDesktopId) desktopStore.toggleSplit(desktopStore.activeDesktopId); break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
