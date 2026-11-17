@@ -11,6 +11,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility } from './page-visibility.svelte';
 import type { PreviewRun } from '$lib/utils/preview-style';
 
 /** The terminal's visible panel at its own geometry — what a proportional miniature is drawn from. */
@@ -52,7 +53,10 @@ function createProcessPreviewStore() {
   let again = false;
 
   async function poll(): Promise<void> {
-    if (watched.size === 0) return;
+    // Nobody can see a card while the window is minimized or the page hidden: each poll is a
+    // screenful per docked terminal through the daemon, the GUI's message pump and the window's
+    // UI thread, every 2s, for no one. Polled again the moment the page is visible.
+    if (watched.size === 0 || !pageVisibility.isVisible()) return;
     if (inFlight) {
       again = true;
       return;
@@ -88,9 +92,13 @@ function createProcessPreviewStore() {
       const merged: Record<string, ProcessPreview> = {};
       const live = new Set([...watched.values()].map((w) => w.daemonId));
       for (const id of live) {
-        const now = next[id] ?? byProcess[id];
+        const prev = byProcess[id];
+        const fresh = next[id];
+        // An idle terminal answers the same screen every poll. Keep the object it already has, so
+        // its card does not re-render a miniature that did not change.
+        const now = fresh && prev && samePreview(prev, fresh) ? prev : (fresh ?? prev);
         if (now) merged[id] = now;
-        if (now !== byProcess[id]) changed = true;
+        if (now !== prev) changed = true;
       }
       if (changed || Object.keys(byProcess).length !== Object.keys(merged).length) {
         byProcess = merged;
@@ -154,4 +162,11 @@ function createProcessPreviewStore() {
   };
 }
 
+function samePreview(a: ProcessPreview, b: ProcessPreview): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export const processPreview = createProcessPreviewStore();
+pageVisibility.subscribe((visible) => {
+  if (visible) void processPreview.poll();
+});

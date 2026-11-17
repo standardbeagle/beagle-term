@@ -4,6 +4,7 @@ const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => tryRequest(...a) }));
 
 import { processPreview, PREVIEW_INTERVAL_MS } from './process-preview.svelte';
+import { pageVisibility } from './page-visibility.svelte';
 
 const reply = (previews: Record<string, { lines: string[] }>) => ({ ok: true, value: { result: { previews } } });
 
@@ -14,6 +15,7 @@ describe('processPreview', () => {
     processPreview.reset();
   });
   afterEach(() => {
+    pageVisibility.setMinimized(false);
     processPreview.reset();
     vi.useRealTimers();
   });
@@ -56,6 +58,37 @@ describe('processPreview', () => {
     const afterRelease = tryRequest.mock.calls.length;
     await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS * 3);
     expect(tryRequest.mock.calls.length).toBe(afterRelease);
+  });
+
+  it('does not poll while the window is minimized, and polls at once on restore', async () => {
+    tryRequest.mockResolvedValue(reply({ d1: { lines: ['x'] } }));
+    const release = processPreview.watch('d1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    pageVisibility.setMinimized(true);
+    const whileMinimized = tryRequest.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS * 5);
+    expect(tryRequest.mock.calls.length).toBe(whileMinimized);
+
+    pageVisibility.setMinimized(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tryRequest.mock.calls.length).toBe(whileMinimized + 1);
+    release();
+  });
+
+  it('keeps the same object for a screen that did not change, so its card does not re-render', async () => {
+    // A fresh object per reply, as the wire gives: equal content, different identity.
+    tryRequest.mockImplementation(async () => reply({ d1: { lines: ['same'] } }));
+    const release = processPreview.watch('d1');
+    await vi.advanceTimersByTimeAsync(0);
+    const first = processPreview.get('d1');
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(processPreview.get('d1')).toBe(first);
+
+    tryRequest.mockImplementation(async () => reply({ d1: { lines: ['changed'] } }));
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(processPreview.get('d1')?.lines).toEqual(['changed']);
+    release();
   });
 
   it('a released watch is not released twice (a second card for the same process keeps polling)', async () => {

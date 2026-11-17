@@ -10,7 +10,12 @@
  * when the last releases (cleanup-on-destroy). Holders acquire from an `$effect` and return the
  * release as its teardown, and only while their ring could actually move with time
  * (`chatNeedsClock`), so an idle or blocked chat costs nothing.
+ *
+ * Paused while nobody can see the page (minimized window, hidden tab — `pageVisibility`): the
+ * holders stay, the interval stops, and `now` jumps to the present the moment the page is visible
+ * again, so nothing reads a stale clock once it can be seen.
  */
+import { pageVisibility, type VisibilitySource } from './page-visibility.svelte';
 
 export interface ActivityClock {
   /** Epoch ms, advanced every tick while the clock is held. Reactive. */
@@ -21,27 +26,39 @@ export interface ActivityClock {
   acquire(): () => void;
 }
 
-export function createActivityClock(intervalMs = 1000): ActivityClock {
+export function createActivityClock(intervalMs = 1000, visibility: VisibilitySource = pageVisibility): ActivityClock {
   let now = $state(Date.now());
   let holders = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribe: (() => void) | null = null;
+
+  function run() {
+    if (timer !== null || holders === 0 || !visibility.isVisible()) return;
+    // The clock was stopped, so `now` may be arbitrarily old: bring it to the present at once
+    // rather than one interval late.
+    now = Date.now();
+    timer = setInterval(() => { now = Date.now(); }, intervalMs);
+  }
+
+  function halt() {
+    if (timer === null) return;
+    clearInterval(timer);
+    timer = null;
+  }
 
   function acquire(): () => void {
     holders++;
-    if (timer === null) {
-      // The clock was stopped, so `now` may be arbitrarily old: bring it to the present at once
-      // rather than one interval late.
-      now = Date.now();
-      timer = setInterval(() => { now = Date.now(); }, intervalMs);
-    }
+    unsubscribe ??= visibility.subscribe((visible) => (visible ? run() : halt()));
+    run();
     let released = false;
     return () => {
       if (released) return;
       released = true;
       holders--;
-      if (holders === 0 && timer !== null) {
-        clearInterval(timer);
-        timer = null;
+      if (holders === 0) {
+        halt();
+        unsubscribe?.();
+        unsubscribe = null;
       }
     };
   }
