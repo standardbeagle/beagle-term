@@ -292,6 +292,75 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.editorDirty).toBe(false);
   });
 
+  // --- The viewer is pinned to the file the host opened ---------------------------------------
+
+  it('pins a viewer to the host-resolved path, keeping its cache and re-recording it', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, 'README.md', { ownerProcessId: 'proc-1' });
+    const cache = {
+      resolvedViewer: 'markdown', iframeUrl: '', content: '', searchTerm: '', scrollTop: 0,
+      expandedPaths: new Set<string>(),
+    };
+    overlay.viewerCache = cache;
+    mockSend.mockClear();
+
+    manager.pinViewerPath(overlay, '/home/u/docs/README.md');
+
+    expect(overlay.viewerFilePath).toBe('/home/u/docs/README.md');
+    expect(overlay.viewerOwnerProcessId).toBe('proc-1');
+    expect(overlay.viewerCache).toBe(cache);
+    const record = mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment').at(-1)![1];
+    expect(record).toMatchObject({ id: 'viewer:d1', kind: 'viewer', ownerProcessId: 'proc-1' });
+    expect(record.payload).toEqual({ path: '/home/u/docs/README.md' });
+  });
+
+  it('restores a pinned viewer on the absolute file, wherever its session has moved since', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, 'README.md', { ownerProcessId: 'proc-1' });
+    manager.pinViewerPath(overlay, '/home/u/docs/README.md');
+    const recorded = mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment').at(-1)![1];
+
+    // What the restore loop does with the recorded row after a reload.
+    const reloaded = createOverlayManager(() => {});
+    const fresh = reloaded.getOrCreateOverlay('d2');
+    reloaded.openViewer(fresh, recorded.payload.path, { ownerProcessId: recorded.ownerProcessId });
+    expect(fresh.viewerFilePath).toBe('/home/u/docs/README.md');
+    expect(fresh.viewerOwnerProcessId).toBe('proc-1');
+    expect(fresh.viewerCache).toBeNull();
+  });
+
+  it('ignores a pin with no open viewer, or one that changes nothing', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    mockSend.mockClear();
+    manager.pinViewerPath(overlay, '/x.md');
+    expect(overlay.viewerFilePath).toBeNull();
+    manager.openViewer(overlay, '/x.md', { ownerProcessId: null });
+    mockSend.mockClear();
+    manager.pinViewerPath(overlay, '/x.md');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('starts a new viewer binding for another file or a close, never for a pin of the same file', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, 'README.md', { ownerProcessId: 'proc-1' });
+    const opened = overlay.viewerBinding;
+
+    manager.pinViewerPath(overlay, '/home/u/docs/README.md');
+    expect(overlay.viewerBinding).toBe(opened);
+    manager.openViewer(overlay, '/home/u/docs/README.md', { ownerProcessId: 'proc-1' });
+    expect(overlay.viewerBinding).toBe(opened);
+
+    manager.openViewer(overlay, '/home/u/docs/guide/other.md', { ownerProcessId: 'proc-1' });
+    const next = overlay.viewerBinding;
+    expect(next).toBeGreaterThan(opened);
+    manager.closeViewer(overlay);
+    expect(overlay.viewerBinding).toBeGreaterThan(next);
+  });
+
   // --- B03: the editor is bound to a resolved file, not to a path string ----------------------
 
   const pinned = {

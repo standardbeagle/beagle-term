@@ -95,6 +95,12 @@ export interface OverlayManager {
   openViewer(overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null }): void;
 
   /**
+   * The host resolved the open viewer's path to `resolvedPath`: pin the viewer, and its persisted
+   * record, to it — keeping the cache, which already describes that very file.
+   */
+  pinViewerPath(overlay: DesktopOverlayState, resolvedPath: string): void;
+
+  /**
    * Open the read-only SQLite browser on `path` (absolute on the owning session's host).
    * `sessionManagerId` names that session; omitted, the desktop's foreground process's.
    * `ownerProcessId` names the desktop process that holds it; omitted, it is derived.
@@ -422,6 +428,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
     overlay.viewerCache = null;
+    overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'viewer');
     tick().then(() => overlay.terminalRef?.focusInput());
@@ -500,10 +507,26 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
     if (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId) {
       overlay.viewerCache = null;
+      // A save from the viewer being torn down for this is about the previous file.
+      overlay.viewerBinding += 1;
     }
     overlay.viewerOwnerProcessId = ownerProcessId;
     overlay.viewerFilePath = filePath;
     if (desktopId) recordOverlay(desktopId, 'viewer', filePath);
+  }
+
+  /**
+   * `/view README.md` names a file relative to where the session WAS. The host answers with the
+   * absolute path it opened, and from then on that is the viewer's identity: a reload restores
+   * that file, not whatever `README.md` means in the directory the session has moved to since.
+   * Same file, same owner — so unlike openViewer this keeps the cache (the keyed remount it
+   * causes then renders from the cache instead of asking again).
+   */
+  function pinViewerPath(overlay: DesktopOverlayState, resolvedPath: string): void {
+    if (!overlay.viewerFilePath || !resolvedPath || overlay.viewerFilePath === resolvedPath) return;
+    overlay.viewerFilePath = resolvedPath;
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) recordOverlay(desktopId, 'viewer', resolvedPath);
   }
 
   /**
@@ -614,6 +637,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     closeViewer,
     openEditor,
     openViewer,
+    pinViewerPath,
     openDatabase,
     closeDatabase,
     releaseIframe,

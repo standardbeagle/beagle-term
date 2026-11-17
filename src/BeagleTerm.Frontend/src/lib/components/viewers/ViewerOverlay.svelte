@@ -1,6 +1,6 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
-  import { onMount, flushSync } from 'svelte';
+  import { onMount, flushSync, untrack } from 'svelte';
   import { send } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-routing';
@@ -8,7 +8,7 @@
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   // TreeViewer (and the yaml parser behind it) loads when a tree file is first viewed.
-  import { loadTreeViewer } from '$lib/components/lazy-components';
+  import { loadTreeViewer, loadMarkdownViewer } from '$lib/components/lazy-components';
   import { describeLoadError } from '$lib/utils/lazy-module';
 
   interface Props {
@@ -20,35 +20,75 @@
      */
     sessionId?: string | null;
     cache: ViewerCache | null;
-    onCacheChange: (cache: ViewerCache | null) => void;
+    /**
+     * Which opening of the viewer this instance shows (`DesktopOverlayState.viewerBinding`), read
+     * once at mount and handed back with every cache save.
+     */
+    binding?: number;
+    /**
+     * Hand back the cache, saying which opening it belongs to. A viewer saves its cache as it is
+     * torn down, and it is torn down BECAUSE the overlay moved to another file — so the parent
+     * drops a save from an earlier binding, or the next file mounts on the previous file's cache
+     * and never loads. (A binding, not a path: teardown reads signals at their pre-change values,
+     * so "is this still the open path?" asked from a teardown always says yes.)
+     */
+    onCacheChange: (cache: ViewerCache | null, binding: number) => void;
     onClose: () => void;
     /**
      * False while another layer of the same desktop (an agent chat, the database browser, an
      * iframe) is drawn over this viewer — its window-level keys are then not this viewer's.
      */
     topmost?: boolean;
+    /**
+     * The host resolved `filePath` (relative to the owner's working directory, or `~/…`) to this
+     * absolute path. Called once, after the cache holding the resolution is handed back, so the
+     * parent can pin the viewer — and its persisted record — to the file actually opened, not to
+     * whatever the same relative path will mean after the session `cd`s elsewhere.
+     */
+    onResolvedPath?: (path: string) => void;
+    /** Open an http(s) URL from a document somewhere that is not the app window (a browser panel). */
+    onOpenUrl?: (url: string) => void;
+    /** Open another file on the same host (a document's relative link), by absolute path. */
+    onOpenFile?: (path: string) => void;
   }
 
-  let { filePath, sessionId = null, cache, onCacheChange, onClose, topmost = true }: Props = $props();
+  let {
+    filePath, sessionId = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
+    onOpenFile,
+  }: Props = $props();
 
   // Hidden desktops stay mounted; this says whether ours is the one on screen.
   const desktopLifecycle = getDesktopLifecycle();
   let rootElement = $state<HTMLDivElement | undefined>(undefined);
 
+  // What this instance mounted on, read ONCE: the loading state and the decision to fetch must
+  // agree. Reading `cache` again in onMount let a save landing between the two (the previous
+  // file's viewer saving as it was torn down) skip the fetch while the spinner waited for it.
+  const mountedCache = untrack(() => cache);
+
   function cachedResolvedViewer() {
-    return (cache?.resolvedViewer as ViewerKind) ?? null;
+    return (mountedCache?.resolvedViewer as ViewerKind) ?? null;
   }
 
   function cachedIframeUrl() {
-    return cache?.iframeUrl ?? '';
+    return mountedCache?.iframeUrl ?? '';
   }
 
   let isLoading = $state(!cachedResolvedViewer());
   let error = $state<string | null>(null);
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
   let iframeUrl = $state(cachedIframeUrl());
+  // Fixed for the life of the instance: the parent keys it on (owner, path).
+  const boundBinding = untrack(() => binding);
+  function saveCache(next: ViewerCache | null) {
+    onCacheChange(next, boundBinding);
+  }
 
-  const fileName = $derived(baseName(filePath));
+  // What the viewers read: the host's absolute path once `view:info` has named it. A cached
+  // viewer was already pinned to it, so `filePath` is that path.
+  let resolvedPath = $state(untrack(() => filePath));
+
+  const fileName = $derived(baseName(resolvedPath));
 
   function handleClose() {
     onClose();
@@ -71,7 +111,7 @@
     const owner = sessionId;
 
     // If we already have cached viewer resolution, skip the fetch
-    if (!cache?.resolvedViewer) {
+    if (!mountedCache?.resolvedViewer) {
       void (async () => {
         // Matched by correlation id (never by path: two viewers of the same path on different
         // hosts would swap answers), bound to the owner's session, aborted when we unmount.
@@ -98,10 +138,13 @@
           return;
         }
 
-        const viewer = resolveViewer(payload.viewerType ?? 'binary', payload.mimeType ?? '', path);
+        // The host's answer to "which file is that": an absolute path, resolved against the
+        // owner's live working directory. Everything after this names the file by it.
+        const resolved = typeof payload.path === 'string' && payload.path ? payload.path : path;
+        const viewer = resolveViewer(payload.viewerType ?? 'binary', payload.mimeType ?? '', resolved);
 
         if (viewer === 'external') {
-          send('view:openExternal', { path, sessionId: owner ?? undefined });
+          send('view:openExternal', { path: resolved, sessionId: owner ?? undefined });
           onClose();
           return;
         }
@@ -111,22 +154,25 @@
           // From the backend's loopback file server when it offers one: it answers Range requests
           // (a video seeks, a file past the whole-file cap plays) and serves off the window's UI
           // thread. The page route is the fallback; in the packaged app it is answered on that thread.
-          url = typeof payload.fileUrl === 'string' && payload.fileUrl ? payload.fileUrl : buildSessionFileUrl(path, owner);
+          url = typeof payload.fileUrl === 'string' && payload.fileUrl ? payload.fileUrl : buildSessionFileUrl(resolved, owner);
           iframeUrl = url;
         }
 
+        resolvedPath = resolved;
         resolvedViewer = viewer;
         flushSync();
 
         // Initialize cache with resolved viewer info
-        onCacheChange({
+        saveCache({
           resolvedViewer: viewer,
           iframeUrl: url,
+          fileUrl: typeof payload.fileUrl === 'string' && payload.fileUrl ? payload.fileUrl : undefined,
           content: '',
           searchTerm: '',
           scrollTop: 0,
           expandedPaths: new Set<string>(),
         });
+        if (resolved !== path) onResolvedPath?.(resolved);
       })();
     }
 
@@ -192,10 +238,10 @@
         </div>
       {:then { default: TreeViewer }}
         <TreeViewer
-          filePath={filePath}
+          filePath={resolvedPath}
           sessionId={sessionId}
           {cache}
-          onCacheChange={onCacheChange}
+          onCacheChange={saveCache}
           onClose={handleClose}
           {ownsKey}
         />
@@ -205,10 +251,32 @@
           <button type="button" class="close-btn" onclick={handleClose}>Close</button>
         </div>
       {/await}
+    {:else if resolvedViewer === 'markdown'}
+      {#await loadMarkdownViewer()}
+        <div class="loading-state">
+          <span class="loading-spinner"></span>
+          <span>Opening {fileName}...</span>
+        </div>
+      {:then { default: MarkdownViewer }}
+        <MarkdownViewer
+          filePath={resolvedPath}
+          sessionId={sessionId}
+          {cache}
+          onCacheChange={saveCache}
+          onClose={handleClose}
+          {onOpenUrl}
+          {onOpenFile}
+        />
+      {:catch loadError}
+        <div class="error-state" role="alert">
+          <span class="error-message">Could not load the Markdown viewer: {describeLoadError(loadError)}</span>
+          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+        </div>
+      {/await}
     {:else if resolvedViewer === 'iframe'}
       <div class="iframe-viewer">
         <div class="viewer-header">
-          <span class="file-name" title={filePath}>{fileName}</span>
+          <span class="file-name" title={resolvedPath}>{fileName}</span>
           <button
             type="button"
             class="close-btn"
@@ -222,7 +290,7 @@
           src={iframeUrl}
           title={fileName}
           class="viewer-iframe"
-          sandbox={iframeSandbox(filePath)}
+          sandbox={iframeSandbox(resolvedPath)}
         ></iframe>
       </div>
     {/if}

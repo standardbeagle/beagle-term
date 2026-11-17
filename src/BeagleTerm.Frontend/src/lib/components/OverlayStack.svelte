@@ -447,10 +447,14 @@
     <ViewerOverlay
       filePath={overlay.viewerFilePath}
       sessionId={viewerSessionId}
+      binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
-      onCacheChange={(cache) => { overlay.viewerCache = cache; }}
+      onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
       topmost={!overlay.database && !overlay.anyChatShown && !overlay.iframeState}
       onClose={() => overlayManager.closeViewer(overlay)}
+      onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
+      onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
+      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId })}
     />
     {/key}
   </div>

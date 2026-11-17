@@ -247,6 +247,103 @@ describe('ViewerOverlay (mounted)', () => {
     });
   });
 
+  it('sends the path as typed and adopts the host-resolved absolute path', async () => {
+    const onResolvedPath = vi.fn();
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: 'notes.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onResolvedPath
+    });
+    await settle();
+    const req = sentRequest('view:open');
+    // No cwd joining here: the host resolves against the owner's live working directory.
+    expect(req.path).toBe('notes.txt');
+    expect(req.cwd).toBeUndefined();
+    deliver('view:info', {
+      path: '/home/me/work/docs/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId: req.correlationId
+    });
+    await settle();
+
+    expect(el.querySelector('iframe')!.getAttribute('src')).toContain(encodeURIComponent('/home/me/work/docs/notes.txt'));
+    expect(el.querySelector('.file-name')!.getAttribute('title')).toBe('/home/me/work/docs/notes.txt');
+    // The cache is handed back first, so the remount the parent's pin causes renders from it.
+    expect(onCacheChange).toHaveBeenCalledTimes(1);
+    expect(onResolvedPath).toHaveBeenCalledWith('/home/me/work/docs/notes.txt');
+    expect(onCacheChange.mock.invocationCallOrder[0]).toBeLessThan(onResolvedPath.mock.invocationCallOrder[0]);
+  });
+
+  it('hands every cache save back with the binding it was mounted on', async () => {
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: '/srv/notes.txt', sessionId: 'owner-sm', binding: 7, cache: null, onCacheChange, onClose
+    });
+    await settle();
+    const req = sentRequest('view:open');
+    deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId: req.correlationId });
+    await settle();
+    expect(el.querySelector('iframe')).not.toBeNull();
+    expect(onCacheChange).toHaveBeenCalledWith(expect.objectContaining({ resolvedViewer: 'iframe' }), 7);
+  });
+
+  it('fetches when it mounted with no cache, even if a cache lands before it starts', async () => {
+    // The previous file's viewer saves its cache as it is torn down, and that save can land
+    // after this instance was created but before its onMount ran.
+    // A plain props object: not reactive, but read live, which is what the race needs.
+    const props: Record<string, unknown> = {
+      filePath: '/srv/other.md', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
+    };
+    const el = mountIn(ViewerOverlay as never, props);
+    props.cache = { resolvedViewer: 'markdown', iframeUrl: '', content: '# previous', searchTerm: '', expandedPaths: new Set<string>() };
+    await settle();
+    // Before the fix the spinner waited for a request onMount had decided not to send.
+    expect(sentRequest('view:open').path).toBe('/srv/other.md');
+    expect(el.querySelector('.loading-state')).not.toBeNull();
+  });
+
+  it('does not re-pin a path that was already absolute', async () => {
+    const onResolvedPath = vi.fn();
+    mountIn(ViewerOverlay as never, {
+      filePath: '/srv/notes.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onResolvedPath
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId });
+    await settle();
+    expect(onResolvedPath).not.toHaveBeenCalled();
+  });
+
+  it('opens a Markdown file in the Markdown viewer, reading it by its resolved path', async () => {
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: 'README.md', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', {
+      path: '/srv/docs/README.md', exists: true, viewerType: 'text', mimeType: 'text/markdown', correlationId,
+      fileUrl: 'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fdocs%2FREADME.md&session=owner-sm'
+    });
+    await settle();
+    expect(el.querySelector('iframe')).toBeNull();
+    const cache = onCacheChange.mock.calls[0][0];
+    expect(cache.resolvedViewer).toBe('markdown');
+    expect(cache.fileUrl).toContain('/m/tok/session-file');
+
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    const read = sentRequest('view:readFile');
+    expect(read.path).toBe('/srv/docs/README.md');
+    expect(read.sessionId).toBe('owner-sm');
+  });
+
+  it('a nonexistent relative file still says not found', async () => {
+    const onResolvedPath = vi.fn();
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: 'nope.md', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onResolvedPath
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: 'nope.md', exists: false, error: 'File not found', correlationId });
+    await settle();
+    expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+    expect(onResolvedPath).not.toHaveBeenCalled();
+  });
+
   it('shows the backend error from a correlated reply', async () => {
     const el = mountIn(ViewerOverlay as never, {
       filePath: '/srv/gone.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
