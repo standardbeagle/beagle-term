@@ -6,8 +6,8 @@ import type {
 import type { NotificationTarget } from '$lib/stores/notification-target';
 
 /**
- * Resolving and going to a notification's source. Registered from App.svelte for the same reason
- * as the Blocked router: it needs the desktop store, which already imports this one.
+ * Resolving and going to a notification's source. Registered from App.svelte: it needs the desktop
+ * store, which already imports this one.
  */
 export interface SourceFocus {
   resolve(n: FrontendNotification): NotificationTarget;
@@ -86,18 +86,6 @@ class NotificationStore {
     send('notification:list', {});
   }
 
-  /**
-   * Routes a Blocked notification to the attention path (tab flash, taskbar, tray), returning
-   * true when it found a desktop to light up. Registered from App.svelte rather than imported:
-   * resolving a sourceId to a desktop needs the desktop store, and the desktop store already
-   * imports this one.
-   */
-  private blockedRouter: ((n: FrontendNotification) => boolean) | null = null;
-
-  setBlockedRouter(fn: ((n: FrontendNotification) => boolean) | null) {
-    this.blockedRouter = fn;
-  }
-
   private sourceFocus: SourceFocus | null = null;
 
   setSourceFocus(f: SourceFocus | null) {
@@ -138,11 +126,11 @@ class NotificationStore {
     // that shoved an earlier one off screen.
     if (demand === 'Ambient') return;
 
-    // Blocked belongs on the attention path, which does not fade — a toast that dismisses
-    // itself while the process sits there waiting is how a stdin prompt goes unnoticed. But if
-    // no desktop claims the source (or nothing registered a router), it falls THROUGH to a
-    // toast that never auto-dismisses: blocked work must never be silent.
-    if (demand === 'Blocked' && this.blockedRouter?.(notification)) return;
+    // A Blocked notification is never routed to the tab light from here. Whether a terminal is
+    // waiting on the user is the session daemon's verdict (`process.activity` →
+    // `process-attention.ts`), which also says when it stops; a notification only says it once,
+    // and lighting a tab from one is how terminal output that merely contained "y/n" turned a
+    // working desktop orange. One that arrives anyway keeps a toast that never fades (armDismiss).
 
     // Collapse into an open group rather than adding a second toast. The count is what makes a
     // burst readable: "3 ports forwarded" instead of three toasts racing each other.
@@ -317,7 +305,6 @@ class NotificationStore {
   destroy() {
     this._unsubs.forEach((u) => u());
     this._unsubs = [];
-    this.blockedRouter = null;
     this.sourceFocus = null;
     this.toasts.forEach((t) => clearTimeout(t.timeoutId));
     this._initialized = false;

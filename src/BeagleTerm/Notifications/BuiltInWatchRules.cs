@@ -5,6 +5,13 @@ namespace BeagleTerm.Notifications;
 /// <summary>
 /// Registers built-in watch rules for common dev tools.
 /// </summary>
+/// <remarks>
+/// No rule here decides that a process is waiting on the user. That is the daemon's call
+/// (<c>ActivityClassifier</c>, published as <c>process.activity</c>), made from the terminal's screen and
+/// cursor — not from a line of output that contains "y/n". The <c>builtin:stdin-prompt</c> rule that did
+/// it from raw output, with <see cref="NotificationDemand.Blocked"/>, was removed: a second owner of the
+/// same question, wrong whenever a program printed the words without asking anything.
+/// </remarks>
 public static class BuiltInWatchRules
 {
     public static void Register(WatchRuleEngine engine)
@@ -19,7 +26,6 @@ public static class BuiltInWatchRules
         engine.AddRule(DotnetBuildErrorRule());
         engine.AddRule(CargoBuildErrorRule());
         engine.AddRule(CargoTestResultRule());
-        engine.AddRule(StdinPromptRule());
     }
 
     private static WatchRule DevServerRule() => new()
@@ -236,28 +242,6 @@ public static class BuiltInWatchRules
                     int.TryParse(m.Groups["failed"].Value, out var failed);
                     return new TestResultPayload(passed, failed);
                 }
-            }
-        ]
-    };
-
-    private static WatchRule StdinPromptRule() => new()
-    {
-        Id = "builtin:stdin-prompt",
-        Name = "Input Required",
-        IsBuiltIn = true,
-        Patterns =
-        [
-            new WatchPattern
-            {
-                Regex = @"(Waiting for input|Press any key|Enter password|y/n|\[Y/n\]|\[y/N\])",
-                Severity = NotificationSeverity.InputRequired,
-                TitleTemplate = "Input Required",
-                MessageTemplate = "A process is waiting for input",
-                // Blocked: the process has stopped and will not move until the user types. This
-                // belongs on the attention path — a flashing tab that persists — rather than in
-                // a toast that fades while the process sits there waiting.
-                Demand = NotificationDemand.Blocked,
-                PayloadParser = m => new StdinRequestPayload("unknown", m.Groups[1].Value)
             }
         ]
     };

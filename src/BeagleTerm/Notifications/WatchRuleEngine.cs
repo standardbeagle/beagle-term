@@ -18,8 +18,9 @@ public sealed record WatchPattern
     /// What a match asks of the user. Defaults to <see cref="NotificationDemand.Outcome"/> —
     /// the result of something they ran, worth a line. Patterns that fire on CHURN rather than
     /// on an event (an HMR update every time a file is saved) should say
-    /// <see cref="NotificationDemand.Ambient"/> so they stop interrupting, and a pattern that
-    /// detects a program waiting for input is <see cref="NotificationDemand.Blocked"/>.
+    /// <see cref="NotificationDemand.Ambient"/> so they stop interrupting. A pattern never says
+    /// <see cref="NotificationDemand.Blocked"/>: whether a program is waiting on the user is the session
+    /// daemon's verdict (<c>process.activity</c>), not something a regex over its output can know.
     /// </summary>
     public NotificationDemand Demand { get; init; } = NotificationDemand.Outcome;
 
