@@ -36,6 +36,16 @@ export interface ViewerCache {
   scrollTop: number;
   /** Set of expanded tree node paths. */
   expandedPaths: Set<string>;
+  /**
+   * The backend's loopback URL for the file (`view:info`'s `fileUrl`), kept for viewers that load
+   * the file's neighbours from the same server — a Markdown document's relative images.
+   */
+  fileUrl?: string;
+  /** Markdown viewer: showing the raw source rather than the rendered document. */
+  markdownRaw?: boolean;
+  /** Whether `content` is a prefix of the file, and the file's real size in bytes. */
+  truncated?: boolean;
+  totalSize?: number;
 }
 
 /**
@@ -78,6 +88,13 @@ export interface DesktopOverlayState {
   viewerOwnerProcessId: string | null;
   // Viewer cached state (survives component remounts)
   viewerCache: ViewerCache | null;
+  /**
+   * Which opening of the viewer is current: bumped when it is opened on another file or owner,
+   * or closed — never when the same file is merely pinned to its resolved path. A PLAIN field, not
+   * state, because the question "is this save from the current opening?" is asked from a torn-down
+   * viewer's cleanup, where state reads give the values from before the change.
+   */
+  viewerBinding: number;
   // Database browser overlay (/db command, a listing's "Database" action)
   database: DatabaseOverlayTarget | null;
   // Iframe overlay
@@ -228,6 +245,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _viewerFilePath = $state<string | null>(null);
   let _viewerOwnerProcessId = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
+  let viewerBinding = 0;
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
   let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean } | undefined>(undefined);
@@ -389,6 +407,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set viewerOwnerProcessId(v) { _viewerOwnerProcessId = v; },
     get viewerCache() { return _viewerCache; },
     set viewerCache(v) { _viewerCache = v; },
+    get viewerBinding() { return viewerBinding; },
+    set viewerBinding(v) { viewerBinding = v; },
     get database() { return _database; },
     set database(v) { _database = v; },
     get iframeState() { return _iframeState; },

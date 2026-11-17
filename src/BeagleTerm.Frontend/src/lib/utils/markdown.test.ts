@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { renderMarkdown, decodeCode } from './markdown';
+import { renderMarkdown, decodeCode, renderDocument } from './markdown';
 
 describe('renderMarkdown sanitization', () => {
   it('strips an onerror handler from an injected img tag', () => {
@@ -48,5 +48,78 @@ describe('renderMarkdown sanitization', () => {
     const display = renderMarkdown('$$\\int_0^1 x^2\\,dx$$');
     expect(display).toContain('math-display');
     expect(display).toContain('katex');
+  });
+});
+
+describe('renderDocument (the /view Markdown viewer)', () => {
+  const html = (md: string, image?: (src: string) => string | null) => renderDocument(md, { image }).html;
+
+  it('renders inline and display math with KaTeX', () => {
+    const out = html('Inline $E=mc^2$ and\n\n$$\\int_0^1 x\\,dx$$');
+    expect(out).toContain('class="katex"');
+    expect(out).toContain('math-display');
+  });
+
+  it('gives headings unique, prefixed ids', () => {
+    const out = html('# Setup\n\n## Setup\n\n## id');
+    expect(out).toContain('id="md-setup"');
+    expect(out).toContain('id="md-setup-1"');
+    expect(out).toContain('id="md-id"');
+  });
+
+  it('removes scripts, handlers, forms, frames, styles and javascript: URLs', () => {
+    const out = html([
+      '<script>alert(1)</script>',
+      '<img src="a.png" onerror="alert(1)">',
+      '<a href="javascript:alert(1)">x</a>',
+      '<form action="/x"><input name="q"><button formaction="/y">go</button></form>',
+      '<iframe srcdoc="<script>alert(1)</script>"></iframe>',
+      '<style>body{display:none}</style>',
+      '<div style="background:url(https://evil.example/t.gif)">s</div>',
+      '<svg><use href="https://evil.example/x.svg#a"></use></svg>',
+      '<object data="x.swf"></object><embed src="x.swf">',
+      '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+      '<base href="https://evil.example/">',
+    ].join('\n'), (src) => `/resolved/${src}`);
+    // Sanitized, not refused: the safe parts of the document are still there.
+    expect(out).not.toContain('markdown-refused');
+    expect(out).not.toMatch(/<script|onerror|javascript:|<form|<input|formaction|<iframe|srcdoc|<style|url\(|<object|<embed|<meta|<base/i);
+    expect(out).not.toContain('evil.example/x.svg');
+    expect(out).toContain('src="/resolved/a.png"');
+  });
+
+  it('routes every image src through the caller, and counts the ones it declines', () => {
+    const result = renderDocument('![a](a.png) ![b](https://x.example/b.png) <img src="c.png" srcset="https://x.example/big.png 2x">', {
+      image: (src) => (src.startsWith('http') ? null : `/files/${src}`),
+    });
+    expect(result.html).toContain('src="/files/a.png"');
+    expect(result.html).toContain('src="/files/c.png"');
+    expect(result.html).not.toContain('srcset');
+    expect(result.html).not.toContain('src="https://x.example/b.png"');
+    expect(result.html).toContain('md-image-blocked');
+    expect(result.blockedImages).toBe(1);
+  });
+
+  it('loads no image at all without a resolver', () => {
+    const result = renderDocument('![a](a.png)');
+    expect(result.html).not.toMatch(/src=/);
+    expect(result.blockedImages).toBe(1);
+  });
+
+  it('draws task boxes as pictures, not controls', () => {
+    const out = html('- [x] done\n- [ ] todo');
+    expect(out).not.toContain('<input');
+    expect(out).toContain('task-box checked');
+  });
+
+  it('offers Copy but never Insert on code blocks', () => {
+    const out = html('```sh\nrm -rf /\n```');
+    expect(out).toContain('data-action="copy"');
+    expect(out).not.toContain('data-action="insert"');
+  });
+
+  it('leaves the chat renderer unaffected by the document rules', () => {
+    renderDocument('![a](a.png)');
+    expect(renderMarkdown('![a](https://x.example/a.png)')).toContain('src="https://x.example/a.png"');
   });
 });

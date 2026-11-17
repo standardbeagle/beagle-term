@@ -46,8 +46,8 @@ describe('resolveViewer', () => {
     expect(resolveViewer('text', 'application/typescript', 'index.ts')).toBe('iframe');
   });
 
-  it('routes .md files to iframe', () => {
-    expect(resolveViewer('text', 'text/markdown', 'README.md')).toBe('iframe');
+  it('routes .md files to the Markdown viewer (rendered, with a raw toggle)', () => {
+    expect(resolveViewer('text', 'text/markdown', 'README.md')).toBe('markdown');
   });
 
   it('routes .cs files to iframe', () => {

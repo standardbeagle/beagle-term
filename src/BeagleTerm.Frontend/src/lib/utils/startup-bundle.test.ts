@@ -28,6 +28,7 @@ const HEAVY_MODULES = new Set([
   '/src/lib/utils/markdown.ts',
   '/src/lib/components/viewers/tree-utils.ts',
   '/src/lib/components/viewers/TreeViewer.svelte',
+  '/src/lib/components/viewers/MarkdownViewer.svelte',
 ]);
 
 const isTest = (file: string) => /\.test\.ts$/.test(file);
