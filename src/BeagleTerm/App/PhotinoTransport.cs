@@ -38,6 +38,22 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
     /// <summary>Sent after the outbound queue dropped messages; the page reloads on it (messages.ts).</summary>
     internal const string OverflowedNotice = """{"type":"transport:overflowed","payload":{}}""";
 
+    /// <summary>
+    /// The characters one <c>Invoke</c> hands the UI thread (256K chars, 512 KB of UTF-16, plus at
+    /// most one message). Every message in a batch is a WebView2 post — UTF-8 marshalled and copied
+    /// into the renderer — done on the UI thread while it answers nothing else. Batches were
+    /// bounded only by count (256), so a transcript replay or a burst of large PTY chunks could
+    /// hand it tens of megabytes in one turn. Between batches the UI thread returns to its message
+    /// loop, so input and painting interleave with a long replay instead of waiting for all of it.
+    /// </summary>
+    internal const long MaxBatchChars = 256 * 1024;
+
+    /// <summary>Outbound messages queued for the UI thread and not yet handed to it (diagnostics).</summary>
+    internal int OutboundPending => _outbound.Pending;
+
+    /// <summary>Outbound characters queued for the UI thread and not yet handed to it (diagnostics).</summary>
+    internal long OutboundPendingChars => _outbound.PendingChars;
+
     public PhotinoTransport(PhotinoWindow window)
     {
         _window = window;
@@ -47,7 +63,7 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
         // client, and its reconnect restores the page from the backend; this native bridge has no
         // reconnect, so the pump tells the page to reload instead, once the backlog has drained.
         _outbound = new SerialMessagePump("PhotinoTransport.outbound", DeliverOutbound,
-            lossNotice: OverflowedNotice);
+            lossNotice: OverflowedNotice, maxBatchChars: MaxBatchChars);
         _window.RegisterWebMessageReceivedHandler(OnMessageReceived);
     }
 

@@ -37,6 +37,7 @@ internal sealed class SerialMessagePump : IDisposable
     private readonly Channel<string> _queue;
     private readonly Action<IReadOnlyList<string>> _deliver;
     private readonly int _maxBatch;
+    private readonly long _maxBatchChars;
     private readonly long _maxQueuedChars;
     private readonly string _name;
     private readonly string? _lossNotice;
@@ -47,6 +48,13 @@ internal sealed class SerialMessagePump : IDisposable
 
     /// <param name="deliver">Called with each batch, in order, on the pump's task. Never concurrently.</param>
     /// <param name="maxBatch">Upper bound on one batch, so one delivery cannot hold its thread for a whole backlog.</param>
+    /// <param name="maxBatchChars">
+    /// Upper bound on one batch's characters: a batch stops growing once it reaches this, so it
+    /// holds at most this plus one message (always at least one, however large). The outbound
+    /// delivery runs on the window's UI thread, and 256 messages of a transcript replay can be
+    /// megabytes — one turn of the UI thread that long is a window that does not answer input.
+    /// Unbounded when not given.
+    /// </param>
     /// <param name="maxQueued">Upper bound on undelivered messages; a post beyond it is refused.</param>
     /// <param name="maxQueuedChars">Upper bound on undelivered characters; see <see cref="DefaultMaxQueuedChars"/>.</param>
     /// <param name="lossNotice">
@@ -56,12 +64,14 @@ internal sealed class SerialMessagePump : IDisposable
     /// learns that it must rebuild its state. Null: refusals are only counted.
     /// </param>
     public SerialMessagePump(string name, Action<IReadOnlyList<string>> deliver, int maxBatch = 256,
-        int maxQueued = DefaultMaxQueued, long maxQueuedChars = DefaultMaxQueuedChars, string? lossNotice = null)
+        int maxQueued = DefaultMaxQueued, long maxQueuedChars = DefaultMaxQueuedChars, string? lossNotice = null,
+        long maxBatchChars = long.MaxValue)
     {
         _name = name;
         _deliver = deliver;
         _lossNotice = lossNotice;
         _maxBatch = Math.Max(1, maxBatch);
+        _maxBatchChars = Math.Max(1, maxBatchChars);
         _maxQueuedChars = Math.Max(1, maxQueuedChars);
         // Wait mode + TryWrite: a full queue makes TryWrite return false instead of blocking or
         // silently discarding an older message (DropOldest would reorder what the frontend sees).
@@ -136,9 +146,11 @@ internal sealed class SerialMessagePump : IDisposable
         while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
             batch.Clear();
-            while (batch.Count < _maxBatch && _queue.Reader.TryRead(out var message))
+            long batchChars = 0;
+            while (batch.Count < _maxBatch && batchChars < _maxBatchChars && _queue.Reader.TryRead(out var message))
             {
                 batch.Add(message);
+                batchChars += message.Length;
                 Interlocked.Add(ref _queuedChars, -message.Length);
             }
             try
