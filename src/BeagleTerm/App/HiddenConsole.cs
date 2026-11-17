@@ -140,11 +140,6 @@ internal static class HiddenConsole
     }
 
     /// <summary>
-    /// Puts back a standard handle that <see cref="AllocConsole"/> overwrote. A zero handle means
-    /// the process genuinely had none (a shell-launched GUI has no stdout), and in that case the
-    /// console's own handle is the better answer — so leave it alone.
-    /// </summary>
-    /// <summary>
     /// A console with no window at all, the same kind a child started with CREATE_NO_WINDOW gets.
     /// False when the API is not on this build or refuses.
     /// </summary>
@@ -161,9 +156,27 @@ internal static class HiddenConsole
         }
     }
 
-    private static void RestoreStdHandle(int which, IntPtr original)
-    {
-        if (original != IntPtr.Zero)
-            SetStdHandle(which, original);
-    }
+    /// <summary>
+    /// Puts back a standard handle exactly as it was before <see cref="AllocConsole"/> overwrote it
+    /// — INCLUDING a zero one. A zero handle means the process genuinely had none: an Explorer or
+    /// Start-menu launch of a GUI has no stdout, and .NET then gives <c>Console.Out</c> and
+    /// <c>Console.Error</c> a null stream, so every write is free.
+    ///
+    /// <para>
+    /// This used to leave the console's own handle in place for that case, as "the better answer".
+    /// It is the worst one: the console is hidden, so nobody can read what is written to it, and
+    /// each write is a synchronous round trip to its <c>conhost.exe</c>. Photino logged every web
+    /// message there from the UI thread (see <see cref="PhotinoLogging"/>), and the installed app's
+    /// hidden conhost burned 307 CPU-seconds in 46 hours doing it — three times the session
+    /// daemon. Under memory pressure a write that waits on a paged-out conhost blocks its caller,
+    /// which on the UI thread is a window marked "Not Responding".
+    /// </para>
+    ///
+    /// <para>
+    /// Zero is also what the process had before this class existed, when its PTYs already worked:
+    /// a ConPTY child is attached to its pseudoconsole, not to our standard handles (the session
+    /// daemon spawns the same children with redirected pipes as ITS standard handles).
+    /// </para>
+    /// </summary>
+    private static void RestoreStdHandle(int which, IntPtr original) => SetStdHandle(which, original);
 }

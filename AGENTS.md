@@ -949,6 +949,12 @@ connection singletons need a serial collection or a bound — gated, with a shri
   process's std handles**, so the original ones are saved and restored — without that, a
   supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
   If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
+  A ZERO original handle (every Explorer launch) is restored as zero too, so `Console.Out` is a
+  null stream: nothing in the GUI may write to the hidden console. It used to be left as stdout,
+  Photino logged every web message to it from the UI thread, and that hidden conhost burned 3x
+  the daemon's CPU while each write could stall the window ("Not Responding") under memory
+  pressure. Photino's own logging is off for the same reason (`BEAGLE_PHOTINO_LOG_VERBOSITY`
+  turns it back on for debugging; `PhotinoLogging`).
 - Frontend bundle >500KB Vite warning is pre-existing, from two chunks: `main` (~1.0 MB — app
   code plus xterm, kept eager because PTY blocks restore at startup) and the lazy `FileEditor`
   chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
@@ -960,6 +966,10 @@ connection singletons need a serial collection or a bound — gated, with a shri
   Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
   `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
+  Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
+  (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
+  with the outbound backlog and memory at that moment, and a `memory:` line every 15 minutes splits
+  private bytes into GC heap per generation, committed-but-free GC memory, and the native rest.
 - **A replace-the-server question nobody answered is not a decline.** `IServerReplacementConfirmer.AskReplaceAsync`
   says who decided (`Approved` / `Declined` / `Unanswered`); a connection that kept an older daemon
   records `OlderServer`, its manager raises `OlderServerAttached` after `Connected`

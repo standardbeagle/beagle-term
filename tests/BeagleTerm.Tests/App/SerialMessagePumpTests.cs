@@ -176,6 +176,50 @@ public sealed class SerialMessagePumpTests
         Assert.Equal(["x"], quiet);
     }
 
+    /// <summary>
+    /// The outbound delivery runs on the window's UI thread. A batch bounded only by count let a
+    /// transcript replay hand it megabytes in one turn; the character cap stops a batch once it
+    /// reaches the budget, so each turn is at most the budget plus one message, and one message
+    /// larger than the budget still goes through.
+    /// </summary>
+    [Fact]
+    public async Task ABatchStopsGrowingOnceItReachesTheCharacterCap()
+    {
+        using var release = new ManualResetEventSlim();
+        var batches = new List<List<string>>();
+        var pump = new SerialMessagePump("test", batch =>
+        {
+            release.Wait(Bound); // hold the first delivery so the rest queue up behind it
+            lock (batches) batches.Add([.. batch]);
+        }, maxBatchChars: 250);
+
+        var posted = new List<string> { "hold" };
+        Assert.True(pump.Post("hold"));
+        for (var i = 0; i < 10; i++)
+        {
+            var m = new string((char)('a' + i), 100);
+            posted.Add(m);
+            Assert.True(pump.Post(m));
+        }
+        var huge = new string('z', 1000);
+        posted.Add(huge);
+        Assert.True(pump.Post(huge));
+
+        release.Set();
+        pump.Dispose();
+        await pump.Completion.WaitAsync(Bound);
+
+        Assert.Equal(posted, batches.SelectMany(b => b));
+        foreach (var batch in batches)
+        {
+            // Below the cap until its last message: at most the budget plus one message.
+            Assert.True(batch.Take(batch.Count - 1).Sum(m => m.Length) < 250,
+                $"batch of {batch.Count} messages / {batch.Sum(m => m.Length)} chars overran the cap");
+        }
+        // Uncapped, everything queued behind "hold" would have been one batch.
+        Assert.True(batches.Count >= 4, $"10 x 100 chars under a 250 cap came in {batches.Count} batches");
+    }
+
     [Fact]
     public async Task PostAfterDispose_IsRefused()
     {

@@ -61,6 +61,42 @@ describe('activity clock', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('pauses while nobody can see the page and jumps to the present when they can', () => {
+    let visible = true;
+    const listeners = new Set<(v: boolean) => void>();
+    const visibility = {
+      isVisible: () => visible,
+      subscribe(fn: (v: boolean) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+    };
+    const set = (v: boolean) => { visible = v; for (const fn of listeners) fn(v); };
+    const clock = createActivityClock(1000, visibility);
+
+    const release = clock.acquire();
+    expect(vi.getTimerCount()).toBe(1);
+
+    set(false); // minimized
+    expect(vi.getTimerCount()).toBe(0);
+    const frozen = clock.now;
+    vi.advanceTimersByTime(60_000);
+    expect(clock.now).toBe(frozen);
+    expect(clock.holders).toBe(1); // holders stay; only the ticking stops
+
+    set(true);
+    expect(clock.now).toBe(Date.now());
+    expect(vi.getTimerCount()).toBe(1);
+
+    release();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('does not start while the page is hidden', () => {
+    const clock = createActivityClock(1000, { isVisible: () => false, subscribe: () => () => {} });
+    const release = clock.acquire();
+    expect(vi.getTimerCount()).toBe(0);
+    release();
+  });
+
   it('restarts after it has stopped', () => {
     const clock = createActivityClock(1000);
     clock.acquire()();
