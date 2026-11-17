@@ -209,6 +209,58 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
         Assert.Equal("no-store", response.Headers.GetValues("Cache-Control").First());
     }
 
+    // A text body served without a charset is decoded as windows-1252: every UTF-8 file previewed
+    // as mojibake (`ðŸš€` for the rocket emoji). The header the browser receives must name UTF-8.
+    [Fact]
+    public async Task TextFile_IsServedWithAUtf8Charset_SoItDecodesIntact()
+    {
+        var sessionId = "charset-session";
+        _contextManager.RegisterBridgeSession(sessionId, new WslTransportConfig { Distro = "Ubuntu" });
+        var text = "\U0001F680 docs\n\u251C\u2500\u2500 README.md\n";
+        var resultJson = JsonSerializer.Serialize(new
+        {
+            content = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)),
+            mimeType = "text/markdown",
+        });
+        _bridgeManager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
+
+        var response = await _client.GetAsync($"/session-file?path=/tmp/README.md&session={sessionId}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/markdown", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("utf-8", response.Content.Headers.ContentType?.CharSet);
+        Assert.Equal(text, await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("text/plain", new byte[] { 0x41 }, "text/plain; charset=utf-8")]
+    [InlineData("text/markdown", new byte[] { 0xEF, 0xBB, 0xBF, 0x41 }, "text/markdown; charset=utf-8")]
+    [InlineData("application/json", new byte[] { 0x7B }, "application/json; charset=utf-8")]
+    [InlineData("image/svg+xml", new byte[] { 0x3C }, "image/svg+xml; charset=utf-8")]
+    [InlineData("application/typescript", new byte[] { 0x41 }, "application/typescript; charset=utf-8")]
+    // A UTF-16 file with a BOM is declared as what it is, rather than as UTF-8 the body contradicts.
+    [InlineData("text/plain", new byte[] { 0xFF, 0xFE, 0x41, 0x00 }, "text/plain; charset=utf-16le")]
+    [InlineData("text/plain", new byte[] { 0xFE, 0xFF, 0x00, 0x41 }, "text/plain; charset=utf-16be")]
+    // Already says: left alone. Binary: never given a charset.
+    [InlineData("text/html; charset=iso-8859-1", new byte[] { 0x41 }, "text/html; charset=iso-8859-1")]
+    [InlineData("image/png", new byte[] { 0x89, 0x50 }, "image/png")]
+    [InlineData("application/pdf", new byte[] { 0x25 }, "application/pdf")]
+    [InlineData("application/octet-stream", new byte[] { 0xFF, 0xFE }, "application/octet-stream")]
+    public void WithCharset_NamesTheEncodingOfTextOnly(string contentType, byte[] body, string expected)
+    {
+        Assert.Equal(expected, ServedContent.WithCharset(contentType, body));
+    }
+
+    [Fact]
+    public void HeaderContentType_ARangeThatCannotSeeTheBom_IsLabelledUtf8()
+    {
+        var mid = new ServedContent(206, [0xFF, 0xFE], "text/plain", "bytes 10-11/100");
+        var head = new ServedContent(206, [0xFF, 0xFE], "text/plain", "bytes 0-1/100");
+        Assert.Equal("text/plain; charset=utf-8", mid.HeaderContentType);
+        Assert.Equal("text/plain; charset=utf-16le", head.HeaderContentType);
+    }
+
     [Theory]
     [InlineData("bytes=0-", 0L, null)]
     [InlineData("bytes=100-199", 100L, 199L)]

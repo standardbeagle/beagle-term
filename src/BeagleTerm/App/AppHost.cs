@@ -91,7 +91,7 @@ public sealed class AppHost : IDisposable
                         DiagnosticLog.Log($"[AppHost] custom scheme request failed: {ex.Message}");
                         served = ServedContent.Error(500, "Internal error");
                     }
-                    contentType = served.ContentType;
+                    contentType = served.HeaderContentType;
                     return new MemoryStream(served.Content);
                 });
                 // A Uri, never the string: Photino's Load(string) treats anything that is not

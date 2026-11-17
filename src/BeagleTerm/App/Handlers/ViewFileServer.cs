@@ -172,7 +172,7 @@ internal sealed class ViewFileServer
         HttpListenerContext context, ServedContent served, CancellationToken cancellationToken)
     {
         context.Response.StatusCode = served.Status;
-        context.Response.ContentType = served.ContentType;
+        context.Response.ContentType = served.HeaderContentType;
         context.Response.ContentLength64 = served.Content.Length;
         if (served.Status is 200 or 206)
         {
@@ -222,4 +222,52 @@ internal readonly record struct ServedContent(int Status, byte[] Content, string
 
     public static ServedContent Error(int status, string message) =>
         new(status, System.Text.Encoding.UTF8.GetBytes(message), "text/plain");
+
+    /// <summary>
+    /// The Content-Type header to send: <see cref="ContentType"/> with a charset when it is text.
+    /// Every writer of a served body uses this (the loopback file server and the packaged page's
+    /// custom scheme), so a file previews the same whichever path served it.
+    /// </summary>
+    public string HeaderContentType
+        => WithCharset(ContentType, Content, startsAtZero: ContentRange is null || ContentRange.StartsWith("bytes 0-", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Adds a charset to a text type that does not carry one. A text body sent without one is
+    /// decoded by the browser as windows-1252, so every UTF-8 file previewed as mojibake
+    /// (<c>ðŸš€</c> for 🚀, <c>â”œâ”€â”€</c> for <c>├──</c>).
+    /// <para>
+    /// The charset is UTF-8 — what the hosts this app reaches write, and what every text file the
+    /// app itself writes is — unless the body opens with a UTF-16 byte-order mark, which is then
+    /// declared as such. (A browser lets a BOM override the header anyway; declaring it keeps the
+    /// header from contradicting the body.) A UTF-16 file WITHOUT a BOM is indistinguishable from
+    /// bytes and is not guessed at. A range that does not start at byte 0 cannot see the BOM, so
+    /// it is labelled UTF-8 like any other text slice. Binary types and a type that already names
+    /// a charset are returned unchanged.
+    /// </para>
+    /// </summary>
+    internal static string WithCharset(string contentType, ReadOnlySpan<byte> body, bool startsAtZero = true)
+    {
+        if (string.IsNullOrEmpty(contentType) || !IsText(contentType)
+            || contentType.Contains("charset=", StringComparison.OrdinalIgnoreCase))
+            return contentType;
+        var charset = !startsAtZero ? "utf-8"
+            : body.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) ? "utf-16le"
+            : body.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? "utf-16be"
+            : "utf-8";
+        return $"{contentType}; charset={charset}";
+    }
+
+    /// <summary>Types whose body is text: <c>text/*</c>, JSON, XML, JavaScript/TypeScript, and their <c>+json</c>/<c>+xml</c> kin.</summary>
+    internal static bool IsText(string contentType)
+    {
+        var semi = contentType.IndexOf(';');
+        var type = (semi >= 0 ? contentType[..semi] : contentType).Trim().ToLowerInvariant();
+        return type.StartsWith("text/", StringComparison.Ordinal)
+            || type.EndsWith("+json", StringComparison.Ordinal)
+            || type.EndsWith("+xml", StringComparison.Ordinal)
+            || type is "application/json" or "application/xml" or "application/javascript"
+                or "application/x-javascript" or "application/ecmascript" or "application/typescript"
+                or "application/x-typescript" or "application/x-sh" or "application/x-yaml"
+                or "application/yaml" or "application/toml" or "application/sql";
+    }
 }
