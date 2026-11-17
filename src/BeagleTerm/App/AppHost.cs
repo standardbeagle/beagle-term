@@ -124,6 +124,13 @@ public sealed class AppHost : IDisposable
                 try { _hwnd = _window.WindowHandle; }
                 catch (Exception ex) { DiagnosticLog.Log($"[AppHost] could not read the window handle: {ex.Message}"); }
             }
+
+            // Only now: before the native window exists Photino's Invoke has nothing to post to.
+            _probe = new UiResponsivenessProbe(
+                work => _window.Invoke(work),
+                () => UiResponsivenessProbe.DescribeProcess(_transport.OutboundPending, _transport.OutboundPendingChars),
+                line => DiagnosticLog.Log(line));
+            _probe.Start();
         });
 
         // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
@@ -148,6 +155,7 @@ public sealed class AppHost : IDisposable
 
     private AppControl.Listener? _control;
     private TrayIcon? _tray;
+    private UiResponsivenessProbe? _probe;
 
     /// <summary>True when the run ended by "Close all": the caller stops the local daemon AFTER dispose.</summary>
     public bool CloseAllRequested { get; private set; }
@@ -203,6 +211,7 @@ public sealed class AppHost : IDisposable
     /// </summary>
     private bool OnWindowClosing(object sender, EventArgs e)
     {
+        _probe?.Dispose();
         _transport.Dispose();
         return false; // Allow close
     }
@@ -239,6 +248,7 @@ public sealed class AppHost : IDisposable
 
         // First: the window is closing, so nothing sent from here on can reach the page, and a
         // send queued now would be handed to a UI thread that is about to go away.
+        _probe?.Dispose();
         _transport.Dispose();
         _tray?.Dispose();
         _control?.Dispose();
