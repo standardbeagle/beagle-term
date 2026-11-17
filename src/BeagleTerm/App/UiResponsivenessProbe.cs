@@ -100,12 +100,15 @@ internal sealed class UiResponsivenessProbe : IDisposable
 
         static long Mb(long bytes) => bytes < 0 ? -1 : bytes / (1024 * 1024);
         var gc = GC.GetGCMemoryInfo(GCKind.Any);
+        // GenerationInfo is a span: copy what is wanted out of it (a local function cannot capture it).
         var gens = gc.GenerationInfo;
-        long Gen(int i) => i < gens.Length ? Mb(gens[i].SizeAfterBytes) : -1;
+        Span<long> after = stackalloc long[5];
+        for (var i = 0; i < after.Length; i++) after[i] = i < gens.Length ? Mb(gens[i].SizeAfterBytes) : -1;
+        long g0 = after[0], g1 = after[1], g2 = after[2], loh = after[3], poh = after[4];
         return $"private {Mb(privateBytes)} MB, working set {Mb(workingSet)} MB, " +
                $"GC heap {Mb(gc.HeapSizeBytes)} MB (committed {Mb(gc.TotalCommittedBytes)} MB, " +
-               $"fragmented {Mb(gc.FragmentedBytes)} MB; gen0 {Gen(0)} / gen1 {Gen(1)} / gen2 {Gen(2)} / " +
-               $"LOH {Gen(3)} / POH {Gen(4)} MB after the last GC), " +
+               $"fragmented {Mb(gc.FragmentedBytes)} MB; gen0 {g0} / gen1 {g1} / gen2 {g2} / " +
+               $"LOH {loh} / POH {poh} MB after the last GC), " +
                $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, " +
                $"handles {handles}, threads {threads}";
     }
