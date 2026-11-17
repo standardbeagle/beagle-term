@@ -949,6 +949,12 @@ connection singletons need a serial collection or a bound — gated, with a shri
   process's std handles**, so the original ones are saved and restored — without that, a
   supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
   If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
+  A ZERO original handle (every Explorer launch) is restored as zero too, so `Console.Out` is a
+  null stream: nothing in the GUI may write to the hidden console. It used to be left as stdout,
+  Photino logged every web message to it from the UI thread, and that hidden conhost burned 3x
+  the daemon's CPU while each write could stall the window ("Not Responding") under memory
+  pressure. Photino's own logging is off for the same reason (`BEAGLE_PHOTINO_LOG_VERBOSITY`
+  turns it back on for debugging; `PhotinoLogging`).
 - Frontend bundle >500KB Vite warning is pre-existing, from two chunks: `main` (~1.0 MB — app
   code plus xterm, kept eager because PTY blocks restore at startup) and the lazy `FileEditor`
   chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
