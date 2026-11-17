@@ -63,6 +63,10 @@ public class ActivityPublisherTests
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
         var proc = new ManagedProcess(model, pty, onExited: null);
+        // FeedablePty says its pid is 1, and the real process table under pid 1 is the whole host: on a
+        // Linux box running agents it holds a `claude`, and every pane here would be classified as one.
+        // A test that is about the table supplies its own.
+        proc.ProcessTable = () => [];
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest("p1", client.Id);
@@ -160,7 +164,6 @@ public class ActivityPublisherTests
     public async Task AStdinPromptInAPlainShell_IsPushed_AndTheAnswerTakesItDown()
     {
         var (pub, pty, sink, proc, _, _) = Rig("bash");
-        proc.ProcessTable = () => []; // the test host's own process tree is not this pane's
         pty.Feed("Need to get 1,024 kB of archives.\r\nDo you want to continue? [Y/n] ");
         var at = await WaitForOutputAsync(proc);
         pub.Poll(at + TimeSpan.FromSeconds(2));
@@ -182,7 +185,6 @@ public class ActivityPublisherTests
     {
         // Output that says "y/n" without asking anything — a grep over a transcript, a progress line.
         var (pub, pty, sink, proc, _, _) = Rig("bash");
-        proc.ProcessTable = () => []; // the test host's own process tree is not this pane's
         var at = DateTime.MinValue;
         for (var i = 0; i < 5; i++)
         {
