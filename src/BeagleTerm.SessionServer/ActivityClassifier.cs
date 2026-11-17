@@ -10,9 +10,16 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Deliberately conservative. A false <see cref="NeedsInput"/> trains a user to ignore the indicator,
 /// and a missed one costs one glance at the pane, so anything uncertain answers
-/// <see cref="Unknown"/>. A program with no rule here can never be reported as needing input, and a
-/// match needs BOTH a question and its answer choices on the live end of the screen, with the output
-/// quiet — a streaming reply that happens to quote "Do you want to proceed?" is still moving.
+/// <see cref="Unknown"/>. An agent CLI's prompt needs BOTH a question and its answer choices on the
+/// live end of the screen, with the output quiet and no busy marker below it — a streaming reply that
+/// happens to quote "Do you want to proceed?" is still moving. Any other program can be reported as
+/// needing input only by the generic stdin prompt (<see cref="GenericPrompt"/>: <c>[Y/n]</c>, a
+/// password, "Press any key") at the END of the cursor's row, on the normal screen.
+/// </para>
+/// <para>
+/// This is the ONE place a terminal's own output is read for "is it blocked on the user?". The GUI
+/// used to run a second reading over raw PTY bytes (the <c>builtin:stdin-prompt</c> watch rule, any
+/// line containing "y/n") and raise attention from it; that is gone, and nothing should bring it back.
 /// </para>
 /// <para>
 /// The rules are a table keyed by executable name, not logic: adding an agent CLI is one row. They
@@ -36,7 +43,12 @@ internal static class ActivityClassifier
     /// <summary>How much of the end of the screen is inspected. A prompt sits at the cursor.</summary>
     internal const int InspectedLines = 14;
 
-    internal sealed record Verdict(string State, string? Evidence = null)
+    /// <param name="Generic">
+    /// The match came from <see cref="GenericPrompt"/> — a program this table knows nothing about. Such a
+    /// program is never called working (its output proves nothing about what it is doing), so recent
+    /// output turns a generic match into unknown, not working.
+    /// </param>
+    internal sealed record Verdict(string State, string? Evidence = null, bool Generic = false)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
     }
@@ -47,8 +59,43 @@ internal static class ActivityClassifier
     /// </summary>
     private sealed record Rule(Regex Question, Regex Choice);
 
-    private static Regex R(string pattern) =>
-        new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) =>
+        new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant | extra, TimeSpan.FromMilliseconds(250));
+
+    /// <summary>
+    /// What an agent CLI draws while a turn is in progress, keyed like <see cref="Rules"/>. On the live
+    /// end of the screen, below any question, it settles the matter: the agent is working, however long
+    /// it has been since it last wrote. Quiet is not proof of a finished turn — Claude Code stops
+    /// repainting its spinner for seconds at a time mid-turn (measured: 5.4s of silence under
+    /// "✢ Puttering… (8m 35s)"), and the quiet-only reading called that idle, and a stale question on
+    /// screen a prompt.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, Regex> BusyMarkers =
+        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
+        {
+            // Claude Code: "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
+            // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
+            ["claude"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            // Codex CLI: "• Working (12s • Esc to interrupt)".
+            ["codex"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            // Gemini CLI: "⠏ Thinking… (esc to cancel, 12s)".
+            ["gemini"] = R(@"\(esc to cancel, \d+s\)", RegexOptions.IgnoreCase),
+        };
+
+    /// <summary>
+    /// A line-oriented program waiting for the user to type: the prompt is the END of the cursor's row,
+    /// where the program left the cursor to read the answer. Only the cursor's row is ever tested, so the
+    /// same words anywhere else — prose, a log line, a TUI's footer, a menu entry — are not a prompt, and
+    /// an answer typed after the prompt ("[Y/n] y") ends the match before Enter is pressed.
+    /// </summary>
+    private static readonly Regex GenericPrompt = R(
+        // apt, dnf, pip, npm init, rm -i, ssh's host-key question, a PowerShell Read-Host "…[Y/n]: "
+        @"(?:\[(?:Y/n|y/N|y/n|Y/N|yes/no)\]|\((?:Y/n|y/N|y/n|Y/N|yes/no)(?:/\[fingerprint\])?\)|\byes/no\b|\by/n\b)\s*[:?]?$" +
+        // sudo, su, ssh, ssh-keygen, gpg, a database client
+        @"|\b(?:password|passphrase)(?: for [^:]{1,120})?\s*:$" +
+        // pause, read -n1, an installer ("Press any key to continue . . .")
+        @"|\bPress any key(?: to continue)?(?:\s*\.){0,3}$",
+        RegexOptions.IgnoreCase);
 
     private static readonly IReadOnlyDictionary<string, Rule[]> Rules =
         new Dictionary<string, Rule[]>(StringComparer.OrdinalIgnoreCase)
@@ -110,39 +157,86 @@ internal static class ActivityClassifier
     /// Does the end of the screen show a prompt for this program? The text-only half of the decision,
     /// separable from the clock so it can be cached against the output that produced it.
     /// </summary>
-    internal static Verdict MatchPrompt(string? command, string? screenTail)
+    /// <param name="cursorLine">
+    /// The row the cursor is on (<see cref="PtyScreen.TryCursorLine"/>), null when unknown or on the
+    /// alternate screen. Only a program this table has no row for is judged by it: an agent CLI's own row
+    /// decides for that CLI, so its prose and tool output can never be read as a stdin prompt.
+    /// </param>
+    internal static Verdict MatchPrompt(string? command, string? screenTail, string? cursorLine = null)
     {
-        if (string.IsNullOrEmpty(screenTail) || ProgramName(command) is not { } program)
-            return Verdict.UnknownVerdict;
+        if (ProgramName(command) is not { } program) return Verdict.UnknownVerdict;
         if (!Rules.TryGetValue(program, out var rules))
-            return RulelessAgents.Contains(program) ? new Verdict(Idle) : Verdict.UnknownVerdict;
+        {
+            if (RulelessAgents.Contains(program))
+                return string.IsNullOrEmpty(screenTail) ? Verdict.UnknownVerdict : new Verdict(Idle);
+            return MatchGenericPrompt(cursorLine);
+        }
+        if (string.IsNullOrEmpty(screenTail)) return Verdict.UnknownVerdict;
 
         var lines = screenTail.Split('\n');
         var live = lines.Length > InspectedLines ? lines[^InspectedLines..] : lines;
         var text = string.Join('\n', live);
 
-        foreach (var rule in rules)
+        try
         {
-            try
+            // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
+            // marker drawn below it means the agent has moved on and is working.
+            Match? lastQuestion = null;
+            Rule? lastRule = null;
+            foreach (var rule in rules)
             {
-                // The question must be matched on the same live region as its choices, and the LAST
-                // question wins: an old, answered prompt scrolled up does not count.
                 var questions = rule.Question.Matches(text);
                 if (questions.Count == 0) continue;
+                var candidate = questions[^1];
+                if (lastQuestion is null || candidate.Index > lastQuestion.Index)
+                {
+                    lastQuestion = candidate;
+                    lastRule = rule;
+                }
+            }
 
-                var last = questions[^1];
-                var after = text[last.Index..];
-                if (rule.Choice.IsMatch(after) || ChoiceOnAnyLine(rule.Choice, after))
-                    return new Verdict(NeedsInput, last.Value.Trim());
-            }
-            catch (RegexMatchTimeoutException)
+            var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
+            if (BusyMarkers.TryGetValue(program, out var busy) && busy.IsMatch(text[busyFrom..]))
+                return new Verdict(Working);
+
+            // The question must be matched on the same live region as its choices.
+            if (lastQuestion is not null && lastRule is not null)
             {
-                // A pathological screen must cost a bounded 250ms and fall back to "unknown".
-                return Verdict.UnknownVerdict;
+                var after = text[lastQuestion.Index..];
+                if (lastRule.Choice.IsMatch(after) || ChoiceOnAnyLine(lastRule.Choice, after))
+                    return new Verdict(NeedsInput, lastQuestion.Value.Trim());
             }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // A pathological screen must cost a bounded 250ms and fall back to "unknown".
+            return Verdict.UnknownVerdict;
         }
 
         return new Verdict(Idle);
+    }
+
+    /// <summary>
+    /// The prompt a line-oriented program leaves on the cursor's row, or unknown. Never working and
+    /// never idle: for a program with no row in the table, a prompt is the only thing the screen proves.
+    /// </summary>
+    private static Verdict MatchGenericPrompt(string? cursorLine)
+    {
+        if (string.IsNullOrWhiteSpace(cursorLine)) return Verdict.UnknownVerdict;
+        // A prompt is short and sits at the end of the row; a long row is output that happens to end in
+        // the same words, and it is not worth a regex over a 4K-column line to find out.
+        var line = cursorLine.TrimEnd();
+        if (line.Length > 400) return Verdict.UnknownVerdict;
+        try
+        {
+            return GenericPrompt.IsMatch(line)
+                ? new Verdict(NeedsInput, line.Trim(), Generic: true)
+                : Verdict.UnknownVerdict;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return Verdict.UnknownVerdict;
+        }
     }
 
     private static bool ChoiceOnAnyLine(Regex choice, string text) =>
@@ -152,12 +246,22 @@ internal static class ActivityClassifier
     /// Combines the prompt match with how long the program has been quiet. <paramref name="sinceOutput"/>
     /// is null when it has never written anything.
     /// </summary>
-    internal static Verdict Decide(Verdict match, TimeSpan? sinceOutput)
+    /// <param name="previous">
+    /// The verdict this process was last given. A prompt that is still on screen with the same question
+    /// stays <see cref="NeedsInput"/> through its own repaints (a blinking choice marker, a dialog with a
+    /// clock): without this, every repaint read as fresh output, flipped it to working and back, and each
+    /// flip raised the user's attention again — the tab, the taskbar and the chime once per frame.
+    /// </param>
+    internal static Verdict Decide(Verdict match, TimeSpan? sinceOutput, Verdict? previous = null)
     {
         if (match.State == Unknown) return match;
         if (sinceOutput is not { } quiet) return Verdict.UnknownVerdict;
+        // The agent's own busy marker: working until it is gone, however quiet.
+        if (match.State == Working) return match;
+        if (match.State == NeedsInput && previous is { State: NeedsInput } held && held.Evidence == match.Evidence)
+            return match;
 
-        if (quiet < QuietBeforePrompt) return new Verdict(Working);
+        if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : new Verdict(Working);
         if (match.State == NeedsInput) return match;
         return quiet >= QuietBeforeIdle ? new Verdict(Idle) : new Verdict(Working);
     }

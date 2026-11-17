@@ -44,8 +44,39 @@ public class ActivityClassifierTests
         ╰────────────────────────────────────╯
         """;
 
-    private static ActivityClassifier.Verdict Decide(string command, string? screen, TimeSpan? quiet) =>
-        ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen), quiet);
+    /// <summary>
+    /// Claude Code mid-turn, captured from a live session on 2026-11-17 (project names replaced): the
+    /// daemon had seen no output for 5.4s and called it idle while the spinner, the timer and the footer
+    /// all said it was working. The bottom rows are the background-agent panel Claude draws below its
+    /// footer.
+    /// </summary>
+    private const string ClaudeWorking = """
+        ● Agent "Core correctness leftovers" is waiting on its own background work · 1h 28m 30s
+
+        ● The DLL is newer than the test file but still doesn't contain the test. Checking whether the project compiles that file at all:
+
+          Checking csproj compile items · 18s
+          ⎿  $ grep -n "Compile\|Remove" tests/App.Test/App.Test.csproj | head
+             (ctrl+b to run in background)
+
+        ✢ Puttering… (8m 35s · ↓ 1.8k tokens)
+
+        ────────────────────────────────────────────────────────────────────────────────
+        ❯
+        ────────────────────────────────────────────────────────────────────────────────
+          [main *19] app Opus 5.5 | 14%
+          ⏵⏵ bypass permissions on · 7 shells, 2 monitors · esc to interrupt · ← 2 agents · ↓ to manage
+
+          ● main
+          ◯ general-purpose  waiting on 3 shells, 1 monitor · Decimal and JSON sent exact · since 10:24 AM
+          ◯ general-purpose  Running RespRowCeilingTests after RESP fix
+          ◯ general-purpose  waiting on 2 shells · Core correctness leftovers · since 11:09 AM
+          ↓ 1 more
+        """;
+
+    private static ActivityClassifier.Verdict Decide(string command, string? screen, TimeSpan? quiet,
+        string? cursorLine = null, ActivityClassifier.Verdict? previous = null) =>
+        ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen, cursorLine), quiet, previous);
 
     [Theory]
     [InlineData("claude", ClaudePrompt)]
@@ -70,12 +101,202 @@ public class ActivityClassifierTests
     }
 
     [Fact]
-    public void AnUnrecognisedProgram_IsNeverNeedsInput_EvenAtAPrompt()
+    public void AnUnrecognisedProgram_IsNeverNeedsInput_FromTheScreenTail()
     {
-        // A shell asking [y/N], a pager, an installer: nothing here is a rule, so nothing is claimed.
+        // Prompt words anywhere on screen prove nothing about a program with no row in the table: only
+        // the cursor's row can (below). With no cursor row there is nothing to claim.
         Assert.Equal(ActivityClassifier.Unknown, Decide("bash", "Overwrite file? [y/N]", Quiet).State);
         Assert.Equal(ActivityClassifier.Unknown, Decide("rm", "remove 'x'? ", Quiet).State);
         Assert.Equal(ActivityClassifier.Unknown, Decide("vim", ClaudePrompt, Quiet).State);
+    }
+
+    // ---- an agent that is working says so, however quiet it is ----------------------------------
+
+    [Fact]
+    public void ClaudeMidTurn_IsWorking_ThroughALongSilence()
+    {
+        // The real capture: 5.4s without a byte. "esc to interrupt" is Claude saying it is mid-turn.
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", ClaudeWorking, TimeSpan.FromSeconds(5.4)).State);
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", ClaudeWorking, TimeSpan.FromMinutes(3)).State);
+    }
+
+    [Fact]
+    public void ClaudeMidTurn_WithAQuestionAndItsChoicesAboveTheFooter_IsWorking_NotNeedsInput()
+    {
+        // An answered permission dialog, or the agent quoting one, still on the live end of the screen
+        // — and below it Claude has gone back to work. This is a working desktop that went orange.
+        var screen = """
+            │ Do you want to proceed?                      │
+            │ ❯ 1. Yes                                     │
+            │   2. No, and tell Claude what to do differently (esc)│
+            ● Bash(rm -rf build)
+              ⎿  (No content)
+
+            ✻ Cooking… (12s · ↑ 340 tokens)
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ accept edits on · esc to interrupt
+            """;
+
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", screen, Quiet).State);
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", screen, TimeSpan.FromMinutes(1)).State);
+    }
+
+    [Fact]
+    public void ABusyMarkerAboveTheQuestion_DoesNotHideARealPrompt()
+    {
+        // The turn's footer scrolled up, then a dialog drew below it: the dialog is the live end.
+        var screen = "✻ Cooking… (3s · esc to interrupt)\n" + ClaudePrompt;
+
+        Assert.Equal(ActivityClassifier.NeedsInput, Decide("claude", screen, Quiet).State);
+    }
+
+    [Theory]
+    [InlineData("codex", "• Working (12s • Esc to interrupt)")]
+    [InlineData("gemini", "⠏ Thinking about the change… (esc to cancel, 12s)")]
+    public void OtherAgentsMidTurn_AreWorking_ThroughASilence(string command, string spinner)
+    {
+        var screen = "some earlier output\n\n" + spinner + "\n> ";
+
+        Assert.Equal(ActivityClassifier.Working, Decide(command, screen, TimeSpan.FromSeconds(30)).State);
+    }
+
+    [Fact]
+    public void ClaudeAtItsIdlePrompt_IsIdle()
+    {
+        // The turn is over: no spinner, no "esc to interrupt" — the same footer row says something else.
+        var screen = """
+            ● Done. All 14 tests pass.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on (shift+tab to cycle)
+            """;
+
+        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, ActivityClassifier.QuietBeforeIdle).State);
+    }
+
+    // ---- any program: a stdin prompt at the cursor -----------------------------------------------
+
+    [Theory]
+    [InlineData("apt", "Do you want to continue? [Y/n] ")]
+    [InlineData("bash", "Overwrite file? [y/N]")]
+    [InlineData("bash", "[sudo] password for beagle: ")]
+    [InlineData("bash", "Password:")]
+    [InlineData("ssh", "Enter passphrase for key '/home/dev/.ssh/id_ed25519': ")]
+    [InlineData("ssh", "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")]
+    [InlineData("pwsh", "Remove everything? (y/n): ")]
+    [InlineData("cmd", "Press any key to continue . . . ")]
+    [InlineData("npm", "Is this OK? (yes/no) ")]
+    public void AStdinPromptAtTheCursor_OfAQuietProgram_NeedsInput(string command, string cursorLine)
+    {
+        var screen = "Reading package lists... Done\n" + cursorLine;
+
+        var verdict = Decide(command, screen, Quiet, cursorLine);
+
+        Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
+        Assert.Equal(cursorLine.Trim(), verdict.Evidence);
+    }
+
+    [Fact]
+    public void AStdinPrompt_StillBeingWritten_IsUnknown_NeverWorking()
+    {
+        // A program with no row in the table is never called working: its output proves nothing.
+        var line = "Do you want to continue? [Y/n] ";
+
+        Assert.Equal(ActivityClassifier.Unknown, Decide("apt", line, TimeSpan.FromMilliseconds(200), line).State);
+    }
+
+    [Theory]
+    [InlineData("Do you want to continue? [Y/n] y")]   // answered, Enter not yet pressed
+    [InlineData("beagle@ab:~$ ")]                      // back at the shell
+    [InlineData("")]
+    [InlineData("  ⎿  grep -c 'y/n' transcript.jsonl → 27")]
+    [InlineData("checking the y/n flags in config.yaml")]
+    [InlineData("Answer y/n questions with --yes to skip prompts like this one")]
+    public void TheSameWords_AnywhereButTheEndOfTheCursorRow_AreNotAPrompt(string cursorLine)
+    {
+        var screen = "Overwrite file? [y/N]\nPassword:\nPress any key\n" + cursorLine;
+
+        Assert.NotEqual(ActivityClassifier.NeedsInput, Decide("bash", screen, Quiet, cursorLine).State);
+    }
+
+    [Fact]
+    public void OnTheAlternateScreen_ThereIsNoCursorRow_SoNoGenericPrompt()
+    {
+        // PtyScreen.TryCursorLine answers null for a full-screen program: its cursor row is drawing.
+        Assert.Equal(ActivityClassifier.Unknown, Decide("htop", "Quit? y/n", Quiet, cursorLine: null).State);
+    }
+
+    [Fact]
+    public void AnAgent_IsNeverJudgedByTheGenericRule()
+    {
+        // Claude's own row decides for Claude. Its prose ending in "y/n" at the cursor is not stdin.
+        Assert.NotEqual(ActivityClassifier.NeedsInput,
+            Decide("claude", "Should I proceed? y/n", Quiet, cursorLine: "Should I proceed? y/n").State);
+        Assert.NotEqual(ActivityClassifier.NeedsInput,
+            Decide("opencode", "Continue? [Y/n]", Quiet, cursorLine: "Continue? [Y/n]").State);
+    }
+
+    [Fact]
+    public void AnOverlongCursorRow_IsOutputNotAPrompt()
+    {
+        var line = new string('x', 500) + " [Y/n]";
+
+        Assert.Equal(ActivityClassifier.Unknown, Decide("bash", line, Quiet, line).State);
+    }
+
+    // ---- a prompt that repaints holds; it does not flicker ----------------------------------------
+
+    [Fact]
+    public void APromptRepaintingItself_StaysNeedsInput_InsteadOfFlickeringThroughWorking()
+    {
+        // Every flip back to needs-input raised the tab, the taskbar and the chime again — once per
+        // repaint. The same question still on screen is the same prompt.
+        var first = Decide("claude", ClaudePrompt, Quiet);
+        Assert.Equal(ActivityClassifier.NeedsInput, first.State);
+
+        var previous = first;
+        for (var frame = 0; frame < 50; frame++)
+        {
+            var next = Decide("claude", ClaudePrompt, TimeSpan.FromMilliseconds(100), previous: previous);
+            Assert.Equal(ActivityClassifier.NeedsInput, next.State);
+            previous = next;
+        }
+    }
+
+    [Fact]
+    public void AGenericPromptRepaintingItself_Holds_AndAnAnswerEndsIt()
+    {
+        const string line = "Do you want to continue? [Y/n] ";
+        var waiting = Decide("apt", line, Quiet, line);
+        Assert.Equal(ActivityClassifier.NeedsInput, waiting.State);
+
+        Assert.Equal(ActivityClassifier.NeedsInput,
+            Decide("apt", line, TimeSpan.FromMilliseconds(50), line, previous: waiting).State);
+        Assert.NotEqual(ActivityClassifier.NeedsInput,
+            Decide("apt", line + "y", TimeSpan.FromMilliseconds(50), line + "y", previous: waiting).State);
+    }
+
+    [Fact]
+    public void ADifferentQuestion_IsANewPrompt_AndIsWaitedOutLikeOne()
+    {
+        var waiting = Decide("claude", ClaudePrompt, Quiet);
+        var other = ClaudePrompt.Replace("Do you want to proceed?", "Do you want to make this edit to a.cs?");
+
+        Assert.Equal(ActivityClassifier.Working,
+            Decide("claude", other, TimeSpan.FromMilliseconds(100), previous: waiting).State);
+    }
+
+    [Fact]
+    public void AnAnsweredPrompt_IsNotHeld_OnceTheAgentIsWorkingAgain()
+    {
+        var waiting = Decide("claude", ClaudePrompt, Quiet);
+
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", ClaudeWorking, Quiet, previous: waiting).State);
     }
 
     [Fact]
@@ -145,6 +366,25 @@ public class ActivityClassifierTests
 
         foreach (var command in ActivityClassifier.KnownPrograms)
             Assert.NotEqual(ActivityClassifier.NeedsInput, Decide(command, frames, Quiet).State);
+    }
+
+    [Fact]
+    public void ARedrawLoopThatMentionsYesNo_NeverFlagsInput_FrameAfterFrame()
+    {
+        // A progress line rewritten in place (\r) whose text says "y/n": the cursor row ends in the
+        // count, not in a question, on every frame — and an agent's frames are judged by its own row.
+        var previous = ActivityClassifier.Verdict.UnknownVerdict;
+        for (var i = 0; i < 100; i++)
+        {
+            var line = $"scanning y/n answers in transcript: {i}%";
+            foreach (var quiet in new[] { TimeSpan.FromMilliseconds(80), Quiet })
+            {
+                previous = Decide("bash", line, quiet, line, previous);
+                Assert.NotEqual(ActivityClassifier.NeedsInput, previous.State);
+                Assert.NotEqual(ActivityClassifier.NeedsInput,
+                    Decide("claude", ClaudeWorking + "\n" + line, quiet, line).State);
+            }
+        }
     }
 
     [Theory]

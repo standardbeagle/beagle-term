@@ -37,8 +37,7 @@ public class BuiltInWatchRulesTests
             "builtin:dotnet-build-success",
             "builtin:dotnet-build-error",
             "builtin:cargo-error",
-            "builtin:cargo-test",
-            "builtin:stdin-prompt"
+            "builtin:cargo-test"
         };
 
         foreach (var id in expectedIds)
@@ -222,44 +221,34 @@ public class BuiltInWatchRulesTests
         Assert.Equal(0, payload.Failed);
     }
 
-    [Fact]
-    public void StdinPromptRule_MatchesPromptPatterns()
-    {
-        var prompts = new[]
-        {
-            "Waiting for input",
-            "Press any key to continue",
-            "Enter password:",
-            "Continue? [Y/n]",
-            "Overwrite? [y/N]"
-        };
-
-        foreach (var prompt in prompts)
-        {
-            var engine = new WatchRuleEngine();
-            BuiltInWatchRules.Register(engine);
-            var notifications = new List<Notification>();
-            engine.NotificationProduced += n => notifications.Add(n);
-
-            engine.ProcessLine("bg1", NotificationSource.BackgroundProcess, null, prompt);
-
-            Assert.True(notifications.Count > 0, $"StdinPromptRule should match: '{prompt}'");
-            // At least one notification should have InputRequired severity
-            Assert.Contains(notifications, n => n.Severity == NotificationSeverity.InputRequired);
-        }
-    }
-
-    [Fact]
-    public void StdinPromptRule_MatchesYesNo()
+    /// <summary>
+    /// "Is this process waiting on the user?" belongs to the session daemon (ActivityClassifier), which
+    /// reads the screen and the cursor and says when it is over. A rule that answered it from a line of
+    /// output lit a working desktop orange whenever a program printed "y/n" without asking anything.
+    /// No built-in rule may produce <see cref="NotificationDemand.Blocked"/> or an input request, from
+    /// either source, whatever the line says.
+    /// </summary>
+    [Theory]
+    [InlineData("Waiting for input")]
+    [InlineData("Press any key to continue")]
+    [InlineData("Enter password:")]
+    [InlineData("Continue? [Y/n]")]
+    [InlineData("Overwrite? [y/N]")]
+    [InlineData("Do you want to continue? y/n")]
+    [InlineData("  ⎿  grep -c 'y/n' transcript.jsonl → 27")]
+    public void NoBuiltInRule_DecidesAProcessIsWaitingOnTheUser(string line)
     {
         var notifications = Collect();
 
-        _engine.ProcessLine("bg1", NotificationSource.BackgroundProcess, null, "Do you want to continue? y/n");
+        foreach (var source in new[] { NotificationSource.BackgroundProcess, NotificationSource.PtySession,
+                     NotificationSource.PowerShellJob })
+        {
+            _engine.ProcessLine("p1", source, null, line);
+            _engine.ProcessLine("p1", source, "claude", line);
+        }
 
-        Assert.Single(notifications);
-        Assert.Equal(NotificationSeverity.InputRequired, notifications[0].Severity);
-        Assert.Equal("Input Required", notifications[0].Title);
-        var payload = Assert.IsType<StdinRequestPayload>(notifications[0].Payload);
-        Assert.Equal("y/n", payload.PromptText);
+        Assert.DoesNotContain(notifications, n => n.Demand == NotificationDemand.Blocked);
+        Assert.DoesNotContain(notifications, n => n.Severity == NotificationSeverity.InputRequired);
+        Assert.DoesNotContain(notifications, n => n.Payload is StdinRequestPayload);
     }
 }

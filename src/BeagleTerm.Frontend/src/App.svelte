@@ -46,7 +46,6 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { routeBlockedNotification } from '$lib/stores/blocked-notification-route';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -439,18 +438,7 @@
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
-    // Blocked notifications (a process waiting on stdin) go to the attention path — the tab
-    // flash and OS signal that persist until the user looks — not to a toast that fades while
-    // the process sits there waiting. Registered here because routing needs the desktop and
-    // attention stores, and the notification store cannot import the desktop store (which
-    // already imports it back). See routeBlockedNotification for why the signal is not durable.
-    notificationStore.setBlockedRouter((n) =>
-      routeBlockedNotification(n, {
-        resolve: (x) => desktopStore.resolveNotificationTarget(x),
-        request: attentionStore.request
-      })
-    );
-    // The toast's and the drawer's "Go to source" — the same resolution the route above uses.
+    // The toast's and the drawer's "Go to source" — resolved where the source is now.
     notificationStore.setSourceFocus({
       resolve: (n) => desktopStore.resolveNotificationTarget(n),
       focus: (target) => desktopStore.focusNotificationTarget(target)

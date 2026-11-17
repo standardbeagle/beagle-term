@@ -32,7 +32,6 @@ describe('notification toasts', () => {
     vi.useFakeTimers();
     notificationStore.initialize();
     notificationStore.dismissAll();
-    notificationStore.setBlockedRouter(null);
     sent.length = 0;
   });
 
@@ -73,27 +72,19 @@ describe('notification toasts', () => {
     expect(notificationStore.notifications.length).toBeGreaterThanOrEqual(5);
   });
 
-  it('routes blocked work to the attention path instead of toasting', () => {
-    const routed: string[] = [];
-    notificationStore.setBlockedRouter((n) => { routed.push(n.title); return true; });
-
-    arrive({ demand: 'Blocked', severity: 'inputRequired', title: 'Input Required' });
-
-    expect(notificationStore.toasts).toHaveLength(0);
-    expect(routed).toEqual(['Input Required']);
-  });
-
-  it('falls back to a persistent toast when blocked work has nowhere to go', () => {
-    // The router cannot resolve a desktop for the source (or none is registered). Silence
-    // would be worse than the fading toast this feature replaced, so it toasts — and stays.
-    notificationStore.setBlockedRouter(() => false);
-
+  it('never lights a tab from a Blocked notification: it stays a toast that does not fade', () => {
+    // Whether a terminal waits on the user is the daemon's verdict (process.activity), which also
+    // says when it is over. A notification says it once — lighting a tab from it is how output
+    // that merely contained "y/n" turned a working desktop orange. Silence would be worse than a
+    // toast, so it toasts, and stays.
+    sent.length = 0;
     arrive({ demand: 'Blocked', severity: 'inputRequired' });
     expect(notificationStore.toasts).toHaveLength(1);
 
     vi.advanceTimersByTime(10 * 60_000);
 
     expect(notificationStore.toasts).toHaveLength(1);
+    expect(sent.filter((m) => m.type === 'attention:request')).toHaveLength(0);
   });
 
   it('counts overflow instead of silently evicting unshown toasts', () => {
@@ -155,7 +146,6 @@ describe('going to a notification\'s source', () => {
     vi.useFakeTimers();
     notificationStore.initialize();
     notificationStore.dismissAll();
-    notificationStore.setBlockedRouter(null);
     focused.length = 0;
     where.clear();
     notificationStore.setSourceFocus({
