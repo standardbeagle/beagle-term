@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Photino.NET;
 
 namespace BeagleTerm.App;
 
@@ -31,16 +30,38 @@ namespace BeagleTerm.App;
 /// </summary>
 public sealed class WindowAttention
 {
-    private readonly PhotinoWindow _window;
-    private bool _flashing;
+    private readonly Func<nint> _handle;
+    private readonly Action<string, string> _notify;
+    private volatile bool _flashing;
+    private int _notifying;
 
-    public WindowAttention(PhotinoWindow window) => _window = window;
+    /// <param name="handle">
+    /// The window's HWND, or zero before the window exists. It must be a CACHED value: Photino's
+    /// <c>WindowHandle</c> getter marshals to the UI thread and blocks until it answers, and this
+    /// class is called from the inbound message pump. That getter is how a UI thread busy for 31.8s
+    /// (Photino's console logging, see <see cref="PhotinoLogging"/>) held every message behind an
+    /// <c>attention:request</c> for the same 31.8s. <c>FlashWindowEx</c> itself takes an HWND from
+    /// any thread.
+    /// </param>
+    /// <param name="notify">Raises the OS notification. May block on the UI thread; always run off the caller's.</param>
+    public WindowAttention(Func<nint> handle, Action<string, string> notify)
+    {
+        _handle = handle;
+        _notify = notify;
+    }
 
     /// <summary>
     /// Tracks the window's focus so the OS signals can be suppressed while the user is already
     /// here. Set from Photino's focus events in <see cref="AppHost"/>.
     /// </summary>
-    public bool WindowFocused { get; set; } = true;
+    public bool WindowFocused
+    {
+        get => _focused;
+        set => _focused = value;
+    }
+
+    // Written on the UI thread (focus events), read on the inbound pump.
+    private volatile bool _focused = true;
 
     /// <summary>Raises the OS-level signals. No-op when the window already has focus.</summary>
     public void Request(string title, string body)
@@ -51,18 +72,25 @@ public sealed class WindowAttention
 
         // SendNotification marshals onto the UI thread and blocks its caller until that thread
         // runs it. The caller is the inbound message pump, so waiting here would hold every
-        // message behind it for as long as the UI thread is busy. Fire and forget.
+        // message behind it for as long as the UI thread is busy. Fire and forget — and at most one
+        // in flight: against a wedged UI thread each request would otherwise park a pool thread
+        // for as long as the wedge lasts, and the user needs one toast, not a queue of them.
+        if (Interlocked.CompareExchange(ref _notifying, 1, 0) != 0) return;
         _ = Task.Run(() =>
         {
             try
             {
-                _window.SendNotification(title, body);
+                _notify(title, body);
             }
             catch (Exception ex)
             {
                 // A desktop with no notification daemon (or a user who denied the permission) is a
                 // normal state, not an error worth surfacing — the taskbar flash still stands.
                 DiagnosticLog.Log($"Attention notification failed: {ex.Message}");
+            }
+            finally
+            {
+                Volatile.Write(ref _notifying, 0);
             }
         });
     }
@@ -102,7 +130,7 @@ public sealed class WindowAttention
     {
         try
         {
-            var handle = _window.WindowHandle;
+            var handle = _handle();
             if (handle == IntPtr.Zero) return false;
 
             var info = new FLASHWINFO

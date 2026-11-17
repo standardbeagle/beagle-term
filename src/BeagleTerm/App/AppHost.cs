@@ -50,7 +50,7 @@ public sealed class AppHost : IDisposable
         // place that knows it: a permission prompt raised while the user is in another app has
         // to reach them outside the window, and one raised while they are already looking must
         // not toast at them.
-        _attention = new WindowAttention(_window);
+        _attention = new WindowAttention(() => _hwnd, (title, body) => _window.SendNotification(title, body));
         _window.WindowFocusIn += (_, _) => _attention.NoteFocused();
         _window.WindowFocusOut += (_, _) => _attention.WindowFocused = false;
 
@@ -112,7 +112,19 @@ public sealed class AppHost : IDisposable
         _window.WindowClosing += OnWindowClosing;
         // From here a crash is "stopped unexpectedly", not "could not start": the user has seen
         // the window, and the crash dialog says so (CrashExplainer).
-        _window.RegisterWindowCreatedHandler((_, _) => Crash.CrashPhase.MarkRunning());
+        _window.RegisterWindowCreatedHandler((_, _) =>
+        {
+            Crash.CrashPhase.MarkRunning();
+            // ON the UI thread, so Photino's getter runs inline here. Read anywhere else it marshals
+            // to the UI thread and blocks until that thread answers — which is how a busy UI thread
+            // used to stall the inbound message pump behind an attention:request. An HWND does not
+            // change for the window's lifetime, so read it once and hand out the copy.
+            if (OperatingSystem.IsWindows())
+            {
+                try { _hwnd = _window.WindowHandle; }
+                catch (Exception ex) { DiagnosticLog.Log($"[AppHost] could not read the window handle: {ex.Message}"); }
+            }
+        });
 
         // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
         // second `BeagleTerm.exe --exit` / `--close-all`. All four funnel into RequestCommand.
@@ -149,21 +161,33 @@ public sealed class AppHost : IDisposable
     {
         if (command == AppCommand.CloseAll) CloseAllRequested = true;
         DiagnosticLog.Log($"[AppHost] {command} requested");
-        _window.Invoke(() => _window.Close());
-    }
-
-    private void ShowWindow()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        _window.Invoke(() =>
+        // Close marshals to the UI thread and waits for it. One caller is the in-app menu, which
+        // arrives on the inbound message pump: waiting there would hold every message behind it
+        // for as long as the UI thread is busy. Nothing needs to wait for the close to land.
+        _ = Task.Run(() =>
         {
-            var handle = _window.WindowHandle;
-            ShowWindow(handle, 9 /* SW_RESTORE */);
-            SetForegroundWindow(handle);
+            try { _window.Close(); }
+            catch (Exception ex) { DiagnosticLog.Log($"[AppHost] close failed: {ex.Message}"); }
         });
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int cmd);
+    /// <summary>Set once, on the UI thread, when the window is created. Zero until then.</summary>
+    private volatile nint _hwnd;
+
+    /// <summary>
+    /// The tray icon's "show". Called on the tray's own thread; the cached handle needs no
+    /// marshal, and the ...Async show posts rather than waiting on a UI thread that may be busy.
+    /// </summary>
+    private void ShowWindow()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var handle = _hwnd;
+        if (handle == 0) return;
+        ShowWindowAsync(handle, 9 /* SW_RESTORE */);
+        SetForegroundWindow(handle);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint hwnd, int cmd);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
 
     public void Run()
