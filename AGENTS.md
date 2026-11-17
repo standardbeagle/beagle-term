@@ -966,6 +966,10 @@ connection singletons need a serial collection or a bound — gated, with a shri
   Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
   `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
+  Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
+  (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
+  with the outbound backlog and memory at that moment, and a `memory:` line every 15 minutes splits
+  private bytes into GC heap per generation, committed-but-free GC memory, and the native rest.
 - **A replace-the-server question nobody answered is not a decline.** `IServerReplacementConfirmer.AskReplaceAsync`
   says who decided (`Approved` / `Declined` / `Unanswered`); a connection that kept an older daemon
   records `OlderServer`, its manager raises `OlderServerAttached` after `Connected`
