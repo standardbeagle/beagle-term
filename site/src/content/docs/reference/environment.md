@@ -14,6 +14,7 @@ description: Environment variables that BeagleTerm and beaglectl read.
 | `BEAGLE_PROCESS_ID` | `beaglectl activity report` | Identifies the terminal reporting state. |
 | `BEAGLE_HOST` | `beaglectl op` | Default `--host`, for example `wsl://Ubuntu`. |
 | `BEAGLE_ACP_COMMAND` | App | Agent command for bare `/acp`. |
+| `BEAGLE_PHOTINO_LOG_VERBOSITY` | App | `0`-`3`. Photino's own console logging, off (`0`) by default. It logs every message the window sends, on the UI thread, so set it only to debug Photino. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Daemon | Server-side scrollback lines. Default 500. |
 | `BEAGLE_TRANSCRIPT_DIR` | Daemon | `off` or a directory for transcripts. |
 | `BEAGLE_TRANSCRIPT_RETENTION_DAYS` | Daemon | Transcript retention. Default 7. |

@@ -20,7 +20,10 @@ public sealed class AppHost : IDisposable
         UiThread.Capture();
         _sessionManager = new SessionManager();
 
-        _window = new PhotinoWindow()
+        // LogVerbosity first, through the property rather than SetLogVerbosity: every Set* call
+        // logs at the default level, and SendWebMessage logs the whole message on the UI thread
+        // (see PhotinoLogging).
+        _window = new PhotinoWindow { LogVerbosity = PhotinoLogging.Verbosity }
             .SetTitle("Beagle Terminal")
             .SetSize(1200, 800)
             .SetDevToolsEnabled(true)
