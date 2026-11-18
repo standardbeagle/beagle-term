@@ -1,0 +1,231 @@
+/**
+ * One listing's interactive state, shared by every render mode so switching mode keeps what is
+ * expanded, selected and sorted. Rows are converted to `FileEntry` once per listing (and once per
+ * fetched directory), never per render.
+ */
+import { flushSync } from 'svelte';
+import type { ChildrenResultPayload, ObjectData } from '$lib/types';
+import { tryRequest } from '$lib/stores/rpc';
+import { sortEntries, toFileEntry, type FileEntry, type SortSpec } from './file-entry';
+
+export interface VisibleRow {
+  entry: FileEntry;
+  depth: number;
+  parentId: string | null;
+  /** `tree` guides for this row: `│   ├── ` and friends. */
+  guide: string;
+}
+
+/** First paint renders this many rows; the rest follow in chunks, off the critical path. */
+export const INITIAL_ROWS = 160;
+export const ROW_CHUNK = 640;
+
+export class FileListingState {
+  readonly #getObjects: () => ObjectData[];
+  readonly #getSessionManagerId: () => string | undefined;
+  /** One instant for the whole listing, so every date is relative to the same now. */
+  readonly now = Date.now();
+
+  sort = $state<SortSpec>({ key: 'none', desc: false });
+  expanded = $state<Set<string>>(new Set());
+  loading = $state<Set<string>>(new Set());
+  childErrors = $state<Map<string, string>>(new Map());
+  /** Directory path → its entries, in host order. */
+  children = $state<Map<string, FileEntry[]>>(new Map());
+  infoOpen = $state<Set<string>>(new Set());
+  focusedId = $state<string | null>(null);
+
+  /** Miller columns: the entry chosen in each pane (pane 0 is the listing itself). */
+  columnSelection = $state<string[]>([]);
+  /** Grid and tiles browse in place: the folders opened, outermost first. Empty means the listing itself. */
+  browseStack = $state<FileEntry[]>([]);
+
+  /** How many rows the current mode renders; grows in chunks after the first paint. */
+  renderLimit = $state(INITIAL_ROWS);
+  #growTimer: ReturnType<typeof setTimeout> | null = null;
+  #destroyed = false;
+  #byId = new Map<string, FileEntry>();
+
+  constructor(getObjects: () => ObjectData[], getSessionManagerId: () => string | undefined) {
+    this.#getObjects = getObjects;
+    this.#getSessionManagerId = getSessionManagerId;
+  }
+
+  /** The listing's own rows, converted once. */
+  readonly baseEntries = $derived.by(() => {
+    const out = this.#getObjects().map((o) => toFileEntry(o, this.now));
+    for (const e of out) this.#byId.set(e.id, e);
+    return out;
+  });
+
+  readonly rootEntries = $derived(sortEntries(this.baseEntries, this.sort));
+
+  entryById(id: string): FileEntry | undefined {
+    return this.#byId.get(id);
+  }
+
+  /** A directory's loaded entries in the current sort, or undefined when not loaded yet. */
+  childrenOf(entry: FileEntry): FileEntry[] | undefined {
+    if (!entry.listPath) return undefined;
+    const kids = this.children.get(entry.listPath);
+    return kids ? sortEntries(kids, this.sort) : undefined;
+  }
+
+  /** Depth-first flattening of the expanded tree, in display order, with tree guides. */
+  readonly visibleRows = $derived.by<VisibleRow[]>(() => {
+    const acc: VisibleRow[] = [];
+    const walk = (list: FileEntry[], depth: number, parentId: string | null, prefix: string) => {
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        const last = i === list.length - 1;
+        acc.push({ entry, depth, parentId, guide: prefix + (last ? '└── ' : '├── ') });
+        if (this.expanded.has(entry.id)) {
+          const kids = this.childrenOf(entry);
+          if (kids?.length) walk(kids, depth + 1, entry.id, prefix + (last ? '    ' : '│   '));
+        }
+      }
+    };
+    walk(this.rootEntries, 0, null, '');
+    return acc;
+  });
+
+  /** Loads a directory's entries on the producing session (cached by path). */
+  async loadChildren(entry: FileEntry): Promise<FileEntry[] | null> {
+    if (!entry.listPath) return null;
+    const cached = this.children.get(entry.listPath);
+    if (cached) return cached;
+    if (this.loading.has(entry.id)) return null;
+
+    this.loading = new Set(this.loading).add(entry.id);
+    const smId = this.#getSessionManagerId();
+    // Route to the session that PRODUCED the listing: the backend defaults a missing id to the
+    // LOCAL session, which listed a WSL/SSH folder's children on this machine.
+    const outcome = await tryRequest<ChildrenResultPayload>(
+      'sm:children',
+      { path: entry.listPath, ...(smId ? { sessionManagerId: smId } : {}) },
+      { resultTypes: ['children:result'] }
+    );
+    if (this.#destroyed) return null;
+    const loading = new Set(this.loading);
+    loading.delete(entry.id);
+    this.loading = loading;
+
+    if (!outcome.ok) {
+      // On the row, not the console: a failed expand used to look like an empty folder.
+      this.childErrors = new Map(this.childErrors).set(entry.id, outcome.error.message);
+      flushSync();
+      return null;
+    }
+    if (this.childErrors.has(entry.id)) {
+      const next = new Map(this.childErrors);
+      next.delete(entry.id);
+      this.childErrors = next;
+    }
+    const kids = outcome.value.children.map((o) => toFileEntry(o, this.now));
+    for (const k of kids) this.#byId.set(k.id, k);
+    // Keyed by the path ASKED for, which is what `childrenOf` looks up: the host may answer with a
+    // normalised spelling of it.
+    this.children = new Map(this.children).set(entry.listPath, kids);
+    flushSync();
+    return kids;
+  }
+
+  async toggleExpand(entry: FileEntry): Promise<void> {
+    if (!entry.listPath) return;
+    if (this.expanded.has(entry.id)) {
+      const next = new Set(this.expanded);
+      next.delete(entry.id);
+      this.expanded = next;
+      return;
+    }
+    this.expanded = new Set(this.expanded).add(entry.id);
+    const kids = await this.loadChildren(entry);
+    // A folder that could not be listed collapses again, so the next click is the retry.
+    if (kids === null && !this.children.has(entry.listPath) && this.childErrors.has(entry.id)) {
+      const next = new Set(this.expanded);
+      next.delete(entry.id);
+      this.expanded = next;
+      flushSync();
+    }
+  }
+
+  /**
+   * Miller columns: choose `entry` in pane `pane`, dropping every deeper choice. A directory's
+   * contents load into the next pane.
+   */
+  selectInColumn(pane: number, entry: FileEntry): void {
+    this.columnSelection = [...this.columnSelection.slice(0, pane), entry.id];
+    if (entry.isDir && entry.listPath) void this.loadChildren(entry);
+  }
+
+  /** The panes Miller columns show: the listing, then each chosen directory's contents. */
+  readonly columnPanes = $derived.by<{ entries: FileEntry[]; selected: string | null; owner: FileEntry | null }[]>(() => {
+    const panes: { entries: FileEntry[]; selected: string | null; owner: FileEntry | null }[] = [];
+    let entries: FileEntry[] | undefined = this.rootEntries;
+    let owner: FileEntry | null = null;
+    for (let i = 0; entries; i++) {
+      const selected: string | null = this.columnSelection[i] ?? null;
+      panes.push({ entries, selected, owner });
+      if (!selected) break;
+      const chosen = entries.find((e) => e.id === selected);
+      if (!chosen?.isDir) break;
+      owner = chosen;
+      entries = this.childrenOf(chosen);
+      if (!entries) {
+        // Still loading (or failed): an empty pane holds the place, so the layout does not jump.
+        panes.push({ entries: [], selected: null, owner: chosen });
+        break;
+      }
+    }
+    return panes;
+  });
+
+  /** Grid / tiles: the folder being shown, or null for the listing itself. */
+  get browseFolder(): FileEntry | null {
+    return this.browseStack.length ? this.browseStack[this.browseStack.length - 1] : null;
+  }
+
+  readonly browseEntries = $derived.by<FileEntry[] | undefined>(() => {
+    const folder = this.browseStack.length ? this.browseStack[this.browseStack.length - 1] : null;
+    return folder ? this.childrenOf(folder) : this.rootEntries;
+  });
+
+  openFolder(entry: FileEntry): void {
+    if (!entry.isDir || !entry.listPath) return;
+    this.browseStack = [...this.browseStack, entry];
+    void this.loadChildren(entry);
+  }
+
+  /** Back to depth `depth` (0 = the listing itself). */
+  browseBack(depth: number): void {
+    this.browseStack = this.browseStack.slice(0, Math.max(0, depth));
+  }
+
+  toggleInfo(entry: FileEntry): void {
+    const next = new Set(this.infoOpen);
+    if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
+    this.infoOpen = next;
+  }
+
+  /**
+   * Starts (or restarts) the chunked growth toward `total` rows. The first paint holds
+   * INITIAL_ROWS; each later macrotask adds ROW_CHUNK, so a 5,000-entry directory shows its
+   * top at once instead of blocking the terminal until every row exists.
+   */
+  growTo(total: number): void {
+    if (this.#growTimer !== null || this.renderLimit >= total || this.#destroyed) return;
+    this.#growTimer = setTimeout(() => {
+      this.#growTimer = null;
+      if (this.#destroyed) return;
+      this.renderLimit = Math.min(total, this.renderLimit + ROW_CHUNK);
+      flushSync();
+      this.growTo(total);
+    }, 0);
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    if (this.#growTimer !== null) clearTimeout(this.#growTimer);
+    this.#growTimer = null;
+  }
+}

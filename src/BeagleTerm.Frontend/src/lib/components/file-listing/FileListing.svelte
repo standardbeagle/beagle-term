@@ -1,0 +1,195 @@
+<!--
+  A directory listing (`Get-ChildItem`, ps-bash `ls` / `find`): every row a file-system entry. Five
+  ways to look at it, one preference for all of them (`fileViewModeStore`); what is expanded,
+  selected and sorted belongs to the listing (`FileListingState`) so switching mode keeps it.
+
+  Files and folders dropped on it, or picked with Upload, land in the directory it SHOWS — not the
+  session's cwd, which may have moved on.
+-->
+<script lang="ts">
+  import './file-listing.css';
+  import { onMount } from 'svelte';
+  import type { ObjectData } from '$lib/types';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { parentDirectory } from '$lib/utils/host-path';
+  import DropZone from '../DropZone.svelte';
+  import { ObjectRowActions, rowPath } from '../object-row-actions.svelte';
+  import { humanSize, primaryAction, summarize, type FileEntry, type SortKey } from './file-entry';
+  import { FileListingState } from './file-listing-state.svelte';
+  import { FILE_VIEW_MODES, fileViewModeStore } from './file-view-mode.svelte';
+  import FileLongView from './FileLongView.svelte';
+  import FileGridView from './FileGridView.svelte';
+  import FileColumnsView from './FileColumnsView.svelte';
+  import FileTilesView from './FileTilesView.svelte';
+  import FilePopoverLayer from './FilePopoverLayer.svelte';
+  import { FilePopovers } from './file-popovers.svelte';
+
+  interface Props {
+    objects: ObjectData[];
+    /** Session-manager id of the process that produced the listing: every action runs there. */
+    sessionManagerId?: string;
+  }
+
+  let { objects, sessionManagerId }: Props = $props();
+
+  const rowActions = new ObjectRowActions(() => sessionManagerId);
+  const ls = new FileListingState(() => objects, () => sessionManagerId ?? rowActions.producingSessionManagerId());
+
+  const pop = new FilePopovers();
+
+  const mode = $derived(fileViewModeStore.mode);
+  const isRemote = $derived(rowActions.isRemote);
+  const summary = $derived(summarize(ls.baseEntries));
+
+  /** The directory this listing shows: the parent of its rows, else the session's cwd. */
+  const listedDirectory = $derived.by(() => {
+    const parent = parentDirectory(objects[0] ? rowPath(objects[0]) : '');
+    return parent || (sessionManagerStore.getCwd(rowActions.producingSessionManagerId()) ?? '');
+  });
+  const rootLabel = $derived(listedDirectory.split(/[\\/]/).filter(Boolean).pop() ?? listedDirectory);
+  /** Uploads go to the folder being browsed in grid / tiles, else the listed one. */
+  const uploadTarget = $derived(
+    (mode === 'grid' || mode === 'tiles') && ls.browseFolder?.fullPath ? ls.browseFolder.fullPath : listedDirectory
+  );
+
+  let dropDepth = $state(0);
+  const dropLabel = $derived(getDropZoneLabel(undefined, uploadTarget));
+
+  function hasFiles(event: DragEvent): boolean {
+    return !!event.dataTransfer?.types.includes('Files');
+  }
+
+  function onDropEnter(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropDepth++;
+  }
+
+  function onDropOver(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  }
+
+  function onDrop(event: DragEvent) {
+    event.preventDefault();
+    // Stop here: the terminal underneath has its own drop zone (the session's cwd), and a drop on
+    // a listing means THIS directory.
+    event.stopPropagation();
+    dropDepth = 0;
+    rowActions.drop(event, uploadTarget);
+  }
+
+  /** "Open" from a folder's menu: expand in place, step into it, or open the next column. */
+  function openFolder(entry: FileEntry) {
+    if (mode === 'grid' || mode === 'tiles') ls.openFolder(entry);
+    else if (mode === 'columns') {
+      const pane = ls.columnPanes.findIndex((p) => p.entries.some((x) => x.id === entry.id));
+      if (pane >= 0) ls.selectInColumn(pane, entry);
+    } else void ls.toggleExpand(entry);
+  }
+
+  function openLabel(entry: FileEntry): string {
+    if (mode === 'long' || mode === 'tree') return ls.expanded.has(entry.id) ? 'Collapse' : 'Expand';
+    return 'Open';
+  }
+
+  /** A file's primary action (view, else edit). False when it has none. */
+  function activate(entry: FileEntry): boolean {
+    const action = primaryAction(entry);
+    if (!action) return false;
+    rowActions.dispatch(action, entry.obj);
+    return true;
+  }
+
+  const SORTS: { key: SortKey; label: string }[] = [
+    { key: 'none', label: 'as listed' },
+    { key: 'name', label: 'name' },
+    { key: 'ext', label: 'extension' },
+    { key: 'size', label: 'size' },
+    { key: 'mtime', label: 'modified' }
+  ];
+
+  function onSortChange(event: Event) {
+    const key = (event.currentTarget as HTMLSelectElement).value as SortKey;
+    ls.sort = { key, desc: key === 'size' || key === 'mtime' };
+  }
+
+  function totalSize(bytes: number): string {
+    const h = humanSize(bytes);
+    return `${h.num}${h.unit || ' B'}`;
+  }
+
+  onMount(() => {
+    void fileViewModeStore.ensureLoaded();
+    const stopActions = rowActions.start();
+    return () => {
+      stopActions();
+      pop.destroy();
+      ls.destroy();
+    };
+  });
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="object-table-wrapper file-listing drop-target mode-{mode}"
+  data-testid="file-listing"
+  data-file-mode={mode}
+  ondragenter={onDropEnter}
+  ondragover={onDropOver}
+  ondragleave={() => { dropDepth = Math.max(0, dropDepth - 1); }}
+  ondrop={onDrop}
+  onpointerdown={(ev) => { pop.notePointer(ev); pop.onScroll(); }}
+>
+  {#if dropDepth > 0}
+    <DropZone label={dropLabel} />
+  {/if}
+
+  <div class="fl-toolbar">
+    {#if listedDirectory}<span class="fl-path" title={listedDirectory}>{listedDirectory}</span>{/if}
+    <span class="fl-summary" data-testid="file-listing-summary">
+      {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files} · {/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes} ({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
+    </span>
+    <span class="fl-spacer"></span>
+    {#if isRemote}
+      <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('files', uploadTarget)}
+        title="Upload files from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload files</button>
+      <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('folders', uploadTarget)}
+        title="Upload folders from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload folder</button>
+    {/if}
+    {#if mode !== 'long'}
+      <label class="fl-sort-label">
+        <span class="sz-none">sort</span>
+        <select class="fl-select" value={ls.sort.key} onchange={onSortChange} aria-label="Sort files">
+          {#each SORTS as s (s.key)}<option value={s.key}>{s.label}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <div class="fl-modes" role="group" aria-label="View">
+      {#each FILE_VIEW_MODES as m (m.mode)}
+        <button type="button" class="fl-mode" data-file-mode-button={m.mode} aria-pressed={mode === m.mode}
+          title={m.title} onclick={() => fileViewModeStore.set(m.mode)}>{m.label}</button>
+      {/each}
+    </div>
+  </div>
+
+  {#if mode === 'long' || mode === 'tree'}
+    <FileLongView {ls} {rowActions} {pop} {isRemote} {rootLabel} variant={mode} onActivate={activate} />
+  {:else if mode === 'grid'}
+    <FileGridView {ls} {rowActions} {pop} {isRemote} {rootLabel} onActivate={activate} />
+  {:else if mode === 'columns'}
+    <FileColumnsView {ls} {rowActions} {pop} {isRemote} onActivate={activate} />
+  {:else}
+    <FileTilesView {ls} {pop} {rootLabel} onActivate={activate} />
+  {/if}
+
+  <FilePopoverLayer {pop} now={ls.now} {rowActions} {isRemote} onOpen={openFolder} {openLabel} />
+</div>
+
+<style>
+  .fl-sort-label { display: inline-flex; align-items: center; gap: 4px; }
+</style>

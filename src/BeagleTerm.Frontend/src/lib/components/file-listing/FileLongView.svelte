@@ -1,0 +1,319 @@
+<!--
+  Long listing (`ls -l` / `eza -l`) and tree (`tree` / `eza -T`): one row per entry, folders expand
+  in place. The name comes first with the row's actions right beside it — what you came for and what
+  you can do with it, in one glance — and the metadata sits at the far edge, dimmer, right-aligned.
+
+  This is the keyboard tree the object navigator always was (role=tree, roving tabindex, the
+  `tree:*` bindings), so every key that worked on a listing still does.
+-->
+<script lang="ts">
+  import { flushSync } from 'svelte';
+  import type { ObjectActionDef } from '$lib/types';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import type { ObjectRowActions } from '../object-row-actions.svelte';
+  import { actionLabel, actionsWidth, cycleSort, measureColumns, type FileEntry, type SortKey } from './file-entry';
+  import type { FileListingState } from './file-listing-state.svelte';
+  import { fileName, fileSize, fileDate, filePerms } from './FileSnippets.svelte';
+  import FileTransferStatus from './FileTransferStatus.svelte';
+  import FileInfoPanel from './FileInfoPanel.svelte';
+  import type { FilePopovers } from './file-popovers.svelte';
+
+  interface Props {
+    ls: FileListingState;
+    rowActions: ObjectRowActions;
+    pop: FilePopovers;
+    isRemote: boolean;
+    variant: 'long' | 'tree';
+    /** The listed directory, shown as the tree's root. */
+    rootLabel: string;
+    /** A file's primary action (Enter / double-click). Returns false when it has none. */
+    onActivate: (entry: FileEntry) => boolean;
+  }
+
+  let { ls, rowActions, pop, isRemote, variant, rootLabel, onActivate }: Props = $props();
+
+  // @ts-ignore bound via bind:this in template
+  let treeEl = $state<HTMLDivElement>(undefined!);
+
+  const isTree = $derived(variant === 'tree');
+  const allRows = $derived(ls.visibleRows);
+  const rows = $derived(allRows.length > ls.renderLimit ? allRows.slice(0, ls.renderLimit) : allRows);
+
+  $effect(() => { ls.growTo(allRows.length); });
+
+  function actionsOf(e: FileEntry): ObjectActionDef[] {
+    return rowActions.actionsFor(e.obj, isRemote);
+  }
+
+  /** Column widths measured from the data once per listing shape, like `ls -l` pads. */
+  const widths = $derived.by(() => {
+    const entries = allRows.map((r) => r.entry);
+    const m = measureColumns(entries);
+    // The name column holds the guides too: tree always, long once something is expanded.
+    let nameW = m.name;
+    for (const r of allRows) {
+      const g = guideFor(r.depth, r.guide).length;
+      if (g) nameW = Math.max(nameW, Math.min(64, g + r.entry.name.length + r.entry.suffix.length));
+    }
+    // +4: the ⋯ menu button every row carries.
+    const act = actionsWidth(entries.map((e) => actionsOf(e).map(actionLabel))) + 4;
+    const pad = (w: number) => (w > 0 ? w + 2 : 0);
+    return {
+      name: Math.max(nameW, 6) + 1,
+      act,
+      size: pad(Math.max(m.size, 4)),
+      date: pad(m.date),
+      perms: isTree ? 0 : pad(m.perms),
+      owner: isTree ? 0 : pad(m.owner + (m.group ? m.group + 1 : 0))
+    };
+  });
+
+  /** Guides: the tree draws every level; long draws them only under an expanded folder. */
+  function guideFor(depth: number, guide: string): string {
+    if (isTree) return guide;
+    return depth === 0 ? '' : guide.slice(4);
+  }
+
+  const effectiveFocusId = $derived(ls.focusedId ?? allRows[0]?.entry.id ?? null);
+
+  function focusRow(id: string | null) {
+    ls.focusedId = id;
+    if (!id || !treeEl) return;
+    const idx = allRows.findIndex((r) => r.entry.id === id);
+    if (idx >= ls.renderLimit) {
+      ls.renderLimit = allRows.length;
+      flushSync();
+    }
+    requestAnimationFrame(() => {
+      const el = treeEl?.querySelector<HTMLElement>(`[data-tree-row="${CSS.escape(id)}"]`);
+      el?.focus();
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function activate(entry: FileEntry) {
+    if (entry.isDir && entry.listPath) void ls.toggleExpand(entry);
+    else if (!onActivate(entry)) ls.toggleInfo(entry);
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    // The Menu key / Shift+F10 opens the focused entry's action menu, from the row or its buttons.
+    const rowEl = (event.target as HTMLElement).closest<HTMLElement>('[data-tree-row]');
+    const rowEntry = rowEl ? ls.entryById(rowEl.dataset.treeRow ?? '') : undefined;
+    if (rowEl && rowEntry && pop.onMenuKey(event, rowEntry, rowEl)) return;
+
+    const action = keybindingsStore.matchTreeAction(event);
+    if (!action) return;
+    // Inner controls own their keys: typing in a field, activating a button.
+    const target = event.target as HTMLElement;
+    const inner = target.closest('button, input, a, textarea, select');
+    if (inner && inner !== treeEl) return;
+
+    const list = allRows;
+    if (list.length === 0) return;
+    if (ls.focusedId === null) {
+      event.preventDefault();
+      focusRow(list[0].entry.id);
+      return;
+    }
+    let idx = list.findIndex((r) => r.entry.id === ls.focusedId);
+    if (idx < 0) idx = 0;
+    const row = list[idx];
+    const e = row.entry;
+    event.preventDefault();
+    event.stopPropagation();
+
+    switch (action) {
+      case 'tree:next': focusRow(list[Math.min(idx + 1, list.length - 1)].entry.id); break;
+      case 'tree:prev': focusRow(list[Math.max(idx - 1, 0)].entry.id); break;
+      case 'tree:first': focusRow(list[0].entry.id); break;
+      case 'tree:last': focusRow(list[list.length - 1].entry.id); break;
+      case 'tree:expand':
+        if (e.listPath) {
+          if (!ls.expanded.has(e.id)) void ls.toggleExpand(e);
+          else {
+            const next = list[idx + 1];
+            if (next && next.parentId === e.id) focusRow(next.entry.id);
+          }
+        }
+        break;
+      case 'tree:collapse':
+        if (e.listPath && ls.expanded.has(e.id)) void ls.toggleExpand(e);
+        else if (row.parentId) focusRow(row.parentId);
+        break;
+      case 'tree:activate': activate(e); break;
+      case 'tree:info': ls.toggleInfo(e); break;
+    }
+  }
+
+  function sortHeader(key: SortKey) {
+    ls.sort = cycleSort(ls.sort, key);
+  }
+
+  function arrow(key: SortKey): string {
+    if (ls.sort.key !== key) return ' ';
+    return ls.sort.desc ? '↓' : '↑';
+  }
+</script>
+
+{#snippet sortButton(key: SortKey, label: string)}
+  <button type="button" class="fl-sort" class:sorted={ls.sort.key === key}
+    title="Sort by {label} (click again to reverse, a third time for the original order)"
+    onclick={() => sortHeader(key)}>{label}<span class="arrow" aria-hidden="true">{arrow(key)}</span></button>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="fl-long object-grid"
+  class:tree={isTree}
+  style:--w-name="{widths.name}ch"
+  style:--w-act="{widths.act}ch"
+  style:--w-size="{widths.size}ch"
+  style:--w-date="{widths.date}ch"
+  style:--w-perms="{widths.perms}ch"
+  style:--w-owner="{widths.owner}ch"
+  bind:this={treeEl}
+  role="tree"
+  aria-label="Files"
+  tabindex="-1"
+  onkeydown={handleKeydown}
+>
+  {#if isTree}
+    <div class="tree-root"><span class="fname c-dir">{rootLabel || '.'}</span></div>
+  {:else}
+    <div class="row header">
+      <div class="cell gutter"></div>
+      <div class="cell name">{@render sortButton('name', 'Name')}</div>
+      <div class="cell acts"></div>
+      <div class="cell r col-size">{@render sortButton('size', 'Size')}</div>
+      <div class="cell r col-date">{@render sortButton('mtime', 'Modified')}</div>
+      {#if widths.perms}<div class="cell col-perms">mode</div>{/if}
+      {#if widths.owner}<div class="cell col-owner">owner</div>{/if}
+    </div>
+  {/if}
+
+  {#each rows as row (row.entry.id)}
+    {@const e = row.entry}
+    {@const isExpanded = ls.expanded.has(e.id)}
+    {@const isInfo = ls.infoOpen.has(e.id)}
+    {@const isLoading = ls.loading.has(e.id)}
+    {@const focused = ls.focusedId === e.id}
+    {@const actions = actionsOf(e)}
+    {@const indent = `calc(${(guideFor(row.depth, row.guide).length)}ch + 3em)`}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      class="row"
+      class:nested={row.depth > 0}
+      class:expanded={isInfo}
+      class:focused
+      role="treeitem"
+      data-tree-row={e.id}
+      aria-level={row.depth + 1}
+      aria-selected={focused}
+      aria-expanded={e.listPath ? isExpanded : undefined}
+      tabindex={effectiveFocusId === e.id ? 0 : -1}
+      aria-describedby={pop.peek && !pop.peek.pinned && pop.peek.entry.id === e.id ? 'fl-peek' : undefined}
+      oncontextmenu={(ev) => pop.onContextMenu(ev, e, ev.currentTarget)}
+      onfocus={(ev) => {
+        ls.focusedId = e.id;
+        if (ev.target === ev.currentTarget) pop.focusStart(e, ev.currentTarget, ev.currentTarget.querySelector<HTMLElement>('.cell.name'));
+      }}
+      onblur={(ev) => {
+        pop.focusEnd();
+        // Focus leaving the listing drops the highlight; moving between rows or into a row's own
+        // buttons keeps it.
+        const next = ev.relatedTarget as Node | null;
+        if (!next || !treeEl?.contains(next)) ls.focusedId = null;
+      }}
+    >
+      <div class="cell gutter">
+        {#if e.listPath}
+          <button type="button" class="icon-btn tree-btn" class:loading={isLoading}
+            onclick={() => ls.toggleExpand(e)}
+            title={isExpanded ? 'Collapse' : 'Expand contents'}
+            aria-label={isExpanded ? `Collapse ${e.name}` : `Expand ${e.name}`}>
+            {#if isLoading}<span class="spinner">↻</span>{:else}<span class="expand-icon">{isExpanded ? '▾' : '▸'}</span>{/if}
+          </button>
+        {:else}
+          <span class="icon-placeholder"></span>
+        {/if}
+        {#if e.hasProperties}
+          <button type="button" class="icon-btn info-btn" class:active={isInfo}
+            onclick={() => ls.toggleInfo(e)} title="Show properties" aria-label="Properties of {e.name}">ⓘ</button>
+        {/if}
+      </div>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="cell name" ondblclick={() => activate(e)}
+        onpointerenter={(ev) => pop.hoverStart(ev, e, ev.currentTarget)}
+        onpointerleave={() => pop.hoverEnd()}>
+        {#if guideFor(row.depth, row.guide)}<span class="guide">{guideFor(row.depth, row.guide)}</span>{/if}{@render fileName(e)}
+      </div>
+      <div class="cell acts">
+        <span class="fl-actions">
+          {#each actions as action (action.actionType + action.label)}
+            <button type="button" class="action-btn" title={action.title}
+              onclick={() => rowActions.dispatch(action, e.obj)}>{actionLabel(action)}</button>
+          {/each}
+          <button type="button" class="action-btn more-btn" title="More actions (right-click, ⇧F10)"
+            aria-label="More actions for {e.name}" aria-haspopup="menu"
+            aria-expanded={pop.menu?.entry.id === e.id}
+            onclick={(ev) => pop.openMenu(e, ev.currentTarget, ev.currentTarget)}>⋯</button>
+        </span>
+      </div>
+      <div class="cell r col-size">{@render fileSize(e)}</div>
+      <div class="cell r col-date">{@render fileDate(e)}</div>
+      {#if widths.perms}<div class="cell col-perms">{@render filePerms(e)}</div>{/if}
+      {#if widths.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group} <span class="group">{e.group}</span>{/if}</div>{/if}
+    </div>
+
+    {#if rowActions.rowTransfers.size > 0 && rowActions.rowTransfers.has(e.fullPath)}
+      <div style:--fl-indent={indent}>
+        <FileTransferStatus transfer={rowActions.transferFor(e.obj)} pending={rowActions.isTransferPending(e.obj)} />
+      </div>
+    {/if}
+
+    {#if isInfo && e.hasProperties}
+      <FileInfoPanel entry={e} {actions} {indent} onAction={(a) => rowActions.dispatch(a, e.obj)} />
+    {/if}
+
+    {#if ls.childErrors.has(e.id) && !isLoading}
+      <div class="children-error" role="alert" data-testid="children-error" style:--fl-indent={indent}>
+        Could not list contents: {ls.childErrors.get(e.id)}
+      </div>
+    {/if}
+  {/each}
+
+  {#if rows.length < allRows.length}
+    <div class="fl-more" aria-live="polite">… {allRows.length - rows.length} more</div>
+  {/if}
+</div>
+
+<style>
+  .fl-long .row {
+    grid-template-columns:
+      2.6em minmax(6ch, var(--w-name)) var(--w-act) minmax(0, 1fr)
+      var(--w-size) var(--w-date) var(--w-perms) var(--w-owner);
+  }
+  .fl-long .cell:nth-child(1) { grid-column: 1; }
+  .fl-long :global(.cell.name) { grid-column: 2; padding-right: 1ch; }
+  .fl-long :global(.cell.acts) { grid-column: 3; }
+  .fl-long :global(.col-size) { grid-column: 5; padding-left: 2ch; }
+  .fl-long :global(.col-date) { grid-column: 6; padding-left: 2ch; }
+  .fl-long :global(.col-perms) { grid-column: 7; padding-left: 2ch; }
+  .fl-long :global(.col-owner) { grid-column: 8; padding-left: 2ch; }
+  .tree-root { padding: 1px 6px 0 calc(2.6em + 2px); }
+
+  /* Narrow panes drop the least important columns first: owner, then mode, then date. */
+  @container file-listing (max-width: 640px) {
+    .fl-long { --w-owner: 0ch !important; }
+    .fl-long :global(.col-owner) { display: none; }
+  }
+  @container file-listing (max-width: 520px) {
+    .fl-long { --w-perms: 0ch !important; }
+    .fl-long :global(.col-perms) { display: none; }
+  }
+  @container file-listing (max-width: 400px) {
+    .fl-long { --w-date: 0ch !important; }
+    .fl-long :global(.col-date) { display: none; }
+  }
+</style>

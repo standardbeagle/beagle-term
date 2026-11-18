@@ -1,22 +1,15 @@
 <script lang="ts">
   import { flushSync, onMount } from 'svelte';
-  import type { ObjectData, ObjectActionDef, ChildrenResultPayload, ColumnDef } from '$lib/types';
+  import type { ObjectData, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { transferStore, formatBytes, calculateSpeed, formatSpeed } from '$lib/stores/transfer.svelte';
-  import type { TransferEntry } from '$lib/stores/transfer.svelte';
-  import { isTransferEligible } from '$lib/utils/source';
-  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
-  import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { parentDirectory } from '$lib/utils/host-path';
-  import { buildActionCommand, findSessionProcess, processIdOf, resolveActionValue } from '$lib/utils/object-actions';
-  import DropZone from './DropZone.svelte';
-
-  const overlayManager = getOverlayManager();
+  import { formatBytes } from '$lib/stores/transfer.svelte';
+  import { processIdOf } from '$lib/utils/object-actions';
+  import { ObjectRowActions } from './object-row-actions.svelte';
+  import FileListing from './file-listing/FileListing.svelte';
+  import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
+  import { isFileKind } from './file-listing/file-entry';
 
   interface Props {
     objects: ObjectData[];
@@ -30,23 +23,11 @@
 
   let { objects, sessionManagerId }: Props = $props();
 
-  /** The session these rows belong to: the one that produced them, when the caller said. */
-  function producingSessionManagerId(): string | undefined {
-    return sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
-  }
-
-  /**
-   * The process to act through for a row action, or null when the session that produced the
-   * listing is no longer held by any process. Null is final: the action is refused, never
-   * rerouted to the foreground session — that is how an old listing came to download from
-   * another host and run Stop-Process there.
-   */
-  function producingProcess(): { desktopId: string; processId: string } | null {
-    if (!sessionManagerId) return desktopStore.captureExecutionTarget();
-    return findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, sessionManagerId);
-  }
-
-  const SESSION_GONE = 'The session that produced this listing is no longer connected.';
+  // Row actions (run, open, download) — shared with the file listing, so the two never route an
+  // action differently. Everything happens on the session that PRODUCED the rows.
+  const rowActions = new ObjectRowActions(() => sessionManagerId);
+  const producingSessionManagerId = () => rowActions.producingSessionManagerId();
+  const isRemoteSession = $derived(rowActions.isRemote);
 
   // Track expanded states
   let treeExpandedRows = $state<Set<string>>(new Set());
@@ -82,51 +63,6 @@
     lastUpdate: number;
   }
 
-  // Track active transfers per file path for inline progress
-  let rowTransfers = $state<Map<string, string>>(new Map()); // path -> transferId
-
-  // Download is offered when the session the rows came from is remote.
-  const isRemoteSession = $derived(() => isTransferEligible(producingSessionManagerId()));
-
-  function isFileKind(kind: string): boolean {
-    return kind === 'fileInfo' || kind === 'directoryInfo' || kind === 'fileEntry';
-  }
-
-  function requestDownload(obj: ObjectData) {
-    const path = getPath(obj);
-    if (!path) return;
-    const smId = producingSessionManagerId();
-    if (!smId) return;
-    // Track transfer for this path -- the transferStore will be updated
-    // when transfer:started fires with the transferId from the backend
-    rowTransfers = new Map(rowTransfers).set(path, 'pending');
-    // Followed to its end: a download refused before it starts has no transfer:started to
-    // resolve the pending row, which then showed "pending" forever.
-    // Bound to its transfer by the request's own reply (onStarted), not by matching a filename on a
-    // broadcast: the matcher read `filename` where the backend sends `fileName`, never matched, and
-    // the row sat on "Starting download..." for good — even after the download had finished.
-    void transferStore.run('transfer:download', { path, sessionManagerId: smId }, {
-      onStarted: (transferId) => {
-        if (rowTransfers.get(path) === 'pending') rowTransfers = new Map(rowTransfers).set(path, transferId);
-      }
-    }).then((outcome) => {
-      if (outcome.ok || rowTransfers.get(path) !== 'pending') return;
-      const next = new Map(rowTransfers);
-      // With an id the row shows the store's failed entry (reason + what to retry).
-      if (outcome.transferId && transferStore.get(outcome.transferId)) next.set(path, outcome.transferId);
-      else next.delete(path);
-      rowTransfers = next;
-    });
-  }
-
-  function getRowTransfer(obj: ObjectData): TransferEntry | undefined {
-    const path = getPath(obj);
-    if (!path) return undefined;
-    const transferId = rowTransfers.get(path);
-    if (!transferId || transferId === 'pending') return undefined;
-    return transferStore.get(transferId);
-  }
-
   function isProcessKind(kind: string): boolean {
     return kind === 'process' || kind === 'processEntry';
   }
@@ -142,235 +78,17 @@
       .filter((pid): pid is number => pid !== null);
   }
 
-  function refuseAction(action: ObjectActionDef, reason: string) {
-    desktopStore.addSystemError(`(${action.label})`, reason);
-  }
-
-  /**
-   * Dispatch a data-driven action from the backend.
-   */
-  function dispatchAction(action: ObjectActionDef, obj: ObjectData) {
-    if (action.actionType === 'execute') {
-      // The command is built from fixed text plus quoted literals (never row text spliced into
-      // a template), and runs on the session that produced the row. Raw PowerShell, not bash
-      // mode: the quoting above is PowerShell's.
-      const built = buildActionCommand(action, obj);
-      if (!built.ok) return refuseAction(action, built.reason);
-      const target = producingProcess();
-      if (!target) return refuseAction(action, SESSION_GONE);
-      desktopStore.executeOn(target, built.command, false);
-      return;
-    }
-
-    const resolved = resolveActionValue(action.value, obj);
-    switch (action.actionType) {
-      case 'copy':
-        if (resolved) navigator.clipboard.writeText(resolved);
-        break;
-      case 'edit':
-      case 'view':
-        // Opens the overlay directly, owned by the process whose session listed the file. Edit
-        // used to send `file:edit`, which no handler has ever registered, and View was sent to
-        // the session as the text `/view "<path>"`, which only the prompt understands — both
-        // silently did nothing. Routed through the overlay manager so they land in the same
-        // state `/edit` and `/view` use.
-        if (resolved) {
-          const overlay = overlayManager.activeOverlay;
-          const target = producingProcess();
-          if (!target) return refuseAction(action, SESSION_GONE);
-          if (!overlay) return;
-          if (action.actionType === 'edit') overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId });
-          else overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId });
-        }
-        break;
-      case 'database':
-        // The row's full path on the host of the session that produced this listing — the same
-        // route as `edit`, pinned to the listing's own session rather than whatever is in front.
-        if (resolved) {
-          const overlay = overlayManager.activeOverlay;
-          const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId ?? null;
-          if (overlay) overlayManager.openDatabase(overlay, resolved, { sessionManagerId: smId });
-        }
-        break;
-      case 'download':
-        requestDownload(obj);
-        break;
-    }
-  }
-
-  /**
-   * Get actions for an object: backend-provided actions + frontend-only additions (download for remote).
-   */
-  function getActions(obj: ObjectData): ObjectActionDef[] {
-    const actions = [...(obj.actions ?? [])];
-
-    // Add download action for file-like objects on remote sessions
-    if (isRemoteSession() && isFileKind(obj.kind)) {
-      actions.push({
-        icon: '⬇', label: 'Download', title: 'Download from remote',
-        actionType: 'download', value: ''
-      });
-    }
-
-    return actions;
-  }
-
-  function getPath(obj: ObjectData): string {
-    return obj.path || (obj.properties?.FullName as string) || obj.displayName || '';
-  }
-
-  // --- Drop target: files and folders from the OS land in the LISTED directory ---
-
-  /** A directory listing: every row is a file-system entry. Only those accept a drop. */
+  /** A directory listing — every row a file-system entry — renders as a FileListing. */
   const isFileListing = $derived(objects.length > 0 && objects.every((o) => isFileKind(o.kind)));
-
-  /**
-   * The directory this listing shows — the parent of its rows, which is the same for every row
-   * of a `Get-ChildItem` — pinned from the rows themselves rather than read from the session's
-   * live cwd, which may have moved on since. The cwd is only the fallback for a listing whose
-   * rows carry no path.
-   */
-  const listedDirectory = $derived.by(() => {
-    const parent = parentDirectory(objects[0] ? getPath(objects[0]) : '');
-    return parent || (sessionManagerStore.getCwd(producingSessionManagerId()) ?? '');
-  });
-
-  let dropDepth = $state(0);
-  const showDropZone = $derived(isFileListing && dropDepth > 0);
-  const dropLabel = $derived(getDropZoneLabel(undefined, listedDirectory));
-
-  function onDropEnter(event: DragEvent) {
-    if (!isFileListing || !event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    dropDepth++;
-  }
-
-  function onDropOver(event: DragEvent) {
-    if (!isFileListing || !event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = 'copy';
-  }
-
-  function onDropLeave() {
-    dropDepth = Math.max(0, dropDepth - 1);
-  }
-
-  function onDrop(event: DragEvent) {
-    if (!isFileListing) return;
-    event.preventDefault();
-    // Stop here: the terminal underneath has its own drop zone (the session's cwd), and a drop
-    // on a listing means THIS directory, which is not necessarily where the session is now.
-    event.stopPropagation();
-    dropDepth = 0;
-    if (!event.dataTransfer) return;
-
-    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
-    const eligibilityError = getDropEligibilityError(smId);
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
-      return;
-    }
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
-    if (!result.ok) {
-      desktopStore.addSystemInfo('(file drop)', result.error);
-      return;
-    }
-    if (!listedDirectory) {
-      desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
-      return;
-    }
-
-    startUpload(
-      result.files.map((f) => f.path),
-      result.files.map((f) => f.name + (f.isDirectory ? '/' : '')),
-      smId
-    );
-  }
-
-  /**
-   * Sends local paths to the directory this listing shows, and says how it ended under the heading
-   * that started it. Shared by the drop and the Upload buttons: they differ only in how the paths
-   * were chosen.
-   */
-  function startUpload(localPaths: string[], names: string[], smId: string | undefined) {
-    const target = listedDirectory;
-    // Captured at the start: a refusal arrives later and belongs in this tab, not the one in front.
-    const origin = desktopStore.captureExecutionTarget() ?? undefined;
-    void transferStore.run('transfer:uploadTree', {
-      localPaths,
-      targetDir: target,
-      sessionManagerId: smId
-    }).then((outcome) => {
-      // Said under the same heading as the "Uploading…" line below; a refused upload used to
-      // leave that line as the last word.
-      if (outcome.ok) return;
-      if (outcome.error === 'Cancelled') desktopStore.addSystemInfo('(file drop)', `Upload to ${target} cancelled`, origin);
-      else desktopStore.addSystemError('(file drop)', `Upload to ${target} failed: ${outcome.error}`, origin);
-    });
-    desktopStore.addSystemInfo(
-      '(file drop)',
-      `Uploading ${localPaths.length} item${localPaths.length > 1 ? 's' : ''} to ${target}: ${names.join(', ')}`
-    );
-  }
-
-  /** The Upload buttons: the native picker instead of a drop. */
-  async function pickAndUpload(kind: PickKind) {
-    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
-    const eligibilityError = getDropEligibilityError(smId);
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
-      return;
-    }
-    if (!listedDirectory) {
-      desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
-      return;
-    }
-    const picked = await pickLocalPaths(kind);
-    if (!picked.ok) {
-      desktopStore.addSystemError('(file drop)', picked.error);
-      return;
-    }
-    if (picked.paths.length === 0) return;
-    startUpload(picked.paths, picked.paths.map((p) => p.split(/[\\/]/).pop() || p), smId);
-  }
 
   const columns = $derived(objects[0]?.columns ?? []);
   const hasColumns = $derived(columns.length > 0);
 
   onMount(() => {
     const unsubs: (() => void)[] = [];
-    // transfer:complete schedules a delayed cleanup of the row-transfer map (see below); track
-    // the timer ids so unmount clears them instead of a stray write hitting a torn-down component.
+    // Delayed work (the process-update batch); cleared on unmount.
     const cleanupTimers = new Set<ReturnType<typeof setTimeout>>();
-
-    // Track transfer:started to correlate file paths with transfer IDs
-    unsubs.push(on<{ transferId: string; filename?: string; fileName?: string }>('transfer:started', (payload) => {
-      // Fallback for a start this table did not request itself (its own requests bind through
-      // run's onStarted). Both spellings: the backend sends `fileName`.
-      const name = payload.filename ?? payload.fileName;
-      if (!name) return;
-      for (const [path, status] of rowTransfers.entries()) {
-        if (status === 'pending' && path.endsWith(name)) {
-          rowTransfers = new Map(rowTransfers).set(path, payload.transferId);
-          break;
-        }
-      }
-    }));
-
-    // Clean up completed/errored transfers from row tracking after a delay
-    unsubs.push(on<{ transferId: string }>('transfer:complete', (payload) => {
-      const timerId = setTimeout(() => {
-        cleanupTimers.delete(timerId);
-        const next = new Map(rowTransfers);
-        for (const [path, tid] of next.entries()) {
-          if (tid === payload.transferId) next.delete(path);
-        }
-        rowTransfers = next;
-      }, 3000);
-      cleanupTimers.add(timerId);
-    }));
+    const stopRowActions = rowActions.start();
 
     // `children:result` is awaited by toggleTreeExpand through the shared RPC layer — no
     // broadcast subscription needed, and a request that never answers now clears its spinner
@@ -431,6 +149,7 @@
 
     return () => {
       unsubs.forEach(u => u());
+      stopRowActions();
       cleanupTimers.forEach(id => clearTimeout(id));
       cleanupTimers.clear();
       processUpdateTimer = null;
@@ -459,7 +178,7 @@
     // children get listed on the local host (wrong schema + wrong data). The backend
     // defaults a missing sessionManagerId to the LOCAL session, so always send the
     // producing id; fall back to the foreground only when it wasn't threaded through.
-    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+    const smId = producingSessionManagerId();
 
     const outcome = await tryRequest<ChildrenResultPayload>(
       'sm:children',
@@ -732,13 +451,11 @@
   {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
   {@const isLoading = loadingRows.has(obj.id)}
   {@const children = getChildren(obj)}
-  {@const actions = getActions(obj)}
+  {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
   {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
   {@const liveCpu = getLiveCpu(obj)}
   {@const liveMemory = getLiveMemory(obj)}
   {@const recentlyUpdated = isRecentlyUpdated(obj)}
-  {@const rowTransfer = getRowTransfer(obj)}
-  {@const isTransferPending = isFileKind(obj.kind) && rowTransfers.has(getPath(obj)) && rowTransfers.get(getPath(obj)) === 'pending'}
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
@@ -808,7 +525,7 @@
         <button
           type="button"
           class="action-btn"
-          onclick={() => dispatchAction(action, obj)}
+          onclick={() => rowActions.dispatch(action, obj)}
           title={action.title}
         >
           {action.icon}
@@ -817,47 +534,8 @@
     </div>
   </div>
 
-  {#if isTransferPending}
-    <div class="transfer-row-progress">
-      <span class="transfer-row-spinner">&#x21BB;</span>
-      <span class="transfer-row-label">Starting download...</span>
-    </div>
-  {:else if rowTransfer && rowTransfer.status === 'active'}
-    {@const percent = rowTransfer.totalBytes > 0 ? Math.round((rowTransfer.bytesTransferred / rowTransfer.totalBytes) * 100) : 0}
-    {@const speed = calculateSpeed(rowTransfer.speedSamples)}
-    <div class="transfer-row-progress">
-      <div class="transfer-row-bar">
-        <div class="transfer-row-fill" style="width: {percent}%"></div>
-      </div>
-      <span class="transfer-row-stats">
-        {formatBytes(rowTransfer.bytesTransferred)} / {formatBytes(rowTransfer.totalBytes)}
-        {#if speed > 0} &middot; {formatSpeed(speed)}{/if}
-      </span>
-      <!-- A download whose host stops answering must not hold the row for good: Cancel ends it
-           here at once (transferStore.cancel), whatever the host does with the request. -->
-      <button
-        type="button"
-        class="transfer-row-cancel"
-        data-testid="transfer-row-cancel"
-        title="Cancel download"
-        onclick={(e) => { e.stopPropagation(); transferStore.cancel(rowTransfer.transferId); }}
-      >&#x2715;</button>
-    </div>
-  {:else if rowTransfer && rowTransfer.status === 'cancelled'}
-    <div class="transfer-row-progress transfer-row-error">
-      <span class="transfer-row-x">&#x25A0;</span>
-      <span class="transfer-row-label">Download cancelled</span>
-    </div>
-  {:else if rowTransfer && rowTransfer.status === 'complete'}
-    <div class="transfer-row-progress transfer-row-done">
-      <span class="transfer-row-check">&#x2713;</span>
-      <span class="transfer-row-label">Downloaded</span>
-    </div>
-  {:else if rowTransfer && rowTransfer.status === 'error'}
-    <div class="transfer-row-progress transfer-row-error">
-      <span class="transfer-row-x">&#x2717;</span>
-      <span class="transfer-row-label">{rowTransfer.error ?? 'Download failed'}</span>
-    </div>
+  {#if rowActions.rowTransfers.size > 0 && isFileKind(obj.kind)}
+    <FileTransferStatus transfer={rowActions.transferFor(obj)} pending={rowActions.isTransferPending(obj)} />
   {/if}
 
   {#if isInfoExpanded && hasProperties}
@@ -871,7 +549,7 @@
             <button
               type="button"
               class="info-action-btn"
-              onclick={() => dispatchAction(action, obj)}
+              onclick={() => rowActions.dispatch(action, obj)}
               title={action.title}
             >
               <span class="info-action-icon">{action.icon}</span>
@@ -904,27 +582,10 @@
   {/if}
 {/snippet}
 
-{#if hasColumns}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="object-table-wrapper"
-    class:drop-target={isFileListing}
-    ondragenter={onDropEnter}
-    ondragover={onDropOver}
-    ondragleave={onDropLeave}
-    ondrop={onDrop}
-  >
-    {#if showDropZone}
-      <DropZone label={dropLabel} />
-    {/if}
-    {#if isFileListing && isRemoteSession()}
-      <div class="transfer-actions">
-        <button type="button" class="transfer-action" onclick={() => pickAndUpload('files')}
-          title="Upload files from this computer to the directory shown">⬆ Upload files</button>
-        <button type="button" class="transfer-action" onclick={() => pickAndUpload('folders')}
-          title="Upload folders from this computer to the directory shown">⬆ Upload folder</button>
-      </div>
-    {/if}
+{#if isFileListing}
+  <FileListing {objects} {sessionManagerId} />
+{:else if hasColumns}
+  <div class="object-table-wrapper">
     {#if hasProcesses}
       <div class="live-controls">
         <button
@@ -973,7 +634,7 @@
   </div>
 {:else}
   {#each objects as obj (obj.id)}
-    {@const actions = getActions(obj)}
+    {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
     {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
     {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
     <div class="fallback-row">
@@ -995,7 +656,7 @@
           <button
             type="button"
             class="action-btn"
-            onclick={() => dispatchAction(action, obj)}
+            onclick={() => rowActions.dispatch(action, obj)}
             title={action.title}
           >
             {action.icon}
@@ -1014,7 +675,7 @@
               <button
                 type="button"
                 class="info-action-btn"
-                onclick={() => dispatchAction(action, obj)}
+                onclick={() => rowActions.dispatch(action, obj)}
                 title={action.title}
               >
                 <span class="info-action-icon">{action.icon}</span>
@@ -1037,32 +698,9 @@
 {/if}
 
 <style>
-  .transfer-actions {
-    display: flex;
-    gap: 6px;
-    padding: 4px 6px;
-  }
-  .transfer-action {
-    background: transparent;
-    color: var(--text-secondary, inherit);
-    border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
-    border-radius: 4px;
-    padding: 2px 8px;
-    font-size: 0.8em;
-    cursor: pointer;
-  }
-  .transfer-action:hover {
-    background: var(--bg-hover, rgba(128, 128, 128, 0.15));
-  }
-
   .object-table-wrapper {
     display: flex;
     flex-direction: column;
-  }
-
-  /* The drop overlay positions against the listing, not the whole terminal. */
-  .object-table-wrapper.drop-target {
-    position: relative;
   }
 
   .live-controls {
@@ -1411,77 +1049,5 @@
 
   .fallback-row:hover .fallback-actions {
     opacity: 1;
-  }
-
-  .transfer-row-progress {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 2px var(--spacing-sm) 4px calc(var(--spacing-sm) + 32px);
-    font-size: 0.8em;
-    color: var(--fg-muted);
-    font-family: var(--font-mono);
-  }
-
-  .transfer-row-bar {
-    flex: 1;
-    max-width: 200px;
-    height: 4px;
-    background-color: var(--bg-tertiary);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .transfer-row-fill {
-    height: 100%;
-    background-color: var(--accent);
-    border-radius: 2px;
-    transition: width 0.3s ease;
-  }
-
-  .transfer-row-stats {
-    white-space: nowrap;
-  }
-
-  .transfer-row-cancel {
-    background: none;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-muted);
-    cursor: pointer;
-    font-size: 0.85em;
-    line-height: 1;
-    padding: 1px 5px;
-  }
-
-  .transfer-row-cancel:hover {
-    color: var(--intent-error);
-    border-color: var(--intent-error);
-  }
-
-  .transfer-row-spinner {
-    animation: spin 0.8s linear infinite;
-    display: inline-block;
-  }
-
-  .transfer-row-done {
-    color: var(--intent-success);
-  }
-
-  .transfer-row-check {
-    font-weight: 700;
-  }
-
-  .transfer-row-error {
-    color: var(--intent-error);
-  }
-
-  .transfer-row-x {
-    font-weight: 700;
-  }
-
-  .transfer-row-label {
-    white-space: nowrap;
   }
 </style>

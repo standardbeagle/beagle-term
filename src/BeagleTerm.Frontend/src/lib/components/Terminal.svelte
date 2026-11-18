@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { frontKindOf } from '$lib/utils/placeholder';
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -1155,6 +1156,30 @@ import type { Execution } from '$lib/types';
     focusedPtyExecutionId = null;
   }
 
+  /*
+   * The command bar goes away while an xterm owns the whole view — a fullscreen inline terminal,
+   * or a PTY tile in front (whose keys all belong to the program; the bar could only sit there
+   * disabled, saying "a terminal is in front"). It stays MOUNTED: its subscriptions, focus target
+   * and per-desktop state survive, and it is back the moment the view is not single-terminal.
+   */
+  const inputHidden = $derived.by(() => {
+    if (fullscreenExecutionId !== null) return true;
+    const desktop = desktopId
+      ? desktopStore.desktops.find((d) => d.id === desktopId)
+      : desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
+    const fg = desktop?.foregroundProcessId ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId) : null;
+    return frontKindOf(fg) === 'terminal';
+  });
+  // The terminal gains (or gives back) the bar's height: refit it.
+  let lastInputHidden: boolean | undefined;
+  $effect(() => {
+    const hidden = inputHidden;
+    if (lastInputHidden !== undefined && hidden !== lastInputHidden) {
+      tick().then(() => { ptyRefreshToken++; });
+    }
+    lastInputHidden = hidden;
+  });
+
   function toggleFullscreen(executionId: string) {
     if (fullscreenExecutionId === executionId) {
       fullscreenExecutionId = null;
@@ -1557,7 +1582,7 @@ import type { Execution } from '$lib/types';
     <DropZone label={dropZoneLabel} />
   {/if}
 
-  <div class="command-input-slot">
+  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
     <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
 </div>
@@ -1594,6 +1619,10 @@ import type { Execution } from '$lib/types';
 
   .command-input-slot {
     display: contents;
+  }
+
+  .terminal .command-input-slot.input-hidden {
+    display: none;
   }
 
   .block-hints {

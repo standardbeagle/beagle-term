@@ -1,0 +1,231 @@
+/**
+ * What a row of command output can DO — run its action, download, upload into the listed
+ * directory — shared by the generic object table and the file listing so the two can never
+ * route an action differently.
+ *
+ * Every action happens on the session that PRODUCED the rows. A listing in scrollback acts on its
+ * own host, not on whichever session is in front by the time the user clicks; when that session
+ * is gone the action is refused, never rerouted (that is how an old listing once downloaded from
+ * another host and ran Stop-Process there).
+ */
+import { flushSync } from 'svelte';
+import type { ObjectActionDef, ObjectData } from '$lib/types';
+import { on } from '$lib/stores/messages';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { transferStore } from '$lib/stores/transfer.svelte';
+import type { TransferEntry } from '$lib/stores/transfer.svelte';
+import { isTransferEligible } from '$lib/utils/source';
+import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+import { getDropEligibilityError, validateDropFiles } from '$lib/utils/drop-upload';
+import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
+import { buildActionCommand, findSessionProcess, resolveActionValue } from '$lib/utils/object-actions';
+
+export const SESSION_GONE = 'The session that produced this listing is no longer connected.';
+
+const DOWNLOAD_ACTION: ObjectActionDef = Object.freeze({
+  icon: '⬇', label: 'Download', title: 'Download from remote', actionType: 'download', value: ''
+}) as ObjectActionDef;
+
+export function rowPath(obj: ObjectData): string {
+  return obj.path || (obj.properties?.FullName as string) || (obj.properties?.FullPath as string) || obj.displayName || '';
+}
+
+function isFileKind(kind: string): boolean {
+  return kind === 'fileInfo' || kind === 'directoryInfo' || kind === 'fileEntry';
+}
+
+export class ObjectRowActions {
+  /** path -> transferId, or 'pending' until the request's own reply names it. */
+  rowTransfers = $state<Map<string, string>>(new Map());
+
+  readonly #getSessionManagerId: () => string | undefined;
+  readonly #overlayManager = getOverlayManager();
+  #unsubs: (() => void)[] = [];
+  #timers = new Set<ReturnType<typeof setTimeout>>();
+  #destroyed = false;
+
+  constructor(getSessionManagerId: () => string | undefined) {
+    this.#getSessionManagerId = getSessionManagerId;
+  }
+
+  /** The session these rows belong to: the one that produced them, when the caller said. */
+  producingSessionManagerId(): string | undefined {
+    return this.#getSessionManagerId() ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+  }
+
+  /** The process to act through, or null when no process holds the producing session any more. */
+  producingProcess(): { desktopId: string; processId: string } | null {
+    const smId = this.#getSessionManagerId();
+    if (!smId) return desktopStore.captureExecutionTarget();
+    return findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId);
+  }
+
+  /** Download is offered when the producing session is remote. */
+  get isRemote(): boolean {
+    return isTransferEligible(this.producingSessionManagerId());
+  }
+
+  /** Host actions plus the frontend's own (download on a remote file row). The array is fresh. */
+  actionsFor(obj: ObjectData, isRemote = this.isRemote): ObjectActionDef[] {
+    const own = obj.actions ?? [];
+    if (!(isRemote && isFileKind(obj.kind))) return own;
+    return [...own, DOWNLOAD_ACTION];
+  }
+
+  #refuse(action: ObjectActionDef, reason: string) {
+    desktopStore.addSystemError(`(${action.label})`, reason);
+  }
+
+  dispatch(action: ObjectActionDef, obj: ObjectData): void {
+    if (action.actionType === 'execute') {
+      // Fixed text plus quoted literals (never row text spliced into a template), run on the
+      // producing session as raw PowerShell — the quoting is PowerShell's.
+      const built = buildActionCommand(action, obj);
+      if (!built.ok) return this.#refuse(action, built.reason);
+      const target = this.producingProcess();
+      if (!target) return this.#refuse(action, SESSION_GONE);
+      desktopStore.executeOn(target, built.command, false);
+      return;
+    }
+
+    const resolved = resolveActionValue(action.value, obj);
+    switch (action.actionType) {
+      case 'copy':
+        if (resolved) void navigator.clipboard?.writeText(resolved);
+        break;
+      case 'edit':
+      case 'view': {
+        // Opens the overlay directly, owned by the process whose session listed the file — the
+        // same state `/edit` and `/view` use.
+        if (!resolved) break;
+        const overlay = this.#overlayManager.activeOverlay;
+        const target = this.producingProcess();
+        if (!target) return this.#refuse(action, SESSION_GONE);
+        if (!overlay) return;
+        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId });
+        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId });
+        break;
+      }
+      case 'database':
+        if (resolved) {
+          const overlay = this.#overlayManager.activeOverlay;
+          const smId = this.#getSessionManagerId() ?? desktopStore.activeForegroundProcess?.sessionManagerId ?? null;
+          if (overlay) this.#overlayManager.openDatabase(overlay, resolved, { sessionManagerId: smId });
+        }
+        break;
+      case 'download':
+        this.requestDownload(obj);
+        break;
+    }
+  }
+
+  requestDownload(obj: ObjectData): void {
+    const path = rowPath(obj);
+    const smId = this.producingSessionManagerId();
+    if (!path || !smId) return;
+    this.rowTransfers = new Map(this.rowTransfers).set(path, 'pending');
+    // Bound to its transfer by the request's own reply (onStarted), and followed to its end: a
+    // download refused before it starts has no transfer:started to resolve the pending row.
+    void transferStore.run('transfer:download', { path, sessionManagerId: smId }, {
+      onStarted: (transferId) => {
+        if (this.rowTransfers.get(path) === 'pending') this.rowTransfers = new Map(this.rowTransfers).set(path, transferId);
+      }
+    }).then((outcome) => {
+      if (this.#destroyed || outcome.ok || this.rowTransfers.get(path) !== 'pending') return;
+      const next = new Map(this.rowTransfers);
+      if (outcome.transferId && transferStore.get(outcome.transferId)) next.set(path, outcome.transferId);
+      else next.delete(path);
+      this.rowTransfers = next;
+    });
+  }
+
+  transferFor(obj: ObjectData): TransferEntry | undefined {
+    const id = this.rowTransfers.get(rowPath(obj));
+    if (!id || id === 'pending') return undefined;
+    return transferStore.get(id);
+  }
+
+  isTransferPending(obj: ObjectData): boolean {
+    return this.rowTransfers.get(rowPath(obj)) === 'pending';
+  }
+
+  /**
+   * Sends local paths to `targetDir` on the producing session, and says how it ended under the
+   * heading that started it.
+   */
+  upload(localPaths: string[], names: string[], targetDir: string): void {
+    const smId = this.producingSessionManagerId();
+    const origin = desktopStore.captureExecutionTarget() ?? undefined;
+    void transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId }).then((outcome) => {
+      if (outcome.ok) return;
+      if (outcome.error === 'Cancelled') desktopStore.addSystemInfo('(file drop)', `Upload to ${targetDir} cancelled`, origin);
+      else desktopStore.addSystemError('(file drop)', `Upload to ${targetDir} failed: ${outcome.error}`, origin);
+    });
+    desktopStore.addSystemInfo(
+      '(file drop)',
+      `Uploading ${localPaths.length} item${localPaths.length > 1 ? 's' : ''} to ${targetDir}: ${names.join(', ')}`
+    );
+  }
+
+  /** The Upload buttons: the native picker instead of a drop. */
+  async pickAndUpload(kind: PickKind, targetDir: string): Promise<void> {
+    const smId = this.producingSessionManagerId();
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError) return void desktopStore.addSystemInfo('(file drop)', eligibilityError);
+    if (!targetDir) return void desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
+    const picked = await pickLocalPaths(kind);
+    if (!picked.ok) return void desktopStore.addSystemError('(file drop)', picked.error);
+    if (picked.paths.length === 0) return;
+    this.upload(picked.paths, picked.paths.map((p) => p.split(/[\\/]/).pop() || p), targetDir);
+  }
+
+  /** A drop on the listing: validated, then uploaded into `targetDir`. */
+  drop(event: DragEvent, targetDir: string): void {
+    if (!event.dataTransfer) return;
+    const smId = this.producingSessionManagerId();
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError) return void desktopStore.addSystemInfo('(file drop)', eligibilityError);
+    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
+    if (!result.ok) return void desktopStore.addSystemInfo('(file drop)', result.error);
+    if (!targetDir) return void desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
+    this.upload(result.files.map((f) => f.path), result.files.map((f) => f.name + (f.isDirectory ? '/' : '')), targetDir);
+  }
+
+  /** Subscribes to transfer events. Returns the teardown; call it from the owner's onMount. */
+  start(): () => void {
+    this.#destroyed = false;
+    // Fallback for a start this owner did not request itself (its own bind through onStarted).
+    this.#unsubs.push(on<{ transferId: string; filename?: string; fileName?: string }>('transfer:started', (payload) => {
+      const name = payload.filename ?? payload.fileName;
+      if (!name) return;
+      for (const [path, status] of this.rowTransfers.entries()) {
+        if (status === 'pending' && path.endsWith(name)) {
+          this.rowTransfers = new Map(this.rowTransfers).set(path, payload.transferId);
+          flushSync();
+          break;
+        }
+      }
+    }));
+    // A finished transfer's row line stays three seconds, then goes.
+    this.#unsubs.push(on<{ transferId: string }>('transfer:complete', (payload) => {
+      const timerId = setTimeout(() => {
+        this.#timers.delete(timerId);
+        if (this.#destroyed) return;
+        const next = new Map(this.rowTransfers);
+        for (const [path, tid] of next.entries()) if (tid === payload.transferId) next.delete(path);
+        this.rowTransfers = next;
+        flushSync();
+      }, 3000);
+      this.#timers.add(timerId);
+    }));
+    return () => this.stop();
+  }
+
+  stop(): void {
+    this.#destroyed = true;
+    this.#unsubs.forEach((u) => u());
+    this.#unsubs = [];
+    this.#timers.forEach((t) => clearTimeout(t));
+    this.#timers.clear();
+  }
+}

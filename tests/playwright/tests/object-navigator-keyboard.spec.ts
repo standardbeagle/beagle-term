@@ -11,7 +11,8 @@ import { resetAppState, runCommand } from '../fixtures';
  *   Down/Up      → move selection
  *   Right/Left   → expand / collapse (or step into / out of children)
  *   Home/End     → first / last item
- *   Enter/Space  → activate (toggle folder)
+ *   Enter/Space  → activate (toggle a folder; open a file)
+ *   i            → toggle the row's details
  *
  * Uses a throwaway temp tree so an expandable directory with children always
  * exists, independent of the host filesystem.
@@ -192,7 +193,7 @@ test('Right enters an expanded folder and Left returns to its parent', async ({ 
   await expect(parent).toHaveClass(/focused/);
 });
 
-test('Enter toggles info for a non-expandable row', async ({ localPage: page }) => {
+test('Enter on a file opens it; i toggles its info', async ({ localPage: page }) => {
   await runCommand(page, SETUP_AND_LIST);
 
   const table = page.locator('.object-table-wrapper').last();
@@ -203,10 +204,18 @@ test('Enter toggles info for a non-expandable row', async ({ localPage: page }) 
   await expect(child).toBeVisible({ timeout: 15_000 });
   await child.focus();
 
-  await page.keyboard.press('Enter');
+  // `i` is the details key for any row.
+  await page.keyboard.press('i');
   await expect(table.locator('.info-panel')).toContainText('FullName');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('i');
   await expect(table.locator('.info-panel')).toHaveCount(0);
+
+  // Enter runs a file's primary action — it opens in the viewer, like Enter in a file manager.
+  await page.keyboard.press('Enter');
+  const viewer = page.locator('.desktop-content:not(.hidden) .overlay-layer.viewer-layer');
+  await expect(viewer).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0, { timeout: 10_000 });
 });
 
 test('A new command clears the focused row class', async ({ localPage: page }) => {
