@@ -11,3 +11,4 @@ export { WebLinksAddon } from '@xterm/addon-web-links';
 export { Unicode11Addon } from '@xterm/addon-unicode11';
 export { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 export { SerializeAddon } from '@xterm/addon-serialize';
+export { WebglAddon } from '@xterm/addon-webgl';

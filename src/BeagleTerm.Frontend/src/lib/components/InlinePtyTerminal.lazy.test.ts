@@ -70,11 +70,19 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     serialize() { return this.terminal?.written.join('') ?? ''; }
   }
 
+  /** The GPU renderer: counts what is live, so a block's context is seen being handed back. */
+  class WebglAddon extends Addon {
+    static live = 0;
+    constructor() { super(); WebglAddon.live++; }
+    onContextLoss() { return { dispose() {} }; }
+    dispose() { WebglAddon.live--; }
+  }
+
   return {
     handlers: new Map<string, Set<(payload: unknown) => void>>(),
     mockSend: vi.fn(),
     gate: { opened, open },
-    FakeTerminal: Object.assign(FakeTerminal, { Addon, SerializeAddon })
+    FakeTerminal: Object.assign(FakeTerminal, { Addon, SerializeAddon, WebglAddon })
   };
 });
 
@@ -99,7 +107,8 @@ vi.mock('../terminal/xterm', async () => {
     WebLinksAddon: FakeTerminal.Addon,
     Unicode11Addon: FakeTerminal.Addon,
     UnicodeGraphemesAddon: FakeTerminal.Addon,
-    SerializeAddon: FakeTerminal.SerializeAddon
+    SerializeAddon: FakeTerminal.SerializeAddon,
+    WebglAddon: FakeTerminal.WebglAddon
   };
 });
 
@@ -125,7 +134,12 @@ afterEach(async () => {
   }
   mockSend.mockClear();
   FakeTerminal.instances.length = 0;
+  FakeTerminal.WebglAddon.live = 0;
 });
+
+// happy-dom reports `navigator.webdriver`, which keeps a dev build on the DOM renderer for the E2E
+// suite (gpu-renderer.ts); these tests are about the app, so opt in the way a GPU spec would.
+(globalThis as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true;
 
 function mountBlock(props: Record<string, unknown> = {}) {
   const host = document.createElement('div');
@@ -280,6 +294,28 @@ describe('an inline terminal\'s screen across a remount', () => {
     });
   });
 
+  it('draws a live terminal on the GPU and hands the context back when the program exits', async () => {
+    mountBlock({ executionId: 'exec-gpu', command: 'git', args: ['--version'] });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    expect(FakeTerminal.WebglAddon.live).toBe(1);
+
+    const { correlationId } = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId, processId: 'proc-gpu', pid: 8, sessionManagerId: 'sm-1' });
+    deliver('process:exited', { processId: 'proc-gpu', exitCode: 0 });
+
+    // A finished block holds no WebGL context: Chromium keeps only ~16 per page.
+    await vi.waitFor(() => expect(renderStates.get('exec-gpu')?.shrunkHeight).toBeDefined());
+    expect(FakeTerminal.WebglAddon.live).toBe(0);
+  });
+
+  it('frees a running terminal\'s context when it is unmounted', async () => {
+    const { instance } = mountBlock({ executionId: 'exec-gpu-unmount', command: 'htop' });
+    await vi.waitFor(() => expect(FakeTerminal.WebglAddon.live).toBe(1));
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    expect(FakeTerminal.WebglAddon.live).toBe(0);
+  });
+
   /** Spawn `htop` and put its full-screen frame up: cursor parked on the last row. */
   async function runHtop(executionId: string) {
     mountBlock({ executionId, command: 'htop' });
@@ -327,6 +363,8 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(term.written.join('')).toBe('git version 2.35.3\r\n');
     expect(term.cols).toBe(120);
     expect(term.options.disableStdin).toBe(true);
+    // A record never streams: restoring a desktop of them must not cost live terminals their contexts.
+    expect(FakeTerminal.WebglAddon.live).toBe(0);
     expect(host.querySelector('.inline-pty')?.classList.contains('exited')).toBe(true);
     // The process is gone: nothing is spawned for it, and nothing tries to attach to it.
     await pastFirstLayout();

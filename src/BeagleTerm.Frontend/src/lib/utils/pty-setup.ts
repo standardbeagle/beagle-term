@@ -4,6 +4,7 @@
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
+import { attachGpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52Request } from './osc52';
 import { applyOsc52 } from './clipboard-policy';
@@ -51,6 +52,11 @@ export interface PtyInstance {
   restorePromptMarks: (marks: readonly PromptMark[]) => void;
   dispose: () => void;
 }
+  /**
+   * Back to the DOM renderer, freeing the terminal's WebGL context: for a terminal nothing will
+   * stream into again (an exited block, a replayed record). See gpu-renderer.ts.
+   */
+  releaseGpuRenderer: () => void;
 
 type XtermElement = HTMLElement & { __beagleXterm?: Terminal };
 
@@ -82,7 +88,13 @@ export function createPtyInstance(
   xterm: XtermModule,
   container: HTMLElement,
   keyEventHandler?: (event: KeyboardEvent) => boolean,
-  context?: PtyContextListener
+  context?: PtyContextListener,
+  /**
+   * False for a terminal that will never stream (a replayed record): it must not take a WebGL
+   * context even briefly, or restoring a desktop of finished blocks costs the live terminals
+   * theirs (Chromium drops the oldest). See gpu-renderer.ts.
+   */
+  gpu = true
 ): PtyInstance {
   const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon } = xterm;
   const terminal = new Terminal({
@@ -226,6 +238,9 @@ export function createPtyInstance(
         return;
       case 'copy': {
         event.preventDefault();
+  // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
+  const { WebglAddon } = xterm;
+  const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);
         event.stopPropagation();
         const selection = terminal.getSelection();
         if (selection) {
@@ -264,10 +279,12 @@ export function createPtyInstance(
 export function measureCellDimensions(terminal: Terminal): { width: number; height: number } {
   const core = (terminal as any)?._core;
   const dims = core?._renderService?.dimensions;
+    releaseGpuRenderer: renderer.release,
   if (dims?.css?.cell?.width && dims?.css?.cell?.height) {
     return { width: dims.css.cell.width, height: dims.css.cell.height };
   }
   const canvas = document.createElement('canvas');
+      renderer.release();
   const ctx = canvas.getContext('2d')!;
   ctx.font = `${PTY_FONT_SIZE}px ${PTY_FONT_FAMILY}`;
   const metrics = ctx.measureText('W');

@@ -253,7 +253,8 @@
    */
   function replayScreen(xterm: XtermModule, screen: NonNullable<ExecutionRenderState['screen']>) {
     if (!containerRef) return;
-    pty = createPtyInstance(xterm, containerRef);
+    // A record never streams again: no WebGL context for it (gpu-renderer.ts).
+    pty = createPtyInstance(xterm, containerRef, undefined, undefined, false);
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
     if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
@@ -531,6 +532,8 @@
             pty.terminal.write('\x1b[?1049l', () => { pendingWrites--; });
             shrinkTimeoutId = setTimeout(waitAndShrink, 0);
           } else {
+            // Nothing streams into it any more: hand its WebGL context back (gpu-renderer.ts).
+            pty?.releaseGpuRenderer();
             shrinkToContent();
             shrinkTimeoutId = null;
           }
