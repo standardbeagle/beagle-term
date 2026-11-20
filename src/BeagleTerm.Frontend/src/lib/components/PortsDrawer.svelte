@@ -1,5 +1,6 @@
 <script lang="ts">
   import { portForwardStore, type ForwardEntry } from '$lib/stores/port-forward.svelte';
+  import { openPage } from '$lib/stores/browser-open';
 
   /**
    * Port forwards and pending detections for ONE desktop's session.
@@ -48,7 +49,9 @@
 
   function open(entry: ForwardEntry) {
     const url = portForwardStore.localUrl(entry);
-    if (url) window.open(url, '_blank', 'noopener');
+    // Already this machine's address (the forward's local port), so no session manager: it opens
+    // as is, in the user's browser rather than a bare WebView window.
+    if (url) void openPage({ url });
   }
 
   function portLabel(entry: ForwardEntry): string {

@@ -5,6 +5,9 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
+  import { createBrowserOpen, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
+  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
+  import { request } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import UpdateButton from '$lib/components/UpdateButton.svelte';
@@ -468,6 +471,21 @@
       subscribe: processActivity.subscribe
     });
     terminalAttention.start();
+    // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when
+    // the host needs it, then open it in the user's browser or a browser panel.
+    const browserOpen = createBrowserOpen({
+      subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
+      ensurePort: (sessionManagerId, remotePort) =>
+        request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
+      openExternal: async (url) => { await request('browser:openExternal', { url }); },
+      openPanel: async (desktopId, url) => { await browserPanelStore.open(desktopId, url); },
+      desktopFor: (processId) =>
+        (processId ? desktopStore.locateDaemonProcess(processId)?.desktopId : undefined)
+          ?? desktopStore.activeDesktopId ?? undefined,
+      sessionManagerOf: (sourceId) => desktopStore.sessionManagerOfSource(sourceId),
+      notify: (title, body, severity) => notificationStore.showToast(title, body, severity)
+    });
+    browserOpen.start();
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -567,6 +585,7 @@
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
       terminalAttention.stop();
+      browserOpen.stop();
       unsubs.forEach((u) => u());
       ptyStore.cleanup();
       desktopStore.cleanup();

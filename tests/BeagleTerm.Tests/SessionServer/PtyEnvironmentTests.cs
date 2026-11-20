@@ -101,6 +101,67 @@ public sealed class PtyEnvironmentTests
         finally { Directory.Delete(dir, true); }
     }
 
+    private static string PosixToolDirectory()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "beaglectl"), "");
+        return dir;
+    }
+
+    [Fact]
+    public void OnAPosixHost_BrowserIsBeaglectl_SoAPagesOpensInTheWindowsBrowser()
+    {
+        var dir = PosixToolDirectory();
+        try
+        {
+            var env = new Dictionary<string, string>();
+            PtyEnvironment.SetBrowser(env, overlay: null, dir, posix: true);
+            // The path alone: Vite and the `open` package spawn $BROWSER as one executable name.
+            Assert.Equal(Path.Combine(dir, "beaglectl"), env["BROWSER"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ABrowserAlreadyChosen_Wins_InheritedOrSetOrUnsetForTheSession()
+    {
+        var dir = PosixToolDirectory();
+        try
+        {
+            var inherited = new Dictionary<string, string> { ["BROWSER"] = "wslview" };
+            PtyEnvironment.SetBrowser(inherited, overlay: null, dir, posix: true);
+            Assert.Equal("wslview", inherited["BROWSER"]);
+
+            var unsetForSession = new Dictionary<string, string>();
+            PtyEnvironment.SetBrowser(unsetForSession, new Dictionary<string, string?> { ["BROWSER"] = null }, dir, posix: true);
+            Assert.False(unsetForSession.ContainsKey("BROWSER"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void NoBrowser_OnWindows_OrWithoutTheTool()
+    {
+        var dir = PosixToolDirectory();
+        var empty = ToolDirectory(withTool: false);
+        try
+        {
+            var windows = new Dictionary<string, string>();
+            PtyEnvironment.SetBrowser(windows, overlay: null, dir, posix: false);
+            Assert.False(windows.ContainsKey("BROWSER"));
+
+            var noTool = new Dictionary<string, string>();
+            PtyEnvironment.SetBrowser(noTool, overlay: null, empty, posix: true);
+            Assert.False(noTool.ContainsKey("BROWSER"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            Directory.Delete(empty, true);
+        }
+    }
+
     [Fact]
     public void ADirectoryWithoutBeaglectl_LeavesPathAlone()
     {

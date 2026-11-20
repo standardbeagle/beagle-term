@@ -77,6 +77,15 @@ func findBrowserVerb(name string) *browserVerb {
 func browserCall(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
 	client, err := ConnectAndAuth()
 	if err != nil {
+		// On a WSL or SSH host there is no window control socket: the window is on another machine.
+		// Opening a panel still works through this host's daemon, which hands the address to the window
+		// holding this terminal (and the window forwards a localhost port first). The other verbs drive
+		// a panel's page and need the socket.
+		if address, ok := args["url"].(string); ok && verb == "open" {
+			if reply, derr := daemonOpenURL(address, "panel"); derr == nil {
+				return reply, nil
+			}
+		}
 		return nil, err
 	}
 	defer client.Close()

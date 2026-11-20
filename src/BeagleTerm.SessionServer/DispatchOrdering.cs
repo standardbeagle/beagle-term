@@ -214,7 +214,9 @@ internal static class DispatchOrdering
         // long as a client chose to wait.
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
-            "process.reportActivity", "process.listActivity", "process.preview");
+            "process.reportActivity", "process.listActivity", "process.preview",
+            // A request to the window, not to the process: nothing of the process's own is touched.
+            "process.openUrl");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
         Add(Unordered, "desktop.list");
         Add((_, _) => "desktop:layout",

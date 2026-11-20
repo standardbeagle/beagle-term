@@ -11,18 +11,67 @@ internal sealed class BrowserMessageHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
     private readonly BrowserHub _hub;
+    private readonly Action<string> _launch;
 
-    public BrowserMessageHandler(MessageSender sender, BrowserHub hub)
+    /// <param name="launch">Opens an address in the system browser; a test seam, the shell by default.</param>
+    public BrowserMessageHandler(MessageSender sender, BrowserHub hub, Action<string>? launch = null)
     {
         _sender = sender;
         _hub = hub;
+        _launch = launch ?? LaunchWithShell;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("browser:proxy", p => { HandleProxy(p); return Task.CompletedTask; });
         register("browser:result", p => { _hub.Complete(p); return Task.CompletedTask; });
+        register("browser:openExternal", p => { HandleOpenExternal(p); return Task.CompletedTask; });
     }
+
+    /// <summary>Longest address handed to the system browser (mirrors the daemon's process.openUrl cap).</summary>
+    internal const int MaxExternalUrlChars = 8192;
+
+    /// <summary>
+    /// The address as it is handed to the operating system, or null when it must not be: only an
+    /// absolute http or https address, re-serialized from its parse so nothing but a URL reaches the
+    /// shell. The address can come from a program on a remote host (<c>process:urlRequested</c>), so
+    /// the window checks it itself rather than trusting the daemon's check.
+    /// </summary>
+    internal static string? ExternalUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > MaxExternalUrlChars) return null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
+        return uri.AbsoluteUri;
+    }
+
+    /// <summary>
+    /// Opens an address in the user's own browser on this machine — where their logins and passkeys
+    /// are, which is what a CLI's sign-in page needs. A browser panel is <c>browser:proxy</c>.
+    /// </summary>
+    private void HandleOpenExternal(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var raw = payload.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
+        if (ExternalUrl(raw) is not { } url)
+        {
+            _sender.ReplyError("browser:openExternal", ids, "Only http and https addresses can be opened in the browser");
+            return;
+        }
+
+        try
+        {
+            _launch(url);
+            _sender.Reply("browser:openExternal", ids, new Dictionary<string, object?> { ["url"] = url });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[BrowserMessageHandler] openExternal failed: {ex.GetType().Name}: {ex.Message}");
+            _sender.ReplyError("browser:openExternal", ids, "The browser could not be opened");
+        }
+    }
+
+    private static void LaunchWithShell(string url)
+        => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
 
     private void HandleProxy(JsonElement payload)
     {

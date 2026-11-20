@@ -2,6 +2,7 @@
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import NotificationSourceAction from './NotificationSourceAction.svelte';
   import type { FrontendNotification } from '$lib/types';
+  import { openPage } from '$lib/stores/browser-open';
 
   function severityColor(severity: FrontendNotification['severity']): string {
     switch (severity) {
@@ -33,8 +34,14 @@
     }
   }
 
-  function openServer(toastId: string, url: string) {
-    window.open(url, '_blank');
+  /** A dev server came up on a host: its localhost is forwarded first when the host needs it. */
+  function openServer(toastId: string, n: FrontendNotification, url: string) {
+    void openPage({
+      url,
+      sessionManagerId: n.origin?.sessionManagerId,
+      processId: n.origin?.daemonProcessId,
+      sourceId: n.sourceId
+    });
     notificationStore.dismissToast(toastId);
   }
 </script>
@@ -69,7 +76,7 @@
           <div class="toast-actions">
             {#if n.payload?.$type === 'serverReady' && n.payload.url}
               {@const url = n.payload.url}
-              <button type="button" class="toast-action" onclick={() => openServer(toast.id, url)}
+              <button type="button" class="toast-action" onclick={() => openServer(toast.id, n, url)}
                 aria-label="Open {url}" title="Open {url}">Open</button>
             {/if}
             <NotificationSourceAction notification={n} />

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { openPage } from '$lib/stores/browser-open';
+
   interface Props {
     data: Record<string, unknown>;
   }
@@ -9,8 +11,14 @@
   const port = $derived(data.port as number | undefined);
   const framework = $derived(data.framework as string | undefined);
 
+  /**
+   * A plain widget is handed only its payload and never chooses a session (WidgetRenderer), so the
+   * host is whatever the payload names; without one the address is taken as this machine's.
+   */
   function openUrl() {
-    if (url) window.open(url, '_blank');
+    if (!url) return;
+    const str = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : undefined);
+    void openPage({ url, sessionManagerId: str('sessionManagerId'), sessionId: str('sessionId'), processId: str('processId') });
   }
 </script>
 

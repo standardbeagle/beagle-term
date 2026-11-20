@@ -1,0 +1,190 @@
+/**
+ * A program on a host asked to open a web page: `beaglectl` is every Linux terminal's `$BROWSER`, so
+ * `xdg-open`, a dev server's `--open` and a CLI's sign-in flow on a WSL or SSH host all arrive here
+ * as `process:urlRequested` (the daemon's `process.openUrl`, routed to the window holding the
+ * terminal). The page opens on the machine the user is sitting at — in their own browser (logins,
+ * passkeys) or, for `beaglectl open --panel` / `beaglectl browser open`, in a browser panel.
+ *
+ * An address on the host's loopback means nothing here until it is reachable here, so each loopback
+ * port is first asked of the backend (`forward:ensure`): an SSH host gets a forward, a host that
+ * shares this machine's localhost (WSL, local) answers with the same port. Whether a host needs a
+ * tunnel is the backend's decision, never this module's.
+ *
+ * The page's own address is rewritten onto the local port. A loopback address inside its query — an
+ * OAuth `redirect_uri` — is forwarded but NEVER rewritten: the program on the host exchanges the code
+ * with its own redirect_uri, and a rewritten one would fail that exchange. A redirect port that could
+ * only be forwarded to a different local port is reported, since that sign-in cannot complete.
+ */
+
+export interface UrlRequestedPayload {
+  url?: string;
+  target?: string;
+  processId?: string | null;
+  sessionManagerId?: string | null;
+  /** Injected by the bridge router when one manager is served; the same id under its wire name. */
+  sessionId?: string | null;
+  /**
+   * An in-app link's origin when it does not know its session manager: a notification's
+   * `sourceId`, a PTY session id or a daemon process id. Resolved through `sessionManagerOf`.
+   */
+  sourceId?: string | null;
+}
+
+export interface EnsuredPort {
+  localPort: number;
+  forwarded: boolean;
+}
+
+export interface BrowserOpenDeps {
+  subscribe(handler: (payload: UrlRequestedPayload) => void): () => void;
+  /** Where the host's port is reachable here (`forward:ensure`). Rejects when it cannot be. */
+  ensurePort(sessionManagerId: string, remotePort: number): Promise<EnsuredPort>;
+  /** The user's own browser (`browser:openExternal`). */
+  openExternal(url: string): Promise<void>;
+  openPanel(desktopId: string, url: string): Promise<void>;
+  /** The desktop showing a daemon process, else the active one. */
+  desktopFor(processId: string | null | undefined): string | undefined;
+  /** The session manager behind a source id (PTY session, desktop or daemon process), if on screen. */
+  sessionManagerOf?(sourceId: string): string | undefined;
+  notify(title: string, body: string, severity: 'info' | 'warning' | 'error'): void;
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1', '0.0.0.0']);
+
+function parse(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+function isWebUrl(u: URL | null): u is URL {
+  return u !== null && (u.protocol === 'http:' || u.protocol === 'https:');
+}
+
+/** The port a loopback http(s) address points at, or null when it is not one. */
+export function loopbackPort(url: string): number | null {
+  const u = parse(url);
+  if (!isWebUrl(u) || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return null;
+  if (u.port) return Number(u.port);
+  return u.protocol === 'https:' ? 443 : 80;
+}
+
+/**
+ * The loopback ports an address needs reachable: its own (`page`, rewritten if it lands elsewhere)
+ * and any its query names (`redirects`, never rewritten).
+ */
+export function loopbackTargets(url: string): { page: number | null; redirects: number[] } {
+  const u = parse(url);
+  if (!isWebUrl(u)) return { page: null, redirects: [] };
+  const page = loopbackPort(url);
+  const redirects = new Set<number>();
+  for (const value of u.searchParams.values()) {
+    const port = loopbackPort(value);
+    if (port !== null && port !== page) redirects.add(port);
+  }
+  return { page, redirects: [...redirects] };
+}
+
+/** The address with its port replaced; the host is kept, so `localhost` stays `localhost`. */
+export function withPort(url: string, port: number): string {
+  const u = parse(url);
+  if (!u) return url;
+  u.port = String(port);
+  return u.toString();
+}
+
+export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
+  const original = typeof payload.url === 'string' ? payload.url : '';
+  if (!isWebUrl(parse(original))) return;
+  const panel = payload.target === 'panel';
+  const source = payload.sourceId || payload.processId || null;
+  const sessionManagerId = payload.sessionManagerId || payload.sessionId
+    || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
+  const { page, redirects } = loopbackTargets(original);
+
+  let url = original;
+  const notes: string[] = [];
+  if (sessionManagerId) {
+    if (page !== null) {
+      try {
+        const ensured = await deps.ensurePort(sessionManagerId, page);
+        if (ensured.localPort !== page) url = withPort(original, ensured.localPort);
+        if (ensured.forwarded) {
+          notes.push(ensured.localPort === page
+            ? `Port ${page} is forwarded from the host.`
+            : `Port ${page} on the host is forwarded to local port ${ensured.localPort}.`);
+        }
+      } catch (err) {
+        notes.push(`Port ${page} could not be forwarded from the host (${message(err)}); the page may not load.`);
+      }
+    }
+    for (const port of redirects) {
+      try {
+        const ensured = await deps.ensurePort(sessionManagerId, port);
+        if (ensured.localPort !== port) {
+          notes.push(`The sign-in returns to port ${port}, which is busy on this machine (forwarded to ${ensured.localPort} instead); the sign-in will not complete until port ${port} is free here.`);
+        } else if (ensured.forwarded) {
+          notes.push(`The sign-in's return port ${port} is forwarded from the host.`);
+        }
+      } catch (err) {
+        notes.push(`The sign-in's return port ${port} could not be forwarded (${message(err)}); the sign-in may not complete.`);
+      }
+    }
+  }
+
+  const trouble = notes.some((n) => /could not|will not|busy/.test(n));
+  try {
+    if (panel) {
+      const desktopId = deps.desktopFor(payload.processId);
+      if (!desktopId) throw new Error('no desktop is open');
+      await deps.openPanel(desktopId, url);
+    } else {
+      await deps.openExternal(url);
+    }
+  } catch (err) {
+    deps.notify('Could not open the page', `${url} — ${message(err)}. Open it yourself.${notes.length ? ' ' + notes.join(' ') : ''}`, 'error');
+    return;
+  }
+  if (notes.length) {
+    deps.notify(panel ? 'Opened in a browser panel' : 'Opened in your browser', `${url} — ${notes.join(' ')}`,
+      trouble ? 'warning' : 'info');
+  }
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The started opener, which in-app links go through (`openPage`). */
+let active: BrowserOpenDeps | null = null;
+
+export function createBrowserOpen(deps: BrowserOpenDeps) {
+  let unsubscribe: (() => void) | null = null;
+  return {
+    start() {
+      unsubscribe ??= deps.subscribe((p) => { void handleUrlRequested(p, deps); });
+      active = deps;
+    },
+    stop() {
+      unsubscribe?.();
+      unsubscribe = null;
+      if (active === deps) active = null;
+    }
+  };
+}
+
+/**
+ * Open a page from inside the app — a server-ready toast, the ports drawer, a link clicked in a
+ * terminal — the same way a program's `$BROWSER` request is: the host's localhost port forwarded
+ * first, then the user's own browser. Pass whatever the link knows of where it came from
+ * (`sessionManagerId`, a daemon `processId`, a notification `sourceId`); without any, the address
+ * is taken as one on this machine. `window.open` is only the fallback before the app has started
+ * the opener: in the desktop window it opens a bare WebView with none of the user's sign-ins.
+ */
+export function openPage(request: UrlRequestedPayload): Promise<void> {
+  if (active) return handleUrlRequested(request, active);
+  if (typeof request.url === 'string' && isWebUrl(parse(request.url))) window.open(request.url, '_blank', 'noopener');
+  return Promise.resolve();
+}

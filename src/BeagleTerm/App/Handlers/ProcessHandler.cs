@@ -44,6 +44,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["process.activity"] = "process:activity",
             // A program's own notification (OSC 9 / 777, or process.reportActivity {notify}); one-shot.
             ["process.notify"] = "process:notify",
+            // A program on the host asked to open a web page (beaglectl as $BROWSER → process.openUrl).
+            // Carries the terminal's session manager so the window can forward a localhost port first.
+            ["process.urlRequested"] = "process:urlRequested",
             // The daemon telling THIS bridge that another client took a process it held. This is
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.

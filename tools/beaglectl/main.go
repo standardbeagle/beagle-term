@@ -20,7 +20,15 @@ func main() {
 	cmd := os.Args[1]
 	args := os.Args[2:]
 
+	// $BROWSER calls `beaglectl <url>`: an address in the command position is an open.
+	if looksLikeURL(cmd) {
+		cmdOpen(os.Args[1:])
+		return
+	}
+
 	switch cmd {
+	case "open":
+		cmdOpen(args)
 	case "exec":
 		cmdExec(args)
 	case "var":
@@ -79,6 +87,9 @@ Usage:
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  beaglectl open [--panel] <url>    Open a page on the machine the window is on (its browser, or --panel for a
+                                browser panel); a localhost port of this host is forwarded first. Terminals
+                                get BROWSER=beaglectl on Linux hosts, so "beaglectl <url>" does the same.
   beaglectl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
                                 (beaglectl browser help lists the verbs; add --panel <id> to pick one)
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm

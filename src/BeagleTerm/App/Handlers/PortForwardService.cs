@@ -267,11 +267,12 @@ internal sealed class PortForwardService : IDisposable
     /// auto-starts (policy, resurrection) must not re-record what is already recorded, and a
     /// failed bind still records: the user's intent does not depend on the attempt landing.
     /// </summary>
-    public async Task StartForwardAsync(int remotePort, bool userInitiated = false)
+    /// <returns>The local port the forward listens on, or null when none could be started.</returns>
+    public async Task<int?> StartForwardAsync(int remotePort, bool userInitiated = false)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
+        if (Volatile.Read(ref _disposed) == 1) return null;
         if (userInitiated) MarkUserStarted(remotePort, true);
-        if (_active.ContainsKey(remotePort)) return;
+        if (_active.TryGetValue(remotePort, out var existing)) return existing.LocalPort;
 
         TcpListener listener;
         int localPort;
@@ -286,7 +287,7 @@ internal sealed class PortForwardService : IDisposable
             {
                 sessionManagerId = _sessionManagerId, remotePort, error = ErrorSanitizer.ForClient(ex),
             });
-            return;
+            return null;
         }
 
         var cts = new CancellationTokenSource();
@@ -301,11 +302,11 @@ internal sealed class PortForwardService : IDisposable
 
         if (!_active.TryAdd(remotePort, forward))
         {
-            // Lost a race; tear down our just-created listener.
+            // Lost a race; tear down our just-created listener. The winner's port is the answer.
             cts.Cancel();
             listener.Stop();
             cts.Dispose();
-            return;
+            return _active.TryGetValue(remotePort, out var winner) ? winner.LocalPort : null;
         }
 
         _ = AcceptLoopAsync(forward, cts.Token);
@@ -321,6 +322,7 @@ internal sealed class PortForwardService : IDisposable
         });
 
         await Task.CompletedTask;
+        return localPort;
     }
 
     /// <summary>

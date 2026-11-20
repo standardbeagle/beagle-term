@@ -556,6 +556,19 @@ function createDesktopStore() {
     }
   };
 
+  /**
+   * The session manager behind a source — a PTY session id, a desktop process id, or a daemon process
+   * (tile or a block's live terminal) — i.e. the host its localhost addresses live on. A block's
+   * terminal answers with the manager of the PowerShell process that holds it: the same host.
+   */
+  function sessionManagerOfSource(sourceId: string): string | undefined {
+    if (!sourceId) return undefined;
+    const direct = membership.find((p) => p.sessionId === sourceId) ?? membership.ownerOf(sourceId);
+    if (direct?.process.sessionManagerId) return direct.process.sessionManagerId;
+    const owner = findDaemonProcessOwner(sourceId);
+    return owner ? membership.ownerOf(owner.processId)?.process.sessionManagerId : undefined;
+  }
+
   function resolveNotificationTarget(n: FrontendNotification): NotificationTarget {
     return resolveTarget(n, notificationTargetDeps);
   }
@@ -1833,6 +1846,7 @@ function createDesktopStore() {
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
+    sessionManagerOfSource,
     resolveNotificationTarget,
     focusNotificationTarget
   };

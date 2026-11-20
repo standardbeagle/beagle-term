@@ -94,6 +94,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.detach", HandleProcessDetach);
         Register("process.attach", HandleProcessAttach);
         Register("process.reportActivity", HandleReportActivity);
+        Register("process.openUrl", HandleOpenUrl);
         Register("process.listActivity", HandleListActivity);
         Register("process.preview", HandlePreview);
     }
@@ -430,6 +431,92 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
 
         await client.ReplyAsync(request, new { processId, state }, cancellationToken);
+    }
+
+    /// <summary>Longest address <c>process.openUrl</c> carries; an OAuth URL is long, a megabyte is not one.</summary>
+    internal const int MaxOpenUrlChars = 8192;
+
+    /// <summary>
+    /// Why <paramref name="url"/> cannot be opened in a browser, or null when it can: an absolute
+    /// http or https address of bounded length. Checked here AND in the window, which is the side
+    /// that hands it to the operating system.
+    /// </summary>
+    internal static string? InvalidOpenUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "Missing required 'url' parameter";
+        if (url.Length > MaxOpenUrlChars) return $"'url' is longer than {MaxOpenUrlChars} characters";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return "Only http and https addresses can be opened";
+        return null;
+    }
+
+    /// <summary>
+    /// A program on this host asked to open a web page — <c>beaglectl open</c>, which the daemon puts
+    /// in every terminal's <c>$BROWSER</c>, so <c>xdg-open</c>, a dev server's <c>--open</c> and a
+    /// CLI's login flow all arrive here. The address is handed to the window that holds the terminal
+    /// it came from (<c>process.urlRequested</c>), with the terminal's session manager so the window
+    /// can forward a localhost port of THIS host before it opens the page. Without a terminal (run
+    /// from outside one) it goes to every attached window. Nothing attached is an error the caller
+    /// can act on — it prints the address instead — never a silent success.
+    /// </summary>
+    private async Task HandleOpenUrl(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        var url = request.GetStringParam("url");
+        if (InvalidOpenUrl(url) is { } invalid)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, invalid, cancellationToken);
+            return;
+        }
+        var target = request.GetStringParam("target") is "panel" ? "panel" : "system";
+        var processId = request.GetStringParam("processId");
+
+        string? sessionManagerId = null;
+        ServerClient[] targets;
+        if (!string.IsNullOrEmpty(processId) && _processIndex.TryGetValue(processId, out var managed))
+        {
+            sessionManagerId = managed.Model.SessionManagerId;
+            targets = TryGetOwnerClient(processId, out var owner) && owner.Id != client.Id ? [owner] : [];
+        }
+        else
+        {
+            targets = _clients.Values.Where(c => c.Id != client.Id).ToArray();
+        }
+
+        if (targets.Length == 0)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "No BeagleTerm window is attached to open the address", new { reason = "no-window" }, cancellationToken);
+            return;
+        }
+
+        var notification = JsonRpcProtocol.SerializeNotification("process.urlRequested", new
+        {
+            url,
+            target,
+            processId = string.IsNullOrEmpty(processId) ? null : processId,
+            sessionManagerId,
+        });
+        var delivered = 0;
+        foreach (var t in targets)
+        {
+            try
+            {
+                await t.WriteLineAsync(notification, cancellationToken);
+                delivered++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ServerLog.Log($"process.openUrl: could not reach client {t.Id}: {ex.GetType().Name}");
+            }
+        }
+
+        if (delivered == 0)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "No BeagleTerm window is attached to open the address", new { reason = "no-window" }, cancellationToken);
+            return;
+        }
+        await client.ReplyAsync(request, new { delivered, target }, cancellationToken);
     }
 
     /// <summary>Most processes one preview call answers for; a rail of docked cards, not a bulk read.</summary>

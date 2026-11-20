@@ -1,0 +1,187 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage,
+  type BrowserOpenDeps, type EnsuredPort, type UrlRequestedPayload
+} from './browser-open';
+
+function deps(ports: Record<number, EnsuredPort | Error> = {}) {
+  const calls = {
+    ensured: [] as Array<[string, number]>,
+    external: [] as string[],
+    panels: [] as Array<[string, string]>,
+    notes: [] as Array<{ title: string; body: string; severity: string }>
+  };
+  const d: BrowserOpenDeps = {
+    subscribe: () => () => {},
+    ensurePort: async (sm, port) => {
+      calls.ensured.push([sm, port]);
+      const answer = ports[port] ?? { localPort: port, forwarded: false };
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    openExternal: async (url) => { calls.external.push(url); },
+    openPanel: async (desktop, url) => { calls.panels.push([desktop, url]); },
+    desktopFor: (pid) => (pid === 'p-on-d2' ? 'd2' : 'd1'),
+    notify: (title, body, severity) => { calls.notes.push({ title, body, severity }); }
+  };
+  return { d, calls };
+}
+
+describe('loopback addresses', () => {
+  it('knows the loopback hosts and their default ports', () => {
+    expect(loopbackPort('http://localhost:5173/')).toBe(5173);
+    expect(loopbackPort('http://127.0.0.1/')).toBe(80);
+    expect(loopbackPort('https://[::1]/x')).toBe(443);
+    expect(loopbackPort('http://0.0.0.0:8000')).toBe(8000);
+    expect(loopbackPort('https://example.com:5173')).toBeNull();
+    expect(loopbackPort('not a url')).toBeNull();
+  });
+
+  it('finds a redirect port in the query, apart from the page', () => {
+    const t = loopbackTargets(
+      'https://accounts.example.com/o/auth?client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Fcb&state=s');
+    expect(t).toEqual({ page: null, redirects: [8085] });
+    expect(loopbackTargets('http://localhost:3000/?next=http://localhost:3000/a')).toEqual({ page: 3000, redirects: [] });
+  });
+
+  it('replaces the port and keeps the host', () => {
+    expect(withPort('http://localhost:5173/app?x=1#h', 15173)).toBe('http://localhost:15173/app?x=1#h');
+  });
+});
+
+describe('handleUrlRequested', () => {
+  const ssh: UrlRequestedPayload = { url: 'http://localhost:5173/', sessionManagerId: 'sm-ssh', processId: 'p1' };
+
+  it('forwards the page port and opens the system browser on the local port', async () => {
+    const { d, calls } = deps({ 5173: { localPort: 15173, forwarded: true } });
+    await handleUrlRequested(ssh, d);
+    expect(calls.ensured).toEqual([['sm-ssh', 5173]]);
+    expect(calls.external).toEqual(['http://localhost:15173/']);
+    expect(calls.notes[0].severity).toBe('info');
+    expect(calls.notes[0].body).toContain('local port 15173');
+  });
+
+  it('a host sharing localhost opens the address unchanged, without a notice', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested(ssh, d);
+    expect(calls.external).toEqual(['http://localhost:5173/']);
+    expect(calls.notes).toEqual([]);
+  });
+
+  it('takes the session manager from the bridge-injected sessionId too', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested({ url: 'http://localhost:8080', sessionId: 'sm-x' }, d);
+    expect(calls.ensured).toEqual([['sm-x', 8080]]);
+  });
+
+  it('never rewrites a sign-in redirect, and says when its port landed elsewhere', async () => {
+    const auth = 'https://accounts.example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F';
+    const { d, calls } = deps({ 8085: { localPort: 18085, forwarded: true } });
+    await handleUrlRequested({ url: auth, sessionManagerId: 'sm-ssh' }, d);
+    expect(calls.ensured).toEqual([['sm-ssh', 8085]]);
+    expect(calls.external).toEqual([auth]);
+    expect(calls.notes[0].severity).toBe('warning');
+    expect(calls.notes[0].body).toContain('8085');
+  });
+
+  it('a forward that fails still opens the page, and warns', async () => {
+    const { d, calls } = deps({ 5173: new Error('connection not ready') });
+    await handleUrlRequested(ssh, d);
+    expect(calls.external).toEqual(['http://localhost:5173/']);
+    expect(calls.notes[0].severity).toBe('warning');
+  });
+
+  it('a panel opens on the desktop holding the terminal', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested({ ...ssh, target: 'panel', processId: 'p-on-d2' }, d);
+    expect(calls.panels).toEqual([['d2', 'http://localhost:5173/']]);
+    expect(calls.external).toEqual([]);
+  });
+
+  it('without a session manager nothing is forwarded', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested({ url: 'http://localhost:5173/' }, d);
+    expect(calls.ensured).toEqual([]);
+    expect(calls.external).toEqual(['http://localhost:5173/']);
+  });
+
+  it('ignores anything that is not http or https', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested({ url: 'file:///etc/passwd', sessionManagerId: 'sm' }, d);
+    await handleUrlRequested({ url: 'javascript:alert(1)' }, d);
+    expect(calls.external).toEqual([]);
+    expect(calls.ensured).toEqual([]);
+  });
+
+  it('an open that fails is an error notice carrying the address', async () => {
+    const { d, calls } = deps();
+    d.openExternal = async () => { throw new Error('no browser'); };
+    await handleUrlRequested({ url: 'https://example.com/' }, d);
+    expect(calls.notes).toHaveLength(1);
+    expect(calls.notes[0].severity).toBe('error');
+    expect(calls.notes[0].body).toContain('https://example.com/');
+  });
+});
+
+describe('in-app links (openPage)', () => {
+  it('a link that knows only its source is forwarded through the source session manager', async () => {
+    const { d, calls } = deps({ 5173: { localPort: 15173, forwarded: true } });
+    d.sessionManagerOf = (source) => (source === 'pty-7' ? 'sm-ssh' : undefined);
+    const opener = createBrowserOpen(d);
+    opener.start();
+    try {
+      await openPage({ url: 'http://localhost:5173/', sourceId: 'pty-7' });
+      expect(calls.ensured).toEqual([['sm-ssh', 5173]]);
+      expect(calls.external).toEqual(['http://localhost:15173/']);
+    } finally {
+      opener.stop();
+    }
+  });
+
+  it('a terminal link resolves its manager from the daemon process id when it has no manager', async () => {
+    const { d, calls } = deps();
+    d.sessionManagerOf = (source) => (source === 'proc-1' ? 'sm-wsl' : undefined);
+    const opener = createBrowserOpen(d);
+    opener.start();
+    try {
+      await openPage({ url: 'http://localhost:3000', processId: 'proc-1' });
+      expect(calls.ensured).toEqual([['sm-wsl', 3000]]);
+    } finally {
+      opener.stop();
+    }
+  });
+
+  it('an explicit session manager wins over the source', async () => {
+    const { d, calls } = deps();
+    d.sessionManagerOf = () => 'sm-wrong';
+    await handleUrlRequested({ url: 'http://localhost:3000', sessionManagerId: 'sm-right', sourceId: 'x' }, d);
+    expect(calls.ensured).toEqual([['sm-right', 3000]]);
+  });
+
+  it('before the opener starts, falls back to window.open for web addresses only', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('window', { open });
+    try {
+      await openPage({ url: 'https://example.com/' });
+      await openPage({ url: 'file:///etc/passwd' });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith('https://example.com/', '_blank', 'noopener');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('createBrowserOpen', () => {
+  it('subscribes once and unsubscribes on stop', () => {
+    const unsub = vi.fn();
+    const { d } = deps();
+    d.subscribe = vi.fn(() => unsub);
+    const opener = createBrowserOpen(d);
+    opener.start();
+    opener.start();
+    expect(d.subscribe).toHaveBeenCalledTimes(1);
+    opener.stop();
+    expect(unsub).toHaveBeenCalledTimes(1);
+  });
+});

@@ -70,6 +70,12 @@ export interface PtyContextListener {
   onCwd?: (path: string) => void;
   /** The window title the program set (OSC 0 / OSC 2). */
   onTitle?: (title: string) => void;
+  /**
+   * A link in the terminal was clicked. The terminal's owner opens it knowing the host it is on
+   * (browser-open.ts: a localhost address there is forwarded first). Without it, xterm's default
+   * `window.open` — a bare WebView in the desktop window.
+   */
+  onLink?: (uri: string) => void;
 }
 
 export function createPtyInstance(
@@ -98,7 +104,8 @@ export function createPtyInstance(
   const unicodeGraphemesAddon = new UnicodeGraphemesAddon();
   terminal.loadAddon(unicodeGraphemesAddon);
 
-  const webLinksAddon = new WebLinksAddon();
+  const onLink = context?.onLink;
+  const webLinksAddon = onLink ? new WebLinksAddon((_event, uri) => onLink(uri)) : new WebLinksAddon();
   terminal.loadAddon(webLinksAddon);
 
   const serializeAddon = new SerializeAddon();

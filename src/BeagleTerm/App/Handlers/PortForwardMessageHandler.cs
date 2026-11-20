@@ -181,7 +181,64 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         register("forward:stop", p => { HandleStop(p); return Task.CompletedTask; });
         register("forward:list", p => { HandleList(p); return Task.CompletedTask; });
         register("forward:policy:set", p => { HandlePolicySet(p); return Task.CompletedTask; });
+        register("forward:ensure", HandleEnsure);
     }
+
+    /// <summary>
+    /// The local port at which this machine reaches <c>remotePort</c> on a session manager's host,
+    /// forwarding it first when that host needs a tunnel. Asked by the window before it opens a page
+    /// a program on that host requested (<c>process:urlRequested</c>): <c>localhost:5173</c> on an
+    /// SSH host is nothing on this machine until it is forwarded, and may land on another local port.
+    /// A host that shares this machine's localhost — the local daemon, WSL — answers with the same
+    /// port and no forward. Every answer is a reply to the request (its correlation id), so the
+    /// caller is never left to guess from a broadcast.
+    ///
+    /// <para>
+    /// The forward is NOT recorded as user-started: the page asked for it once, and a restart has
+    /// no reason to bring it back. A <c>never</c> policy does not stop it either — that policy is
+    /// about forwarding what is DETECTED; a program opening the address is the user's work asking
+    /// for it, and without the forward the page it opens cannot load.
+    /// </para>
+    /// </summary>
+    private async Task HandleEnsure(JsonElement p)
+    {
+        var ids = RequestIds.From(p);
+        var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
+        var port = JsonPayload.Int(p, "remotePort");
+        if (port is not (> 0 and <= 65535))
+        {
+            _sender.ReplyError("forward:ensure", ids, "forward:ensure requires a 'remotePort' between 1 and 65535");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(sessionManagerId) || !NeedsTunnel(sessionManagerId))
+        {
+            _sender.Reply("forward:ensure", ids, new Dictionary<string, object?>
+            {
+                ["remotePort"] = port.Value, ["localPort"] = port.Value, ["forwarded"] = false,
+            });
+            return;
+        }
+
+        var svc = GetOrCreateService(sessionManagerId);
+        var local = svc is null ? null : await svc.StartForwardAsync(port.Value);
+        if (local is null)
+        {
+            _sender.ReplyError("forward:ensure", ids, $"Could not forward port {port.Value} from the host");
+            return;
+        }
+        _sender.Reply("forward:ensure", ids, new Dictionary<string, object?>
+        {
+            ["remotePort"] = port.Value, ["localPort"] = local.Value, ["forwarded"] = true,
+        });
+    }
+
+    /// <summary>
+    /// Whether a session manager's host is reached through a tunnel. Only SSH: WSL mirrors
+    /// localhost to Windows, and the local daemon IS this machine.
+    /// </summary>
+    private bool NeedsTunnel(string sessionManagerId)
+        => _registry.TryGet(sessionManagerId, out var config) && config is WorkspaceTransportConfig;
 
     private void HandleWatch(JsonElement p)
     {
@@ -245,8 +302,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private PortForwardService? GetOrCreateService(string sessionManagerId)
     {
-        if (!_registry.TryGet(sessionManagerId, out var config) ||
-            config is not WorkspaceTransportConfig)
+        if (!NeedsTunnel(sessionManagerId) || !_registry.TryGet(sessionManagerId, out var config))
         {
             return null; // SSH-only; WSL/local are skipped.
         }

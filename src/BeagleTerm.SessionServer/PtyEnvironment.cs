@@ -85,8 +85,42 @@ internal static class PtyEnvironment
             env["LANG"] = "en_US.UTF-8";
 
         AppendToolDirectory(env, toolDir ?? AppContext.BaseDirectory);
+        SetBrowser(env, overlay, toolDir ?? AppContext.BaseDirectory, posix: !OperatingSystem.IsWindows());
 
         return env;
+    }
+
+    internal const string BrowserEnvVar = "BROWSER";
+
+    /// <summary>
+    /// Points <c>$BROWSER</c> at <c>beaglectl</c>, which takes a bare address as "open this in the
+    /// window's browser" (<c>process.openUrl</c>). On a WSL or SSH host there is no browser the user
+    /// can see — a dev server's <c>--open</c>, <c>xdg-open</c> without a desktop, a CLI's login flow
+    /// all consult <c>$BROWSER</c> and otherwise fail or open nothing — so this is what brings those
+    /// pages to the machine the user is sitting at, with a localhost port forwarded first.
+    ///
+    /// <para>
+    /// The value is the tool's path alone, no arguments: <c>xdg-open</c>, Python's
+    /// <c>webbrowser</c> and <c>gh</c> would split a command line, but Vite and the <c>open</c>
+    /// package spawn <c>$BROWSER</c> as one executable name, and a space in it is a file that does
+    /// not exist. A path with whitespace is therefore skipped rather than half-working.
+    /// </para>
+    ///
+    /// <para>
+    /// Never over a choice already made: an inherited <c>BROWSER</c> (e.g. <c>wslview</c>) or one
+    /// set — or unset — for this session wins. Not on Windows, whose programs do not read it and
+    /// already open the browser on the machine the window is on.
+    /// </para>
+    /// </summary>
+    internal static void SetBrowser(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay,
+        string directory, bool posix)
+    {
+        if (!posix || string.IsNullOrEmpty(directory)) return;
+        if (overlay is not null && overlay.ContainsKey(BrowserEnvVar)) return;
+        if (env.TryGetValue(BrowserEnvVar, out var existing) && !string.IsNullOrWhiteSpace(existing)) return;
+        var tool = Path.Combine(directory, "beaglectl");
+        if (!File.Exists(tool) || tool.Any(char.IsWhiteSpace)) return;
+        env[BrowserEnvVar] = tool;
     }
 
     /// <summary>

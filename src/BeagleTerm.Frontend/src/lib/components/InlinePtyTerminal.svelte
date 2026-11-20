@@ -30,6 +30,7 @@
    * every inline terminal of the old tab and the cleanup killed each live one.
    */
   import { onMount } from 'svelte';
+  import { openPage } from '$lib/stores/browser-open';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { computeLiveFitHeight, nextMaxCursorY } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -493,6 +494,9 @@
       }, {
         onCwd: (cwd) => reportContext({ cwd }),
         onTitle: (title) => reportContext({ title }),
+        // A link printed on a remote host (a dev server's "Local: http://localhost:5173") is that
+        // host's address: forwarded first, then opened in the user's browser.
+        onLink: (uri) => { void openPage({ url: uri, sessionManagerId, processId: processId ?? attachSessionId }); },
       });
 
       let spawnCorrelationId: string | null = null;
