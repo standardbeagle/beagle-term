@@ -12,7 +12,24 @@
     onClose: () => void;
   }
 
+  import { placeMenu } from '$lib/utils/menu-placement';
+
   let { items, x, y, onClose }: Props = $props();
+
+  let menuRef: HTMLDivElement | undefined = $state();
+  /** Null until the menu is measured; drawn hidden at the click point for that one frame. */
+  let placed = $state<{ left: number; top: number } | null>(null);
+
+  // Measured once it is in the DOM: opened near the bottom or right edge (the taskbar), it flips to
+  // open up or left so none of it is off screen (menu-placement.ts).
+  $effect(() => {
+    if (!menuRef) return;
+    const rect = menuRef.getBoundingClientRect();
+    placed = placeMenu({
+      x, y, width: rect.width, height: rect.height,
+      viewportWidth: window.innerWidth, viewportHeight: window.innerHeight
+    });
+  });
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -34,7 +51,10 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="context-menu"
-    style="left: {x}px; top: {y}px;"
+    bind:this={menuRef}
+    style:left="{placed?.left ?? x}px"
+    style:top="{placed?.top ?? y}px"
+    style:visibility={placed ? 'visible' : 'hidden'}
     onclick={(e) => e.stopPropagation()}
     onkeydown={handleKeydown}
   >
