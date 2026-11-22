@@ -1,6 +1,15 @@
 import { detectFormat } from './tree-format';
 
-export type ViewerKind = 'tree' | 'markdown' | 'iframe' | 'external';
+/**
+ * - tree     — structured data (JSON / YAML / XML), TreeViewer
+ * - markdown — rendered Markdown with a raw toggle, MarkdownViewer
+ * - text     — any other text, read through `view:readFile` and drawn by the app (TextViewer)
+ * - html     — an HTML page, rendered inert in the sandboxed frame (with a source toggle)
+ * - image / video / audio — drawn by the app's own element from the loopback file URL
+ * - pdf      — Chromium's PDF viewer in a frame
+ * - binary   — no preview: says what the file is and offers what can be done with it
+ */
+export type ViewerKind = 'tree' | 'markdown' | 'text' | 'html' | 'image' | 'video' | 'audio' | 'pdf' | 'binary';
 
 /** A Markdown document by its name: `.md` / `.markdown`. */
 export function isMarkdownPath(filePath: string): boolean {
@@ -8,27 +17,40 @@ export function isMarkdownPath(filePath: string): boolean {
 }
 
 /**
- * Determine the viewer for a file based on backend viewerType, MIME type, and path.
+ * Determine the viewer for a file from the backend's `viewerType` (the host's answer: by
+ * extension, else by sniffing the file's head), its MIME type, and its path.
  *
- * - "text" with .json/.yaml/.xml extensions -> TreeViewer (structured data)
- * - "text" with .md/.markdown -> MarkdownViewer (rendered, with a raw toggle)
- * - "text", "image", "media", "pdf" -> iframe (browser renders natively)
- * - "binary" or unknown -> external (OS shell fallback)
+ * Text never goes through the frame. The frame shows whatever the file server labels the bytes,
+ * and a type Chromium will not render (`application/typescript`, `text/csv`, the daemon's
+ * `application/octet-stream` for an extension it does not list) is a DOWNLOAD — which the
+ * sandbox refuses, leaving an empty pane. That was the blank viewer for most source files.
  */
 export function resolveViewer(viewerType: string, mimeType: string, filePath: string): ViewerKind {
   if (viewerType === 'text') {
     const treeFormat = detectFormat(filePath);
     if (treeFormat !== null) return 'tree';
     if (isMarkdownPath(filePath) || mimeType === 'text/markdown') return 'markdown';
-    return 'iframe';
+    if (mimeType === 'text/html') return 'html';
+    return 'text';
   }
-  if (viewerType === 'image') return 'iframe';
+  if (viewerType === 'image') return 'image';
   if (viewerType === 'media') {
-    if (mimeType.startsWith('video/') || mimeType.startsWith('audio/')) return 'iframe';
-    return 'external';
+    if (mimeType.startsWith('video/')) return 'video';
+    if (mimeType.startsWith('audio/')) return 'audio';
+    return 'binary';
   }
-  if (viewerType === 'pdf') return 'iframe';
-  return 'external';
+  if (viewerType === 'pdf') return 'pdf';
+  return 'binary';
+}
+
+/** The kinds the frame draws (and so the kinds that need its URL). */
+export function isFramedViewer(kind: ViewerKind): boolean {
+  return kind === 'html' || kind === 'pdf';
+}
+
+/** The kinds drawn from the file URL by the app's own element. */
+export function isMediaViewer(kind: ViewerKind): kind is 'image' | 'video' | 'audio' {
+  return kind === 'image' || kind === 'video' || kind === 'audio';
 }
 
 /**

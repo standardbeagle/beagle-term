@@ -109,12 +109,12 @@ describe('ViewerOverlay (mounted)', () => {
     deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId: 'someone-else' });
     deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain' });
     await settle();
-    expect(el.querySelector('iframe')).toBeNull();
+    expect(el.querySelector('[data-testid="text-viewer"]')).toBeNull();
     expect(el.querySelector('.loading-state')).not.toBeNull();
 
     deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId });
     await settle();
-    expect(el.querySelector('iframe')).not.toBeNull();
+    expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
   });
 
   it('renders the preview in an empty sandbox pointing at the owner session file', async () => {
@@ -144,7 +144,9 @@ describe('ViewerOverlay (mounted)', () => {
     });
     await settle();
 
-    expect(el.querySelector('iframe')!.getAttribute('src')).toBe(
+    // A video plays in the app's own <video>, never a frame (which downloaded what it could not show).
+    expect(el.querySelector('iframe')).toBeNull();
+    expect(el.querySelector('video')!.getAttribute('src')).toBe(
       'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fclip.mkv&session=owner-sm');
   });
 
@@ -159,7 +161,7 @@ describe('ViewerOverlay (mounted)', () => {
     });
     await settle();
 
-    expect(el.querySelector('iframe')!.getAttribute('src')).toContain('/session-file?');
+    expect(el.querySelector('video')!.getAttribute('src')).toContain('/session-file?');
   });
 
   it('leaves no subscription behind and applies nothing after destroy', async () => {
@@ -262,8 +264,10 @@ describe('ViewerOverlay (mounted)', () => {
     });
     await settle();
 
-    expect(el.querySelector('iframe')!.getAttribute('src')).toContain(encodeURIComponent('/home/me/work/docs/notes.txt'));
-    expect(el.querySelector('.file-name')!.getAttribute('title')).toBe('/home/me/work/docs/notes.txt');
+    // The text is read by the resolved path, not the typed one.
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    expect(sentRequest('view:readFile').path).toBe('/home/me/work/docs/notes.txt');
+    expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
     // The cache is handed back first, so the remount the parent's pin causes renders from it.
     expect(onCacheChange).toHaveBeenCalledTimes(1);
     expect(onResolvedPath).toHaveBeenCalledWith('/home/me/work/docs/notes.txt');
@@ -278,8 +282,8 @@ describe('ViewerOverlay (mounted)', () => {
     const req = sentRequest('view:open');
     deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId: req.correlationId });
     await settle();
-    expect(el.querySelector('iframe')).not.toBeNull();
-    expect(onCacheChange).toHaveBeenCalledWith(expect.objectContaining({ resolvedViewer: 'iframe' }), 7);
+    expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
+    expect(onCacheChange).toHaveBeenCalledWith(expect.objectContaining({ resolvedViewer: 'text' }), 7);
   });
 
   it('fetches when it mounted with no cache, even if a cache lands before it starts', async () => {
@@ -353,6 +357,95 @@ describe('ViewerOverlay (mounted)', () => {
     deliver('view:info', { path: '/srv/gone.txt', exists: false, error: 'File not found', correlationId });
     await settle();
     expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+  });
+});
+
+/**
+ * "View shows an empty screen": text types Chromium will not render (TypeScript, C#, CSV, files
+ * with no extension) were pointed at a sandboxed frame, which tried to DOWNLOAD them — blocked by
+ * the sandbox, leaving a blank pane. A binary closed itself the moment it opened.
+ */
+describe('ViewerOverlay content (mounted)', () => {
+  const onClose = vi.fn();
+  const onCacheChange = vi.fn();
+  beforeEach(() => { onClose.mockReset(); onCacheChange.mockReset(); });
+
+  async function open(path: string, info: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+    const el = mountIn(ViewerOverlay as never, { filePath: path, sessionId: 'owner-sm', cache: null, onCacheChange, onClose, ...extra });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path, exists: true, correlationId, ...info });
+    await settle();
+    return el;
+  }
+
+  it('draws a source file as numbered lines read through its owner session', async () => {
+    const el = await open('/srv/c.cs', { viewerType: 'text', mimeType: 'text/x-csharp', size: 30 });
+    expect(el.querySelector('iframe')).toBeNull();
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    const read = sentRequest('view:readFile');
+    expect(read.sessionId).toBe('owner-sm');
+    deliver('view:fileContent', { path: '/srv/c.cs', content: 'class A {}\nclass B {}', correlationId: read.correlationId });
+    await settle();
+    const lines = [...el.querySelectorAll('.ln .tx')].map((n) => n.textContent);
+    expect(lines).toEqual(['class A {}', 'class B {}']);
+    expect(el.querySelector('.ln .no')?.textContent).toBe('1');
+  });
+
+  it('says when a file was cut short', async () => {
+    const el = await open('/srv/big.log', { viewerType: 'text', mimeType: 'text/plain' });
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    const read = sentRequest('view:readFile');
+    deliver('view:fileContent', { path: '/srv/big.log', content: 'x', truncated: true, totalSize: 9_000_000, correlationId: read.correlationId });
+    await settle();
+    expect(el.querySelector('.notice')?.textContent).toMatch(/first/i);
+  });
+
+  it('offers Edit, which hands the resolved path to the editor', async () => {
+    const onEdit = vi.fn();
+    const el = await open('/srv/c.cs', { viewerType: 'text', mimeType: 'text/x-csharp' }, { onEdit });
+    const edit = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Edit')!;
+    edit.click();
+    expect(onEdit).toHaveBeenCalledWith('/srv/c.cs');
+  });
+
+  it('a binary stays open on a details panel instead of closing itself', async () => {
+    const el = await open('/srv/app.exe', { viewerType: 'binary', mimeType: 'application/octet-stream', size: 2048 });
+    expect(onClose).not.toHaveBeenCalled();
+    const panel = el.querySelector('[data-testid="binary-panel"]')!;
+    expect(panel).not.toBeNull();
+    expect(panel.textContent).toContain('/srv/app.exe');
+    expect(panel.textContent).toContain('application/octet-stream');
+  });
+
+  it('"Open in default app" asks the owner session and shows a failure', async () => {
+    const el = await open('/srv/app.exe', { viewerType: 'binary', mimeType: 'application/octet-stream' });
+    [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Open in default app')!.click();
+    await settle();
+    const req = sentRequest('view:openExternal');
+    expect(req).toMatchObject({ path: '/srv/app.exe', sessionId: 'owner-sm' });
+    deliver('view:openExternal:result', { path: '/srv/app.exe', success: false, error: 'No application is associated' });
+    await settle();
+    expect(el.querySelector('[data-testid="binary-panel"]')?.textContent).toContain('No application is associated');
+  });
+
+  it('"Show as text" reads the binary in the text viewer', async () => {
+    const el = await open('/srv/blob.dat', { viewerType: 'binary', mimeType: 'application/octet-stream' });
+    [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Show as text')!.click();
+    await settle();
+    expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
+    await vi.waitFor(() => expect(sentRequest('view:readFile').path).toBe('/srv/blob.dat'), { timeout: 5000 });
+  });
+
+  it('an image is drawn by the app, fitted to the pane, from the file server', async () => {
+    const el = await open('/srv/e.png', {
+      viewerType: 'image', mimeType: 'image/png',
+      fileUrl: 'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fe.png&session=owner-sm'
+    });
+    expect(el.querySelector('iframe')).toBeNull();
+    const media = el.querySelector('[data-testid="media-viewer"]')!;
+    expect(media.getAttribute('data-kind')).toBe('image');
+    expect(media.querySelector('img')!.getAttribute('src')).toContain('/m/tok/session-file');
   });
 });
 

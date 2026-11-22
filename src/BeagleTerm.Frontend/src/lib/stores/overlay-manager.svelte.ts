@@ -17,6 +17,7 @@ import { sendLayoutCommand } from './layout-commands';
 import type { AiChatSession } from './ai-chat.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
+import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 
 /**
  * Drafts above this size are not persisted — the layout database is for bindings, not bulk
@@ -85,14 +86,27 @@ export interface OverlayManager {
   /** Close the viewer overlay. */
   closeViewer(overlay: DesktopOverlayState): void;
 
-  /** Open the file editor for a file path; a restored draft becomes the unsaved buffer. */
+  /**
+   * Open the file editor for a file path; a restored draft becomes the unsaved buffer.
+   * `returnFocus` is what keyboard focus goes back to when it closes (default: whatever has focus
+   * as it opens — see `focus-return.ts`).
+   */
   openEditor(
     overlay: DesktopOverlayState, filePath: string,
-    opts?: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity }
+    opts?: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null }
   ): void;
 
-  /** Open a viewer for a file path. */
-  openViewer(overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null }): void;
+  /** Open a viewer for a file path. `returnFocus` as for openEditor. */
+  openViewer(
+    overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null; returnFocus?: Element | null }
+  ): void;
+
+  /**
+   * The viewer's Edit button: close the viewer and open the editor on the same file and owner,
+   * handing over where focus returns — closing the editor goes back to the row the viewer was
+   * opened from, not to the viewer that no longer exists.
+   */
+  switchViewerToEditor(overlay: DesktopOverlayState, filePath: string): void;
 
   /**
    * The host resolved the open viewer's path to `resolvedPath`: pin the viewer, and its persisted
@@ -108,7 +122,7 @@ export interface OverlayManager {
   openDatabase(
     overlay: DesktopOverlayState,
     path: string,
-    opts?: { sessionManagerId?: string | null; ownerProcessId?: string | null }
+    opts?: { sessionManagerId?: string | null; ownerProcessId?: string | null; returnFocus?: Element | null }
   ): void;
 
   /** Close the database browser (its component closes the daemon connection on unmount). */
@@ -231,7 +245,12 @@ export function applyAgentRestore(
 export function createOverlayManager(onBackground: () => void): OverlayManager {
   const overlayStates = new Map<string, DesktopOverlayState>();
 
-  let _activeOverlay = $state<DesktopOverlayState | null>(null);
+  // Raw: this is a REFERENCE to one of `overlayStates`' objects and must stay that object. A deep
+  // `$state` wrapped it in a proxy, so `activeOverlay !== overlayStates.get(id)` — and everything
+  // keyed by the overlay object (focus returns) missed when opened through one and closed through
+  // the other: a View/Edit opened from a listing row never gave focus back. The object's own
+  // fields are runes already; the proxy added nothing but the second identity.
+  let _activeOverlay = $state.raw<DesktopOverlayState | null>(null);
 
   function getOrCreateOverlay(desktopId: string): DesktopOverlayState {
     let overlay = overlayStates.get(desktopId);
@@ -413,6 +432,45 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }
   }
 
+  /**
+   * Where focus returns when each layer of a desktop closes. Plain data (element refs plus a
+   * description that survives a re-render), never reactive state. Weak: an overlay state that is
+   * dropped takes its entries with it.
+   */
+  type FocusLayer = 'editor' | 'viewer' | 'database';
+  const focusReturns = new WeakMap<DesktopOverlayState, Partial<Record<FocusLayer, FocusReturn | null>>>();
+
+  /**
+   * Record where focus goes back to when `layer` closes. A layer that is already open keeps its
+   * first record: opening the viewer on another file from inside the viewer (a document's link)
+   * must still return to the row the viewer was first opened from.
+   */
+  function noteFocusReturn(overlay: DesktopOverlayState, layer: FocusLayer, alreadyOpen: boolean, explicit?: Element | null): void {
+    const entries = focusReturns.get(overlay) ?? {};
+    if (alreadyOpen && entries[layer] !== undefined && explicit === undefined) return;
+    entries[layer] = captureFocusReturn(explicit);
+    focusReturns.set(overlay, entries);
+  }
+
+  function takeFocusReturn(overlay: DesktopOverlayState, layer: FocusLayer): FocusReturn | null {
+    const entries = focusReturns.get(overlay);
+    const target = entries?.[layer] ?? null;
+    if (entries) delete entries[layer];
+    return target;
+  }
+
+  /**
+   * Focus back to what opened the layer — the row, the button, the menu's opener — or, when that
+   * is gone or was nothing, the command input. This is the one place every overlay close returns
+   * focus, so a widget gets it back without doing anything itself.
+   */
+  function returnFocus(overlay: DesktopOverlayState, layer: FocusLayer): void {
+    const target = takeFocusReturn(overlay, layer);
+    tick().then(() => {
+      if (!restoreFocusReturn(target)) overlay.terminalRef?.focusInput();
+    });
+  }
+
   function closeEditor(overlay: DesktopOverlayState): void {
     overlay.editingFilePath = null;
     overlay.editorOwnerProcessId = null;
@@ -421,7 +479,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.editorIdentity = null;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'editor');
-    tick().then(() => overlay.terminalRef?.focusInput());
+    returnFocus(overlay, 'editor');
   }
 
   function closeViewer(overlay: DesktopOverlayState): void {
@@ -431,7 +489,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'viewer');
-    tick().then(() => overlay.terminalRef?.focusInput());
+    returnFocus(overlay, 'viewer');
+  }
+
+  function switchViewerToEditor(overlay: DesktopOverlayState, filePath: string): void {
+    const ownerProcessId = overlay.viewerOwnerProcessId;
+    const handed = takeFocusReturn(overlay, 'viewer');
+    overlay.viewerFilePath = null;
+    overlay.viewerOwnerProcessId = null;
+    overlay.viewerCache = null;
+    overlay.viewerBinding += 1;
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) forgetOverlay(desktopId, 'viewer');
+    openEditor(overlay, filePath, { ownerProcessId });
+    const entries = focusReturns.get(overlay) ?? {};
+    entries.editor = handed;
+    focusReturns.set(overlay, entries);
   }
 
   /**
@@ -443,8 +516,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openEditor(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity } = {}
+    opts: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null } = {}
   ): void {
+    noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
@@ -499,8 +573,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * different file OR owner is a different resource, so the resolved-viewer cache is dropped.
    */
   function openViewer(
-    overlay: DesktopOverlayState, filePath: string, opts: { ownerProcessId?: string | null } = {}
+    overlay: DesktopOverlayState, filePath: string,
+    opts: { ownerProcessId?: string | null; returnFocus?: Element | null } = {}
   ): void {
+    noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
@@ -548,8 +624,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function openDatabase(
     overlay: DesktopOverlayState,
     path: string,
-    opts: { sessionManagerId?: string | null; ownerProcessId?: string | null } = {}
+    opts: { sessionManagerId?: string | null; ownerProcessId?: string | null; returnFocus?: Element | null } = {}
   ): void {
+    noteFocusReturn(overlay, 'database', overlay.database !== null, opts.returnFocus);
     const desktopId = desktopIdFor(overlay) ?? null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const foreground = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
@@ -569,7 +646,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   function closeDatabase(overlay: DesktopOverlayState): void {
     overlay.database = null;
-    tick().then(() => overlay.terminalRef?.focusInput());
+    returnFocus(overlay, 'database');
   }
 
   function releaseIframe(overlay: DesktopOverlayState): void {
@@ -635,6 +712,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     handlePtyRequest,
     closeEditor,
     closeViewer,
+    switchViewerToEditor,
     openEditor,
     openViewer,
     pinViewerPath,

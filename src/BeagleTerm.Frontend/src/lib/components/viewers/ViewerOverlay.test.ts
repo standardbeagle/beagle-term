@@ -5,8 +5,10 @@ import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-rout
  * Unit tests for ViewerOverlay viewer routing logic.
  *
  * Tests the resolveViewer function which maps backend viewerType + mimeType + filePath
- * to the viewer approach: 'tree' for structured data, 'iframe' for browser-native
- * rendering, or 'external' for OS shell fallback.
+ * to the viewer approach: 'tree' for structured data, 'text' for any other text (drawn by the
+ * app — never the frame, which downloads types Chromium will not render and so showed an empty
+ * pane), the app's own media elements, the frame only for HTML and PDF, and 'binary' for the
+ * no-preview panel.
  */
 
 describe('resolveViewer', () => {
@@ -28,78 +30,84 @@ describe('resolveViewer', () => {
     expect(resolveViewer('text', 'application/xml', 'page.xml')).toBe('tree');
   });
 
-  it('routes .jsonl to tree viewer', () => {
-    expect(resolveViewer('text', 'application/json', 'events.jsonl')).toBe('tree');
+  it('routes .jsonl / .ndjson to the text viewer (one document per line is not one tree)', () => {
+    expect(resolveViewer('text', 'application/x-ndjson', 'events.jsonl')).toBe('text');
+    expect(resolveViewer('text', 'application/x-ndjson', 'events.ndjson')).toBe('text');
   });
 
   it('routes .xsd to tree viewer', () => {
     expect(resolveViewer('text', 'application/xml', 'schema.xsd')).toBe('tree');
   });
 
-  // --- text viewerType: iframe for plain text ---
+  // --- text viewerType: the in-app text viewer ---
 
-  it('routes plain text files to iframe', () => {
-    expect(resolveViewer('text', 'text/plain', 'readme.txt')).toBe('iframe');
+  it('routes plain text files to the text viewer', () => {
+    expect(resolveViewer('text', 'text/plain', 'readme.txt')).toBe('text');
   });
 
-  it('routes .ts files to iframe', () => {
-    expect(resolveViewer('text', 'application/typescript', 'index.ts')).toBe('iframe');
+  it('routes .ts files to the text viewer (application/typescript is a download in a frame)', () => {
+    expect(resolveViewer('text', 'application/typescript', 'index.ts')).toBe('text');
+  });
+
+  it('routes CSV, logs and extensionless files the host sniffed as text to the text viewer', () => {
+    expect(resolveViewer('text', 'text/csv', 'b.csv')).toBe('text');
+    expect(resolveViewer('text', 'text/plain', 'g.log')).toBe('text');
+    expect(resolveViewer('text', 'text/plain', 'Makefile')).toBe('text');
+    expect(resolveViewer('text', 'text/plain', '.gitignore')).toBe('text');
+  });
+
+  it('routes HTML to the sandboxed frame (rendered inert, with a source toggle)', () => {
+    expect(resolveViewer('text', 'text/html', 'h.html')).toBe('html');
   });
 
   it('routes .md files to the Markdown viewer (rendered, with a raw toggle)', () => {
     expect(resolveViewer('text', 'text/markdown', 'README.md')).toBe('markdown');
   });
 
-  it('routes .cs files to iframe', () => {
-    expect(resolveViewer('text', 'text/x-csharp', 'Program.cs')).toBe('iframe');
+  it('routes .cs files to the text viewer', () => {
+    expect(resolveViewer('text', 'text/x-csharp', 'Program.cs')).toBe('text');
   });
 
   // --- image viewerType ---
 
-  it('routes image files to iframe', () => {
-    expect(resolveViewer('image', 'image/png', 'photo.png')).toBe('iframe');
+  it('routes image files to the image viewer', () => {
+    expect(resolveViewer('image', 'image/png', 'photo.png')).toBe('image');
   });
 
-  it('routes svg to iframe', () => {
-    expect(resolveViewer('image', 'image/svg+xml', 'icon.svg')).toBe('iframe');
+  it('routes svg to the image viewer (an <img> never runs its script)', () => {
+    expect(resolveViewer('image', 'image/svg+xml', 'icon.svg')).toBe('image');
   });
 
   // --- media viewerType ---
 
-  it('routes video mime to iframe', () => {
-    expect(resolveViewer('media', 'video/mp4', 'clip.mp4')).toBe('iframe');
+  it('routes video mime to the video viewer', () => {
+    expect(resolveViewer('media', 'video/mp4', 'clip.mp4')).toBe('video');
+    expect(resolveViewer('media', 'video/webm', 'movie.webm')).toBe('video');
   });
 
-  it('routes audio mime to iframe', () => {
-    expect(resolveViewer('media', 'audio/mpeg', 'song.mp3')).toBe('iframe');
+  it('routes audio mime to the audio viewer', () => {
+    expect(resolveViewer('media', 'audio/mpeg', 'song.mp3')).toBe('audio');
+    expect(resolveViewer('media', 'audio/ogg', 'sound.ogg')).toBe('audio');
   });
 
-  it('routes webm video to iframe', () => {
-    expect(resolveViewer('media', 'video/webm', 'movie.webm')).toBe('iframe');
-  });
-
-  it('routes ogg audio to iframe', () => {
-    expect(resolveViewer('media', 'audio/ogg', 'sound.ogg')).toBe('iframe');
-  });
-
-  it('routes unknown media mime to external', () => {
-    expect(resolveViewer('media', 'application/octet-stream', 'unknown.bin')).toBe('external');
+  it('routes unknown media mime to the no-preview panel', () => {
+    expect(resolveViewer('media', 'application/octet-stream', 'unknown.bin')).toBe('binary');
   });
 
   // --- pdf viewerType ---
 
-  it('routes pdf to iframe', () => {
-    expect(resolveViewer('pdf', 'application/pdf', 'doc.pdf')).toBe('iframe');
+  it('routes pdf to the frame', () => {
+    expect(resolveViewer('pdf', 'application/pdf', 'doc.pdf')).toBe('pdf');
   });
 
   // --- binary / unknown viewerType ---
 
-  it('routes binary files to external', () => {
-    expect(resolveViewer('binary', 'application/octet-stream', 'app.exe')).toBe('external');
+  it('routes binary files to the no-preview panel (it no longer closes itself)', () => {
+    expect(resolveViewer('binary', 'application/octet-stream', 'app.exe')).toBe('binary');
   });
 
-  it('routes unknown viewerType to external', () => {
-    expect(resolveViewer('unknown', 'application/x-custom', 'file.dat')).toBe('external');
+  it('routes unknown viewerType to the no-preview panel', () => {
+    expect(resolveViewer('unknown', 'application/x-custom', 'file.dat')).toBe('binary');
   });
 });
 

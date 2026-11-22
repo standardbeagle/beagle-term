@@ -289,13 +289,12 @@ test.describe('relative paths, Markdown and text encoding', () => {
     await closeViewer(page);
   });
 
-  test('a UTF-8 text file opens in the preview without mojibake', async ({ page }) => {
+  test('a UTF-8 text file opens in the text viewer without mojibake', async ({ page }) => {
     await cdIntoDocs(page);
     await openViewer(page, 'notes.txt');
 
-    const frame = viewerLayer(page).locator('iframe.viewer-iframe');
-    await expect(frame).toBeVisible({ timeout: 15_000 });
-    const body = viewerLayer(page).frameLocator('iframe.viewer-iframe').locator('body');
+    const body = viewerLayer(page).locator('[data-testid="text-viewer"] .body');
+    await expect(body).toBeVisible({ timeout: 15_000 });
     await expect(body).toContainText('héllo → 世界 🚀', { timeout: 15_000 });
     await expect(body).toContainText('├── src');
     await expect(body).toContainText('e2e-text-tail-marker');
@@ -312,5 +311,59 @@ test.describe('relative paths, Markdown and text encoding', () => {
     await expect(viewerError(page)).toBeVisible({ timeout: 10_000 });
     await expect(viewerError(page)).toHaveText(/not found/i);
     await expect(markdownViewer(page)).toHaveCount(0);
+  });
+});
+
+/**
+ * "View shows an empty screen for many file types." Every text type was pointed at a sandboxed
+ * frame, and Chromium DOWNLOADS what it will not render inline (application/typescript, text/csv,
+ * octet-stream for a file with no extension) — the sandbox blocks the download and the pane stays
+ * blank. A tiny image sat at its natural 4x4 pixels in a corner, and a binary closed itself. The
+ * app now draws text and media itself; only HTML and PDF use the frame.
+ */
+test.describe('every file type shows something', () => {
+  // 4x4 opaque red PNG.
+  const PNG_4X4 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC',
+    'base64');
+
+  const textBody = (page: Page) => viewerLayer(page).locator('[data-testid="text-viewer"] .body');
+
+  for (const [name, content, marker] of [
+    ['Program.cs', 'class Program { static void Main() {} } // e2e-cs-marker\n', 'e2e-cs-marker'],
+    ['index.ts', 'export const x = 1; // e2e-ts-marker\n', 'e2e-ts-marker'],
+    ['table.csv', 'a,b\n1,e2e-csv-marker\n', 'e2e-csv-marker'],
+    ['Makefile', 'all:\n\techo e2e-make-marker\n', 'e2e-make-marker'],
+  ] as const) {
+    test(`${name} opens as text, not a blank frame`, async ({ page }) => {
+      await openViewer(page, writeFixture(name, content));
+      await expect(textBody(page)).toContainText(marker, { timeout: 15_000 });
+      await expect(viewerLayer(page).locator('iframe')).toHaveCount(0);
+      await closeViewer(page);
+    });
+  }
+
+  test('a tiny image is drawn scaled up, loaded from the file server', async ({ page }) => {
+    const path = fixturePath('dot.png');
+    writeFileSync(path, PNG_4X4);
+    await openViewer(page, path);
+    const img = viewerLayer(page).locator('[data-testid="media-viewer"][data-kind="image"] img');
+    await expect(img).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 15_000 }).toBe(4);
+    const box = await img.boundingBox();
+    expect(box!.width).toBeGreaterThan(32);
+    await closeViewer(page);
+  });
+
+  test('a binary stays open on a details panel that offers the text view', async ({ page }) => {
+    const path = fixturePath('blob.bin');
+    writeFileSync(path, Buffer.from([0, 1, 2, 3, 0xff, 0xfe, 0, 0, 0x42]));
+    await openViewer(page, path);
+    const panel = viewerLayer(page).locator('[data-testid="binary-panel"]');
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    await expect(panel).toContainText('blob.bin');
+    await panel.getByRole('button', { name: 'Show as text' }).click();
+    await expect(viewerLayer(page).locator('[data-testid="text-viewer"]')).toBeVisible();
+    await closeViewer(page);
   });
 });

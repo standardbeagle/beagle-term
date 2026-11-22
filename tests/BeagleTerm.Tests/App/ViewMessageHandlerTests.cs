@@ -62,11 +62,64 @@ public class ViewMessageHandlerTests
     [InlineData("application/xml", "text")]
     [InlineData("application/javascript", "text")]
     [InlineData("application/typescript", "text")]
+    [InlineData("application/x-ndjson", "text")]
+    [InlineData("application/ld+json", "text")]
     [InlineData("application/zip", "binary")]
     [InlineData("application/octet-stream", "binary")]
     public void GetViewerType_ClassifiesCorrectly(string mimeType, string expected)
     {
         Assert.Equal(expected, ViewMessageHandler.GetViewerType(mimeType));
+    }
+
+    // ---- TextSniffer (files whose extension says nothing) ----
+
+    [Fact]
+    public void Sniffer_AsciiAndUtf8_AreText()
+    {
+        Assert.True(TextSniffer.LooksLikeText(System.Text.Encoding.UTF8.GetBytes("all:\n\tdotnet build\n")));
+        Assert.True(TextSniffer.LooksLikeText(System.Text.Encoding.UTF8.GetBytes("├── café 🚀\r\n")));
+        Assert.True(TextSniffer.LooksLikeText(Array.Empty<byte>()));
+    }
+
+    [Fact]
+    public void Sniffer_NulBytesOrInvalidUtf8_AreBinary()
+    {
+        Assert.False(TextSniffer.LooksLikeText(new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F', 0x02, 0x01, 0x00 }));
+        Assert.False(TextSniffer.LooksLikeText(new byte[] { (byte)'a', 0xC3, 0x28, (byte)'b' }));
+    }
+
+    [Fact]
+    public void Sniffer_Utf16WithBom_IsText()
+    {
+        var bytes = new byte[] { 0xFF, 0xFE }.Concat(System.Text.Encoding.Unicode.GetBytes("hello")).ToArray();
+        Assert.True(TextSniffer.LooksLikeText(bytes));
+    }
+
+    [Fact]
+    public void Sniffer_ForgivesASequenceCutAtTheEndOfAFullSlice()
+    {
+        // The slice is the file's head, and may end inside a multi-byte character.
+        var text = new string('a', TextSniffer.SniffBytes - 1) + "é"; // é is two bytes
+        var head = System.Text.Encoding.UTF8.GetBytes(text)[..TextSniffer.SniffBytes];
+        Assert.True(TextSniffer.LooksLikeText(head));
+    }
+
+    [Fact]
+    public void Sniffer_MostlyControlBytes_IsBinary()
+    {
+        var bytes = Enumerable.Range(0, 200).Select(i => (byte)(i % 2 == 0 ? 0x01 : 'a')).ToArray();
+        Assert.False(TextSniffer.LooksLikeText(bytes));
+    }
+
+    [Theory]
+    [InlineData("Makefile", false)]
+    [InlineData(".gitignore", false)]
+    [InlineData("data.jsonl", false)]
+    [InlineData("app.exe", true)]
+    [InlineData("notes.TXT", true)]
+    public void IsKnownExtension_OnlyForTableEntries(string path, bool expected)
+    {
+        Assert.Equal(expected, MimeTypes.IsKnownExtension(path));
     }
 
     // ---- ViewMessageHandler.PathContainsTraversal ----

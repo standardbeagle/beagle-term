@@ -6,7 +6,9 @@
  */
 export type DataFormat = 'json' | 'yaml' | 'xml';
 
-const JSON_EXTENSIONS = ['json', 'jsonl', 'json5'];
+// Not `jsonl` / `ndjson`: JSON Lines is one document per line, which the tree parses as a single
+// document and fails on the second line. It reads as text.
+const JSON_EXTENSIONS = ['json', 'json5'];
 const YAML_EXTENSIONS = ['yaml', 'yml'];
 const XML_EXTENSIONS = ['xml', 'xsl', 'xsd', 'svg'];
 

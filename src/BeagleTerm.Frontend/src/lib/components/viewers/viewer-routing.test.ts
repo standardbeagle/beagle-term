@@ -35,8 +35,8 @@ describe('resolveViewer: Markdown', () => {
     expect(isMarkdownPath('/d/a.md.txt')).toBe(false);
   });
 
-  it('keeps plain text in the iframe and structured data in the tree', () => {
-    expect(resolveViewer('text', 'text/plain', '/d/notes.txt')).toBe('iframe');
+  it('keeps plain text in the text viewer and structured data in the tree', () => {
+    expect(resolveViewer('text', 'text/plain', '/d/notes.txt')).toBe('text');
     expect(resolveViewer('text', 'application/json', '/d/a.json')).toBe('tree');
   });
 });

@@ -245,7 +245,7 @@
     onClose={() => {}}
   />
 {:else}
-  <div class="overlay-layer" class:hidden={hasOverlay}>
+  <div class="overlay-layer terminal-layer" class:hidden={hasOverlay}>
     {#if !showReconnectBanner && activeConnectionKey && activeOlderServer}
       <!-- Attached to an OLDER session server because nobody approved replacing it. Said out loud,
            with a way out: an unanswered prompt used to read as the user's decline and left them on
@@ -455,6 +455,7 @@
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
       onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId })}
+      onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
     />
     {/key}
   </div>

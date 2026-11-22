@@ -90,6 +90,20 @@ internal sealed class ViewMessageHandler : IMessageHandler
             var mimeType = MimeTypes.GetMimeType(canonical);
             var viewerType = GetViewerType(mimeType);
 
+            // An extension the table does not know (Makefile, .gitignore, .jsonl, .kdl, a script
+            // with no extension) is not evidence of a binary: most such files are text. Ask the
+            // host for the head of the file and decide from the bytes. A file the table names as a
+            // binary type (.exe, .zip) is not sniffed — the extension already answered.
+            if (viewerType == "binary" && !MimeTypes.IsKnownExtension(canonical))
+            {
+                var (head, _, _, headError) = await context.Files.ServeRangeAsync(canonical, 0, TextSniffer.SniffBytes);
+                if (headError is null && head is not null && TextSniffer.LooksLikeText(head))
+                {
+                    mimeType = "text/plain";
+                    viewerType = "text";
+                }
+            }
+
             // Every preview loads from the loopback file server. It answers Range requests (a video
             // seeks, a file past the whole-file cap plays) and, unlike the packaged page's custom
             // scheme, it serves asynchronously off the window's UI thread: a custom-scheme request is
@@ -264,10 +278,57 @@ internal sealed class ViewMessageHandler : IMessageHandler
         if (mimeType == "application/pdf")
             return "pdf";
         if (mimeType == "application/json" || mimeType == "application/xml" ||
-            mimeType == "application/javascript" || mimeType == "application/typescript")
+            mimeType == "application/javascript" || mimeType == "application/typescript" ||
+            mimeType == "application/x-ndjson" || mimeType == "application/toml" ||
+            mimeType.EndsWith("+json", StringComparison.Ordinal) || mimeType.EndsWith("+xml", StringComparison.Ordinal))
             return "text";
 
         return "binary";
+    }
+}
+
+/// <summary>
+/// Decides from a file's first bytes whether it is text. Used only for a file whose extension
+/// says nothing (no extension, or one the MIME table does not list).
+/// </summary>
+internal static class TextSniffer
+{
+    /// <summary>How much of the file's head is read to decide.</summary>
+    public const int SniffBytes = 8192;
+
+    public static bool LooksLikeText(ReadOnlySpan<byte> head)
+    {
+        if (head.Length == 0) return true; // an empty file is an empty text file
+        // A byte-order mark says so outright (UTF-16 text is full of NULs, so check this first).
+        if (head.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) return true;
+        if (head.StartsWith(new byte[] { 0xFF, 0xFE }) || head.StartsWith(new byte[] { 0xFE, 0xFF })) return true;
+        if (head.IndexOf((byte)0) >= 0) return false;
+
+        // Valid UTF-8 (ASCII included) is text. The slice may end inside a multi-byte sequence,
+        // so up to three trailing bytes of an incomplete sequence are forgiven.
+        var decoder = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true);
+        for (var trim = 0; trim <= 3 && trim < head.Length; trim++)
+        {
+            try
+            {
+                decoder.GetCharCount(head[..^trim]);
+                return ControlRatioOk(head);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                if (head.Length < SniffBytes) return false; // the whole file, so no truncation to forgive
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Text has few control characters besides tab, newline, carriage return, form feed and escape.</summary>
+    private static bool ControlRatioOk(ReadOnlySpan<byte> head)
+    {
+        var control = 0;
+        foreach (var b in head)
+            if (b < 0x20 && b is not ((byte)'\t' or (byte)'\n' or (byte)'\r' or 0x0C or 0x1B)) control++;
+        return control * 100 <= head.Length * 2;
     }
 }
 
@@ -370,6 +431,13 @@ internal static class MimeTypes
         [".exe"] = "application/octet-stream",
         [".so"] = "application/octet-stream",
     };
+
+    /// <summary>True when the table names the file's extension (whatever type it maps to).</summary>
+    public static bool IsKnownExtension(string filePath)
+    {
+        var ext = Path.GetExtension(filePath);
+        return !string.IsNullOrEmpty(ext) && ExtensionMap.ContainsKey(ext);
+    }
 
     public static string GetMimeType(string filePath)
     {

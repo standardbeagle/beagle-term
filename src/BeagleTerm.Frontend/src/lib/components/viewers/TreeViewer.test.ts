@@ -20,7 +20,8 @@ import { detectFormat, buildTree, filterTree, countNodes, formatSize, buildJsonP
 describe('TreeViewer detectFormat', () => {
   it('detects JSON extensions', () => {
     expect(detectFormat('data.json')).toBe('json');
-    expect(detectFormat('log.jsonl')).toBe('json');
+    // One JSON document per line is not one tree: JSON Lines reads as text.
+    expect(detectFormat('log.jsonl')).toBeNull();
     expect(detectFormat('config.json5')).toBe('json');
   });
 

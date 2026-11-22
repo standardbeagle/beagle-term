@@ -46,6 +46,8 @@ export interface ViewerCache {
   /** Whether `content` is a prefix of the file, and the file's real size in bytes. */
   truncated?: boolean;
   totalSize?: number;
+  /** The host's MIME type for the file (`view:info`), shown by the no-preview panel. */
+  mimeType?: string;
 }
 
 /**

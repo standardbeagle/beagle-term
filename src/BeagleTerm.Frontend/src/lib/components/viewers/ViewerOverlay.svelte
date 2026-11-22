@@ -1,9 +1,15 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
   import { onMount, flushSync, untrack } from 'svelte';
-  import { send } from '$lib/stores/messages';
+  import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
-  import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-routing';
+  import { transferStore } from '$lib/stores/transfer.svelte';
+  import { isTransferEligible } from '$lib/utils/source';
+  import {
+    resolveViewer, buildSessionFileUrl, iframeSandbox, isFramedViewer, isMediaViewer,
+  } from './viewer-routing';
+  import TextViewer from './TextViewer.svelte';
+  import MediaViewer from './MediaViewer.svelte';
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -50,11 +56,13 @@
     onOpenUrl?: (url: string) => void;
     /** Open another file on the same host (a document's relative link), by absolute path. */
     onOpenFile?: (path: string) => void;
+    /** Open this file in the editor instead (the text viewer's Edit button), by absolute path. */
+    onEdit?: (path: string) => void;
   }
 
   let {
     filePath, sessionId = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
-    onOpenFile,
+    onOpenFile, onEdit,
   }: Props = $props();
 
   // Hidden desktops stay mounted; this says whether ours is the one on screen.
@@ -66,8 +74,11 @@
   // file's viewer saving as it was torn down) skip the fetch while the spinner waited for it.
   const mountedCache = untrack(() => cache);
 
-  function cachedResolvedViewer() {
-    return (mountedCache?.resolvedViewer as ViewerKind) ?? null;
+  const VIEWER_KINDS: readonly string[] = ['tree', 'markdown', 'text', 'html', 'image', 'video', 'audio', 'pdf', 'binary'];
+  /** The cached kind, if it is one this build draws (an older build cached 'iframe' / 'external'). */
+  function cachedResolvedViewer(): ViewerKind | null {
+    const kind = mountedCache?.resolvedViewer;
+    return kind && VIEWER_KINDS.includes(kind) ? (kind as ViewerKind) : null;
   }
 
   function cachedIframeUrl() {
@@ -78,6 +89,13 @@
   let error = $state<string | null>(null);
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
   let iframeUrl = $state(cachedIframeUrl());
+  let mimeType = $state(mountedCache?.mimeType ?? '');
+  let fileSize = $state<number | null>(mountedCache?.totalSize ?? null);
+  /** An HTML page shown as its source, or a binary file the user asked to read as text anyway. */
+  let asText = $state(false);
+  /** What "Open in default app" answered, when it failed. */
+  let externalError = $state<string | null>(null);
+  let externalPending = $state(false);
   // Fixed for the life of the instance: the parent keys it on (owner, path).
   const boundBinding = untrack(() => binding);
   function saveCache(next: ViewerCache | null) {
@@ -111,7 +129,7 @@
     const owner = sessionId;
 
     // If we already have cached viewer resolution, skip the fetch
-    if (!mountedCache?.resolvedViewer) {
+    if (!cachedResolvedViewer()) {
       void (async () => {
         // Matched by correlation id (never by path: two viewers of the same path on different
         // hosts would swap answers), bound to the owner's session, aborted when we unmount.
@@ -143,14 +161,11 @@
         const resolved = typeof payload.path === 'string' && payload.path ? payload.path : path;
         const viewer = resolveViewer(payload.viewerType ?? 'binary', payload.mimeType ?? '', resolved);
 
-        if (viewer === 'external') {
-          send('view:openExternal', { path: resolved, sessionId: owner ?? undefined });
-          onClose();
-          return;
-        }
-
+        // A binary file used to be handed to the OS here and the viewer closed at once — which on
+        // a remote host (nothing to open locally) or for a type with no handler looked like a
+        // viewer that flashed and showed nothing. It now stays open and says what the file is.
         let url = '';
-        if (viewer === 'iframe') {
+        if (isFramedViewer(viewer) || isMediaViewer(viewer)) {
           // From the backend's loopback file server when it offers one: it answers Range requests
           // (a video seeks, a file past the whole-file cap plays) and serves off the window's UI
           // thread. The page route is the fallback; in the packaged app it is answered on that thread.
@@ -160,6 +175,8 @@
 
         resolvedPath = resolved;
         resolvedViewer = viewer;
+        mimeType = payload.mimeType ?? '';
+        fileSize = typeof payload.size === 'number' ? payload.size : null;
         flushSync();
 
         // Initialize cache with resolved viewer info
@@ -167,6 +184,8 @@
           resolvedViewer: viewer,
           iframeUrl: url,
           fileUrl: typeof payload.fileUrl === 'string' && payload.fileUrl ? payload.fileUrl : undefined,
+          mimeType: mimeType || undefined,
+          totalSize: fileSize ?? undefined,
           content: '',
           searchTerm: '',
           scrollTop: 0,
@@ -212,8 +231,38 @@
 
   onMount(() => {
     window.addEventListener('keydown', handleKeydown);
-    return () => window.removeEventListener('keydown', handleKeydown);
+    // A broadcast, matched by path: the reply carries no request id.
+    const unsub = on('view:openExternal:result', (p: { path?: string; success?: boolean; error?: string }) => {
+      if (!externalPending || p.path !== resolvedPath) return;
+      externalPending = false;
+      externalError = p.success ? null : (p.error || 'Could not open the file');
+      flushSync();
+    });
+    return () => {
+      window.removeEventListener('keydown', handleKeydown);
+      unsub();
+    };
   });
+
+  function openExternally() {
+    externalError = null;
+    externalPending = true;
+    send('view:openExternal', { path: resolvedPath, sessionId: sessionId ?? undefined });
+  }
+
+  const canDownload = $derived(isTransferEligible(sessionId ?? undefined));
+  function download() {
+    if (!sessionId) return;
+    void transferStore.run('transfer:download', { path: resolvedPath, sessionManagerId: sessionId });
+  }
+
+  function sizeLabel(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  const editHandler = $derived(onEdit ? () => onEdit(resolvedPath) : undefined);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -273,18 +322,32 @@
           <button type="button" class="close-btn" onclick={handleClose}>Close</button>
         </div>
       {/await}
-    {:else if resolvedViewer === 'iframe'}
+    {:else if resolvedViewer === 'text' || ((resolvedViewer === 'html' || resolvedViewer === 'binary') && asText)}
+      <TextViewer
+        filePath={resolvedPath}
+        {sessionId}
+        {cache}
+        onCacheChange={saveCache}
+        onClose={handleClose}
+        onEdit={editHandler}
+        altView={resolvedViewer === 'html'
+          ? { label: 'Rendered', title: 'Show the rendered page', onSelect: () => (asText = false) }
+          : resolvedViewer === 'binary'
+            ? { label: 'Details', title: 'Back to the file details', onSelect: () => (asText = false) }
+            : undefined}
+      />
+    {:else if resolvedViewer && isMediaViewer(resolvedViewer)}
+      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} />
+    {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
       <div class="iframe-viewer">
         <div class="viewer-header">
           <span class="file-name" title={resolvedPath}>{fileName}</span>
-          <button
-            type="button"
-            class="close-btn"
-            onclick={handleClose}
-            title="Close (Esc)"
-          >
-            Close
-          </button>
+          <span class="hdr-actions">
+            {#if resolvedViewer === 'html'}
+              <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
+            {/if}
+            <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
+          </span>
         </div>
         <iframe
           src={iframeUrl}
@@ -292,6 +355,35 @@
           class="viewer-iframe"
           sandbox={iframeSandbox(resolvedPath)}
         ></iframe>
+      </div>
+    {:else if resolvedViewer === 'binary'}
+      <div class="iframe-viewer">
+        <div class="viewer-header">
+          <span class="file-name" title={resolvedPath}>{fileName}</span>
+          <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
+        </div>
+        <div class="binary-panel" data-testid="binary-panel">
+          <div class="binary-icon" aria-hidden="true">⬚</div>
+          <div class="binary-title">No preview for {fileName}</div>
+          <dl class="binary-facts">
+            <dt>Type</dt><dd>{mimeType || 'unknown'}</dd>
+            {#if fileSize !== null}<dt>Size</dt><dd>{sizeLabel(fileSize)}</dd>{/if}
+            <dt>Path</dt><dd class="path">{resolvedPath}</dd>
+          </dl>
+          <div class="binary-actions">
+            <button type="button" class="close-btn" onclick={openExternally} disabled={externalPending}>Open in default app</button>
+            {#if canDownload}
+              <button type="button" class="close-btn" onclick={download}>Download</button>
+            {/if}
+            <button type="button" class="close-btn" onclick={() => (asText = true)}>Show as text</button>
+            {#if editHandler}
+              <button type="button" class="close-btn" onclick={editHandler}>Edit</button>
+            {/if}
+          </div>
+          {#if externalError}
+            <div class="error-message" role="alert">{externalError}</div>
+          {/if}
+        </div>
       </div>
     {/if}
   </div>
@@ -361,6 +453,20 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .hdr-actions { display: flex; gap: var(--spacing-xs); }
+
+  .binary-panel {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: var(--spacing-sm); padding: var(--spacing-md); font-family: var(--font-mono); color: var(--fg-secondary);
+  }
+  .binary-icon { font-size: 48px; color: var(--fg-muted); }
+  .binary-title { color: var(--fg-primary); font-weight: 500; }
+  .binary-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 0.85em; max-width: 100%; }
+  .binary-facts dt { color: var(--fg-muted); text-align: right; }
+  .binary-facts dd { margin: 0; overflow-wrap: anywhere; }
+  .binary-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); justify-content: center; margin-top: var(--spacing-sm); }
+  .close-btn:disabled { opacity: 0.5; cursor: default; }
 
   .viewer-iframe {
     flex: 1;
