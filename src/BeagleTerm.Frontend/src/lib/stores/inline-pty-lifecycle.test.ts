@@ -41,6 +41,7 @@ import { dockStore } from './dock.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 import { frontKindOf } from '$lib/utils/placeholder';
 import { processSuspension } from './process-suspension.svelte';
+import { interruptions } from './interruptions.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -950,6 +951,83 @@ describe('the front after a tile ends', () => {
     desktopStore.backgroundProcess('d1', 'tile-1');
 
     expect(front()).toBe('d1-p0');
+  });
+});
+
+/**
+ * Clearing a process off a desktop by hand is cleanup of what is already gone — never a stop. The
+ * only removal there was (killProcess) ends running work, so ended processes and "session lost"
+ * cards piled up with nothing safe to click.
+ */
+describe('clearing a gone process off the desktop', () => {
+  const tileOf = (id: string) => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === id);
+
+  function spawnTile(tileId: string) {
+    desktopStore.createPtyProcess('d1', 'claude', [], 'sm-tile', undefined, tileId, tileId);
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
+    emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
+  }
+
+  beforeEach(() => interruptions.reset());
+
+  it('refuses a running process: nothing is removed and nothing is stopped', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    mockSend.mockClear();
+
+    expect(desktopStore.canDismissProcess('d1', 'tile-1')).toBe(false);
+    expect(desktopStore.canDismissProcess('d1', 'd1-p0')).toBe(false);
+    expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(false);
+
+    expect(tileOf('tile-1')).toBeDefined();
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:removeProcess')).toEqual([]);
+  });
+
+  it('removes an exited tile without sending a kill', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 0 });
+    mockSend.mockClear();
+
+    expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(true);
+
+    expect(tileOf('tile-1')).toBeUndefined();
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:removeProcess')).toEqual([expect.objectContaining({ processId: 'tile-1' })]);
+  });
+
+  it('removes a tile whose session a daemon restart took, retiring its record through the reporter', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    expect(tileOf('tile-1')?.daemonProcessId).toBe('process:tile-1');
+    const retire = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-tile', sessionIds: ['process:tile-1'], reason: 'daemon-restarted',
+      ownerProcessId: 'tile-1', retire
+    });
+    mockSend.mockClear();
+
+    expect(desktopStore.canDismissProcess('d1', 'tile-1')).toBe(true);
+    expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(true);
+
+    expect(retire).toHaveBeenCalledWith('process:tile-1');
+    expect(interruptions.forOwner('tile-1')).toBeUndefined();
+    expect(tileOf('tile-1')).toBeUndefined();
+    expect(sent('process:kill')).toEqual([]);
+  });
+
+  it('refuses an ended process that still holds a running inline terminal', () => {
+    restoreTwoDesktops();
+    startInlinePty('process:htop');
+    const d1p0 = desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'd1-p0')!;
+    // However the PowerShell process came to be marked ended, a live terminal in it keeps it.
+    d1p0.state = 'exited';
+
+    expect(desktopStore.canDismissProcess('d1', 'd1-p0')).toBe(false);
+    expect(desktopStore.dismissProcess('d1', 'd1-p0')).toBe(false);
   });
 });
 

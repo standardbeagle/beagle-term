@@ -1758,6 +1758,8 @@ function createDesktopStore() {
     backgroundProcess: proc.backgroundProcess,
     foregroundProcess: proc.foregroundProcess,
     killProcess: proc.killProcess,
+    canDismissProcess: proc.canDismissProcess,
+    dismissProcess: proc.dismissProcess,
     closePtySession: proc.closePtySession,
     detachPtySession: proc.detachPtySession,
     reattachPtySession: proc.reattachPtySession,

@@ -5,6 +5,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { uriHost } from '$lib/utils/source';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { clearActionFor } from '$lib/stores/process-clear';
   import ContextMenu from './ContextMenu.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
 
@@ -146,6 +147,8 @@
     {@const isDisconnected = smState === 'disconnected' || smState === 'failed'}
     {@const procHostname = procSm?.connectionUri ? uriHost(procSm.connectionUri) : undefined}
     {@const procKind = procSm?.connectionKind}
+    {@const clear = clearActionFor(desktop.id, process.id)}
+    <span class="process-tab-group" class:active={process.id === desktop.foregroundProcessId}>
     <button
       class="process-tab"
       class:active={process.id === desktop.foregroundProcessId}
@@ -176,6 +179,14 @@
       {/if}
       <span class="process-duration">{formatDuration(process.startedAt)}</span>
     </button>
+    {#if clear}
+      <!-- Only for what is already gone (process-clear.ts) — never a stop, so it is never on a
+           running process's tab. -->
+      <button type="button" class="process-tab-clear" data-testid="process-tab-clear"
+        title={clear.label} aria-label={`${clear.label}: ${process.name}`}
+        onclick={clear.run}>&#215;</button>
+    {/if}
+    </span>
   {/each}
   <button class="new-process-btn" onclick={onNewProcess} title="New process">+</button>
 </div>
@@ -219,6 +230,33 @@
     font-family: var(--font-mono);
     font-size: calc(var(--font-size) * 0.85);
     transition: color 0.1s, border-color 0.1s;
+  }
+
+  .process-tab-group {
+    display: flex;
+    align-items: stretch;
+  }
+
+  .process-tab-clear {
+    display: flex;
+    align-items: center;
+    padding: 0 6px 0 0;
+    margin-left: -4px;
+    background: transparent;
+    border: none;
+    border-top: 2px solid transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .process-tab-group.active .process-tab-clear {
+    border-top-color: var(--accent-green);
+  }
+
+  .process-tab-clear:hover,
+  .process-tab-clear:focus-visible {
+    color: var(--intent-error);
   }
 
   .process-tab:hover {

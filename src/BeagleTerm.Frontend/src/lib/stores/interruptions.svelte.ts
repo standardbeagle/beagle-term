@@ -205,6 +205,16 @@ function createInterruptionStore() {
       return found;
     },
 
+    /** Every session under this process still marked lost to a daemon restart. */
+    restartCasualtiesFor(ownerProcessId: string): string[] {
+      const ids = new Set<string>();
+      for (const i of interruptions) {
+        if (i.ownerProcessId !== ownerProcessId) continue;
+        for (const id of i.sessionIds) if (lostSessions.get(id) === 'daemon-restarted') ids.add(id);
+      }
+      return [...ids];
+    },
+
     /**
      * Records an interruption. A report with no sessions is dropped: an interruption nobody
      * noticed is not worth a banner, and an empty one would still render "0 sessions".

@@ -33,6 +33,14 @@
     /** Focus it without undocking. */
     onActivate: () => void;
     onContextMenu?: (e: MouseEvent) => void;
+    /**
+     * Clears what is already gone, never a stop: removes the card's process when it has exited or
+     * lost its own session, or — for a live process — dismisses the terminals in it a daemon
+     * restart took. Absent when there is nothing gone to clear.
+     */
+    onClear?: () => void;
+    /** What `onClear` does, for its tooltip. */
+    clearLabel?: string;
   }
 
   let {
@@ -43,7 +51,9 @@
     collapsed,
     onRestore,
     onActivate,
-    onContextMenu
+    onContextMenu,
+    onClear,
+    clearLabel = 'Close'
   }: Props = $props();
 
   /**
@@ -223,6 +233,19 @@
         onRestore();
       }}
     >&#8599;</button>
+    {#if onClear}
+      <button
+        type="button"
+        class="dock-clear"
+        data-testid="dock-clear"
+        title={clearLabel}
+        aria-label={`${clearLabel}: ${process.name}`}
+        onclick={(e) => {
+          e.stopPropagation();
+          onClear();
+        }}
+      >&#215;</button>
+    {/if}
   {/if}
 
   {#if showPreview && progressState && progressState !== 'clear'}
@@ -434,6 +457,23 @@
     opacity: 0;
     padding: 0 2px;
     font-size: 12px;
+  }
+
+  .dock-clear {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.6;
+    padding: 0 2px;
+    font-size: 13px;
+  }
+
+  .dock-clear:hover,
+  .dock-clear:focus-visible {
+    opacity: 1;
+    color: var(--intent-error, inherit);
   }
 
   .dock-card:hover .dock-restore,

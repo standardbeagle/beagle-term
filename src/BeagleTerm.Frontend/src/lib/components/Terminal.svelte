@@ -15,6 +15,8 @@
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import EndedProcessBar from './EndedProcessBar.svelte';
+  import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
@@ -988,6 +990,17 @@ import type { Execution } from '$lib/types';
     return fg?.sessionId ? fg : undefined;
   });
 
+  /** The front process when it is already gone, with its Close (process-clear.ts). */
+  const endedForeground = $derived.by(() => {
+    const desktop = desktopId
+      ? desktopStore.desktops.find((d) => d.id === desktopId)
+      : desktopStore.activeDesktop;
+    const fg = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
+    if (!desktop || !fg) return null;
+    const action = clearActionFor(desktop.id, fg.id);
+    return action?.removesProcess ? { process: fg, action } : null;
+  });
+
   function dispatchPtyRequest(event: PtyRequestEvent) {
     if (onPtyRequest) {
       onPtyRequest(event);
@@ -1449,6 +1462,9 @@ import type { Execution } from '$lib/types';
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+  {/if}
+  {#if endedForeground}
+    <EndedProcessBar process={endedForeground.process} action={endedForeground.action} />
   {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div

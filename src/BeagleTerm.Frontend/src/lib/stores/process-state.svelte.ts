@@ -13,6 +13,7 @@ import { processStore } from '$lib/stores/process.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
 import { isLastUserOfSessionManager, processPresence, successorForegroundProcessId } from './desktop-shared';
@@ -439,6 +440,49 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     ctx.removeProcess(desktopId, processId);
   }
 
+  /**
+   * True when `processId` is already gone and holds nothing still running — what the user can clear
+   * off a desktop by hand (dismissProcess). Gone means exited, or a tile whose own terminal a daemon
+   * restart took ("session lost": its row survives, its process does not). A process that holds a
+   * live inline terminal never qualifies: removing it would orphan that terminal, and this action
+   * must never cost the user running work.
+   */
+  function canDismissProcess(desktopId: string, processId: string): boolean {
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc) return false;
+    const lostTile = proc.type === 'pty' && !!proc.daemonProcessId
+      && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted';
+    if (proc.state !== 'exited' && !lostTile) return false;
+    // A terminal still bound to a session a restart took is a tombstone, not running work.
+    return !(ctx.getProcessState(processId)?.executions ?? []).some((e) => {
+      if (e.endTime || e.lostSessionId) return false;
+      const session = ctx.getLiveInlinePtySession(e.id);
+      return !!session && interruptions.reasonFor(session) !== 'daemon-restarted';
+    });
+  }
+
+  /**
+   * Clears a gone process off its desktop: UI cleanup, never a stop. Unlike killProcess it sends no
+   * kill and refuses anything still running (canDismissProcess).
+   *
+   * Its restart casualties are dismissed first, through their reporters' own retire: that forgets
+   * their layout rows, which `desktop:removeProcess` keeps — left behind, they were adopted by the
+   * desktop's anchor and reported lost again on the next reload. A lost tile's retire removes the
+   * tile itself. Whatever is left is removed here, releasing its session manager under the shared
+   * last-user rule, since a dead tile's per-process runspace otherwise outlives it on the daemon.
+   */
+  function dismissProcess(desktopId: string, processId: string): boolean {
+    if (!canDismissProcess(desktopId, processId)) return false;
+    for (const sessionId of interruptions.restartCasualtiesFor(processId)) interruptions.dismissSession(sessionId);
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc) return true;
+    const lastUser = !!proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId);
+    if (proc.sessionManagerId && lastUser) send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
+    if (proc.type === 'powershell' && proc.sessionId && lastUser) send('closeSession', { sessionId: proc.sessionId });
+    ctx.removeProcess(desktopId, processId);
+    return true;
+  }
+
   function renameProcess(desktopId: string, processId: string, name: string) {
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
     // Persisted: the rename used to live in this store alone, so the process came back under its
@@ -534,6 +578,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     backgroundProcess,
     foregroundProcess,
     killProcess,
+    canDismissProcess,
+    dismissProcess,
     renameProcess,
     closePtySession,
     detachPtySession,

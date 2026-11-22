@@ -34,6 +34,7 @@
   import BackgroundJobList from './BackgroundJobList.svelte';
   import BackgroundChatIndicators from './BackgroundChatIndicators.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
+  import { clearActionFor } from '$lib/stores/process-clear';
 
   interface Props {
     desktop: Desktop;
@@ -56,6 +57,13 @@
   let jobRunning = $state(0);
   let jobTotal = $state(0);
   let chatCount = $state(0);
+
+  /** A docked card's × (process-clear.ts): a docked pane is never on screen, so its tombstones'
+   * own Dismiss was unreachable and a "session lost" card could not be got rid of at all. */
+  function clearFor(processId: string): { onClear?: () => void; clearLabel?: string } {
+    const action = clearActionFor(desktop.id, processId);
+    return action ? { onClear: action.run, clearLabel: action.label } : {};
+  }
 
   const taskCount = $derived(taskStore.tasksFor(desktop.id).length);
   const dockedIds = $derived(dockStore.dockedFor(desktop.id));
@@ -199,6 +207,7 @@
             dockStore.undock(desktop.id, proc.id);
             onForeground(proc.id);
           }}
+          {...clearFor(proc.id)}
         />
       {/each}
 
