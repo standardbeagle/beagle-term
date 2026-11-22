@@ -41,6 +41,8 @@
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
+  import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
@@ -155,7 +157,6 @@
   }
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
-  let showSettings = $state(false);
 
   let showAttachSessionDialog = $state(false);
 
@@ -457,6 +458,8 @@
     smProcessStore.initialize();
     portForwardStore.initialize();
     settingsStore.initialize();
+    // Settings contributed by commands and widgets (`contributePreference`): read what is stored.
+    preferences.ensureLoaded();
     pluginRegistry.initialize();
     // Every transfer's progress, its row and panel entries, its Cancel and its link-drop ending live
     // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
@@ -801,8 +804,8 @@
       <button
         type="button"
         class="status-btn settings-btn"
-        class:active={showSettings}
-        onclick={() => { showSettings = !showSettings; }}
+        class:active={settingsDialog.isOpen}
+        onclick={() => settingsDialog.toggle()}
         title="Settings"
         aria-label="Settings"
       >
@@ -903,8 +906,8 @@
       onClose={() => { showAttachSessionDialog = false; }}
     />
   {/if}
-  {#if showSettings}
-    <SettingsOverlay onClose={() => { showSettings = false; }} />
+  {#if settingsDialog.isOpen}
+    <SettingsOverlay onClose={() => settingsDialog.close()} />
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />

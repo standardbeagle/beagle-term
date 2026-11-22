@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
   import type { ClipboardPolicy } from '$lib/utils/osc52';
   import { THEMES } from '$lib/theme/theme.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
+  import PreferenceList from './settings/PreferenceList.svelte';
   import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
   import {
     MONO_FONTS, UI_FONTS, isFontAvailable,
@@ -26,6 +28,8 @@
     { id: 'appearance', label: 'Appearance', icon: '◐' },
     { id: 'privacy', label: 'Privacy', icon: '⛨' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
+    // Every setting a command or widget contributes (`contributePreference`), searchable.
+    { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
   ];
 
   // Probed once per open rather than per render: document.fonts.check is cheap but not free, and
@@ -74,6 +78,22 @@
   }
   let active = $state('general');
   let navEl: HTMLElement | undefined = $state();
+  let bodyEl: HTMLElement | undefined = $state();
+  /** Search over contributed settings; pre-filled when a widget opens Settings at its own. */
+  let prefQuery = $state('');
+
+  // Apply each open request — including one made while the screen is already up (a widget's ⚙
+  // pressed with Settings open): the request counter is the only dependency.
+  $effect.pre(() => {
+    void settingsDialog.request;
+    untrack(() => {
+      if (settingsDialog.category) active = settingsDialog.category;
+      if (settingsDialog.query !== undefined) prefQuery = settingsDialog.query;
+    });
+    if (settingsDialog.query !== undefined) {
+      void tick().then(() => bodyEl?.querySelector<HTMLInputElement>('.pref-search')?.focus());
+    }
+  });
 
   // Up/Down (and Home/End) move between categories, as in a native settings list.
   function onNavKey(event: KeyboardEvent) {
@@ -158,7 +178,7 @@
         <button type="button" class="close-btn" onclick={onClose} title="Close (Esc)">&#x2715;</button>
       </header>
 
-      <div class="content-body">
+      <div class="content-body" bind:this={bodyEl}>
         {#if active === 'general'}
           <section class="field">
             <div class="field-label">Problem report</div>
@@ -340,8 +360,7 @@
               <!-- Braces are HTML entities: bare {} is a Svelte expression, not literal text.
                    The sample is chosen to expose the things that actually differ between coding
                    fonts — l/I/1 and O/0 confusion, and whether ligatures fire on => and !==. -->
-              <pre class="preview-mono">illOl1 0O &#123;&#125;[]() =&gt;= !== &lt;-&gt;
- M src/BeagleTerm.Frontend/src/lib/theme/typography.ts</pre>
+              <pre class="preview-mono">illOl1 0O &#123;&#125;[]() =&gt;= !== &lt;-&gt;</pre>
             </div>
             <button type="button" class="reset-btn" onclick={() => settingsStore.resetAppearance()}>
               Reset appearance to defaults
@@ -420,6 +439,8 @@
               />
             {/if}
           </section>
+        {:else if active === 'commands'}
+          <PreferenceList bind:query={prefQuery} />
         {/if}
       </div>
     </div>
