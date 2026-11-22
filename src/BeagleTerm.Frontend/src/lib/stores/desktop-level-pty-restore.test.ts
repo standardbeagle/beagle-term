@@ -95,6 +95,7 @@ function ptyBlocks() {
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { ptyReattach } from './pty-reattach';
 
 /** Restores one desktop whose only process is a desktop-level PTY tile. */
 function restoreDesktopWithPtyTile(linkage: {
@@ -136,6 +137,7 @@ describe('desktop-level PTY restore', () => {
     mockCreateSessionManager.mockClear();
     mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
     interruptions.reset();
+    ptyReattach.reset();
     desktopStore.cleanup();
     desktopStore.initialize();
   });
@@ -649,6 +651,42 @@ describe('recording a desktop-level PTY', () => {
     expect(tileBlock().ptyExecutions).toHaveLength(1);
   });
 
+  it('a reconnect re-attaches the mounted terminal: the daemon released its stream with the old link', async () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+    // The mounted InlinePtyTerminal listens for its own process (listenForReattach).
+    const reattach = vi.fn();
+    const stop = ptyReattach.on('p-htop', reattach);
+
+    reconnectLink('local');
+    await settle();
+    expect(reattach).not.toHaveBeenCalled(); // not before the process is proven alive on the new link
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-htop', kind: 'pty', state: 'running' }]
+    });
+
+    expect(reattach).toHaveBeenCalledTimes(1);
+    expect(tileBlock().ptyExecutions).toHaveLength(1);
+    stop();
+  });
+
+  it('a restore re-verify with no link lost does not re-attach a mounted terminal', () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+    const reattach = vi.fn();
+    const stop = ptyReattach.on('p-htop', reattach);
+
+    // What a second verify pass does when it finds the block (idempotent on attachSessionId).
+    desktopStore.createPtyExecution('htop', { args: [], sessionManagerId: 'sm-tile', attachSessionId: 'p-htop' });
+
+    expect(reattach).not.toHaveBeenCalled();
+    expect(tileBlock().ptyExecutions).toHaveLength(1);
+    stop();
+  });
+
   it('ignores a spawn reply for someone else\'s correlation id', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
     mountSpawns(tileBlock().first.id);
@@ -690,6 +728,7 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     mockCreateSessionManager.mockClear();
     mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
     interruptions.reset();
+    ptyReattach.reset();
     desktopStore.cleanup();
     desktopStore.initialize();
   });

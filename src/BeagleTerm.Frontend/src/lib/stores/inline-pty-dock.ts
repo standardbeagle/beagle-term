@@ -14,7 +14,6 @@
  * attachment record goes, since the tile's record now holds the linkage. A terminal that already
  * IS a tile's is simply docked.
  */
-import { send } from '$lib/stores/messages';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
@@ -29,6 +28,8 @@ export interface InlinePtyDockDeps {
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
   dock(desktopId: string, processId: string): void;
+  /** Retires the inline record — the layout row AND the page's reconnect re-verify entry. */
+  retireInlineRecord(sessionId: string): void;
 }
 
 export type DockOutcome = { ok: true; processId: string } | { ok: false; reason: string };
@@ -94,8 +95,10 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     });
     ctx.retireExecution(executionId);
     // The tile's process record holds the linkage now; a second, inline record would be
-    // restored as a second terminal on the same process.
-    send('desktop:forgetAttachment', { id: daemonProcessId });
+    // restored as a second terminal on the same process. The page's own copy goes too: left in
+    // the reconnect set, the tab's next re-verify found no block of its own, made a new one, and
+    // that block's attach took the stream from the tile — frozen, while its dock card updated.
+    deps.retireInlineRecord(daemonProcessId);
 
     ctx.addProcess(desktopId, tile);
     // addProcess put the new tile in front; docking is "not taking room", so the prompt the

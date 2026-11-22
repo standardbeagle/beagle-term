@@ -31,6 +31,7 @@
    */
   import { onMount } from 'svelte';
   import { openPage } from '$lib/stores/browser-open';
+  import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { computeLiveFitHeight, nextMaxCursorY } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -391,6 +392,7 @@
     let unsubSpawnFailed: (() => void) | null = null;
     let unsubSpawnResent: (() => void) | null = null;
     let unsubProcessOutput: (() => void) | null = null;
+    let unsubReattach: (() => void) | null = null;
 
     const teardown = () => {
       destroyed = true;
@@ -408,6 +410,7 @@
       unsubSpawnFailed?.();
       unsubSpawnResent?.();
       unsubProcessOutput?.();
+      unsubReattach?.();
       resizeObserver?.disconnect();
       // What is on screen, for a remount that finds the block completed: its process may exit
       // while nothing is mounted (the store ends the block then), and an exit whose shrink this
@@ -543,6 +546,22 @@
         onSessionExited?.(sid, exitCode);
       }
 
+      /**
+       * A reconnect cut this terminal's stream: the daemon released it when the old link died and
+       * delivers nothing until it is attached again (pty-reattach.ts). The attach paints the current
+       * screen as if onto a fresh terminal, so the terminal is reset first — through the write
+       * queue, so it lands after whatever old output is still being parsed and before the paint.
+       */
+      function listenForReattach(id: string) {
+        unsubReattach?.();
+        unsubReattach = ptyReattach.on(id, () => {
+          if (destroyed || exited || !pty || processId !== id) return;
+          maxCursorY = 0;
+          pendingWrites++;
+          pty.terminal.write('\x1bc', () => { pendingWrites--; });
+          attachCorrelationId = processStore.attachProcess(id, undefined, lastCols, lastRows);
+        });
+      }
       function writeOutputData(data: Uint8Array) {
         if (!pty) return;
         // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
@@ -595,6 +614,7 @@
           // Using foreground here is why a restored /claude or htop came back with the right label
           // and a permanently empty terminal. See processStore.attachProcess.
           attachCorrelationId = processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
+          listenForReattach(attachSessionId);
           onSessionCreated?.(attachSessionId);
           handleSessionReady();
         } else {
@@ -655,6 +675,7 @@
         unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
           writeOutputData(data);
         });
+        listenForReattach(payload.processId);
 
         onSessionCreated?.(payload.processId, spawnedLaunch(payload));
       });
@@ -673,8 +694,10 @@
       unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
         // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
-        if (attachSessionId && !exited) {
-          const verdict = classifyAttachError(payload, { processId: attachSessionId, correlationId: attachCorrelationId });
+        // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
+        const attachTarget = attachSessionId ?? (attachCorrelationId ? processId : null);
+        if (attachTarget && !exited) {
+          const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
           if (verdict === 'gone') {
             // The owning host says the process does not exist: end the block, and (through
             // onSessionExited) forget its restore record.

@@ -39,6 +39,7 @@ import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
 import { dockStore } from './dock.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
+import { processConnectionKey } from './connection.svelte';
 import { frontKindOf } from '$lib/utils/placeholder';
 import { processSuspension } from './process-suspension.svelte';
 import { interruptions } from './interruptions.svelte';
@@ -835,6 +836,36 @@ describe('docking an inline terminal', () => {
     desktopStore.killProcess('d1', outcome.processId);
 
     expect(sent('process:kill').map((p) => p.processId)).toEqual(['process:htop']);
+  });
+
+  // Docking moves the terminal from the tab's transcript to the tile. The tab's reconnect re-verify
+  // still listed it under the tab, found no block there, and made a NEW one — which attached and
+  // took the stream from the docked tile, whose terminal then froze while its card kept updating.
+  it('a reconnect after docking keeps the terminal in its tile: no new block in the tab', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:htop');
+    const outcome = desktopStore.dockTerminal(executionId) as { ok: true; processId: string };
+    expect(outcome.ok).toBe(true);
+    mockSend.mockClear();
+
+    const key = processConnectionKey(desktopStore.desktops[0].processes.find((p) => p.id === 'd1-p0')!);
+    emit('connection:stateChanged', { connectionKey: key, state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: key, state: 'connected' });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(sent('sm:list-processes').length).toBeGreaterThan(0);
+    for (const req of sent('sm:list-processes')) {
+      emit('sm:processes', {
+        correlationId: req.correlationId, sessionManagerId: req.sessionManagerId, daemonInstanceId: 'daemon-A',
+        processes: [{ id: 'process:htop', kind: 'pty', state: 'running' }]
+      });
+    }
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    const tabBlocks = desktopStore.executionsForDesktop('d1')
+      .filter((e) => e.outputs.some((o) => o.type === 'pty' && (o as { attachSessionId?: string }).attachSessionId === 'process:htop'));
+    expect(tabBlocks).toEqual([]);
   });
 
   it('a terminal whose spawn has not answered yet says so instead of docking nothing', () => {

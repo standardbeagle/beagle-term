@@ -691,7 +691,11 @@ function createDesktopStore() {
   const ptyDock = createInlinePtyDock({
     ctx,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    retireInlineRecord: (sessionId) => {
+      restore.dropInlinePty(sessionId);
+      send('desktop:forgetAttachment', { id: sessionId });
+    }
   });
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).

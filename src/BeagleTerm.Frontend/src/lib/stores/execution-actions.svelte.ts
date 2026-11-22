@@ -15,6 +15,7 @@ import {
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { processStore } from '$lib/stores/process.svelte';
+import { ptyReattach } from '$lib/stores/pty-reattach';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { stopControlFor } from '$lib/utils/execution-stop';
@@ -654,7 +655,12 @@ export function createExecutionActions(ctx: DesktopContext) {
       const existing = ownerState.executions.find((e) =>
         ctx.getLiveInlinePtySession(e.id) === target
         || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === target));
-      if (existing) return existing.id;
+      if (existing) {
+        // Kept, not doubled — but after a reconnect its stream died with the old link, so the
+        // block is asked to attach again (a no-op unless a reconnect expected it: pty-reattach.ts).
+        ptyReattach.request(target);
+        return existing.id;
+      }
     }
 
     const now = new Date();

@@ -28,6 +28,7 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
+import { ptyReattach } from '$lib/stores/pty-reattach';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
@@ -963,6 +964,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
             ? sessionManagerStore.getSessionManager(p.sessionManagerId)?.connectedAt
             : undefined
         }, lossAt)) continue;
+        // The link that came back carried this process's terminal streams, and the daemon released
+        // them when it died. The re-verify below finds the mounted blocks (idempotent on
+        // attachSessionId) and asks each to attach again (pty-reattach.ts).
+        ptyReattach.expect(liveTerminalStreams(p.id));
         // A desktop-level PTY is re-verified against its daemon process (idempotent: a live one
         // is rebound, not doubled), an unspawned one keeps the spawn block it already has, and
         // one restored from a legacy record has nothing behind it.
@@ -974,6 +979,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
         void rebindProcessOnce(desktop.id, p.id, transcriptClaimed);
       }
     }
+  }
+
+  /** Daemon process ids of the mounted, live terminals in a process's pane. */
+  function liveTerminalStreams(processId: string): string[] {
+    const ids: string[] = [];
+    for (const e of ctx.getProcessState(processId)?.executions ?? []) {
+      if (e.lostSessionId) continue;
+      const pty = e.outputs.find((o) => o.type === 'pty') as { attachSessionId?: string } | undefined;
+      const id = ctx.getLiveInlinePtySession(e.id) ?? pty?.attachSessionId;
+      if (id && ptyReattach.has(id)) ids.push(id);
+    }
+    return ids;
   }
 
   /**
@@ -1626,6 +1643,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       : isDesktopFallbackOwner;
     const mine = recorded
       .filter((r) => {
+        // A terminal a tile already holds (docked out of this transcript) is the tile's to verify.
+        // Reattaching it here as well made a second block whose attach took the tile's stream.
+        if (heldByTile(r.sessionId)) return false;
         if (r.ownerProcessId === ownerProcessId) return true;
         if (!isAnchor) return false;
         if (!r.ownerProcessId) return true;
@@ -1799,6 +1819,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * process when that verifies inline terminals (a PowerShell process), else its first one that
    * does. A PTY tile in front must not strand them.
    */
+  /** True when a desktop-level PTY tile on any desktop is bound to this daemon process. */
+  function heldByTile(daemonProcessId: string): boolean {
+    return ctx.getDesktops().some((d) =>
+      d.processes.some((p) => p.type === 'pty' && p.daemonProcessId === daemonProcessId));
+  }
+
   function ptyAnchorOf(desktop: Desktop): string | null {
     const fg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
     if (fg && fg.type !== 'pty') return fg.id;
