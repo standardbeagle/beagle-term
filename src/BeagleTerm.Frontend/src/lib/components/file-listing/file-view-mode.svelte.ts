@@ -1,6 +1,14 @@
 /**
- * How file listings render. One preference for every listing, persisted through `ui:pref` so a
- * reload (and a desktop switch, which rebuilds the components) keeps it.
+ * How file listings render.
+ *
+ * Three layers, most specific first:
+ *   1. the mode THIS listing was switched to with its own toolbar (`ListingViewMode`), kept per
+ *      listing (execution + output group) for the life of the page, so a desktop switch, which
+ *      rebuilds the component, keeps it;
+ *   2. the user's `fileListing.defaultView` setting (Settings → Commands & widgets);
+ *   3. under its default, `last`: the mode last picked in any listing (`fileViewModeStore`,
+ *      persisted through `ui:pref` as `fileListing.mode`), which is how listings behaved before
+ *      the setting existed.
  *
  * The modes borrow from the terminal file navigators people already know:
  *   long    — `ls -l` / `eza -l`: one row per entry, name and actions first, metadata at the edge
@@ -11,7 +19,10 @@
  */
 import { send } from '$lib/stores/messages';
 import { loadUiPrefs } from '$lib/stores/ui-prefs';
+import { contributePreference, preferences } from '$lib/stores/preferences.svelte';
+import type { EnumPreferenceSchema } from '$lib/preferences/schema';
 import { flushSync } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 
 export type FileViewMode = 'long' | 'grid' | 'tree' | 'columns' | 'tiles';
 
@@ -55,6 +66,9 @@ function createFileViewModeStore() {
   let chosen = false;
 
   function ensureLoaded(): Promise<void> {
+    // The default-view setting is read through the preference registry; a listing can mount
+    // before App has started it (and in a component test, App never does).
+    preferences.ensureLoaded();
     if (loading) return loading;
     const lifetime = new AbortController();
     loading = loadUiPrefs([KEY], (_key, value) => {
@@ -90,3 +104,118 @@ function createFileViewModeStore() {
 }
 
 export const fileViewModeStore = createFileViewModeStore();
+
+/** `fileListing.defaultView`: a concrete mode, or one of two rules for choosing it. */
+export type FileViewDefault = 'last' | 'auto' | FileViewMode;
+
+const DEFAULT_VIEW_SCHEMA: EnumPreferenceSchema<FileViewDefault> = {
+  id: 'fileListing.defaultView',
+  section: 'File listing (ls)',
+  title: 'Default view',
+  description:
+    'The view a new file listing (ls, Get-ChildItem, find) opens in. Switching the view of one ' +
+    'listing with its toolbar changes only that listing.',
+  type: 'enum',
+  default: 'last',
+  values: [
+    { value: 'last', label: 'Last used', description: 'The view you last picked in any listing.' },
+    { value: 'auto', label: 'Automatic', description: 'Large tiles on a touch-only device, otherwise the long listing.' },
+    ...FILE_VIEW_MODES.map((m) => ({ value: m.mode, label: m.label, description: m.title }))
+  ]
+};
+
+export const fileListingDefaultView = contributePreference(DEFAULT_VIEW_SCHEMA);
+
+/** The mode a listing with no mode of its own opens in. Pure: the caller supplies the inputs. */
+export function resolveDefaultViewMode(
+  setting: FileViewDefault, lastPicked: FileViewMode, deviceDefault: FileViewMode
+): FileViewMode {
+  if (setting === 'last') return lastPicked;
+  if (setting === 'auto') return deviceDefault;
+  return setting;
+}
+
+/** A listing's mode: its own if it chose one, else the resolved default. Reactive. */
+export function resolveListingMode(explicit?: FileViewMode): FileViewMode {
+  return explicit ?? resolveDefaultViewMode(fileListingDefaultView.value, fileViewModeStore.mode, defaultFileViewMode());
+}
+
+/**
+ * Per-listing modes, keyed by the listing's view key. `null` = a listing that has been shown but
+ * never chose (it follows the default). Module state rather than component state, because a
+ * desktop switch destroys and rebuilds every listing on it. Bounded: the oldest keys go first.
+ */
+const MAX_REMEMBERED_LISTINGS = 500;
+const listingModes = new SvelteMap<string, FileViewMode | null>();
+/** Mounted listings with no view key — they can only keep a mode in the component. */
+const unkeyed = new Set<ListingViewMode>();
+
+function remember(key: string, mode: FileViewMode | null): void {
+  listingModes.set(key, mode);
+  while (listingModes.size > MAX_REMEMBERED_LISTINGS) {
+    const oldest = listingModes.keys().next().value;
+    if (oldest === undefined) break;
+    listingModes.delete(oldest);
+  }
+}
+
+/**
+ * One listing's view mode. `current` is what it shows; `choose` is its toolbar.
+ *
+ * Choosing changes this listing, and records the choice as "last picked". Under the `last`
+ * default that would move every listing still following the default, so before it does, each
+ * listing already shown is pinned to the mode it is showing: picking `grid` in one listing never
+ * rearranges the others on screen, and only listings opened afterwards start in `grid`.
+ */
+export class ListingViewMode {
+  #key: () => string | undefined;
+  #local = $state<FileViewMode | undefined>(undefined);
+
+  constructor(key: () => string | undefined) {
+    this.#key = key;
+  }
+
+  /** The mode this listing chose, if it has. */
+  get explicit(): FileViewMode | undefined {
+    const key = this.#key();
+    return key ? (listingModes.get(key) ?? undefined) : this.#local;
+  }
+
+  get current(): FileViewMode {
+    return resolveListingMode(this.explicit);
+  }
+
+  choose(mode: FileViewMode): void {
+    if (!isFileViewMode(mode)) return;
+    if (fileListingDefaultView.value === 'last' && mode !== fileViewModeStore.mode) {
+      const shown = resolveListingMode();
+      for (const [key, chosen] of listingModes) if (chosen === null) listingModes.set(key, shown);
+      for (const other of unkeyed) if (other !== this && other.#local === undefined) other.#local = shown;
+    }
+    this.#pin(mode);
+    fileViewModeStore.set(mode);
+  }
+
+  /** Register as shown (from onMount); returns the unregister. */
+  attach(): () => void {
+    const key = this.#key();
+    if (key) {
+      if (!listingModes.has(key)) remember(key, null);
+      return () => {};
+    }
+    unkeyed.add(this);
+    return () => { unkeyed.delete(this); };
+  }
+
+  #pin(mode: FileViewMode): void {
+    const key = this.#key();
+    if (key) remember(key, mode);
+    else this.#local = mode;
+  }
+}
+
+/** Tests only. */
+export function resetListingModesForTests(): void {
+  listingModes.clear();
+  unkeyed.clear();
+}

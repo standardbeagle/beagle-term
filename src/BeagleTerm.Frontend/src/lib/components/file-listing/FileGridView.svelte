@@ -125,5 +125,5 @@
   entry={selected}
   {rowActions}
   actions={selected ? rowActions.actionsFor(selected.obj, isRemote) : []}
-  hint="↑↓←→ move · Enter / double-click opens · Backspace goes up · ⇧F10 / right-click for actions"
+  hint="↑↓←→ move · Enter / double-click opens · Backspace goes up · . / ⇧F10 / right-click for actions"
 />

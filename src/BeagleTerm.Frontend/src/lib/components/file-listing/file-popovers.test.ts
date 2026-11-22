@@ -81,6 +81,19 @@ describe('FilePopovers', () => {
     expect(pop.menu).not.toBeNull();
   });
 
+  it('`.` and Ctrl+. open the menu too (the keymap\'s tree:menu), and the menu names its opener', () => {
+    const a = el();
+    const press = (init: KeyboardEventInit) => pop.onMenuKey(new KeyboardEvent('keydown', init), entry('a'), a);
+    expect(press({ key: '.' })).toBe(true);
+    expect(pop.opener).toBe(a);
+    pop.closeMenu(false);
+    expect(pop.opener).toBeNull();
+    expect(press({ key: '.', ctrlKey: true })).toBe(true);
+    pop.closeMenu(false);
+    expect(press({ key: ',' })).toBe(false);
+    expect(press({ key: '.', altKey: true })).toBe(false);
+  });
+
   it('a menu opened after a touch is a sheet; after a mouse it is a menu', () => {
     pop.notePointer(pointer('touch'));
     pop.openMenu(entry('a'), el());

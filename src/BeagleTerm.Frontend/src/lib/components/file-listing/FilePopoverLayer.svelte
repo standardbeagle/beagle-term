@@ -11,6 +11,7 @@
   import { primaryAction, type FileEntry } from './file-entry';
   import type { FilePopovers } from './file-popovers.svelte';
   import FileDetails from './FileDetails.svelte';
+import { withFocusOrigin } from '$lib/utils/focus-return';
 
   interface Props {
     pop: FilePopovers;
@@ -59,8 +60,11 @@
     // Details replaces the menu with the pinned card; everything else closes it first, so focus
     // is back on the entry before the action opens an overlay.
     if (item.key === 'details') { item.run(); return; }
+    // The action runs while the menu item still has focus (the menu hands focus back on the next
+    // frame), so an overlay it opens is told the entry is where focus returns when it closes.
+    const opener = pop.opener;
     pop.closeMenu(true);
-    item.run();
+    withFocusOrigin(opener, () => item.run());
   }
 
   function menuButtons(): HTMLButtonElement[] {
@@ -236,9 +240,9 @@
         {#if p.pinned}
           <button type="button" class="fl-pop-close" aria-label="Close details" onclick={() => pop.closePeek(true)}>✕</button>
         {/if}
-        <FileDetails entry={p.entry} {now} />
+        <FileDetails entry={p.entry} {now} thumbSession={rowActions.producingSessionManagerId() ?? null} />
         {#if !p.pinned}
-          <div class="fl-peek-hint">right-click or ⇧F10 for actions</div>
+          <div class="fl-peek-hint">right-click or . for actions</div>
         {/if}
       </div>
     {/if}

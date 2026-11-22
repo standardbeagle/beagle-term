@@ -80,7 +80,8 @@ export type TreeAction =
   | 'tree:expand'
   | 'tree:collapse'
   | 'tree:activate'
-  | 'tree:info';
+  | 'tree:info'
+  | 'tree:menu';
 
 export type KeyContext = 'global' | 'tree' | 'blocks';
 
@@ -173,6 +174,13 @@ const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
   { keys: 'Home', action: 'tree:first', description: 'Jump to first item', context: 'tree' },
   { keys: 'End', action: 'tree:last', description: 'Jump to last item', context: 'tree' },
   { keys: 'I', action: 'tree:info', description: 'Toggle properties panel', context: 'tree' },
+  // The action menu. `.` is the one-key form (no modifier, reachable on every layout without a
+  // Menu key); Ctrl+. is the "quick actions" chord editors use; the Menu key and Shift+F10 are
+  // the platform's own context-menu keys.
+  { keys: '.', action: 'tree:menu', description: 'Open the action menu', context: 'tree' },
+  { keys: 'Ctrl+.', action: 'tree:menu', description: 'Open the action menu', context: 'tree' },
+  { keys: 'Menu', action: 'tree:menu', description: 'Open the action menu', context: 'tree' },
+  { keys: 'Shift+F10', action: 'tree:menu', description: 'Open the action menu', context: 'tree' },
 ];
 
 /** All bindings, by context. */
@@ -201,6 +209,7 @@ const MODIFIER_TOKENS: Record<string, 'ctrl' | 'shift' | 'alt' | 'meta'> = {
 const KEY_ALIASES: Record<string, string> = {
   left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown',
   esc: 'escape',
+  menu: 'contextmenu',
   space: ' ', spacebar: ' ',
 };
 

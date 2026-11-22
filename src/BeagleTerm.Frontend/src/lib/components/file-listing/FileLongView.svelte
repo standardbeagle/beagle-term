@@ -97,7 +97,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    // The Menu key / Shift+F10 opens the focused entry's action menu, from the row or its buttons.
+    // `.`, Ctrl+., the Menu key or Shift+F10 (the keymap's tree:menu) opens the focused entry's action menu, from the row or its buttons.
     const rowEl = (event.target as HTMLElement).closest<HTMLElement>('[data-tree-row]');
     const rowEntry = rowEl ? ls.entryById(rowEl.dataset.treeRow ?? '') : undefined;
     if (rowEl && rowEntry && pop.onMenuKey(event, rowEntry, rowEl)) return;
@@ -254,7 +254,7 @@
             <button type="button" class="action-btn" title={action.title}
               onclick={() => rowActions.dispatch(action, e.obj)}>{actionLabel(action)}</button>
           {/each}
-          <button type="button" class="action-btn more-btn" title="More actions (right-click, ⇧F10)"
+          <button type="button" class="action-btn more-btn" title="More actions (right-click, . or ⇧F10)"
             aria-label="More actions for {e.name}" aria-haspopup="menu"
             aria-expanded={pop.menu?.entry.id === e.id}
             onclick={(ev) => pop.openMenu(e, ev.currentTarget, ev.currentTarget)}>⋯</button>

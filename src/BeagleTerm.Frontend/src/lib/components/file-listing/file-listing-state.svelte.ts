@@ -51,6 +51,11 @@ export class FileListingState {
     this.#getSessionManagerId = getSessionManagerId;
   }
 
+  /** The session manager whose host the listed paths are on (thumbnails load from it). */
+  get sessionManagerId(): string | undefined {
+    return this.#getSessionManagerId();
+  }
+
   /** The listing's own rows, converted once. */
   readonly baseEntries = $derived.by(() => {
     const out = this.#getObjects().map((o) => toFileEntry(o, this.now));

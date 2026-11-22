@@ -13,6 +13,7 @@
  * scrolling ancestor clips them.
  */
 import type { FileEntry } from './file-entry';
+import { keybindingsStore } from '$lib/stores/keybindings.svelte';
 
 export const PEEK_DELAY_MS = 550;
 export const FOCUS_PEEK_DELAY_MS = 750;
@@ -40,8 +41,10 @@ function prefersSheet(): boolean {
 }
 
 export class FilePopovers {
-  menu = $state<MenuState | null>(null);
-  peek = $state<PeekState | null>(null);
+  // Raw: always replaced whole, and an entry handed to a row action must be the listing's own
+  // object, not a proxy of it (see overlay-manager's `_activeOverlay` for what a proxy did there).
+  menu = $state.raw<MenuState | null>(null);
+  peek = $state.raw<PeekState | null>(null);
 
   /** The pointer that last pressed inside the listing: decides sheet vs. menu. */
   lastPointer: string = 'mouse';
@@ -75,6 +78,11 @@ export class FilePopovers {
     this.menu = { entry, anchor: anchorOf(at), sheet: this.#touchLike() };
   }
 
+  /** What the open menu returns focus to: the entry it was opened from. */
+  get opener(): HTMLElement | null {
+    return this.menu ? this.#returnFocus : null;
+  }
+
   closeMenu(restoreFocus = true): void {
     if (!this.menu) return;
     this.menu = null;
@@ -99,10 +107,12 @@ export class FilePopovers {
     this.openMenu(entry, fromKeyboard ? target : { x: ev.clientX, y: ev.clientY }, target);
   }
 
-  /** The Menu key and Shift+F10, from an entry's keydown. True when handled. */
+  /**
+   * The action-menu keys (`tree:menu`: `.`, Ctrl+., the Menu key, Shift+F10), from an entry's
+   * keydown. True when handled. Every render mode calls this before its own navigation keys.
+   */
   onMenuKey(ev: KeyboardEvent, entry: FileEntry, el: HTMLElement): boolean {
-    const isMenuKey = ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10');
-    if (!isMenuKey) return false;
+    if (keybindingsStore.matchTreeAction(ev) !== 'tree:menu') return false;
     ev.preventDefault();
     ev.stopPropagation();
     this.lastPointer = 'keyboard';

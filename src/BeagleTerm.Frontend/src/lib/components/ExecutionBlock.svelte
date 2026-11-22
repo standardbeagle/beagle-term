@@ -323,7 +323,7 @@
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
-          <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} />
+          <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
         {:else if group.type === 'info'}

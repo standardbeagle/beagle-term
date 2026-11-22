@@ -148,7 +148,7 @@
     {@const e = detailsFor}
     {@const actions = rowActions.actionsFor(e.obj, isRemote)}
     <div class="fl-pane details" aria-label="Details">
-      <FileDetails entry={e} now={ls.now} />
+      <FileDetails entry={e} now={ls.now} thumbSession={ls.sessionManagerId ?? null} />
       {#if actions.length}
         <div class="fl-actions">
           {#each actions as action (action.actionType + action.label)}

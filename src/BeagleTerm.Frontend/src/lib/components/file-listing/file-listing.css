@@ -486,6 +486,11 @@
   height: 64px;
   flex: none;
 }
+/* An image or video tile shows the picture itself: the art widens to the tile. */
+:is(.file-listing, .fl-layer) .tile-art:has(.fl-thumb) {
+  width: 100%;
+  height: 84px;
+}
 /* A file: a page with a folded corner, its extension as a coloured badge. */
 :is(.file-listing, .fl-layer) .tile-page {
   position: absolute;

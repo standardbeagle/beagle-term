@@ -19,9 +19,12 @@
      *  front by the time the user clicks. Falls back to the active foreground process only
      *  for callers that don't (yet) thread it. */
     sessionManagerId?: string;
+    /** Stable identity of this output (execution + group), for state that must outlive the
+     *  component — a file listing's own view mode survives a desktop switch by it. */
+    viewKey?: string;
   }
 
-  let { objects, sessionManagerId }: Props = $props();
+  let { objects, sessionManagerId, viewKey }: Props = $props();
 
   // Row actions (run, open, download) — shared with the file listing, so the two never route an
   // action differently. Everything happens on the session that PRODUCED the rows.
@@ -583,7 +586,7 @@
 {/snippet}
 
 {#if isFileListing}
-  <FileListing {objects} {sessionManagerId} />
+  <FileListing {objects} {sessionManagerId} {viewKey} />
 {:else if hasColumns}
   <div class="object-table-wrapper">
     {#if hasProcesses}

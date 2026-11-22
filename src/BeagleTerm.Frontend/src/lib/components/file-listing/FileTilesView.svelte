@@ -8,6 +8,7 @@
   import type { FileListingState } from './file-listing-state.svelte';
   import type { FilePopovers } from './file-popovers.svelte';
   import FileCrumbs from './FileCrumbs.svelte';
+import FileThumb from './FileThumb.svelte';
 
   interface Props {
     ls: FileListingState;
@@ -70,8 +71,12 @@
           {#if e.isDir}
             <span class="tile-folder"></span>
           {:else}
-            <span class="tile-page"></span>
-            <span class="tile-badge">{badgeText(e)}</span>
+            <FileThumb entry={e} sessionManagerId={ls.sessionManagerId ?? null} variant="tile">
+              {#snippet fallback()}
+                <span class="tile-page"></span>
+                <span class="tile-badge">{badgeText(e)}</span>
+              {/snippet}
+            </FileThumb>
           {/if}
           {#if e.isLink}<span class="tile-link">↪</span>{/if}
         </span>

@@ -1,6 +1,8 @@
 <!--
   A directory listing (`Get-ChildItem`, ps-bash `ls` / `find`): every row a file-system entry. Five
-  ways to look at it, one preference for all of them (`fileViewModeStore`); what is expanded,
+  ways to look at it. Each listing keeps the mode picked in it (`ListingViewMode`, keyed by
+  `viewKey`); one that never picked shows the `fileListing.defaultView` preference (⚙ opens it in
+  Settings). What is expanded,
   selected and sorted belongs to the listing (`FileListingState`) so switching mode keeps it.
 
   Files and folders dropped on it, or picked with Upload, land in the directory it SHOWS — not the
@@ -17,7 +19,8 @@
   import { ObjectRowActions, rowPath } from '../object-row-actions.svelte';
   import { humanSize, primaryAction, summarize, type FileEntry, type SortKey } from './file-entry';
   import { FileListingState } from './file-listing-state.svelte';
-  import { FILE_VIEW_MODES, fileViewModeStore } from './file-view-mode.svelte';
+  import { FILE_VIEW_MODES, ListingViewMode, fileViewModeStore } from './file-view-mode.svelte';
+  import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   import FileLongView from './FileLongView.svelte';
   import FileGridView from './FileGridView.svelte';
   import FileColumnsView from './FileColumnsView.svelte';
@@ -29,16 +32,19 @@
     objects: ObjectData[];
     /** Session-manager id of the process that produced the listing: every action runs there. */
     sessionManagerId?: string;
+    /** Stable identity of this listing (execution + output group): keeps its own view mode across a desktop switch. */
+    viewKey?: string;
   }
 
-  let { objects, sessionManagerId }: Props = $props();
+  let { objects, sessionManagerId, viewKey }: Props = $props();
 
   const rowActions = new ObjectRowActions(() => sessionManagerId);
   const ls = new FileListingState(() => objects, () => sessionManagerId ?? rowActions.producingSessionManagerId());
 
   const pop = new FilePopovers();
 
-  const mode = $derived(fileViewModeStore.mode);
+  const viewMode = new ListingViewMode(() => viewKey);
+  const mode = $derived(viewMode.current);
   const isRemote = $derived(rowActions.isRemote);
   const summary = $derived(summarize(ls.baseEntries));
 
@@ -125,8 +131,10 @@
 
   onMount(() => {
     void fileViewModeStore.ensureLoaded();
+    const detachViewMode = viewMode.attach();
     const stopActions = rowActions.start();
     return () => {
+      detachViewMode();
       stopActions();
       pop.destroy();
       ls.destroy();
@@ -172,8 +180,11 @@
     <div class="fl-modes" role="group" aria-label="View">
       {#each FILE_VIEW_MODES as m (m.mode)}
         <button type="button" class="fl-mode" data-file-mode-button={m.mode} aria-pressed={mode === m.mode}
-          title={m.title} onclick={() => fileViewModeStore.set(m.mode)}>{m.label}</button>
+          title={m.title} onclick={() => viewMode.choose(m.mode)}>{m.label}</button>
       {/each}
+      <button type="button" class="fl-mode fl-mode-settings" data-testid="file-listing-settings"
+        title="File listing settings — default view" aria-label="File listing settings"
+        onclick={() => settingsDialog.open({ query: 'fileListing' })}>⚙</button>
     </div>
   </div>
 

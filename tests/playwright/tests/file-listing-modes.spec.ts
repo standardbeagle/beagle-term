@@ -26,8 +26,22 @@ function listCommand(): string {
   ].join('; ');
 }
 
-async function openListing(page: Page): Promise<Locator> {
-  await runCommand(page, listCommand());
+// 4x4 opaque red PNG.
+const PNG_4X4 = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC';
+
+/** A listing with a picture in it, for the thumbnail and View tests. */
+function mediaListCommand(): string {
+  return [
+    `$d = Join-Path ([IO.Path]::GetTempPath()) ("flmedia_" + "${randomUUID().slice(0, 8)}")`,
+    'New-Item -ItemType Directory -Path $d -Force | Out-Null',
+    `[IO.File]::WriteAllBytes((Join-Path $d "red.png"), [Convert]::FromBase64String('${PNG_4X4}'))`,
+    'Set-Content -Path (Join-Path $d "code.cs") -Value "class E2eMarker {}"',
+    'Get-ChildItem $d -File',
+  ].join('; ');
+}
+
+async function openListing(page: Page, command = listCommand()): Promise<Locator> {
+  await runCommand(page, command);
   const listing = page.locator(`${ACTIVE} .exec-slot:not(.parked) [data-testid="file-listing"]`).last();
   await expect(listing).toBeVisible({ timeout: 15_000 });
   return listing;
@@ -133,6 +147,68 @@ test('resting the mouse on a name shows a details card that leaves with the poin
 
   await page.mouse.move(2, 2);
   await expect(card).toHaveCount(0, { timeout: 3_000 });
+});
+
+test('`.` opens the action menu, and closing View puts focus back on the row', async ({ localPage: page }) => {
+  const listing = await openListing(page, mediaListCommand());
+  await setMode(listing, 'long');
+  const row = listing.locator('[data-tree-row]', { hasText: 'code.cs' });
+  const menu = page.getByTestId('file-action-menu');
+
+  await row.focus();
+  await page.keyboard.press('.');
+  await expect(menu).toBeVisible();
+  await expect(menu).toContainText('code.cs');
+  await page.keyboard.press('Escape');
+  await expect(row).toBeFocused();
+
+  // View from the row: the source draws as text, and Escape hands the keyboard back to the row
+  // rather than to the page or the command bar.
+  await row.hover();
+  await row.locator('button[title="View file"]').first().click();
+  const viewer = page.locator(`${ACTIVE} .overlay-layer.viewer-layer`);
+  await expect(viewer.locator('[data-testid="text-viewer"]')).toContainText('E2eMarker', { timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  // The click focused the row's View button; focus goes back to it — inside the row, so the
+  // listing's keys (arrows, `.`) work at once — never to the page body or the command bar.
+  await expect.poll(() => page.evaluate(() => {
+    const a = document.activeElement as HTMLElement | null;
+    return a ? `${a.tagName}|${a.getAttribute('title') ?? ''}|${a.closest('[data-tree-row]')?.textContent?.includes('code.cs') ?? false}` : 'none';
+  }), { timeout: 5_000 }).toMatch(/\|true$/);
+
+  // The keyboard path: `.` → View in the menu → Escape. The menu item that had focus is gone by
+  // then; focus returns to the row the menu was opened from (withFocusOrigin).
+  await row.focus();
+  await page.keyboard.press('.');
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: /^.?\s*View/ }).first().click();
+  await expect(viewer.locator('[data-testid="text-viewer"]')).toContainText('E2eMarker', { timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await expect(row).toBeFocused();
+});
+
+test('an image shows its picture in the details card and as its tile', async ({ localPage: page }) => {
+  const listing = await openListing(page, mediaListCommand());
+  await setMode(listing, 'long');
+  const card = page.getByTestId('file-peek');
+  await listing.locator('[data-tree-row]', { hasText: 'red.png' }).locator('.cell.name').hover();
+  const cardImg = card.locator('[data-thumb="image"] img');
+  await expect(cardImg).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => cardImg.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 15_000 }).toBe(4);
+  await expect(card).toContainText('4 × 4');
+  // A file with no picture keeps the plain card.
+  await page.mouse.move(2, 2);
+  await listing.locator('[data-tree-row]', { hasText: 'code.cs' }).locator('.cell.name').hover();
+  await expect(card).toContainText('code.cs', { timeout: 3_000 });
+  await expect(card.locator('[data-thumb]')).toHaveCount(0);
+  await page.mouse.move(2, 2);
+
+  await setMode(listing, 'tiles');
+  const tileImg = listing.locator('.tile', { hasText: 'red.png' }).locator('[data-thumb="image"] img');
+  await expect.poll(() => tileImg.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 15_000 }).toBe(4);
+  await expect(listing.locator('.tile', { hasText: 'code.cs' }).locator('.tile-badge')).toHaveText('CS');
 });
 
 test('tiles: the ⋯ button opens the actions; a folder-less tap on a file runs its primary action', async ({ localPage: page }) => {

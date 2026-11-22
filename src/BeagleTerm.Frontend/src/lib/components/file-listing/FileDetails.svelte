@@ -2,15 +2,21 @@
 <script lang="ts">
   import { kindLabel, permOctal, relativeTime, type FileEntry } from './file-entry';
   import { fileName, fileSize, fileDate, filePerms } from './FileSnippets.svelte';
+  import FileThumb from './FileThumb.svelte';
 
   interface Props {
     entry: FileEntry;
     now: number;
     /** Name, kind and one line of facts only — the menu header. */
     compact?: boolean;
+    /**
+     * Show an image or video entry's picture above the facts, loaded from this session's host.
+     * Undefined: no picture (the menu header, and callers that have no session to load from).
+     */
+    thumbSession?: string | null;
   }
 
-  let { entry, now, compact = false }: Props = $props();
+  let { entry, now, compact = false, thumbSession = undefined }: Props = $props();
 
   const linkTarget = $derived.by(() => {
     const p = entry.obj.properties ?? {};
@@ -23,6 +29,9 @@
 </script>
 
 <div class="fl-details-card" class:compact>
+  {#if !compact && thumbSession !== undefined}
+    <FileThumb {entry} sessionManagerId={thumbSession} variant="card" />
+  {/if}
   <div class="fl-details-name">{@render fileName(entry)}</div>
   <div class="fl-details-kind">{kindLabel(entry)}</div>
   {#if compact}
