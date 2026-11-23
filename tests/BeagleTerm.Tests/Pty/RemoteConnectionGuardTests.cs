@@ -232,6 +232,14 @@ public class RemoteConnectionGuardTests
     /// by <c>respond(requestNumber, request)</c> — null means stay silent. The caller owns the
     /// connection; WireBridge starts the read loop.
     /// </summary>
+    // A scripted reply is written synchronously but READ by the bridge's loop on the thread pool,
+    // so a deadline that is meant to see an answer must outlast a pool stall: at 200ms these
+    // tests saw one extra verify in about one run in three, alone and idle, whenever xUnit started
+    // its classes at once. Where the daemon answers, the budget never elapses and costs nothing.
+    // Only a test that needs silence to time out pays its budget, once.
+    private const int AnsweredBudgetMs = 10_000;
+    private const int SilenceBudgetMs = 1_500;
+
     private sealed class ScriptedDaemon : IDisposable
     {
         private readonly Channel<string> _inbound = Channel.CreateUnbounded<string>();
@@ -339,7 +347,7 @@ public class RemoteConnectionGuardTests
         // has already reached Connected. (The socket re-probe has no SSH client to run on and
         // reports "could not tell", which correctly does not restart.)
         using var daemon = new ScriptedDaemon((n, req) => n == 1 ? null : Reply(req, new { status = "ok" }));
-        using var connection = ConnectionWith(daemon, verifyTimeoutMs: 200);
+        using var connection = ConnectionWith(daemon, verifyTimeoutMs: SilenceBudgetMs);
 
         var restartReason = await connection.VerifyBridgeWithRetryAsync(CancellationToken.None);
 
@@ -367,7 +375,7 @@ public class RemoteConnectionGuardTests
     {
         // Rejected is a definite answer. Asking again would only delay reporting it.
         using var daemon = new ScriptedDaemon((_, req) => Reply(req, new { status = "starting" }));
-        using var connection = ConnectionWith(daemon, verifyTimeoutMs: 200);
+        using var connection = ConnectionWith(daemon, verifyTimeoutMs: AnsweredBudgetMs);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => connection.VerifyBridgeWithRetryAsync(CancellationToken.None));
@@ -383,7 +391,7 @@ public class RemoteConnectionGuardTests
         // PTY sessions and agent chats — killing it is exactly the loss the confirmation gate
         // exists to prevent. With no confirmer wired the answer is no, and the failure surfaces.
         using var daemon = new ScriptedDaemon((_, req) => Reply(req, new { }));
-        using var connection = ConnectionWith(daemon, verifyTimeoutMs: 200);
+        using var connection = ConnectionWith(daemon, verifyTimeoutMs: AnsweredBudgetMs);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => connection.VerifyBridgeWithRetryAsync(CancellationToken.None));
@@ -396,7 +404,7 @@ public class RemoteConnectionGuardTests
     public async Task VerifyWithRetry_UnknownReply_AsksAndRestartsWhenApproved()
     {
         using var daemon = new ScriptedDaemon((_, req) => Reply(req, new { }));
-        using var connection = ConnectionWith(daemon, verifyTimeoutMs: 200);
+        using var connection = ConnectionWith(daemon, verifyTimeoutMs: AnsweredBudgetMs);
         var confirmer = new RecordingConfirmer(answer: true);
         connection.ReplacementConfirmer = confirmer;
 
