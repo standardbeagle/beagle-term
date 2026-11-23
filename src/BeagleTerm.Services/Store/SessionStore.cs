@@ -7,7 +7,7 @@ namespace BeagleTerm.Store;
 /// SQLite-backed persistence for connection profiles, desktops, processes, and history.
 /// Singleton; manages DB lifecycle with WAL mode and automatic schema migrations.
 /// </summary>
-public sealed class SessionStore : IDisposable
+public sealed partial class SessionStore : IDisposable
 {
     private readonly SqliteConnection _connection;
     // Serializes ALL access to the single shared SqliteConnection. Microsoft.Data.Sqlite does not
@@ -860,7 +860,8 @@ public sealed class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT value FROM ui_preferences WHERE key = @key";
+            // A tombstone (deleted_at) is a stamped row's record of a delete, never a value.
+            cmd.CommandText = "SELECT value FROM ui_preferences WHERE key = @key AND deleted_at IS NULL";
             cmd.Parameters.AddWithValue("@key", key);
             var result = cmd.ExecuteScalar();
             return result as string;
@@ -873,7 +874,7 @@ public sealed class SessionStore : IDisposable
         {
             var result = new Dictionary<string, string>();
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT key, value FROM ui_preferences";
+            cmd.CommandText = "SELECT key, value FROM ui_preferences WHERE deleted_at IS NULL";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -883,23 +884,36 @@ public sealed class SessionStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// The plain, unconditional write today's preferences use. Not for a stamped key
+    /// (<see cref="StampedKeyPrefix"/>): those are written only by <see cref="WriteUiPreferenceRow"/>,
+    /// whose rule an unconditional write would step around. It takes a sequence number like every
+    /// other write, so an incremental list sees it.
+    /// </summary>
     public void SetUiPreference(string key, string value)
     {
-        lock (_connectionLock)
+        if (IsStampedUiPreferenceKey(key))
+            throw new InvalidOperationException("A stamped preference key is written with WriteUiPreferenceRow.");
+        InWriteTransaction(transaction =>
         {
+            var seq = NextUiPreferenceSeq(transaction);
             using var cmd = _connection.CreateCommand();
+            cmd.Transaction = transaction;
             cmd.CommandText = """
-                INSERT INTO ui_preferences (key, value, updated_at)
-                VALUES (@key, @value, @updatedAt)
+                INSERT INTO ui_preferences (key, value, updated_at, seq)
+                VALUES (@key, @value, @updatedAt, @seq)
                 ON CONFLICT(key) DO UPDATE SET
                     value = excluded.value,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    seq = excluded.seq
                 """;
             cmd.Parameters.AddWithValue("@key", key);
             cmd.Parameters.AddWithValue("@value", value);
             cmd.Parameters.AddWithValue("@updatedAt", DateTime.UtcNow.ToString("o"));
+            cmd.Parameters.AddWithValue("@seq", seq);
             cmd.ExecuteNonQuery();
-        }
+            return 0;
+        });
     }
 
     // -- Schema Version -------------------------------------------------------
@@ -1028,6 +1042,8 @@ public sealed class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var transaction = _connection.BeginTransaction();
+            var outer = _ambientTransaction;
+            _ambientTransaction = transaction;
             try
             {
                 body();
@@ -1038,8 +1054,19 @@ public sealed class SessionStore : IDisposable
                 transaction.Rollback();
                 throw;
             }
+            finally
+            {
+                _ambientTransaction = outer;
+            }
         }
     }
+
+    /// <summary>
+    /// The transaction <see cref="InTransaction"/> has open on this connection, if any. A method that
+    /// needs its reads and writes in one transaction joins it (<see cref="InWriteTransaction{T}"/>)
+    /// rather than opening a second, which SQLite cannot nest.
+    /// </summary>
+    private SqliteTransaction? _ambientTransaction;
 
     private void Execute(string sql)
     {
@@ -1401,6 +1428,32 @@ public sealed class SessionStore : IDisposable
         // desktop detached before this reads as "no summary recorded".
         (12, """
             ALTER TABLE desktops ADD COLUMN close_summary_json TEXT;
+            """),
+
+        // Stamped preference rows (the rail's thread marks): a conditional write decided by the
+        // stored row's incarnation, turn and revision, delete as a tombstone, re-key, and an
+        // incremental list by sequence. See SessionStore.UiPreferenceRows.cs. Additive and
+        // nullable: a row written by the plain set has none of these and reads as before.
+        // The CREATE is a no-op on every real database (migration 3 made the table); it keeps a
+        // database assembled by hand at an older version — as the schema tests do — upgradable.
+        (13, """
+            CREATE TABLE IF NOT EXISTS ui_preferences (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            ALTER TABLE ui_preferences ADD COLUMN inc TEXT;
+            ALTER TABLE ui_preferences ADD COLUMN turn INTEGER;
+            ALTER TABLE ui_preferences ADD COLUMN rev INTEGER;
+            ALTER TABLE ui_preferences ADD COLUMN writer TEXT;
+            ALTER TABLE ui_preferences ADD COLUMN seq INTEGER;
+            ALTER TABLE ui_preferences ADD COLUMN deleted_at TEXT;
+            ALTER TABLE ui_preferences ADD COLUMN moved_to TEXT;
+            CREATE TABLE ui_preference_seq (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                value INTEGER NOT NULL
+            );
+            INSERT INTO ui_preference_seq (id, value) VALUES (1, 0);
             """),
     ];
 }

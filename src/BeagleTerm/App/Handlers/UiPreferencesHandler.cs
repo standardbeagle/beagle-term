@@ -6,9 +6,28 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// Handles ui:pref:* messages for persisting UI preferences (sidebar width, etc.)
 /// to SessionStore. Replaces browser localStorage usage per the no-local-storage rule.
+///
+/// <para>
+/// Two surfaces share the table. The plain one — <c>ui:pref:get</c>, <c>ui:pref:set { key, value }</c>,
+/// <c>ui:pref:list</c> with no prefix — is today's preferences, unconditional and unchanged. The
+/// stamped one is the rail's thread marks (SPEC §3.7, B8), under <see cref="SessionStore.StampedKeyPrefix"/>
+/// only: <c>ui:pref:set { key, value, inc, turn, rev, by }</c> is a conditional write decided by the
+/// stored row, <c>ui:pref:delete</c> leaves a tombstone, <c>ui:pref:rekey</c> moves a row to a new
+/// incarnation, and <c>ui:pref:list { prefix, afterSeq? }</c> lists incrementally. Every stamped
+/// request is answered with <c>{method}:result</c> / <c>{method}:error</c> carrying its ids.
+/// </para>
 /// </summary>
 internal sealed class UiPreferencesHandler : IMessageHandler
 {
+    // Bounds checked before anything is stored. A thread key is 'inbox.t.' plus a short id; a row's
+    // value is one JSON object with at most five past turns.
+    internal const int MaxKeyChars = 512;
+    internal const int MaxValueChars = 64 * 1024;
+    internal const int MaxIncChars = 256;
+    internal const int MaxByChars = 128;
+    // Stamps reach the page as JS numbers; nothing above 2^53 survives the round trip intact.
+    internal const long MaxStampNumber = (1L << 53) - 1;
+
     private readonly MessageSender _sender;
     private readonly SessionStore _store;
 
@@ -16,13 +35,33 @@ internal sealed class UiPreferencesHandler : IMessageHandler
     {
         _sender = sender;
         _store = store;
+        PruneTombstones();
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("ui:pref:get", p => { HandleGet(p); return Task.CompletedTask; });
-        register("ui:pref:list", p => { HandleList(); return Task.CompletedTask; });
+        register("ui:pref:list", p => { HandleList(p); return Task.CompletedTask; });
         register("ui:pref:set", p => { HandleSet(p); return Task.CompletedTask; });
+        register("ui:pref:delete", p => { HandleDelete(p); return Task.CompletedTask; });
+        register("ui:pref:rekey", p => { HandleRekey(p); return Task.CompletedTask; });
+    }
+
+    /// <summary>
+    /// Tombstones refuse a deleted turn for seven days, then go. Done when the backend starts; a
+    /// failure costs only disk, so it is logged, never thrown into startup.
+    /// </summary>
+    private void PruneTombstones()
+    {
+        try
+        {
+            var pruned = _store.PruneUiPreferenceTombstones(SessionStore.UiPreferenceTombstoneRetention);
+            if (pruned > 0) DiagnosticLog.Log($"[UiPreferences] pruned {pruned} preference tombstone(s)");
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[UiPreferences] tombstone prune failed: {ex.Message}");
+        }
     }
 
     private void HandleGet(JsonElement payload)
@@ -42,14 +81,50 @@ internal sealed class UiPreferencesHandler : IMessageHandler
             new Dictionary<string, object?> { ["key"] = key, ["value"] = value });
     }
 
-    private void HandleList()
+    private void HandleList(JsonElement payload)
     {
-        var prefs = _store.GetAllUiPreferences();
-        _sender.Send("ui:pref:list:result", new { prefs });
+        // No prefix: today's uncorrelated listing, a key → value map of live rows.
+        if (!payload.TryGetProperty("prefix", out var prefixEl) || prefixEl.ValueKind == JsonValueKind.Null)
+        {
+            var prefs = _store.GetAllUiPreferences();
+            _sender.Send("ui:pref:list:result", new { prefs });
+            return;
+        }
+
+        const string method = "ui:pref:list";
+        var ids = RequestIds.From(payload);
+        if (prefixEl.ValueKind != JsonValueKind.String || prefixEl.GetString()!.Length > MaxKeyChars)
+        {
+            _sender.ReplyError(method, ids, "ui:pref:list 'prefix' must be a string");
+            return;
+        }
+        long? afterSeq = null;
+        if (payload.TryGetProperty("afterSeq", out var afterEl) && afterEl.ValueKind != JsonValueKind.Null)
+        {
+            if (!TryStampNumber(afterEl, out var after))
+            {
+                _sender.ReplyError(method, ids, "ui:pref:list 'afterSeq' must be a non-negative integer");
+                return;
+            }
+            afterSeq = after;
+        }
+
+        var listing = _store.ListUiPreferenceRows(prefixEl.GetString()!, afterSeq);
+        _sender.Reply(method, ids, new Dictionary<string, object?>
+        {
+            ["prefs"] = listing.Rows.Select(RowWire).ToArray(),
+            ["maxSeq"] = listing.MaxSeq,
+        });
     }
 
     private void HandleSet(JsonElement payload)
     {
+        if (IsStamped(payload))
+        {
+            HandleStampedWrite("ui:pref:set", payload, delete: false);
+            return;
+        }
+
         var key = payload.TryGetProperty("key", out var keyEl) ? keyEl.GetString() : null;
         var value = payload.TryGetProperty("value", out var valEl) ? valEl.GetString() : null;
 
@@ -58,8 +133,151 @@ internal sealed class UiPreferencesHandler : IMessageHandler
             _sender.Send("ui:pref:error", new { error = "ui:pref:set requires 'key' and 'value'" });
             return;
         }
+        // A thread mark written unconditionally would step around the rule that orders its writers.
+        if (SessionStore.IsStampedUiPreferenceKey(key))
+        {
+            _sender.ReplyErrorAs("ui:pref:error", RequestIds.From(payload),
+                "ui:pref:set under 'inbox.' requires 'inc', 'turn', 'rev' and 'by'");
+            return;
+        }
 
         _store.SetUiPreference(key, value);
         _sender.Send("ui:pref:saved", new { key });
+    }
+
+    private void HandleDelete(JsonElement payload) => HandleStampedWrite("ui:pref:delete", payload, delete: true);
+
+    /// <summary>
+    /// <c>ui:pref:set</c> with a stamp, and <c>ui:pref:delete</c>: one rule for both. Replies
+    /// <c>{ key, applied, current, reason? }</c>; a refused write leaves the row as it was and hands
+    /// it back, so the client can see whether what it sent is already there.
+    /// </summary>
+    private void HandleStampedWrite(string method, JsonElement payload, bool delete)
+    {
+        var ids = RequestIds.From(payload);
+        if (!TryKey(payload, "key", out var key))
+        {
+            _sender.ReplyError(method, ids, $"{method} requires a 'key' under 'inbox.'");
+            return;
+        }
+        if (!TryStamp(payload, out var stamp))
+        {
+            _sender.ReplyError(method, ids, $"{method} requires 'inc', 'turn', 'rev' and 'by'");
+            return;
+        }
+        var value = "";
+        if (!delete)
+        {
+            if (!payload.TryGetProperty("value", out var valueEl) || valueEl.ValueKind != JsonValueKind.String
+                || valueEl.GetString()!.Length > MaxValueChars)
+            {
+                _sender.ReplyError(method, ids, $"{method} requires a string 'value' of at most {MaxValueChars} characters");
+                return;
+            }
+            value = valueEl.GetString()!;
+        }
+
+        var result = _store.WriteUiPreferenceRow(key, value, stamp, delete);
+        _sender.Reply(method, ids, ResultWire(key, result));
+    }
+
+    /// <summary>
+    /// <c>ui:pref:rekey { from, to, toInc }</c>: the one operation that changes a row's incarnation.
+    /// Replies <c>{ from, to, applied, current, reason? }</c> where <c>current</c> is the row now
+    /// under <c>to</c> (or, when refused, the source that already points elsewhere).
+    /// </summary>
+    private void HandleRekey(JsonElement payload)
+    {
+        const string method = "ui:pref:rekey";
+        var ids = RequestIds.From(payload);
+        if (!TryKey(payload, "from", out var from) || !TryKey(payload, "to", out var to)
+            || string.Equals(from, to, StringComparison.Ordinal))
+        {
+            _sender.ReplyError(method, ids, "ui:pref:rekey requires two different keys under 'inbox.'");
+            return;
+        }
+        if (!TryText(payload, "toInc", MaxIncChars, out var toInc))
+        {
+            _sender.ReplyError(method, ids, "ui:pref:rekey requires 'toInc'");
+            return;
+        }
+
+        var result = _store.RekeyUiPreferenceRow(from, to, toInc);
+        var fields = ResultWire(to, result);
+        fields.Remove("key");
+        fields["from"] = from;
+        fields["to"] = to;
+        _sender.Reply(method, ids, fields);
+    }
+
+    // -- wire -------------------------------------------------------------------
+
+    private static Dictionary<string, object?> ResultWire(string key, UiPreferenceWriteResult result)
+    {
+        var fields = new Dictionary<string, object?>
+        {
+            ["key"] = key,
+            ["applied"] = result.Applied,
+            ["current"] = result.Current is null ? null : RowWire(result.Current),
+        };
+        if (result.Reason is not null) fields["reason"] = result.Reason;
+        return fields;
+    }
+
+    /// <summary>One row as the page reads it: <c>{ key, value, inc, turn, rev, by, deleted, movedTo, seq }</c>.</summary>
+    private static Dictionary<string, object?> RowWire(UiPreferenceRow row) => new()
+    {
+        ["key"] = row.Key,
+        ["value"] = row.Value,
+        ["inc"] = row.Inc,
+        ["turn"] = row.Turn,
+        ["rev"] = row.Rev,
+        ["by"] = row.By,
+        ["deleted"] = row.Deleted,
+        ["movedTo"] = row.MovedTo,
+        ["seq"] = row.Seq,
+    };
+
+    // -- validation -------------------------------------------------------------
+
+    /// <summary>A set that carries any stamp field is a stamped write, and then must carry all four.</summary>
+    private static bool IsStamped(JsonElement payload) =>
+        payload.TryGetProperty("inc", out _) || payload.TryGetProperty("turn", out _)
+        || payload.TryGetProperty("rev", out _) || payload.TryGetProperty("by", out _);
+
+    private static bool TryStamp(JsonElement payload, out UiPreferenceStamp stamp)
+    {
+        stamp = null!;
+        if (!TryText(payload, "inc", MaxIncChars, out var inc) || !TryText(payload, "by", MaxByChars, out var by))
+            return false;
+        if (!payload.TryGetProperty("turn", out var turnEl) || !TryStampNumber(turnEl, out var turn)) return false;
+        if (!payload.TryGetProperty("rev", out var revEl) || !TryStampNumber(revEl, out var rev)) return false;
+        stamp = new UiPreferenceStamp(inc, turn, rev, by);
+        return true;
+    }
+
+    private static bool TryStampNumber(JsonElement el, out long value)
+    {
+        value = 0;
+        return el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out value) && value >= 0 && value <= MaxStampNumber;
+    }
+
+    private static bool TryKey(JsonElement payload, string name, out string key)
+    {
+        if (TryText(payload, name, MaxKeyChars, out key) && SessionStore.IsStampedUiPreferenceKey(key)
+            && key.Length > SessionStore.StampedKeyPrefix.Length)
+            return true;
+        key = "";
+        return false;
+    }
+
+    private static bool TryText(JsonElement payload, string name, int maxChars, out string text)
+    {
+        text = "";
+        if (!payload.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.String) return false;
+        var s = el.GetString()!;
+        if (string.IsNullOrWhiteSpace(s) || s.Length > maxChars) return false;
+        text = s;
+        return true;
     }
 }
