@@ -48,6 +48,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ["copilot.created"] = "copilot:created",
             ["copilot.delta"] = "copilot:delta",
             ["copilot.idle"] = "copilot:idle",
+            // B11: a turn began. Carries the daemon's turn state, like copilot.idle.
+            ["copilot.turnBegan"] = "copilot:turnBegan",
             ["copilot.error"] = "copilot:error",
             ["copilot.exited"] = "copilot:exited",
             ["copilot.toolStart"] = "copilot:toolStart",

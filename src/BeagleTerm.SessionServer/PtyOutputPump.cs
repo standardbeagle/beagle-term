@@ -150,6 +150,9 @@ internal sealed class PtyOutputPump
 
     public bool HasClient => _client is not null;
 
+    /// <summary>The attached client, or null. Read without the lock (the field is volatile): a holder for a side notification.</summary>
+    internal ServerClient? Client => _client;
+
     public long BufferedBytes { get { lock (_lock) return _ring.BufferedBytes; } }
 
     public int BufferedChunkCount { get { lock (_lock) return _ring.Count; } }
@@ -456,12 +459,16 @@ internal sealed class PtyOutputPump
     /// Takes one chunk read from the PTY into the ring (and the screen, in screen mode) under one
     /// lock, so the two can never disagree about what has been seen. The ring copies the bytes;
     /// the caller may reuse <paramref name="buffer"/> at once. Call <see cref="DeliverAsync"/> after it.
+    /// Returns the ring sequence the chunk was stored under (B11: a /claude completion names the
+    /// sequence of the chunk that held its result line).
     /// </summary>
-    public void Append(byte[] buffer, int count)
+    public long Append(byte[] buffer, int count)
     {
+        long seq;
         lock (_lock)
         {
             _ring.Append(buffer.AsSpan(0, count));
+            seq = _ring.NewestSeq;
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
             //
@@ -479,6 +486,7 @@ internal sealed class PtyOutputPump
         // so a stamp that led the feed let a poll in between pair the new time with the old screen
         // and keep that wrong verdict until the next chunk.
         Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+        return seq;
     }
 
     /// <summary>
@@ -610,7 +618,9 @@ internal sealed class PtyOutputPump
                     out var run, out var seq))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
-            var frame = _frame.Rent(run, out var frameLength);
+            // A pipes frame names the sequence of its last chunk (B11's output watermark); a screen
+            // frame does not.
+            var frame = _hasScreen ? _frame.Rent(run, out var frameLength) : _frame.Rent(run, seq, out frameLength);
             return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
         }
     }

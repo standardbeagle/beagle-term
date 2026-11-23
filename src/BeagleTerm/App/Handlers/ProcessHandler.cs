@@ -64,6 +64,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // Process messaging (msg.send): a message reached a process this window holds — queued in its
             // mailbox or typed into its terminal. The frontend records it for the tile; nothing to answer.
             ["process.message"] = "process:message",
+            // B11: a /claude turn began, ended, or became uncertain — the daemon's whole turn state,
+            // plus the ring sequence of the output that held the turn's result line (outputSeq).
+            ["process.turn"] = "process:turn",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),
@@ -273,10 +276,22 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             });
         }
 
-        var reply = await _pipeline.CallAsync(bridge, "process.input", new { processId, data }, scope);
-        // The daemon's own refusal names the process: the daemon reached it and said no.
+        // turnStart (B11) survives this hop: the chat marks the write that starts a /claude turn,
+        // and the daemon counts it. Rebuilding the params without it was the same loss usePty had.
+        var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
+        object rpcParams = turnStart ? new { processId, data, turnStart } : new { processId, data };
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // The daemon's own refusal names the process: the daemon reached it and said no. Its code
+        // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
-            scope.Error(reply.Refusal!.Message ?? "process.input failed", data: Fields(("processId", processId)));
+        {
+            var holder = BridgeRefusals.HolderClientId(reply.Refusal);
+            var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
+                : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
+                : BridgeRefusals.InputRefusalCode(reply.Refusal);
+            scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
+                Fields(("processId", processId), ("holderClientId", holder)));
+        }
     }
 
     /// <summary>

@@ -182,6 +182,52 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Contains(Messages(), m => m.Type == "process:error");
     }
 
+    /// <summary>
+    /// B11: the chat marks the write that starts a /claude turn, and that mark survives the GUI
+    /// hop; input without it is forwarded exactly as before.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "eA==", "turnStart": true }""", """{"processId":"p1","data":"eA==","turnStart":true}""")]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "eA==" }""", """{"processId":"p1","data":"eA=="}""")]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "eA==", "turnStart": false }""", """{"processId":"p1","data":"eA=="}""")]
+    public async Task TurnStart_IsForwardedToTheDaemon(string payload, string forwarded)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge();
+        var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: bridge));
+
+        await routes["process:input"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { forwarded }, bridge.Params);
+    }
+
+    /// <summary>
+    /// A refused input reaches the chat with the daemon's reason: who holds the process, that it
+    /// is gone, or that the write may have reached it part-way. The holder used to be dropped here.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"processId":"p1","code":"delivery-uncertain"}""", "delivery-uncertain", null)]
+    [InlineData("""{"processId":"p1","code":"process-exited"}""", "process-exited", null)]
+    [InlineData("""{"holderClientId":"client-7"}""", "held-elsewhere", "client-7")]
+    [InlineData("""{"processId":"p1","code":"something-new"}""", null, null)]
+    public async Task ARefusedInput_CarriesTheDaemonsCode_AndHolder(string data, string? code, string? holder)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge
+        {
+            Refusal = new JsonRpcError(JsonRpcProtocol.InternalError, "refused", Json(data)),
+        };
+        var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: bridge));
+
+        await routes["process:input"](Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "eA==", "turnStart": true }"""))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("p1", error.Payload.GetProperty("processId").GetString());
+        Assert.Equal(code, error.Payload.TryGetProperty("code", out var c) ? c.GetString() : null);
+        Assert.Equal(holder, error.Payload.TryGetProperty("holderClientId", out var h) ? h.GetString() : null);
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     private sealed class ProbeManager(ISessionBridge? live) : ISessionBridgeManager
@@ -234,8 +280,13 @@ public sealed class ProcessHandlerInputConnectivityTests
         {
             Sent.Add(method);
             Params.Add(JsonSerializer.Serialize(@params));
-            return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
+            return Task.FromResult(Refusal is { } refusal
+                ? new JsonRpcResponse(1L, null, refusal)
+                : new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
         }
+
+        /// <summary>When set, every request is answered with this error.</summary>
+        public JsonRpcError? Refusal { get; set; }
 
         public List<string> Notified { get; } = [];
         public List<string> NotifiedParams { get; } = [];

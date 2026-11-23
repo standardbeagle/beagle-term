@@ -353,6 +353,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
                     exited = x.Exited,
                     recovered = x.Recovered,
                     agentSessionId = x.AgentSessionId,
+                    turnState = x.TurnState,
                 }).ToList(),
             };
             // Forwarded verbatim, and ABSENT when the host reported none: restore forgets a

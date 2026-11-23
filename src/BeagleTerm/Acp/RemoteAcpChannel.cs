@@ -38,6 +38,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.delta"] = "acp:delta",
             ["acp.reasoning"] = "acp:reasoning",
             ["acp.idle"] = "acp:idle",
+            // B11: a turn began. Carries the daemon's turn state, like acp.idle.
+            ["acp.turnBegan"] = "acp:turnBegan",
             ["acp.error"] = "acp:error",
             ["acp.exited"] = "acp:exited",
             ["acp.toolStart"] = "acp:toolStart",
@@ -151,7 +153,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
                 Exited: el.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True,
                 Recovered: el.TryGetProperty("recovered", out var rec) && rec.ValueKind == JsonValueKind.True,
                 AgentSessionId: el.TryGetProperty("agentSessionId", out var asid) && asid.ValueKind == JsonValueKind.String
-                    ? asid.GetString() : null));
+                    ? asid.GetString() : null,
+                TurnState: el.TryGetProperty("turnState", out var ts) && ts.ValueKind == JsonValueKind.Object
+                    ? ts.Clone() : null));
         }
         return new AcpSessionListing(sessions, daemonInstanceId);
     }

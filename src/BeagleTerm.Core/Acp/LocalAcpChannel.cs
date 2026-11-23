@@ -1,3 +1,4 @@
+using BeagleTerm.Agents;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.Acp;
@@ -63,6 +64,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.ReasoningDeltaReceived -= OnReasoning);
         _tracker.Track(() => _service.SessionIdle += OnIdle,
                        () => _service.SessionIdle -= OnIdle);
+        _tracker.Track(() => _service.TurnBegan += OnTurnBegan,
+                       () => _service.TurnBegan -= OnTurnBegan);
         _tracker.Track(() => _service.ErrorOccurred += OnError,
                        () => _service.ErrorOccurred -= OnError);
         _tracker.Track(() => _service.ToolExecutionStarted += OnToolStart,
@@ -155,7 +158,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     {
         IReadOnlyList<AcpSessionSummary> sessions = _service.ListSessions()
             .Select(s => new AcpSessionSummary(s.SessionId, Command: null, s.Cwd,
-                Attached: true, Exited: false))
+                Attached: true, Exited: false, TurnState: _service.TurnState(s.SessionId)?.ToWire()))
             .ToList();
         // No daemon answered this, so there is no instance to compare against: unknown, which
         // callers read as "cannot prove a restart".
@@ -187,6 +190,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             exited = false,
             busy = _service.IsTurnInFlight(sessionId),
             pendingPermissionIds = _service.PendingPermissionRequestIds(sessionId),
+            // B11: the snapshot an attach is baselined on.
+            turnState = _service.TurnState(sessionId)?.ToWire(),
         }, sessionId);
         return Task.CompletedTask;
     }
@@ -324,7 +329,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private void OnReasoning(string sessionId, string content)
         => Emit("acp:reasoning", new { sessionId, content }, sessionId);
 
-    private void OnIdle(string sessionId) => Emit("acp:idle", new { sessionId }, sessionId);
+    private void OnIdle(string sessionId, AgentTurnSnapshot state)
+        => Emit("acp:idle", new { sessionId, turnState = state.ToWire() }, sessionId);
+
+    private void OnTurnBegan(string sessionId, AgentTurnSnapshot state)
+        => Emit("acp:turnBegan", new { sessionId, turnState = state.ToWire() }, sessionId);
 
     private void OnError(string sessionId, string error)
         => Emit("acp:error", new { sessionId, correlationId = Correlation(sessionId), error }, sessionId);

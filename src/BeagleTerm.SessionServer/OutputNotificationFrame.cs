@@ -89,4 +89,62 @@ internal sealed class OutputNotificationFrame
         Write(raw, frame);
         return frame;
     }
+
+    // ── Pipes mode: the frame also names the ring sequence of the last chunk it carries ─────────
+    //
+    // {..."data":"<base64>","seq":N}}\n — B11's output watermark. A /claude turn's completion
+    // (process.turn) names the sequence of the chunk that held its result line, and the page
+    // measures the turn once it has consumed output through that sequence. A PTY frame and the
+    // drop marker carry none: a screen's ring is consumed, and a sequence means nothing to it.
+
+    private static readonly byte[] SeqInfix = "\",\"seq\":"u8.ToArray();
+    private static readonly byte[] SeqSuffix = "}}\n"u8.ToArray();
+
+    /// <summary>The exact length of a pipes frame for <paramref name="rawLength"/> bytes ending at <paramref name="seq"/>.</summary>
+    public int FrameLength(int rawLength, long seq) =>
+        checked(_prefix.Length + Base64.GetMaxEncodedToUtf8Length(rawLength) + SeqInfix.Length
+            + DigitCount(seq) + SeqSuffix.Length);
+
+    /// <summary>A pipes frame in a pooled buffer; see <see cref="Rent(ReadOnlySpan{byte}, out int)"/>.</summary>
+    public byte[] Rent(ReadOnlySpan<byte> raw, long seq, out int length)
+    {
+        length = FrameLength(raw.Length, seq);
+        var frame = ArrayPool<byte>.Shared.Rent(length);
+        Write(raw, seq, frame);
+        return frame;
+    }
+
+    /// <summary>Writes a pipes frame; returns its length.</summary>
+    public int Write(ReadOnlySpan<byte> raw, long seq, Span<byte> destination)
+    {
+        _prefix.CopyTo(destination);
+        var at = _prefix.Length;
+        var status = Base64.EncodeToUtf8(raw, destination[at..], out _, out var written);
+        if (status != OperationStatus.Done)
+            throw new InvalidOperationException($"base64 encoding stopped: {status}");
+        at += written;
+        SeqInfix.CopyTo(destination[at..]);
+        at += SeqInfix.Length;
+        if (!Utf8Formatter.TryFormat(seq, destination[at..], out var digits))
+            throw new InvalidOperationException("seq did not fit its frame");
+        at += digits;
+        SeqSuffix.CopyTo(destination[at..]);
+        return at + SeqSuffix.Length;
+    }
+
+    /// <summary>A pipes frame as a fresh array, exactly sized. Tests and cold paths.</summary>
+    public byte[] ToArray(ReadOnlySpan<byte> raw, long seq)
+    {
+        var frame = new byte[FrameLength(raw.Length, seq)];
+        Write(raw, seq, frame);
+        return frame;
+    }
+
+    private static int DigitCount(long value)
+    {
+        if (value < 0) return DigitCount(-(value + 1)) + 1; // never in practice; sized safely
+        var digits = 1;
+        while (value >= 10) { value /= 10; digits++; }
+        return digits;
+    }
 }

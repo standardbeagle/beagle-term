@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Acp;
+using BeagleTerm.Agents;
 using BeagleTerm.Terminal;
 using GitHub.Copilot.SDK;
 
@@ -319,7 +320,11 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // write a second reply to a request that already has one.
         if (!string.IsNullOrWhiteSpace(initialPrompt))
         {
-            if (_sessions.TryGetValue(sessionId, out var created)) created.TurnInFlight = true;
+            if (_sessions.TryGetValue(sessionId, out var created))
+            {
+                created.TurnInFlight = true;
+                BeginTurn(sessionId, created);
+            }
             try
             {
                 await session!.SendAsync(new MessageOptions { Prompt = initialPrompt })
@@ -329,11 +334,21 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 if (created is not null) created.TurnInFlight = false;
                 RpcErrorScrub.LogFault("copilot.create initialPrompt", ex);
-                SendToOwner(sessionId, "copilot.error", new
-                {
-                    sessionId,
-                    error = "Initial prompt could not be sent"
-                });
+                // B11: the turn the send began ends failed, and the error that says so carries
+                // the state that End produced. No turn state (no wrapper): the error as before.
+                if (created is not null)
+                    created.Turns.End(AgentTurnOutcomes.Failed, a => SendToOwner(sessionId, "copilot.error", new
+                    {
+                        sessionId,
+                        error = "Initial prompt could not be sent",
+                        turnState = a.State.ToWire(),
+                    }), announceUnchanged: true);
+                else
+                    SendToOwner(sessionId, "copilot.error", new
+                    {
+                        sessionId,
+                        error = "Initial prompt could not be sent"
+                    });
             }
         }
     }
@@ -571,6 +586,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 var session = wrapper.Session
                     ?? throw new InvalidOperationException($"Session {sessionId} not initialized");
                 wrapper.TurnInFlight = true;
+                // B11: a prompt begins a turn when none is open (a send during a turn begins
+                // nothing). An answer to an input request, above, never does.
+                BeginTurn(sessionId, wrapper);
                 try
                 {
                     await session.SendAsync(new MessageOptions { Prompt = content })
@@ -579,6 +597,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 catch
                 {
                     wrapper.TurnInFlight = false;
+                    // The turn it began ends failed. Announced as an idle with the state: the
+                    // request's own error reply goes to the requester, the state to the holder.
+                    EndTurn(sessionId, wrapper, AgentTurnOutcomes.Failed);
                     throw;
                 }
             }
@@ -919,7 +940,10 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
                 case SessionIdleEvent:
                     wrapper.TurnInFlight = false;
-                    SendToOwner(sessionId, "copilot.idle", new { sessionId });
+                    // B11: ends the open turn ('failed' if an error was reported against it), and
+                    // the idle carries the state. An idle that ended nothing still goes out, with
+                    // the version it already had, as it always did.
+                    EndTurn(sessionId, wrapper, AgentTurnOutcomes.Done);
                     // A one-shot has had its one turn. Its page closes it on this idle — unless
                     // the page reloaded mid-answer: the GUI's bridge survives a reload, so no
                     // disconnect ever reaches CleanupClient, and the session would run on unseen.
@@ -934,12 +958,16 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     // Security rule 3: the SDK's text names what it failed on (paths, tokens,
                     // endpoints). Logged here; the client gets the filter ACP's errors pass.
                     ServerLog.Log($"Copilot session {sessionId} error ({err.Data.ErrorType}): {err.Data.Message}");
-                    SendToOwner(sessionId, "copilot.error", new
+                    // B11: noted against the open turn (errorReported, a new version); the turn
+                    // stays open until the idle ends it, as 'failed'. The error carries the state.
+                    var publicError = BeagleTerm.Acp.AcpService.PublicFailureText(
+                        new InvalidOperationException(err.Data.Message ?? string.Empty));
+                    wrapper.Turns.NoteFailure(a => SendToOwner(sessionId, "copilot.error", new
                     {
                         sessionId,
-                        error = BeagleTerm.Acp.AcpService.PublicFailureText(
-                            new InvalidOperationException(err.Data.Message ?? string.Empty)),
-                    });
+                        error = publicError,
+                        turnState = a.State.ToWire(),
+                    }), announceUnchanged: true);
                     break;
 
                 case SessionShutdownEvent:
@@ -962,6 +990,25 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     private void SendToOwner(string sessionId, string method, object payload)
         => _surface.SendGated(sessionId, method, payload);
 
+    /// <summary>
+    /// B11: begins a turn when none is open, announcing it as <c>copilot.turnBegan</c>. The
+    /// announcement is queued under the turn state's lock and sent outside it, onto the session's
+    /// ordered chain, so it precedes the turn's content. Never called from a delta: a stray delta
+    /// after an idle would begin a turn nothing ends.
+    /// </summary>
+    private void BeginTurn(string sessionId, SessionWrapper wrapper)
+        => wrapper.Turns.Begin(uncertain: false, a => SendToOwner(sessionId, "copilot.turnBegan",
+            new { sessionId, turnState = a.State.ToWire() }));
+
+    /// <summary>B11: ends the open turn and sends <c>copilot.idle</c> with the state, whether or not one was open.</summary>
+    private void EndTurn(string sessionId, SessionWrapper wrapper, string outcome)
+        => wrapper.Turns.End(outcome, a => SendToOwner(sessionId, "copilot.idle",
+            new { sessionId, turnState = a.State.ToWire() }), announceUnchanged: true);
+
+    /// <summary>Test seam: the session's turn state.</summary>
+    internal AgentTurnSnapshot? TurnStateForTest(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var w) ? w.Turns.Snapshot() : null;
+
     /// <summary>Lists every Copilot session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -981,6 +1028,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             recovered = s.Recovered,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
+            // B11. Null when no live session backs the entry (exited, recovered).
+            turnState = _sessions.TryGetValue(s.SessionId, out var live) ? live.Turns.Snapshot().ToWire() : null,
         }).ToList();
 
         // See AcpRpcHandler.HandleList.
@@ -1048,6 +1097,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     pendingPermissions = !now.Exited && live is not null
                         ? live.Permissions.Snapshot().Select(p => AgentPermissionPrompts.ToPayload(sessionId, p)).ToArray()
                         : Array.Empty<object>(),
+                    // B11: the snapshot the page baselines this chat's turns on, after the replay.
+                    turnState = live?.Turns.Snapshot().ToWire(),
                 };
             }, cancellationToken);
     }
@@ -1198,6 +1249,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         public TaskCompletionSource<UserInputResponse>? PendingInputRequest;
         /// <summary>A prompt has been sent and the SDK has not reported idle since.</summary>
         public volatile bool TurnInFlight;
+        /// <summary>The daemon's count of this session's turns (B11).</summary>
+        public AgentTurnState Turns { get; } = new();
         public readonly ConcurrentDictionary<string, string> ToolCallIdToName = new();
     }
 }

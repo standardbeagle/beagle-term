@@ -31,6 +31,8 @@ public readonly record struct AcpChannelEvent(string Type, object Payload, strin
 /// previous daemon's store: the agent is gone, the conversation is not.</param>
 /// <param name="AgentSessionId">The agent's own id for the conversation, when known — what a
 /// restart can resume by (<c>session/load</c>).</param>
+/// <param name="TurnState">The daemon's turn state (B11) in its wire shape, forwarded as it came;
+/// null when the host reported none (a recovered conversation, an older daemon).</param>
 public readonly record struct AcpSessionSummary(
     string SessionId,
     string? Command,
@@ -38,7 +40,8 @@ public readonly record struct AcpSessionSummary(
     bool Attached,
     bool Exited,
     bool Recovered = false,
-    string? AgentSessionId = null);
+    string? AgentSessionId = null,
+    object? TurnState = null);
 
 /// <summary>
 /// The answer to <see cref="IAcpChannel.ListSessionsAsync"/>: the sessions, and WHICH host

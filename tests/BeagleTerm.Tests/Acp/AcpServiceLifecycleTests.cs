@@ -121,7 +121,7 @@ public class AcpServiceLifecycleTests
         var deltas = new List<(string sessionId, string content)>();
         svc.DeltaReceived += (sid, content) => deltas.Add((sid, content));
         var idle = new TaskCompletionSource();
-        svc.SessionIdle += _ => idle.TrySetResult();
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
 
         await svc.CreateSessionAsync(null, Cwd, command, "acp-2", sendInitialPrompt: false).WaitAsync(Timeout);
         await svc.SendMessageAsync("acp-2", "hello world").WaitAsync(Timeout);
@@ -149,7 +149,7 @@ public class AcpServiceLifecycleTests
             TaskCreationOptions.RunContinuationsAsynchronously);
         var secondIdle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var idles = 0;
-        svc.SessionIdle += sid =>
+        svc.SessionIdle += (sid, _state) =>
         {
             if (Interlocked.Increment(ref idles) == 2) { secondIdle.TrySetResult(); return; }
             var inFlight = svc.IsTurnInFlight(sid);
@@ -281,7 +281,7 @@ public class AcpServiceLifecycleTests
         var requested = new TaskCompletionSource();
         var idle = new TaskCompletionSource();
         svc.PermissionRequested += (_, _) => requested.TrySetResult();
-        svc.SessionIdle += _ => idle.TrySetResult();
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
 
         await svc.CreateSessionAsync(null, Cwd, command, "acp-perm", sendInitialPrompt: false).WaitAsync(Timeout);
 
@@ -311,7 +311,7 @@ public class AcpServiceLifecycleTests
         var idle = new TaskCompletionSource();
         var deltas = new List<string>();
         svc.DeltaReceived += (_, content) => deltas.Add(content);
-        svc.SessionIdle += _ => idle.TrySetResult();
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
 
         // sendInitialPrompt: true fires SendMessageAsync fire-and-forget.
         await svc.CreateSessionAsync("greetings", Cwd, command, "acp-init", sendInitialPrompt: true).WaitAsync(Timeout);

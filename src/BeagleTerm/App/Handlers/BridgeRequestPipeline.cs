@@ -177,6 +177,24 @@ internal static class BridgeRefusals
             && p.ValueKind == JsonValueKind.String
             && string.Equals(p.GetString(), processId, StringComparison.Ordinal);
 
+    /// <summary>The <c>code</c> of an input refused because its write failed part-way (B11).</summary>
+    public const string DeliveryUncertainCode = "delivery-uncertain";
+
+    /// <summary>The <c>code</c> of an input refused because the program had exited.</summary>
+    public const string ProcessExitedCode = "process-exited";
+
+    /// <summary>
+    /// The daemon's own code on a refused <c>process.input</c> (<c>delivery-uncertain</c>,
+    /// <c>process-exited</c>), passed on only when it is one of those: anything else is not a
+    /// vocabulary the page knows.
+    /// </summary>
+    public static string? InputRefusalCode(JsonRpcError? error)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("code", out var code)
+            && code.ValueKind == JsonValueKind.String
+            && code.GetString() is DeliveryUncertainCode or ProcessExitedCode
+                ? code.GetString() : null;
+
     /// <summary>The client a refused attach names as the process's live holder, if any.</summary>
     public static string? HolderClientId(JsonRpcError? error)
         => DataOf(error) is { } data

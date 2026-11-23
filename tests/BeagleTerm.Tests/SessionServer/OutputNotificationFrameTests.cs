@@ -64,6 +64,39 @@ public class OutputNotificationFrameTests
         Assert.Equal(raw, Convert.FromBase64String(data));
     }
 
+    /// <summary>
+    /// A pipes frame carries the ring sequence of its newest chunk (<c>seq</c>, B11): the page
+    /// counts what it has consumed against a turn's <c>outputSeq</c>. Same contract — it parses to
+    /// what the serializer would have written — and the size it rents is exact.
+    /// </summary>
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(9L)]
+    [InlineData(10L)]
+    [InlineData(1234567890123L)]
+    [InlineData(long.MaxValue)]
+    public void APipesFrame_CarriesItsSeq_AndParsesToWhatTheSerializerWrote(long seq)
+    {
+        var frame = new OutputNotificationFrame("process.output", "processId", "p-1");
+        foreach (var raw in new[] { EveryByte, Array.Empty<byte>(), Encoding.UTF8.GetBytes("{\"type\":\"result\"}\n") })
+        {
+            var bytes = frame.ToArray(raw, seq);
+            Assert.Equal((byte)'\n', bytes[^1]);
+            Assert.Equal(-1, Array.IndexOf(bytes, (byte)'\n', 0, bytes.Length - 1));
+
+            using var actual = JsonDocument.Parse(bytes.AsMemory(0, bytes.Length - 1));
+            var expectedJson = JsonRpcProtocol.SerializeNotification("process.output",
+                new { processId = "p-1", data = Convert.ToBase64String(raw), seq });
+            using var expected = JsonDocument.Parse(expectedJson);
+            Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement),
+                $"new: {Encoding.UTF8.GetString(bytes)}\nold: {expectedJson}");
+
+            var rented = frame.Rent(raw, seq, out var length);
+            try { Assert.Equal(bytes, rented.AsSpan(0, length).ToArray()); }
+            finally { ArrayPool<byte>.Shared.Return(rented); }
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

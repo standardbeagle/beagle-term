@@ -331,7 +331,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 exitedAt = m.ExitedAt?.ToString("O"),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 activity = ActivityWire(managed, now),
-                suspended = managed.IsSuspended
+                suspended = managed.IsSuspended,
+                // B11: a pipes process's turn state (fields only; never waits on a write). Absent for a PTY.
+                turnState = managed.Turns?.Snapshot().ToWire(),
             });
         }
 
@@ -734,9 +736,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // B11: a prompt that starts a /claude turn. Never refused for it — the write happens
+        // exactly as any other input — and on a PTY the flag means nothing.
+        var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
+
         try
         {
-            managed.WriteInput(data);
+            if (turnStart) managed.WriteTurnStart(data);
+            else managed.WriteInput(data);
         }
         catch (ArgumentException ex)
         {
@@ -744,11 +751,33 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 ex.Message, cancellationToken);
             return;
         }
+        catch (InputDeliveryUncertainException ex)
+        {
+            // Part of the input may have reached the program. Not retried; the chat says "may not
+            // have been sent" and the turn is uncertain.
+            RpcErrorScrub.LogFault("process.input", ex.InnerException ?? ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "The input may not have been delivered",
+                    new { processId, code = InputRefusalCodes.DeliveryUncertain }, cancellationToken);
+            return;
+        }
         catch (InvalidOperationException ex)
         {
             if (!request.IsNotification)
-                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.input", ex,
-                    cancellationToken);
+            {
+                // The one refusal a caller can word for the user: the program is no longer running.
+                if (managed.Model.State == ProcessModelState.Exited)
+                {
+                    RpcErrorScrub.LogFault("process.input", ex);
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        "Process has exited", new { processId, code = InputRefusalCodes.ProcessExited },
+                        cancellationToken);
+                }
+                else
+                    await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.input", ex,
+                        cancellationToken);
+            }
             return;
         }
 
@@ -1089,7 +1118,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     state = managed.Model.State.ToString(),
                     cols = managed.Model.Cols,
                     rows = managed.Model.Rows,
-                    daemonInstanceId = SessionServer.InstanceId
+                    daemonInstanceId = SessionServer.InstanceId,
+                    // B11: a pipes process's turn state, BEFORE the replay (claim, reply, replay).
+                    // Absent for a PTY.
+                    turnState = managed.Turns?.Snapshot().ToWire(),
                 }, cancellationToken);
             }
         }
@@ -1321,4 +1353,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     private static object ProcessNotFoundData(string? processId)
         => new { processId, daemonInstanceId = SessionServer.InstanceId };
+}
+
+/// <summary>The <c>code</c>s a refused <c>process.input</c> carries in its error data (B11).</summary>
+internal static class InputRefusalCodes
+{
+    /// <summary>The write or flush threw: some bytes may have reached the program.</summary>
+    public const string DeliveryUncertain = "delivery-uncertain";
+
+    /// <summary>The program is no longer running; nothing was written.</summary>
+    public const string ProcessExited = "process-exited";
 }

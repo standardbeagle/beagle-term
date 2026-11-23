@@ -1374,7 +1374,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // Activity rides the list the GUI already polls (and forwards verbatim), so a hidden
                 // pane's "needs input" needs no second request. Absent from an older daemon.
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
-                activity = ProcessRpcHandler.ActivityWire(managed, now)
+                activity = ProcessRpcHandler.ActivityWire(managed, now),
+                // B11: a pipes process's (a /claude chat's) turn state. A snapshot reads fields
+                // under a lock that is never held across I/O, so this list answers at once even
+                // while that process's stdin write is blocked. Absent for a PTY.
+                turnState = managed.Turns?.Snapshot().ToWire(),
             });
         }
 

@@ -1,3 +1,4 @@
+using BeagleTerm.Agents;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text;
@@ -75,7 +76,14 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string>? SessionCreated;                       // sessionId
     public event Action<string, string>? DeltaReceived;                // sessionId, content
     public event Action<string, string>? ReasoningDeltaReceived;       // sessionId, content
-    public event Action<string>? SessionIdle;                          // sessionId
+    /// <summary>
+    /// A turn ended (or, after a resumed load, the agent is ready with no turn ended). Carries the
+    /// turn state as <see cref="AgentTurnState.End(string?, Action, Action{AgentTurnAnnouncement}?, bool)"/>
+    /// produced it, so a listener never reads a state from after a turn the next prompt began.
+    /// </summary>
+    public event Action<string, AgentTurnSnapshot>? SessionIdle;       // sessionId, state
+    /// <summary>A turn began (B11). Raised outside the state lock, in state-version order with <see cref="SessionIdle"/>.</summary>
+    public event Action<string, AgentTurnSnapshot>? TurnBegan;         // sessionId, state
     public event Action<string, string>? ErrorOccurred;               // sessionId, error
     public event Action<string, string, string, string>? ToolExecutionStarted;   // sessionId, toolCallId, title, argsJson
     public event Action<string, string, string, string>? ToolExecutionCompleted; // sessionId, toolCallId, title, status
@@ -399,7 +407,7 @@ public sealed class AcpService : IAsyncDisposable
         // nothing says the agent is idle, and a chat that took the deltas for a live answer sits
         // on "waiting for response" forever. State it: the history is in, the agent is ready.
         if (resumed)
-            SessionIdle?.Invoke(sessionId);
+            session.Turns.Announce(AgentTurnKinds.Ended, a => SessionIdle?.Invoke(sessionId, a.State));
 
         if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
         {
@@ -453,7 +461,12 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        if (Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) != 0)
+        // The claim and the Begin are one hold of the turn state's lock, so a StartTurn admitted the
+        // instant RunTurnAsync clears the flag can only Begin after that End: its turnBegan is
+        // queued behind the idle, never ahead of it (the page would drop the idle as older).
+        s.Turns.BeginIf(() => Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) == 0, uncertain: false,
+            a => TurnBegan?.Invoke(s.Id, a.State), out var claimed);
+        if (!claimed)
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
 
         return RunTurnAsync(s, content);
@@ -481,13 +494,24 @@ public sealed class AcpService : IAsyncDisposable
         // failed "still answering", acp.attached read busy for a turn that had ended (a reattached
         // chat stuck on its spinner), and a turn started from the idle handler had its flag
         // cleared from under it by the finally that ran next.
-        Volatile.Write(ref s.TurnInFlight, 0);
-
+        //
+        // The flag is cleared inside End's hold (B11): the idle carries the state End produced, and
+        // a StartTurn racing it takes the same lock for its Begin, so it is queued after the idle.
         // Both on failure: the error is what happened, idle is that the turn is over. A client
-        // that got only the error kept its spinner up for a turn that would never end.
-        if (failure is not null) ReportFailure(s.Id, "session/prompt", failure);
-        SessionIdle?.Invoke(s.Id);
+        // that got only the error kept its spinner up for a turn that would never end. The two
+        // are raised outside the lock, error first.
+        s.Turns.End(failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed,
+            () => Volatile.Write(ref s.TurnInFlight, 0),
+            a =>
+            {
+                if (failure is not null) ReportFailure(s.Id, "session/prompt", failure);
+                SessionIdle?.Invoke(s.Id, a.State);
+            });
     }
+
+    /// <summary>The session's turn state (B11), or null for an unknown session.</summary>
+    public AgentTurnSnapshot? TurnState(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.Turns.Snapshot() : null;
 
     /// <summary>Whether a prompt is in flight for the session (false for an unknown session).</summary>
     public bool IsTurnInFlight(string sessionId)
@@ -979,6 +1003,8 @@ public sealed class AcpService : IAsyncDisposable
         public string? AcpSessionId { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
         public int TurnInFlight;
+        /// <summary>The daemon's count of this session's turns (B11).</summary>
+        public AgentTurnState Turns { get; } = new();
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>

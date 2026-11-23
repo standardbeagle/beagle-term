@@ -1,3 +1,4 @@
+using BeagleTerm.Agents;
 using System.Collections.Concurrent;
 using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
@@ -80,8 +81,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content });
         Action<string, string> onReasoning = (sid, content) =>
             _surface.SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
-        Action<string> onIdle = sid =>
-            _surface.SendGated(sid, "acp.idle", new { sessionId = sid });
+        // B11: the idle carries the turn state End produced; turnBegan announces a beginning. Both
+        // are raised by AcpService OUTSIDE its turn-state lock and in state-version order, and
+        // only queue onto the session's ordered chain here.
+        Action<string, AgentTurnSnapshot> onIdle = (sid, state) =>
+            _surface.SendGated(sid, "acp.idle", new { sessionId = sid, turnState = state.ToWire() });
+        Action<string, AgentTurnSnapshot> onTurnBegan = (sid, state) =>
+            _surface.SendGated(sid, "acp.turnBegan", new { sessionId = sid, turnState = state.ToWire() });
         Action<string, string> onError = (sid, error) =>
             _surface.SendGated(sid, "acp.error", new { sessionId = sid, error });
         Action<string, string, string, string> onToolStart = (sid, callId, title, args) =>
@@ -111,6 +117,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
         _tracker.Track(() => _acp.SessionIdle += onIdle, () => _acp.SessionIdle -= onIdle);
+        _tracker.Track(() => _acp.TurnBegan += onTurnBegan, () => _acp.TurnBegan -= onTurnBegan);
         _tracker.Track(() => _acp.ErrorOccurred += onError, () => _acp.ErrorOccurred -= onError);
         _tracker.Track(() => _acp.ToolExecutionStarted += onToolStart, () => _acp.ToolExecutionStarted -= onToolStart);
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
@@ -500,6 +507,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             recovered = s.Recovered,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
+            // B11. Null for a recovered conversation: its agent is gone and so are its turns.
+            turnState = _acp.TurnState(s.SessionId)?.ToWire(),
         }).ToList();
 
         // See ProcessRpcHandler.HandleProcessList: the id makes "missing from this list" mean
@@ -566,6 +575,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 agentSessionId = v.Summary.AgentSessionId,
                 busy = _acp.IsTurnInFlight(sessionId),
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
+                // B11: the snapshot the page baselines this chat's turns on, after the replay.
+                turnState = _acp.TurnState(sessionId)?.ToWire(),
             }, ct);
     }
 

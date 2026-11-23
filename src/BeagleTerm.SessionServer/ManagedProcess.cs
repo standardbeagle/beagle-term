@@ -1,3 +1,4 @@
+using BeagleTerm.Agents;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
@@ -249,6 +250,131 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         _connection.ProcessExited += OnProcessExited;
         if (hasScreen) _pump.OscObserver = OnOsc;
+        else
+        {
+            // A pipes process may be a /claude chat: it gets a turn count (B11). A PTY never does,
+            // and never constructs the line assembler either.
+            _turns = new AgentTurnState();
+            _turnSink = SendTurn;
+        }
+    }
+
+    // ── Agent turns (B11): pipes processes only ─────────────────────────────────────────────
+
+    private readonly AgentTurnState? _turns;
+    private readonly Action<AgentTurnAnnouncement>? _turnSink;
+    /// <summary>Built by the read loop once a turnStart has asked for it; touched only there.</summary>
+    private ResultLineAssembler? _assembler;
+    private int _turnTrackingRequested;
+    /// <summary>Whether the last chunk read ended a line (read loop only), so tracking starts clean.</summary>
+    private bool _atLineStart = true;
+    private readonly object _turnChainLock = new();
+    private Task _turnChain = Task.CompletedTask;
+    private bool _turnChainClosed;
+
+    /// <summary>The daemon's count of this pipes process's turns, or null for a PTY.</summary>
+    internal AgentTurnState? Turns => _turns;
+
+    /// <summary>Test seam: the per-process process.turn chain's tail, to await delivery.</summary>
+    internal Task TurnChainForTest { get { lock (_turnChainLock) return _turnChain; } }
+
+    /// <summary>
+    /// <c>process.input {turnStart: true}</c> (B11). Never refused: every prompt reaches stdin.
+    /// For a pipes process the start is marked pending under the turn state's lock, the bytes are
+    /// written OUTSIDE it — a blocked stdin write must never hold the lock the read loop needs to
+    /// end a turn — and the outcome is committed after. On a PTY the flag means nothing and the
+    /// turn state is never touched.
+    /// <para>Throws as <see cref="WriteInput"/> does, plus <see cref="InputDeliveryUncertainException"/>
+    /// when the write or flush threw: some bytes may have reached the agent, and it is never retried.</para>
+    /// </summary>
+    public void WriteTurnStart(string base64Data)
+    {
+        if (_turns is null)
+        {
+            WriteInput(base64Data);
+            return;
+        }
+
+        // Before the write, so the read loop is assembling lines by the time an answer can exist.
+        Volatile.Write(ref _turnTrackingRequested, 1);
+        var overlapped = _turns.PrepareTurnStart();
+
+        byte[] bytes;
+        try
+        {
+            bytes = DecodeInput(base64Data);
+        }
+        catch
+        {
+            // Before any byte reached the pipe: nothing began.
+            _turns.AbortTurnStart();
+            throw;
+        }
+
+        try
+        {
+            WriteBytes(bytes);
+        }
+        catch (Exception ex)
+        {
+            _turns.TurnStartDeliveryUncertain(Model.State == ProcessModelState.Exited, _turnSink);
+            throw new InputDeliveryUncertainException(ex);
+        }
+
+        _turns.CommitTurnStart(overlapped, _turnSink);
+    }
+
+    /// <summary>
+    /// Feeds one chunk to the line assembler (read loop, after the ring append, outside its lock).
+    /// </summary>
+    private void FeedTurnLines(ReadOnlySpan<byte> chunk, long seq)
+    {
+        if (_turns is null || chunk.IsEmpty) return;
+        var assembler = _assembler;
+        if (assembler is null)
+        {
+            if (Volatile.Read(ref _turnTrackingRequested) == 0)
+            {
+                _atLineStart = chunk[^1] == (byte)'\n';
+                return;
+            }
+            assembler = _assembler = new ResultLineAssembler(startMidStream: !_atLineStart);
+        }
+        var turns = _turns;
+        var sink = _turnSink;
+        assembler.Feed(chunk,
+            outcome => turns.OnResult(outcome, seq, sink),
+            () => turns.MarkUncertain(sink));
+    }
+
+    /// <summary>
+    /// Sends a turn announcement to the process's holder on this process's own ordered chain
+    /// (spec §3.7: one outbound chain per process for <c>process.turn</c>). Called by the turn
+    /// state's drainer — outside its lock, in state-version order — and only APPENDS a link: the
+    /// socket write runs on the chain, never on the caller. No holder: nothing is sent, and the next
+    /// attach reports the state. Dropped once the process is disposed.
+    /// </summary>
+    private void SendTurn(AgentTurnAnnouncement a)
+    {
+        var client = _pump.Client;
+        if (client is null) return;
+
+        var payload = a.State.ToWire(("processId", Id), ("kind", a.Kind));
+        if (a.OutputSeq is { } outputSeq) payload["outputSeq"] = outputSeq;
+        var line = JsonRpcProtocol.SerializeNotification("process.turn", payload);
+
+        lock (_turnChainLock)
+        {
+            if (_turnChainClosed) return;
+            _turnChain = _turnChain.ContinueWith(
+                    async _ =>
+                    {
+                        try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+                        catch (Exception ex) { ServerLog.Log($"Process {Id} process.turn not delivered: {ex.Message}"); }
+                    },
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
+                .Unwrap();
+        }
     }
 
     // ── What the program says about itself, in-band (see OscSignals) ───────────────────────
@@ -406,7 +532,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
-    public void WriteInput(string base64Data)
+    public void WriteInput(string base64Data) => WriteBytes(DecodeInput(base64Data));
+
+    /// <summary>The checks that refuse an input before any byte reaches the program.</summary>
+    private byte[] DecodeInput(string base64Data)
     {
         // The user answered: whatever the program reported it was waiting for is over.
         lock (_activityLock) _reported = null;
@@ -414,12 +543,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
 
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(base64Data); }
+        try { return Convert.FromBase64String(base64Data); }
         catch (FormatException ex)
         {
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(base64Data));
         }
+    }
+
+    private void WriteBytes(byte[] bytes)
+    {
         if (UnderJobParent)
         {
             // Under a job-control parent the stop is real; ShelllessSuspend would read the parent as
@@ -771,7 +903,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                _pump.Append(buffer, bytesRead);
+                var seq = _pump.Append(buffer, bytesRead);
+                // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
+                // loop's own buffer and outside the ring's lock.
+                FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
                 // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
                 // slow disk can never stall delivery. The line is the chunk's base64, encoded
                 // straight from the read buffer (the ring holds raw bytes).
@@ -854,6 +989,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void ReportExitOnce(int exitCode)
     {
         if (Interlocked.Exchange(ref _exitReportClaimed, 1) == 1) return;
+        // After the read loop has ended, so a result line written just before exit has already
+        // ended its turn: the exit ends only what is still open.
+        _turns?.OnExited(_turnSink);
         try
         {
             _onExited?.Invoke(Model.SessionManagerId, Id, exitCode);
@@ -872,6 +1010,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;
+        // The process is gone from here on: its turn chain is dropped, and an open turn ends.
+        lock (_turnChainLock) _turnChainClosed = true;
+        _turns?.OnExited(null);
 
         if (Model.State != ProcessModelState.Exited)
         {
@@ -892,3 +1033,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
     }
 }
+
+/// <summary>
+/// A <c>process.input</c> write that threw from the write or the flush (B11): some bytes may have
+/// reached the program. Never retried; answered with the refusal code <c>delivery-uncertain</c>.
+/// </summary>
+internal sealed class InputDeliveryUncertainException(Exception inner)
+    : IOException("The input may not have been delivered", inner);
