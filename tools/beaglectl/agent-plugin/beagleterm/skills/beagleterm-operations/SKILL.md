@@ -1,0 +1,43 @@
+---
+name: beagleterm-operations
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), and report or watch activity states - needs-input, working, idle - for terminals and agents. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them, and when an agent's state should show in BeagleTerm's dock.
+---
+
+# Operations and activity
+
+## Run something that outlives you
+
+    beaglectl op start --cwd <dir> -- <cmd> [args]           # returns at once with an operation id
+    beaglectl op start --cwd <dir> --wait -- <cmd> [args]    # waits and mirrors the command's exit code
+    beaglectl op start --report-to self -- <cmd> [args]      # tell THIS terminal when it needs input or ends
+    beaglectl op list [--running]
+    beaglectl op get <id>                                    # state, exit code, output tail
+    beaglectl op wait <id> --timeout 300
+    beaglectl op cancel <id>
+
+The command runs in the daemon, not under your shell: it keeps going when this process, the chat
+or the window ends. Everything after `--` belongs to the command. `op wait` exits with the
+command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Every `op` verb takes
+`--host wsl://… | ssh://…` like `term`.
+
+MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
+
+## Activity states
+
+BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`, `idle` or
+`exited`, in the dock, the tab and the OS. To see them:
+
+    beaglectl activity list [--needs-input]
+    beaglectl term wait <id> --until needs-input|working|idle|exited [--timeout <s>] [--after-change]
+
+To report your own state from an agent hook (uses `BEAGLE_PROCESS_ID`, set in every terminal):
+
+    beaglectl activity report --state needs-input --evidence "Approve the migration?"
+    beaglectl activity report --state working --status "running tests" --progress 40
+    beaglectl activity report --state idle --notify "Tests passed" --notify-title "Build"
+
+`--progress` takes 0-100, `clear` or `indeterminate`; `--notify` raises a desktop notification.
+
+`beaglectl hooks install claude|codex|gemini [--project] [--dry-run]` merges ready-made hooks
+into that CLI's settings so its state is reported automatically (it backs up the file first;
+`hooks print` shows them).

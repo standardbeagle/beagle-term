@@ -86,6 +86,7 @@ internal static class PtyEnvironment
 
         AppendToolDirectory(env, toolDir ?? AppContext.BaseDirectory);
         SetBrowser(env, overlay, toolDir ?? AppContext.BaseDirectory, posix: !OperatingSystem.IsWindows());
+        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? AppContext.BaseDirectory);
 
         return env;
     }

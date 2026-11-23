@@ -1,0 +1,79 @@
+---
+name: beaglectl
+description: Drive BeagleTerm terminals from the command line - list what every terminal is doing, read a screen, type into one, wait for a state, run a command that outlives you. Use when you need to start, watch or answer another terminal or agent in BeagleTerm.
+---
+
+# beaglectl
+
+beaglectl talks to the BeagleTerm session server, so it works with the window closed and on any host
+you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
+Output is JSON unless a command says otherwise; the exit status carries the outcome.
+
+## Find a terminal
+
+    beaglectl term list                 # every live terminal and its state
+    beaglectl term list --needs-input   # only the ones waiting on a person
+
+State is one of needs-input, working, idle, exited. Ids are the processId values this prints.
+
+## Drive it
+
+    beaglectl term read <id>                     # the visible screen as text
+    beaglectl term send <id> "text" --enter      # type, then press Enter
+    beaglectl term key <id> esc                  # keys: enter esc tab up down ctrl-c ...
+    beaglectl term wait <id> --until idle --timeout 120
+    beaglectl term kill <id>
+    beaglectl term rename <id> "build"          # the tab's label; needs the window running
+    beaglectl term split <id>                   # show it beside the foreground terminal (--off closes)
+
+To answer an interactive program: send or key, then `term wait --after-change`, then read. If a call is
+refused because another client holds the terminal, say so rather than forcing it.
+
+wait exits 0 when the state is reached, 124 on timeout, 125 when there is no such terminal.
+
+## Run something that outlives you
+
+    beaglectl op start --cwd <dir> --wait -- <cmd> [args]   # mirrors the command's exit code
+    beaglectl op list --running
+    beaglectl op get <id>
+    beaglectl op wait <id> --timeout 300
+    beaglectl op cancel <id>
+
+## Message another process
+
+    beaglectl msg list                        # every process you can message, with its state
+    beaglectl msg send %2 "text"              # into its mailbox; --typed types it into its terminal
+    beaglectl msg recv --wait 300             # read your mailbox, waiting for a message
+
+Prefer the mailbox for an agent: typing interrupts it. See the beagleterm-messaging skill.
+
+## Say what you are doing
+
+Inside a terminal BeagleTerm started, an agent hook can report its state so the dock and the status
+bar show it: `beaglectl activity report --state needs-input|working|idle` (uses BEAGLE_PROCESS_ID).
+`beaglectl hooks install claude` wires that up for you.
+
+## As MCP tools
+
+    claude mcp add beagleterm -- beaglectl mcp
+
+exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
+terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
+message_read, message_ack) plus PowerShell objects as JSON.
+
+## More
+
+Inside BeagleTerm, also:
+
+- `beaglectl open <url>` opens a page from any host (a remote localhost is forwarded) where the
+  user's "Open web pages in" setting says: their system browser by default, or a BeagleTerm browser
+  panel. `--system` / `--panel` pick one explicitly; `beaglectl browser …` drives a panel.
+- `tmux` in a BeagleTerm terminal is BeagleTerm: `TMUX` is set and new panes open as tiles, so
+  agent teams spawn teammates into visible panes.
+- `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON.
+- `beaglectl agents setup --agent claude|codex|opencode|gemini|copilot` registers all of this
+  (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
+
+The beagleterm plugin splits this into focused skills: beagleterm-terminals,
+beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations and
+beagleterm-widgets.

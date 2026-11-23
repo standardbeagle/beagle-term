@@ -323,6 +323,14 @@ plain collection, serial with itself only; the latency-bound runspace tests live
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.
 
+**Agent skills have one source: `tools/beaglectl/agent-plugin/`** — a Claude Code marketplace
+holding the `beagleterm` plugin (skills + `beaglectl mcp`). `beaglectl` embeds it (`skill`, `plugin
+install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-root
+`.claude-plugin/marketplace.json` points at it, and packages ship it as `agent-plugin/` beside
+`beaglectl` so the daemon can name it in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`
+(`AgentPluginEnvironment`; session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`). Edit the
+SKILL.md files, never a Go string; `agent_plugin_test.go` fails on drift or a verb main.go lacks.
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,

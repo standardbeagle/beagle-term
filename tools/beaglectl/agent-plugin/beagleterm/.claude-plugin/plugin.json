@@ -1,0 +1,9 @@
+{
+  "name": "beagleterm",
+  "version": "0.1.0",
+  "description": "Drive BeagleTerm from an agent: terminals and panes, agent teams over the built-in tmux, process messaging, opening pages in the user's browser, long-running operations, activity states and widgets. Needs beaglectl on PATH, which every BeagleTerm terminal has.",
+  "author": { "name": "standardbeagle" },
+  "homepage": "https://github.com/standardbeagle/beagle-term",
+  "license": "Apache-2.0",
+  "keywords": ["terminal", "tmux", "mcp", "beagleterm", "beaglectl"]
+}

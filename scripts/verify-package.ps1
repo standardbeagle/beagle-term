@@ -74,6 +74,11 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
         $problems += "session-server/$variant missing tmux-shim/tmux"
     }
+    # ...and the agent plugin the daemon names in CLAUDE_CODE_PLUGIN_DIRS. Absent, an agent on the
+    # host simply does not see BeagleTerm's skills until the user runs `beaglectl plugin install`.
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/.claude-plugin/plugin.json"))) {
+        $problems += "session-server/$variant missing agent-plugin/beagleterm"
+    }
 }
 
 # The command-line tool beside the app. The local daemon runs from this directory and puts it
@@ -82,6 +87,9 @@ $ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'be
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
 $shim = Join-Path $Path ($(if ($Rid -like 'win-*') { 'tmux-shim/tmux.exe' } else { 'tmux-shim/tmux' }))
 if (-not (Test-Path $shim)) { $problems += "missing tmux-shim/$(Split-Path $shim -Leaf)" }
+if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plugin.json'))) {
+    $problems += 'missing agent-plugin/beagleterm'
+}
 
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.

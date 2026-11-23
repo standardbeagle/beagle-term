@@ -1,0 +1,54 @@
+---
+name: beagleterm-browser
+description: Open web pages and files from any BeagleTerm host in the user's own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network). Use when you started a dev server on a WSL/SSH host and want the user to see it, need a login or OAuth page opened, or want to test a page in the window's browser panel.
+---
+
+# Pages, the user's browser and browser panels
+
+## Open a page where the user is
+
+    beaglectl open http://localhost:5173           # where the user's setting says (system browser by default)
+    beaglectl open --system http://localhost:5173  # always the user's own browser, on the window's machine
+    beaglectl open --panel http://localhost:5173   # always a browser panel inside the BeagleTerm window
+
+Without a flag the page goes where Settings > General > "Open web pages in" points: "System
+browser" (the default) or "BeagleTerm browser" (a panel). The same setting applies to `$BROWSER`
+and to links the user clicks in the window. Use `--system` for a sign-in or OAuth page (the user's
+logins and passkeys live in their own browser) and `--panel` when you mean to drive the page with
+`beaglectl browser`. A panel has an "Open in system browser" button that hands its current page
+to the user's browser.
+
+On a WSL or SSH host a `localhost` address is forwarded to the user's machine first, so a dev
+server you just started on the remote host opens on their screen. Only `http` and `https`.
+
+Linux-host terminals get `BROWSER` pointing at beaglectl, so `xdg-open`, a dev server's `--open`,
+Python's `webbrowser` and CLI login flows already land where the user's setting says;
+`beaglectl <url>` is the same as `beaglectl open <url>`. Do not tell the user to copy a URL from a remote host by hand.
+
+## Drive a browser panel
+
+Panels live in the running window, so these need the window open. Each verb acts on the newest
+panel unless you add `--panel <id>`.
+
+    beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
+    beaglectl browser list
+    beaglectl browser snapshot                    # interactive elements, each with a ref
+    beaglectl browser click <ref>
+    beaglectl browser type "hello" --ref <ref> --submit
+    beaglectl browser select <value> --ref <ref>
+    beaglectl browser press Enter
+    beaglectl browser wait_for --text "Signed in" --timeout 10    # seconds
+    beaglectl browser text | html [--ref <ref>]
+    beaglectl browser eval "document.title"
+    beaglectl browser console --level error
+    beaglectl browser network --limit 20
+    beaglectl browser scroll --to bottom
+    beaglectl browser navigate <url> | back | forward | reload | info | close
+
+Take a fresh `snapshot` after the page changes; refs from an old one go stale. Prefer refs to CSS
+selectors.
+
+## As MCP tools
+
+The `beagleterm` MCP server exposes the panel verbs as `browser_*` tools (`browser_open`,
+`browser_snapshot`, `browser_click`, `browser_type`, `browser_console`, `browser_network` …).

@@ -54,6 +54,10 @@ func main() {
 		cmdHooks(args)
 	case "skill":
 		cmdSkill(args)
+	case "plugin":
+		cmdPlugin(args)
+	case "agents":
+		cmdAgents(args)
 	case "activity":
 		cmdActivity(args)
 	case "op":
@@ -105,6 +109,11 @@ Usage:
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
   beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)
+  beaglectl plugin install [--scope user|project|local] [--dry-run]   Install the beagleterm Claude Code plugin (all skills +
+                                the MCP server) from files this binary carries; works offline, on any host
+  beaglectl plugin export|path [--dir <path>]   Write the plugin's marketplace out / print where it goes
+  beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all> [--scope user|project] [--dry-run]
+                                Register the MCP server and skills with those agent CLIs (keeps your config, saves backups)
   beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
   beaglectl op get <id>             Read one operation: state, exit code, output tail
   beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code

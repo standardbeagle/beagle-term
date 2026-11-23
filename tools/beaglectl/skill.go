@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"io"
 	"os"
@@ -70,57 +71,9 @@ func installSkill(base string, dry bool, now time.Time, out io.Writer) error {
 	return nil
 }
 
-const skillText = `---
-name: beaglectl
-description: Drive BeagleTerm terminals from the command line - list what every terminal is doing, read a screen, type into one, wait for a state, run a command that outlives you. Use when you need to start, watch or answer another terminal or agent in BeagleTerm.
----
-
-# beaglectl
-
-beaglectl talks to the BeagleTerm session server, so it works with the window closed and on any host
-you can reach. Every command takes ` + "`--host wsl://[Distro]`" + ` or ` + "`--host ssh://[user@]host[:port]`" + ` (or BEAGLE_HOST).
-Output is JSON unless a command says otherwise; the exit status carries the outcome.
-
-## Find a terminal
-
-    beaglectl term list                 # every live terminal and its state
-    beaglectl term list --needs-input   # only the ones waiting on a person
-
-State is one of needs-input, working, idle, exited. Ids are the processId values this prints.
-
-## Drive it
-
-    beaglectl term read <id>                     # the visible screen as text
-    beaglectl term send <id> "text" --enter      # type, then press Enter
-    beaglectl term key <id> esc                  # keys: enter esc tab up down ctrl-c ...
-    beaglectl term wait <id> --until idle --timeout 120
-    beaglectl term kill <id>
-    beaglectl term rename <id> "build"          # the tab's label; needs the window running
-    beaglectl term split <id>                   # show it beside the foreground terminal (--off closes)
-
-To answer an interactive program: send or key, then ` + "`term wait --after-change`" + `, then read. If a call is
-refused because another client holds the terminal, say so rather than forcing it.
-
-wait exits 0 when the state is reached, 124 on timeout, 125 when there is no such terminal.
-
-## Run something that outlives you
-
-    beaglectl op start --cwd <dir> --wait -- <cmd> [args]   # mirrors the command's exit code
-    beaglectl op list --running
-    beaglectl op get <id>
-    beaglectl op wait <id> --timeout 300
-    beaglectl op cancel <id>
-
-## Say what you are doing
-
-Inside a terminal BeagleTerm started, an agent hook can report its state so the dock and the status
-bar show it: ` + "`beaglectl activity report --state needs-input|working|idle`" + ` (uses BEAGLE_PROCESS_ID).
-` + "`beaglectl hooks install claude`" + ` wires that up for you.
-
-## As MCP tools
-
-    claude mcp add beagleterm -- beaglectl mcp
-
-exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
-terminal_wait, terminal_kill, run_command, operation_*) plus PowerShell objects as JSON.
-`
+// skillText is the overview skill. It is the plugin's skills/beaglectl/SKILL.md, embedded, so
+// `skill print|install`, `plugin install` and `agents setup` hand out one text (agent_plugin.go).
+// Edit that file, not a string here.
+//
+//go:embed agent-plugin/beagleterm/skills/beaglectl/SKILL.md
+var skillText string

@@ -87,6 +87,19 @@ function Build-Beaglectl {
     }
 }
 
+# Copies beaglectl's agent plugin (tools/beaglectl/agent-plugin: a Claude Code marketplace holding
+# the beagleterm plugin) into <Destination>\agent-plugin. The daemon names its beagleterm\ in every
+# terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment); beaglectl embeds the same files.
+function Copy-AgentPlugin {
+    param([Parameter(Mandatory)][string]$Destination)
+    $target = Join-Path $Destination 'agent-plugin'
+    if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    # -Force so the dot-directories (.claude-plugin) come along.
+    Get-ChildItem -Force (Join-Path $repo 'tools\beaglectl\agent-plugin') |
+        Copy-Item -Destination $target -Recurse -Force
+}
+
 $rid        = 'win-x64'
 $publishDir = Join-Path $repo "publish\$rid"
 $project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
@@ -172,6 +185,8 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     # (FakeTmuxEnvironment). A copy, not a symlink: the archive and the hash stay plain files.
     New-Item -ItemType Directory -Force -Path (Join-Path $dst 'tmux-shim') | Out-Null
     Copy-Item -Force (Join-Path $dst 'beaglectl') (Join-Path $dst 'tmux-shim\tmux')
+    # ...and its agent plugin, which the daemon names in CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment).
+    Copy-AgentPlugin -Destination $dst
 
     # tar.gz + .hash alongside the directory
     $tar  = "$dst.tar.gz"
@@ -230,6 +245,7 @@ Build-Beaglectl -Goos 'windows' -Output (Join-Path $publishDir 'beaglectl.exe')
 # The local daemon's tmux shim (FakeTmuxEnvironment): the same binary under the name tmux.exe.
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir 'tmux-shim') | Out-Null
 Copy-Item -Force (Join-Path $publishDir 'beaglectl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')
+Copy-AgentPlugin -Destination $publishDir
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one

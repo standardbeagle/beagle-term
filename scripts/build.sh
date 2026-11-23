@@ -30,6 +30,16 @@ build_beaglectl() {
     (cd "$REPO_ROOT/tools/beaglectl" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$out" .)
 }
 
+# Copies beaglectl's agent plugin (tools/beaglectl/agent-plugin: a Claude Code marketplace holding
+# the beagleterm plugin) into $1/agent-plugin. The daemon names $1/agent-plugin/beagleterm in every
+# terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment), so an agent started there finds the
+# skills and the MCP server with no setup. beaglectl embeds the same files for `plugin install`.
+copy_agent_plugin() {
+    rm -rf "$1/agent-plugin"
+    mkdir -p "$1/agent-plugin"
+    cp -a "$REPO_ROOT/tools/beaglectl/agent-plugin/." "$1/agent-plugin/"
+}
+
 if ! command -v go >/dev/null 2>&1; then
     echo "ERROR: go not found — beaglectl (tools/beaglectl) is part of every package, and shipping one without it fails verification." >&2
     exit 1
@@ -165,6 +175,7 @@ for rid in "${RIDS[@]}"; do
         win-*) cp -f "$outdir/beaglectl.exe" "$outdir/tmux-shim/tmux.exe" ;;
         *)     cp -f "$outdir/beaglectl" "$outdir/tmux-shim/tmux" ;;
     esac
+    copy_agent_plugin "$outdir"
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -244,6 +255,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     for shim_dir in "$server_outdir" "$server_fd_outdir"; do
         mkdir -p "$shim_dir/tmux-shim"
         cp -f "$server_outdir/beaglectl" "$shim_dir/tmux-shim/tmux"
+        copy_agent_plugin "$shim_dir"
     done
 
     # Embed both variants in each main app publish dir
