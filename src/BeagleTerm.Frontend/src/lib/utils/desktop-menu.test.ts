@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDesktopMenu,
-  remoteSessionManagerIdsOf,
   type DesktopMenuActs,
   type DesktopMenuDesktop,
   type DesktopMenuFacts,
@@ -17,7 +16,7 @@ function facts(over: Partial<DesktopMenuFacts> = {}): DesktopMenuFacts {
     desktops: [desk('a'), desk('b'), desk('c')],
     desktopId: 'b',
     hasConnectedRemotes: false,
-    remoteSessionManagerIds: [],
+    hosts: [],
     ...over
   };
 }
@@ -33,7 +32,7 @@ function recorder(answer = true) {
     close: (...a) => { calls.push(['close', ...a]); },
     reorder: (...a) => { calls.push(['reorder', ...a]); },
     attachSession: (...a) => { calls.push(['attachSession', ...a]); },
-    disconnect: (...a) => { calls.push(['disconnect', ...a]); }
+    disconnectHost: (...a) => { calls.push(['disconnectHost', ...a]); }
   };
   return { acts, calls, confirms };
 }
@@ -56,23 +55,26 @@ describe('buildDesktopMenu', () => {
     expect(items?.map((i) => i.label)).toEqual(SIX);
   });
 
-  it('appends Attach Session while a session manager is connected, then Detach for a remote desktop', () => {
+  it('appends Attach Session while a session manager is connected, then Disconnect for each remote host (§4.2)', () => {
     const items = buildDesktopMenu(
-      facts({ hasConnectedRemotes: true, remoteSessionManagerIds: ['sm1'], worstState: 'connected' }),
+      facts({
+        hasConnectedRemotes: true,
+        hosts: [{ key: 'u@devbox:22', label: 'devbox', state: 'connected' }, { key: 'Ubuntu', label: 'Ubuntu' }]
+      }),
       recorder().acts
     );
-    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Attach Session', 'Detach']);
+    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Attach Session', 'Disconnect devbox…', 'Disconnect Ubuntu…']);
   });
 
-  it('offers Detach without Attach Session when nothing is connected', () => {
-    const items = buildDesktopMenu(facts({ remoteSessionManagerIds: ['sm1'], worstState: 'reconnecting' }), recorder().acts);
-    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Detach']);
-    expect(item(items, 'Detach').disabled).toBe(false);
+  it('offers Disconnect without Attach Session when nothing is connected, and never Detach', () => {
+    const items = buildDesktopMenu(facts({ hosts: [{ key: 'h', label: 'h', state: 'reconnecting' }] }), recorder().acts);
+    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Disconnect h…']);
+    expect(item(items, 'Disconnect h…').disabled).toBe(false);
   });
 
-  it.each(['disconnected', 'failed'] as const)('disables Detach once the host is already %s', (worstState) => {
-    const items = buildDesktopMenu(facts({ remoteSessionManagerIds: ['sm1'], worstState }), recorder().acts);
-    expect(item(items, 'Detach').disabled).toBe(true);
+  it.each(['disconnected', 'failed'] as const)('disables Disconnect once the host is already %s', (state) => {
+    const items = buildDesktopMenu(facts({ hosts: [{ key: 'h', label: 'h', state }] }), recorder().acts);
+    expect(item(items, 'Disconnect h…').disabled).toBe(true);
   });
 
   it('disables both Closes on the last desktop, and the Moves at the ends', () => {
@@ -144,39 +146,14 @@ describe('buildDesktopMenu', () => {
     expect(accepted.calls).toEqual([['close', 'a'], ['close', 'c']]);
   });
 
-  it('Attach Session targets this desktop; Detach disconnects each remote manager once', () => {
+  it('Attach Session targets this desktop; Disconnect names its host by key', () => {
     const r = recorder();
     const items = buildDesktopMenu(
-      facts({ hasConnectedRemotes: true, remoteSessionManagerIds: ['sm1', 'sm2'], worstState: 'connected' }),
+      facts({ hasConnectedRemotes: true, hosts: [{ key: 'u@devbox:22', label: 'devbox', state: 'connected' }] }),
       r.acts
     );
     item(items, 'Attach Session').action();
-    item(items, 'Detach').action();
-    expect(r.calls).toEqual([['attachSession', 'b'], ['disconnect', 'sm1'], ['disconnect', 'sm2']]);
-  });
-});
-
-describe('remoteSessionManagerIdsOf', () => {
-  const procs = [
-    { id: 'p1', sessionManagerId: 'local' },
-    { id: 'p2', sessionManagerId: 'ssh1' },
-    { id: 'p3' },
-    { id: 'p4', sessionManagerId: 'wsl1' },
-    { id: 'p5', sessionManagerId: 'ssh1' }
-  ];
-  const remote = new Set(['ssh1', 'wsl1']);
-
-  it('lists each remote manager once, in first-seen order, skipping local and unbound processes', () => {
-    expect(remoteSessionManagerIdsOf(procs, (p) => remote.has(p.sessionManagerId ?? ''))).toEqual(['ssh1', 'wsl1']);
-  });
-
-  it('never asks about a process with no manager', () => {
-    const asked: string[] = [];
-    remoteSessionManagerIdsOf(procs, (p) => { asked.push(p.id); return false; });
-    expect(asked).not.toContain('p3');
-  });
-
-  it('is empty for a local-only desktop', () => {
-    expect(remoteSessionManagerIdsOf(procs, () => false)).toEqual([]);
+    item(items, 'Disconnect devbox…').action();
+    expect(r.calls).toEqual([['attachSession', 'b'], ['disconnectHost', 'u@devbox:22', 'devbox']]);
   });
 });

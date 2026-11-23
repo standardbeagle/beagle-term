@@ -92,7 +92,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect';
 
 export interface HostActButton {
   act: HostActName;
@@ -161,7 +161,8 @@ const ENTER_VERB: Record<HostActName, string> = {
   'reconnect-now': 'reconnect now',
   cancel: 'cancel',
   diagnose: 'diagnose',
-  'new-desktop': 'open a new desktop there'
+  'new-desktop': 'open a new desktop there',
+  disconnect: 'disconnect'
 };
 
 /** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
@@ -237,6 +238,8 @@ export interface HostReconnectDeps {
   connectionReconnect(key: string): Promise<boolean>;
   /** The backend half of Cancel. */
   cancelBackend(key: string, managerId: string | undefined, state: ConnectionStateName | undefined): void;
+  /** `connection:detach`: whether the backend accepted it. */
+  disconnectBackend(key: string): Promise<boolean>;
   now?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (id: unknown) => void;
@@ -410,9 +413,25 @@ export function createHostReconnect(deps: HostReconnectDeps) {
     if (views.get(key)?.phase === 'reconnecting') views.delete(key);
   }
 
+  /**
+   * Disconnects a host on purpose (§4.2). A reconnect act still running for it is ended without
+   * asking the backend to cancel anything: `connection:detach` cancels the connect and the
+   * reconnect loop itself, and a Cancel sent beside it would report the loop as given up.
+   */
+  async function disconnectHost(key: string): Promise<boolean> {
+    const ctl = inFlight.get(key);
+    if (ctl) {
+      ctl.cancelled = true;
+      ctl.wake();
+    }
+    views.delete(key);
+    return deps.disconnectBackend(key).catch(() => false);
+  }
+
   return {
     reconnectHost,
     cancelHost,
+    disconnectHost,
     view: (key: string): HostActView | undefined => views.get(key),
     isReconnecting: (key: string): boolean => views.get(key)?.phase === 'reconnecting',
     /** Forgets a concluded outcome (the user acted on it, e.g. made a desktop on the host). */
@@ -477,6 +496,15 @@ export interface HostActContext {
   diagnose?: (uri: string) => void;
   /** Makes a desktop on a host URI and opens it. */
   newDesktop?: (uri: string) => void;
+  /** Asks the user before a Disconnect; absent, the act goes ahead. */
+  confirm?: (message: string) => boolean;
+  /** The host's name for the question; the key's own label otherwise. */
+  label?: string;
+}
+
+/** What Disconnect asks before it acts. The sessions are the daemon's and survive it. */
+export function disconnectQuestion(label: string): string {
+  return `Disconnect ${label}? Its sessions keep running there; Reconnect picks them up again.`;
 }
 
 /** Performs one of a host note's acts. The one place the rail, the popover and a menu press them. */
@@ -501,6 +529,11 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       if (!uri) return;
       acts.clearOutcome(key);
       ctx.newDesktop?.(uri);
+      return;
+    }
+    case 'disconnect': {
+      if (ctx.confirm && !ctx.confirm(disconnectQuestion(ctx.label ?? hostLabelOf(key)))) return;
+      void acts.disconnectHost(key);
       return;
     }
   }
@@ -533,7 +566,8 @@ export function hostReconnect(): HostReconnect {
       // ends only the loop, so it is the fallback for a key with no manager.
       else if (managerId) sessionManagerStore.cancelReconnect(managerId);
       else connectionStore.cancelReconnect(key);
-    }
+    },
+    disconnectBackend: (key) => connectionStore.disconnect(key)
   });
   return app;
 }

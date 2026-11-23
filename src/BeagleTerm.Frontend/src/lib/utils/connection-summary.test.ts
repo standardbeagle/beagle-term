@@ -122,6 +122,7 @@ interface World {
   sent: string[];
   byKey: string[];
   cancels: { key: string; manager?: string }[];
+  detached: string[];
   refuse?: Set<string>;
   triggered: boolean;
 }
@@ -134,6 +135,7 @@ function world(): World {
     sent: [],
     byKey: [],
     cancels: [],
+    detached: [],
     triggered: false
   };
 }
@@ -161,6 +163,10 @@ function deps(w: World, onSend?: (id: string) => void): HostReconnectDeps {
     },
     cancelBackend(key, manager) {
       w.cancels.push({ key, manager });
+    },
+    async disconnectBackend(key) {
+      w.detached.push(key);
+      return true;
     },
     pollMs: 50,
     graceMs: 5_000,
@@ -301,6 +307,27 @@ describe('createHostReconnect', () => {
     await expect(done).resolves.toBe('cancelled');
     expect(w.cancels).toEqual([{ key: 'u@h:22', manager: 'smB' }]);
     expect(acts.isReconnecting('u@h:22')).toBe(false);
+  });
+
+  it('disconnect detaches the host and ends a running act without a Cancel beside it', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    const done = acts.reconnectHost('u@h:22', 'smB');
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(acts.disconnectHost('u@h:22')).resolves.toBe(true);
+    await expect(done).resolves.toBe('cancelled');
+    expect(w.detached).toEqual(['u@h:22']);
+    expect(w.cancels).toEqual([]);
+    expect(acts.view('u@h:22')).toBeUndefined();
+  });
+
+  it('disconnect forgets a concluded outcome', async () => {
+    const w = world();
+    const acts = createHostReconnect(deps(w));
+    await acts.reconnectHost('staging');
+    expect(acts.view('staging')).toEqual({ phase: 'nothing-to-reconnect' });
+    await acts.disconnectHost('staging');
+    expect(acts.view('staging')).toBeUndefined();
   });
 
   it('gives up inside its bound', async () => {

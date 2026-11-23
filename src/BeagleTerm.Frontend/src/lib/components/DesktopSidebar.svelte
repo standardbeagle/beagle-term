@@ -4,7 +4,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
-  import { railStore } from '$lib/stores/rail.svelte';
+  import { railStore, railGraph } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import DesktopTree from './rail/DesktopTree.svelte';
@@ -15,13 +15,14 @@
   import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
-  import { hostReconnect, hostUriOf, performHostAct } from '$lib/utils/connection-summary';
+  import { hostLabelOf, hostReconnect, hostUriOf, performHostAct } from '$lib/utils/connection-summary';
   import { appHostFacts, buildHostRows, type HostRow } from '$lib/utils/host-rows';
   import ContextMenu from './ContextMenu.svelte';
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
-  import { buildDesktopMenu, remoteSessionManagerIdsOf } from '$lib/utils/desktop-menu';
+  import { buildDesktopMenu } from '$lib/utils/desktop-menu';
+  import { connectionStore } from '$lib/stores/connection.svelte';
   import {
     RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH,
     RAIL_DEFAULT_WIDTH as DEFAULT_WIDTH,
@@ -93,6 +94,8 @@
 
   function popoverAct(row: HostRow, act: Parameters<typeof performHostAct>[0]) {
     performHostAct(act, row.key, {
+      label: row.label,
+      confirm: (message) => confirm(message),
       diagnose: (uri) => { doctorUri = uri; },
       newDesktop: (uri) => { closeConnections(false); hostDesktopsStore.createOn(uri); }
     });
@@ -122,8 +125,11 @@
         desktops: desktopStore.desktops.map((d) => ({ id: d.id, name: d.name, processCount: d.processes.length })),
         desktopId,
         hasConnectedRemotes,
-        remoteSessionManagerIds: remoteSessionManagerIdsOf(desktop.processes, sessionManagerStore.isRemoteProcess),
-        worstState: sessionManagerStore.getWorstStateForProcesses(desktop.processes)
+        hosts: railGraph().hostsOf(desktopId).map((h) => ({
+          key: h.key,
+          label: hostLabelOf(h.key, h.label),
+          state: connectionStore.getConnectionState(h.key)?.state
+        }))
       },
       {
         confirm: (message) => confirm(message),
@@ -135,7 +141,7 @@
           desktopStore.setActiveDesktop(id);
           onAttachSession?.();
         },
-        disconnect: (id) => sessionManagerStore.disconnect(id)
+        disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) })
       }
     );
     if (!items) return;

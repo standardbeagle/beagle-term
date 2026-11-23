@@ -88,7 +88,7 @@
         <button
           type="button"
           class="act"
-          class:q={a.act === 'cancel'}
+          class:q={a.act === 'cancel' || a.act === 'disconnect'}
           disabled={a.disabled}
           data-act={a.act}
           aria-label={`${a.label.replace(/…$/, '')} ${row.label}`}

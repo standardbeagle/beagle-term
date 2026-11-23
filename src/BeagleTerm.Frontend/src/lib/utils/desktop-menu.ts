@@ -7,10 +7,10 @@
  * may perform, so they can be tested without a component tree and a later rail can render the
  * same menu from a different row.
  *
- * Pure: no store is read. The caller gathers the facts (see `remoteSessionManagerIdsOf`) and
- * supplies the acts, `confirm` included, so a test decides what the user answers.
+ * Pure: no store is read. The caller gathers the facts (the desktop's hosts are
+ * `railGraph().hostsOf`) and supplies the acts, `confirm` included, so a test decides what the user answers.
  */
-import type { SessionManagerState } from '$lib/types/session-models';
+import type { ConnectionStateName } from '$lib/stores/connection.svelte';
 
 /** Structurally `ContextMenuItem` (ContextMenu.svelte), declared here so this module stays plain TS. */
 export interface DesktopMenuItem {
@@ -37,10 +37,16 @@ export interface DesktopMenuFacts {
    * manager too; that is today's behaviour, kept as it is.
    */
   hasConnectedRemotes: boolean;
-  /** The remote session managers this desktop's processes run on, without repeats. */
-  remoteSessionManagerIds: readonly string[];
-  /** The worst connection state across ALL of this desktop's processes' managers. */
-  worstState?: SessionManagerState;
+  /** The remote hosts this desktop's processes run on, first-seen order. */
+  hosts: readonly DesktopMenuHost[];
+}
+
+export interface DesktopMenuHost {
+  /** The connection key. */
+  key: string;
+  label: string;
+  /** Undefined when nothing has reported on the host. */
+  state?: ConnectionStateName;
 }
 
 export interface DesktopMenuActs {
@@ -50,22 +56,8 @@ export interface DesktopMenuActs {
   close(desktopId: string): void;
   reorder(fromIndex: number, toIndex: number): void;
   attachSession(desktopId: string): void;
-  disconnect(sessionManagerId: string): void;
-}
-
-/**
- * The remote session managers behind a desktop's processes, first-seen order, without repeats.
- * `isRemote` is `sessionManagerStore.isRemoteProcess`, passed in so this stays pure.
- */
-export function remoteSessionManagerIdsOf<P extends { sessionManagerId?: string }>(
-  processes: readonly P[],
-  isRemote: (process: P) => boolean
-): string[] {
-  const ids = new Set<string>();
-  for (const proc of processes) {
-    if (proc.sessionManagerId && isRemote(proc)) ids.add(proc.sessionManagerId);
-  }
-  return [...ids];
+  /** Disconnects the host (`connection:detach`); it asks the user first. */
+  disconnectHost(connectionKey: string, label: string): void;
 }
 
 /**
@@ -73,9 +65,10 @@ export function remoteSessionManagerIdsOf<P extends { sessionManagerId?: string 
  * no menu at all).
  *
  * Six items are always present: Rename, Duplicate, Close, Close All Others, Move to Top, Move to
- * Bottom. "Attach Session" follows while any session manager is connected, and "Detach" while the
- * desktop runs on a remote host; Detach is disabled once that host is already disconnected or
- * failed.
+ * Bottom. "Attach Session" follows while any session manager is connected, then one
+ * "Disconnect <host>…" per remote host the desktop runs on (spec v11 §4.2), disabled while that
+ * host is already down. Disconnect is the host's act, not the desktop's: it leaves every desktop
+ * on the host, and the host's sessions keep running there.
  */
 export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs): DesktopMenuItem[] | null {
   const { desktops, desktopId } = facts;
@@ -126,15 +119,11 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
     items.push({ label: 'Attach Session', action: () => acts.attachSession(desktopId) });
   }
 
-  if (facts.remoteSessionManagerIds.length > 0) {
-    const alreadyDisconnected = facts.worstState === 'disconnected' || facts.worstState === 'failed';
-    const ids = [...facts.remoteSessionManagerIds];
+  for (const host of facts.hosts) {
     items.push({
-      label: 'Detach',
-      disabled: alreadyDisconnected,
-      action: () => {
-        for (const id of ids) acts.disconnect(id);
-      }
+      label: `Disconnect ${host.label}…`,
+      disabled: host.state === 'disconnected' || host.state === 'failed',
+      action: () => acts.disconnectHost(host.key, host.label)
     });
   }
 

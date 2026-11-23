@@ -32,6 +32,12 @@ describe('buildHostRow', () => {
     expect(buildHostRow({ ...base }).phrases).toEqual(['connected']);
   });
 
+  it('offers Disconnect on a connected host, and nowhere else (§4.2)', () => {
+    expect(buildHostRow({ ...base }).acts).toEqual([{ act: 'disconnect', label: 'Disconnect…' }]);
+    expect(buildHostRow({ ...base, state: 'disconnected' }).acts.map((a) => a.act)).not.toContain('disconnect');
+    expect(buildHostRow({ ...base, key: 'local', label: 'This PC' }).acts).toEqual([]);
+  });
+
   it('says the local host has desktops open, never that it is unreachable', () => {
     const row = buildHostRow({ ...base, key: 'local', label: 'This PC', openDesktops: 2 });
     expect(row.phrases).toEqual(['2 desktops open']);

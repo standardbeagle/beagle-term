@@ -76,10 +76,12 @@ export function buildHostRow(f: HostRowFacts): HostRow {
     if (f.notOpen) phrases.push(`${f.notOpen} not open here`);
     if (phrases.length === 0) phrases.push(f.notOpen === null ? 'connected' : 'no desktops');
   }
-  // The acts a host note would offer for this state (none when connected), minus Diagnose: the
-  // popover is a list, and Diagnose is one row-menu or note away.
+  // The acts a host note would offer for this state, minus Diagnose: the popover is a list, and
+  // Diagnose is one row-menu or note away. A connected host has no note; its act is Disconnect
+  // (§4.2), which asks first.
   const note = local ? null : hostNote(f.label, { ...f, state }, f.view);
   const acts = (note?.acts ?? []).filter((a) => a.act !== 'diagnose' && a.act !== 'new-desktop');
+  if (!local && state === 'connected' && acts.length === 0) acts.push({ act: 'disconnect', label: 'Disconnect…' });
   const status = local ? null : listingStatusText(f.listing);
   const canCreate = local || (state === 'connected' && f.listing === 'ok');
   return { key: f.key, label: f.label, state, phrases, status, canCreate, acts };

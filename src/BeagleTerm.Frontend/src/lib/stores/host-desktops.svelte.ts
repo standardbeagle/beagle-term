@@ -10,6 +10,11 @@
  * Listings are keyed by the CONNECTION KEY the backend reports (spec v11 §4.2), not by URI: two
  * URIs can name one daemon, and the rail's host rows, notes and popover all speak in keys. The
  * URI a listing was asked by is kept beside it, because `desktop:list` and a new desktop take one.
+ *
+ * A host that leaves `connected` keeps its last good listing, marked `stale` with the time it was
+ * taken (`asOf`): "On prod-db · last seen 14:02", nothing attachable, Reconnect offered (§4.2). It
+ * used to be pruned the moment the host dropped, so a disconnect hid the very desktops a reconnect
+ * would bring back. A host never listed successfully has nothing worth keeping and is dropped.
  */
 
 import { flushSync } from 'svelte';
@@ -41,6 +46,10 @@ export interface HostListing {
   attaching: string | null;
   /** The last attach that failed, and why (§4.4: the row says so and offers Try again). */
   attachError: { id: string; message: string } | null;
+  /** The host is no longer connected; `desktops` is the last listing it gave. */
+  stale: boolean;
+  /** When `desktops` was last listed successfully (epoch ms); null before the first. */
+  asOf: number | null;
 }
 
 /** A host this window is connected to, as a listing names it. */
@@ -90,6 +99,12 @@ export function connectedHostUris(managers: Iterable<ManagerLike>): string[] {
   return connectedHosts(managers).map((h) => h.uri).sort();
 }
 
+/** "last seen 14:02": when a stale listing was taken, on the 24-hour clock (§4.2). */
+export function lastSeenText(asOf: number): string {
+  const d = new Date(asOf);
+  return `last seen ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export function toHostDesktop(record: any): HostDesktop {
   return {
     id: String(record.id),
@@ -105,7 +120,8 @@ function createHostDesktopsStore() {
 
   function patch(key: string, change: Partial<HostListing>) {
     const prev: HostListing = listings[key] ?? {
-      key, uri: change.uri ?? key, label: null, status: 'loading', desktops: [], attaching: null, attachError: null
+      key, uri: change.uri ?? key, label: null, status: 'loading', desktops: [], attaching: null, attachError: null,
+      stale: false, asOf: null
     };
     listings = { ...listings, [key]: { ...prev, ...change } };
     flushSync();
@@ -128,7 +144,7 @@ function createHostDesktopsStore() {
     const uri = host?.uri ?? known?.uri;
     if (!uri) return;
     const label = host?.label ?? known?.label ?? null;
-    if (!known || known.uri !== uri || known.label !== label) patch(key, { uri, label });
+    if (!known || known.uri !== uri || known.label !== label || known.stale) patch(key, { uri, label, stale: false });
     const outcome = await tryRequest<ListedPayload>('desktop:list', { host: uri }, {
       resultTypes: ['desktop:listed'],
       errorTypes: ['desktop:list:error']
@@ -143,14 +159,23 @@ function createHostDesktopsStore() {
       patch(key, { status });
       return;
     }
-    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop) });
+    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop), asOf: now() });
   }
 
-  /** Lists every host this window is connected to; hosts it is no longer connected to are dropped from view. */
+  let now = () => Date.now();
+
+  /**
+   * Lists every host this window is connected to. A host it is no longer connected to keeps its
+   * last good listing as `stale`; one that never gave a good listing is dropped.
+   */
   async function refreshConnected(): Promise<void> {
     const hosts = connectedHosts(sessionManagerStore.sessionManagers.values());
+    const connected = new Set(hosts.map((h) => h.key));
     const next: Record<string, HostListing> = {};
-    for (const h of hosts) if (listings[h.key]) next[h.key] = listings[h.key];
+    for (const [key, l] of Object.entries(listings)) {
+      if (connected.has(key)) next[key] = l;
+      else if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
+    }
     listings = next;
     flushSync();
     await Promise.all(hosts.map((h) => refresh(h.key, h)));
@@ -163,7 +188,7 @@ function createHostDesktopsStore() {
    */
   async function attach(key: string, id: string): Promise<boolean> {
     const entry = listings[key]?.desktops.find((d) => d.id === id);
-    if (!entry || listings[key]?.attaching) return false;
+    if (!entry || listings[key]?.attaching || listings[key]?.stale) return false;
     patch(key, { attaching: id, attachError: null });
     let failure: string | null = null;
     try {
@@ -212,6 +237,10 @@ function createHostDesktopsStore() {
     reset() {
       listings = {};
       inFlight.clear();
+    },
+    /** Test seam: the clock `asOf` is read from. */
+    setClock(fn: () => number) {
+      now = fn;
     }
   };
 }

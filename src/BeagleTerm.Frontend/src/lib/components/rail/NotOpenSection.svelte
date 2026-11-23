@@ -13,8 +13,8 @@
   import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { hostDesktopsStore, connectedHosts, type HostListing } from '$lib/stores/host-desktops.svelte';
-  import { hostLabelOf } from '$lib/utils/connection-summary';
+  import { hostDesktopsStore, connectedHosts, lastSeenText, type HostListing } from '$lib/stores/host-desktops.svelte';
+  import { hostLabelOf, hostReconnect, performHostAct } from '$lib/utils/connection-summary';
   import { closedSummaryPhrases } from '$lib/utils/rail-nodes';
   import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
 
@@ -56,9 +56,23 @@
   );
 
   function groupNote(l: HostListing): string | null {
+    // A host that is no longer connected keeps its last good listing (§4.2): say how old it is.
+    if (l.stale && l.asOf !== null) return lastSeenText(l.asOf);
     if (l.status === 'loading') return 'checking…';
     if (l.status === 'unreachable') return 'unreachable';
     return null;
+  }
+
+  // A stale group's Reconnect is the host's own act, shared with the strip, the notes and the
+  // banner: one in flight per host, and its outcome ("nothing to reconnect", a refusal) read back.
+  const hostActs = hostReconnect();
+
+  function reconnectHost(key: string) {
+    performHostAct('reconnect', key);
+  }
+
+  function newDesktopOn(key: string) {
+    performHostAct('new-desktop', key, { newDesktop: (uri) => hostDesktopsStore.createOn(uri) });
   }
 
   // --- Detached desktops (the reconnect list) ------------------------------
@@ -122,12 +136,31 @@
     {#each hostGroups as g (g.listing.key)}
       {@const listing = g.listing}
       {@const note = groupNote(listing)}
-      {@const down = listing.status === 'unreachable'}
-      <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key}>
-        <div class="host-header" class:host-down={down}>
-          <span class="host-header-name">On {g.label}</span>
-          {#if note}<span class="host-count">· {note}</span>{/if}
+      {@const down = listing.status === 'unreachable' || listing.stale}
+      {@const view = listing.stale ? hostActs.view(listing.key) : undefined}
+      <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key} data-stale={listing.stale || undefined}>
+        <div class="host-header">
+          <span class="host-header-name" class:host-down={down}>On {g.label}</span>
+          {#if note}<span class="host-count" class:host-down={down} data-testid="not-open-host-note">· {note}</span>{/if}
+          {#if listing.stale && view?.phase !== 'nothing-to-reconnect'}
+            <button
+              type="button"
+              class="host-reconnect"
+              data-act="reconnect"
+              aria-label={`Reconnect ${g.label}`}
+              disabled={view?.phase === 'reconnecting'}
+              onclick={() => reconnectHost(listing.key)}
+            >{view?.phase === 'reconnecting' ? 'Reconnecting…' : 'Reconnect'}</button>
+          {/if}
         </div>
+        {#if view?.phase === 'nothing-to-reconnect'}
+          <div class="host-why">
+            <span>Nothing to reconnect: no session is open on {g.label}.</span>
+            <button type="button" class="host-reconnect" data-act="new-desktop" onclick={() => newDesktopOn(listing.key)}>New desktop on {g.label}</button>
+          </div>
+        {:else if view?.phase === 'refused'}
+          <div class="host-why" role="status">{view.message}</div>
+        {/if}
         <ul class="host-list" class:host-down={down}>
           {#each g.unopened as d (d.id)}
             {@const failed = listing.attaching === null && listing.attachError?.id === d.id ? listing.attachError.message : null}
@@ -135,8 +168,8 @@
               <button
                 type="button"
                 class="host-name"
-                title={`Attach ${d.name}`}
-                disabled={listing.status !== 'ok' || listing.attaching !== null}
+                title={listing.stale ? `${g.label} is not connected` : `Attach ${d.name}`}
+                disabled={listing.stale || listing.status !== 'ok' || listing.attaching !== null}
                 onclick={() => hostDesktopsStore.attach(listing.key, d.id)}
               >
                 <span class="host-title">{d.name}</span>
@@ -382,6 +415,48 @@
   .host-count {
     flex: none;
     margin-left: 5px;
+  }
+
+  .host-reconnect {
+    flex: none;
+    margin-left: auto;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .host-reconnect:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  .host-reconnect:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .host-reconnect:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .host-why {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 4px;
+    color: var(--text-muted);
+    font-size: var(--fs-meta);
+  }
+
+  .host-why .host-reconnect {
+    margin-left: 0;
   }
 
   .host-list {

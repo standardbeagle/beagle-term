@@ -6,6 +6,7 @@ import {
   getConnectionStatus,
   type BridgeConnectionStatus
 } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import {
@@ -342,6 +343,17 @@ function createConnectionStore() {
   }
 
   /**
+   * A deliberate disconnect of the host (spec v11 §4.2): `connection:detach`, never `sm:disconnect`.
+   * The backend cancels any connect or reconnect on the key, drops the connection and reports
+   * `disconnected`; the daemon's sessions keep running and come back on Reconnect. Resolves with
+   * whether the backend accepted it; the host's state still arrives as ordinary connection state.
+   */
+  async function disconnect(connectionKey: string): Promise<boolean> {
+    const r = await tryRequest('connection:detach', { connectionKey });
+    return r.ok;
+  }
+
+  /**
    * Request cancellation of an in-progress reconnect.
    */
   function cancelReconnect(connectionKey: string): void {
@@ -554,6 +566,7 @@ function createConnectionStore() {
     getDesktopWorstState,
     desktopHasRemoteProcesses,
     reconnect,
+    disconnect,
     cancelReconnect,
     cancelConnect,
     initialize,

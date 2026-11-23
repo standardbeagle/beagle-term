@@ -14,7 +14,7 @@ vi.mock('./desktop.svelte', () => ({
 }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
 
-import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop } from './host-desktops.svelte';
+import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
 const KEY = 'me@box:22';
@@ -64,6 +64,13 @@ describe('connectedHosts', () => {
       { key: 'u@h:2232', uri: 'workspace://u@h', label: 'h' },
       { key: 'Ubuntu', uri: 'wsl://Ubuntu', label: null }
     ]);
+  });
+});
+
+describe('lastSeenText', () => {
+  it('reads as a 24-hour clock time', () => {
+    expect(lastSeenText(new Date(2026, 10, 23, 14, 2).getTime())).toBe('last seen 14:02');
+    expect(lastSeenText(new Date(2026, 10, 23, 9, 5).getTime())).toBe('last seen 09:05');
   });
 });
 
@@ -152,6 +159,38 @@ describe('hostDesktopsStore', () => {
     );
     expect(await hostDesktopsStore.attach(KEY, 'd')).toBe(true);
     expect(hostDesktopsStore.listings[KEY].attachError).toBeNull();
+  });
+
+  it('keeps the last good listing of a host, stale and timed, when it leaves connected (§4.2)', async () => {
+    hostDesktopsStore.setClock(() => 1_000);
+    sessionManagers.set('sm', { connectionKind: 'workspace', connectionUri: HOST, connectionKey: KEY, hostLabel: 'box', state: 'connected' });
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY]).toMatchObject({ stale: false, asOf: 1_000 });
+
+    sessionManagers.get('sm').state = 'disconnected';
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY]).toMatchObject({ stale: true, asOf: 1_000 });
+    expect(hostDesktopsStore.listings[KEY].desktops.map((d) => d.id)).toEqual(['a']);
+    // Nothing on a stale listing can be attached.
+    await expect(hostDesktopsStore.attach(KEY, 'a')).resolves.toBe(false);
+    expect(attachOwnedDesktop).not.toHaveBeenCalled();
+
+    // Back: listed afresh, no longer stale.
+    hostDesktopsStore.setClock(() => 2_000);
+    sessionManagers.get('sm').state = 'connected';
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY]).toMatchObject({ stale: false, asOf: 2_000 });
+  });
+
+  it('drops a host that never gave a good listing when it leaves connected', async () => {
+    sessionManagers.set('sm', { connectionKind: 'workspace', connectionUri: HOST, connectionKey: KEY, state: 'connected' });
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'unreachable', desktops: [] } });
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY]).toBeDefined();
+    sessionManagers.get('sm').state = 'disconnected';
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY]).toBeUndefined();
   });
 
   it('creates on the chosen host', () => {

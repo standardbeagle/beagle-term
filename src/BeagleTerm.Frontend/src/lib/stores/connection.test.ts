@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // vi.hoisted runs before vi.mock hoisting, so these are available in mock factories
-const { handlers, mockSend, mockDesktops, mockActiveForegroundProcess, mockGetSessionManager } = vi.hoisted(() => ({
+const { handlers, mockSend, mockDesktops, mockActiveForegroundProcess, mockGetSessionManager, mockTryRequest } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockTryRequest: vi.fn(async (..._args: any[]): Promise<any> => ({ ok: true, value: {} })),
   mockSend: vi.fn(),
   mockDesktops: vi.fn((): any[] => []),
   mockActiveForegroundProcess: vi.fn((): any => null),
@@ -23,6 +24,10 @@ vi.mock('$lib/stores/messages', () => ({
     return () => { handlers.get('__connectionChange')?.delete(handler as (payload: unknown) => void); };
   }),
   getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: (...args: unknown[]) => mockTryRequest(...args)
 }));
 
 // Svelte's server-side flushSync is a no-op -- replace with pass-through
@@ -436,6 +441,20 @@ describe('connectionStore', () => {
     it('sends connection:cancelReconnect message', () => {
       connectionStore.cancelReconnect('user@host:22');
       expect(mockSend).toHaveBeenCalledWith('connection:cancelReconnect', { connectionKey: 'user@host:22' });
+    });
+  });
+
+  describe('disconnect', () => {
+    it('asks for connection:detach by key, never sm:disconnect (§4.2)', async () => {
+      mockTryRequest.mockClear();
+      await expect(connectionStore.disconnect('user@host:22')).resolves.toBe(true);
+      expect(mockTryRequest).toHaveBeenCalledWith('connection:detach', { connectionKey: 'user@host:22' });
+      expect(mockSend).not.toHaveBeenCalledWith('sm:disconnect', expect.anything());
+    });
+
+    it('reports a refused detach', async () => {
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'no' } });
+      await expect(connectionStore.disconnect('user@host:22')).resolves.toBe(false);
     });
   });
 
