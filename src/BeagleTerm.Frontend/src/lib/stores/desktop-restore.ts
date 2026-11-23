@@ -575,12 +575,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
       browserPanelStore.restore(d.id, attachments);
 
       // A task is a binding too (a worktree on a host): restored at once, status re-derived, and a
-      // worktree that has vanished comes back marked missing rather than dropped.
-      taskStore.restore(d.id, attachments, (ownerProcessId) =>
-        ownerProcessId
-          ? ctx.getDesktops().flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
-          : ctx.getDesktops().find((x) => x.id === d.id)?.processes.find((x) => x.sessionManagerId)?.sessionManagerId
-      );
+      // worktree that has vanished comes back marked missing rather than dropped. Each task waits
+      // for ITS owner (or a same-host adopter) to connect — `bindOwner` below — and never takes
+      // whichever process on the desktop happens to have a session: that was another host's.
+      taskStore.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
 
        // Editors carry a durable owner as well as the path and draft. They queue immediately;
        // the editor waits for that process's session instead of using whichever tab is focused.
@@ -707,6 +705,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // not up yet. Now it is, so re-point and thaw it. Flushed after the write: this runs in a
       // reply callback, outside any Svelte event (flush-sync rule).
       widgetPanelStore.bindSession(desktopId, p.id, result.sessionManagerId);
+      // The same for the tasks this process owns, or adopts (an owner gone, the same host).
+      taskStore.bindOwner(desktopId, p.id, result.sessionManagerId);
       flushSync();
       // A correlated request: only THIS window's answer is applied (process-session.ts). A
       // second window restoring the same layout sends its own open for the same process ids.
@@ -1044,6 +1044,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionManagerId: kept.sessionManagerId
       }));
       widgetPanelStore.bindSession(desktopId, p.id, kept.sessionManagerId);
+      taskStore.bindOwner(desktopId, p.id, kept.sessionManagerId);
     }
     flushSync();
     // Brought back exactly as a cold restore would: verified against its daemon process, or

@@ -744,7 +744,8 @@ import type { Execution } from '$lib/types';
       desktopStore.addSystemError(command, 'No session to start a task in');
       return;
     }
-    const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base);
+    // The process it was typed in owns the task: its durable binding to the host (tasks.svelte.ts).
+    const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base, target.processId);
     if ('error' in started) {
       desktopStore.addSystemError(command, started.error, target);
       return;
@@ -756,7 +757,11 @@ import type { Execution } from '$lib/types';
       { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.task.worktreePath },
       target
     );
-    if (executionId) taskStore.setWorker(started.task.id, executionId);
+    // The block id is this page's only; the durable worker key is its daemon process, written here
+    // if the spawn already answered and otherwise when it does (`taskStore.workerBound`).
+    if (executionId) {
+      taskStore.setWorker(started.task.id, executionId, desktopStore.getLiveInlinePtySession(executionId));
+    }
   }
 
   /**

@@ -328,8 +328,11 @@ describe('shutting a desktop down ends its work', () => {
     ]);
     dockStore.dock('d-two', 'proc-b');
     taskStore.restore('d-two', [
-      { id: 'task-1', kind: 'task', payload: { repoPath: '/r', worktreePath: '/r-wt', branch: 'task/x' } }
-    ], () => undefined);
+      {
+        id: 'task-1', kind: 'task', ownerProcessId: 'proc-a',
+        payload: { repoPath: '/r', worktreePath: '/r-wt', branch: 'task/x', hostKey: 'local', hostLabel: 'local' }
+      }
+    ], [{ id: 'proc-a' }]);
     desktopStore.splitWith('d-two', 'proc-b');
     desktopStore.setSplitRatio('d-two', 0.3);
     expect(localStorage.getItem('beagle.split.d-two')).not.toBeNull();

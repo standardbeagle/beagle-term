@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
 /** Attachment kind for a task. Mirrors `DesktopAttachmentKinds.Task`. */
 const TASK_ATTACHMENT_KIND = 'task';
@@ -22,6 +23,20 @@ const RELEASE_RETRY_MS = 500;
  * act on. Status and diff are re-derived. A task whose worktree vanished outside the app comes
  * back marked **missing**, never deleted: not finding a directory is not proof the user is done
  * with the task.
+ *
+ * ## Which host a restored task reads
+ *
+ * A session-manager id is minted per connect and means nothing after a reload, so the durable
+ * half of the binding is the OWNER (`ownerProcessId`, the attachment row's own column: the desktop
+ * process the task was started from) and the HOST (`hostKey`, the owner's backend-sent connection
+ * key). Restore resolves each task to its own owner's session when that owner connects
+ * (`bindOwner`), whatever order the desktop's sessions come up in; a task whose owner is gone is
+ * adopted by a process on the same desktop connected to the SAME host, and the new owner is
+ * persisted. Until then the task is unbound and nothing is read for it — an unbound git call
+ * would run against the default (local) session, which is another host's checkout.
+ *
+ * There is no positional fallback. A record with no owner or no host predates this binding and
+ * is dropped at restore (its row forgotten; the worktree and branch on disk are untouched).
  *
  * ## Where safety lives
  *
@@ -49,8 +64,26 @@ export interface Task {
   worktreePath: string;
   branch: string;
   baseRef: string;
-  /** The agent chat or terminal working in the worktree, once one is started. */
+  /** The desktop process the task was started from (or adopted by). Durable, layout-persisted. */
+  ownerProcessId: string;
+  /** The owner's host: its backend connection key (`'local'` for this PC). Durable. */
+  hostKey: string;
+  /** The host's name as the backend labels it, for "Connect … to review". */
+  hostLabel: string;
+  /**
+   * Restored with its owner no longer on the desktop: the first process on the desktop that
+   * connects to `hostKey` adopts it. In memory only — the adoption is what gets persisted.
+   */
+  ownerMissing: boolean;
+  /**
+   * The worker's block id in THIS page. Not durable: an inline PTY's block id is re-minted on
+   * reload; `workerKey` is what survives.
+   */
   workerId: string | null;
+  /** The worker's durable work key (`pty:<daemonProcessId>`), written when the worker binds. */
+  workerKey: string | null;
+  /** Goes up by one in every write that changes `workerKey`; 0 while no worker has bound. */
+  workerGen: number;
   status: TaskStatus;
 }
 
@@ -60,7 +93,46 @@ interface TaskPayload {
   worktreePath: string;
   branch: string;
   baseRef: string;
-  workerId?: string | null;
+  hostKey: string;
+  hostLabel: string;
+  workerKey?: string | null;
+  workerGen?: number;
+}
+
+/** The host a session manager is connected to, as the backend keys and labels it. */
+export interface TaskHost {
+  key: string;
+  label: string;
+}
+
+export type HostOf = (sessionManagerId: string) => TaskHost | undefined;
+
+/** The local bridge's connection key (`TransportConfig.LocalConnectionKey`). */
+const LOCAL_HOST_KEY = 'local';
+
+const defaultHostOf: HostOf = (sessionManagerId) => {
+  const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
+  if (!sm) return undefined;
+  // The backend's own key (`sm:connected`); never derived from the URI, which omits what the
+  // backend fills in (`user@host:22`).
+  const key = sm.connectionKey ?? (sm.connectionKind === 'local' ? LOCAL_HOST_KEY : undefined);
+  return key ? { key, label: sm.hostLabel ?? key } : undefined;
+};
+
+/** How a task's host is named to the user. */
+export function hostDisplayName(task: Pick<Task, 'hostKey' | 'hostLabel'>): string {
+  return task.hostKey === LOCAL_HOST_KEY ? 'this PC' : task.hostLabel || task.hostKey;
+}
+
+/** The daemon process a worker key names, for a terminal worker. */
+export function workerDaemonProcessId(workerKey: string | null | undefined): string | null {
+  return workerKey?.startsWith('pty:') ? workerKey.slice(4) || null : null;
+}
+
+/** A desktop process as restore and `bindOwner` see it: its id and, once connected, its session. */
+export interface TaskOwnerCandidate {
+  id: string;
+  sessionManagerId?: string;
 }
 
 export interface TaskAttachment {
@@ -120,6 +192,10 @@ export function worktreePathFor(repoPath: string, slug: string): string {
 function createTaskStore(gitCall: GitCall = defaultGitCall) {
   let byDesktop = $state<Record<string, Task[]>>({});
   let call = gitCall;
+  let hostOf: HostOf = defaultHostOf;
+
+  /** A task with a session to read through. Anything else must not reach git (see the header). */
+  const isBound = (t: Task) => !!t.target.sessionManagerId;
 
   function tasksFor(desktopId: string): Task[] {
     return byDesktop[desktopId] ?? [];
@@ -138,14 +214,17 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
       desktopId,
       id: task.id,
       kind: TASK_ATTACHMENT_KIND,
-      ownerProcessId: undefined,
+      ownerProcessId: task.ownerProcessId,
       payload: {
         title: task.title,
         repoPath: task.target.repoPath,
         worktreePath: task.worktreePath,
         branch: task.branch,
         baseRef: task.baseRef,
-        workerId: task.workerId
+        hostKey: task.hostKey,
+        hostLabel: task.hostLabel,
+        workerKey: task.workerKey,
+        workerGen: task.workerGen
       } satisfies TaskPayload
     });
   }
@@ -167,8 +246,13 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     desktopId: string,
     target: GitTarget,
     title: string,
-    baseRef: string
+    baseRef: string,
+    ownerProcessId: string
   ): Promise<Task | null> {
+    // The host is part of the record from the first write: a task that cannot say which host it
+    // lives on would be dropped at the next restore, so it is not created at all.
+    const host = hostOf(target.sessionManagerId);
+    if (!host || !ownerProcessId) return null;
     const id = `task-${crypto.randomUUID()}`;
     const slug = `${slugify(title)}-${id.slice(5, 11)}`;
     const branch = `task/${slug}`;
@@ -179,7 +263,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
 
     const task: Task = $state({
       id, title, target, worktreePath: (reply.path as string) ?? worktreePath, branch, baseRef,
-      workerId: null, status: { ...UNKNOWN, state: 'clean' }
+      ownerProcessId, hostKey: host.key, hostLabel: host.label, ownerMissing: false,
+      workerId: null, workerKey: null, workerGen: 0, status: { ...UNKNOWN, state: 'clean' }
     });
     byDesktop = { ...byDesktop, [desktopId]: [...tasksFor(desktopId), task] };
     flushSync();
@@ -197,30 +282,73 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     sessionManagerId: string,
     cwd: string,
     title: string,
-    base: string | null
+    base: string | null,
+    ownerProcessId: string
   ): Promise<{ task: Task } | { error: string }> {
+    if (!hostOf(sessionManagerId)) return { error: 'This session is not connected to a host yet' };
     const listed = await call({ sessionManagerId, repoPath: cwd }, 'git:worktree:list', {});
     const trees = (listed?.worktrees as { path: string; branch?: string | null; isMain?: boolean }[] | undefined) ?? [];
     const main = trees.find((w) => w.isMain);
     if (!main) return { error: 'Not inside a git repository on this host' };
-    const task = await start(desktopId, { sessionManagerId, repoPath: main.path }, title, base ?? main.branch ?? 'HEAD');
+    const task = await start(
+      desktopId, { sessionManagerId, repoPath: main.path }, title, base ?? main.branch ?? 'HEAD', ownerProcessId);
     return task ? { task } : { error: 'Could not create the worktree (see the host for details)' };
   }
 
   let stopWorker: ((workerId: string) => void) | null = null;
+  /** The block showing a worker key's process in this page, if any (desktop store, via TaskPanel). */
+  let locateWorker: ((workerKey: string) => string | null) | null = null;
 
-  /** Link the agent chat or terminal that is working in the worktree. */
-  function setWorker(taskId: string, workerId: string | null): void {
+  /** The worker's block id now: the one this page started, else wherever its process is showing. */
+  function currentWorkerId(t: Task): string | null {
+    return t.workerId ?? (t.workerKey && locateWorker ? locateWorker(t.workerKey) : null);
+  }
+
+  /** Writes a worker key, bumping the generation only when the key actually changes. */
+  function applyWorkerKey(t: Task, workerKey: string | null): boolean {
+    if (t.workerKey === workerKey) return false;
+    t.workerKey = workerKey;
+    if (workerKey) t.workerGen += 1;
+    return true;
+  }
+
+  /**
+   * Link the terminal that is working in the worktree. `daemonProcessId` is passed when the block
+   * is already bound to its process; otherwise `workerBound` writes the durable key when it binds.
+   */
+  function setWorker(taskId: string, workerId: string | null, daemonProcessId?: string): void {
     const hit = find(taskId);
     if (!hit) return;
-    mutate(taskId, (t) => (t.workerId = workerId));
+    mutate(taskId, (t) => {
+      t.workerId = workerId;
+      if (workerId === null) applyWorkerKey(t, null);
+      else if (daemonProcessId) applyWorkerKey(t, `pty:${daemonProcessId}`);
+    });
     persist(hit.desktopId, hit.task);
+  }
+
+  /**
+   * A block learned its daemon process (`recordInlinePtySession`). If it is a task's worker, that
+   * process id is the worker's durable key — the block id is re-minted on reload, the process id
+   * is what a reattached block is found by.
+   */
+  function workerBound(executionId: string, daemonProcessId: string): void {
+    for (const [desktopId, list] of Object.entries(byDesktop)) {
+      for (const t of list) {
+        if (t.workerId !== executionId) continue;
+        if (!applyWorkerKey(t, `pty:${daemonProcessId}`)) return;
+        byDesktop = { ...byDesktop };
+        flushSync();
+        persist(desktopId, t);
+        return;
+      }
+    }
   }
 
   /** Re-read the task's state from the host. A vanished worktree is `missing`, not an error. */
   async function refresh(taskId: string): Promise<void> {
     const hit = find(taskId);
-    if (!hit) return;
+    if (!hit || !isBound(hit.task)) return;
     const reply = await call(hit.task.target, 'git:worktree:status', { path: hit.task.worktreePath });
     if (!reply) return; // unreachable host: keep what was last known
     mutate(taskId, (t) => {
@@ -241,7 +369,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   /** The task's own diff: everything since it left its base, committed or not. */
   async function diff(taskId: string): Promise<Record<string, unknown> | null> {
     const hit = find(taskId);
-    if (!hit) return null;
+    if (!hit || !isBound(hit.task)) return null;
     return call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:diffSinceBase', {
       base: hit.task.baseRef,
       // The daemon holds this request to the worktree it bound to the task at creation.
@@ -261,8 +389,10 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     options: { acknowledgeLoss?: string[]; deleteBranch?: boolean; acknowledgeUnmerged?: boolean } = {}
   ): Promise<{ done: true; branchKept?: TaskRefusal } | TaskRefusal | { done: false }> {
     const hit = find(taskId);
-    if (!hit) return { done: false };
+    // Unbound: the only session to ask is another host's, so nothing is asked.
+    if (!hit || !isBound(hit.task)) return { done: false };
     const { task, desktopId } = hit;
+    const workerId = currentWorkerId(task);
 
     // Worktree removal runs from the main checkout; the daemon will not remove the one it runs in.
     const remove = () =>
@@ -274,8 +404,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // dropped the registration, so no retry can succeed ("not a working tree", directory left).
     // The worker must be gone before the first attempt. Only when the finish is going ahead anyway
     // (nothing to lose, or the user acknowledged it): a refusal must leave the worker running.
-    if (task.workerId && stopWorker && (options.acknowledgeLoss || task.status.state === 'clean')) {
-      stopWorker(task.workerId);
+    if (workerId && stopWorker && (options.acknowledgeLoss || task.status.state === 'clean')) {
+      stopWorker(workerId);
       await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
     }
     let removed = await remove();
@@ -284,7 +414,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // so stop it and try again.
     if (removed?.refused === true) return asRefusal(removed);
     if (removed?.success !== true) {
-      if (task.workerId && stopWorker) stopWorker(task.workerId);
+      if (workerId && stopWorker) stopWorker(workerId);
       // Stopping is a request, and a worker that was already ending is not ours to stop: either way
       // the process lets go of the directory a moment later, so one immediate retry loses that race
       // (seen as "Could not finish the task" when Finish is clicked while a short worker exits).
@@ -297,7 +427,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     }
     if (removed?.success !== true) return { done: false };
     // Where removal succeeded under a live worker (POSIX), it is now running in a deleted directory.
-    if (task.workerId) stopWorker?.(task.workerId);
+    if (workerId) stopWorker?.(workerId);
 
     let branchKept: TaskRefusal | undefined;
     if (options.deleteBranch !== false) {
@@ -320,7 +450,11 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     return { refused: true, reason: String(r.reason ?? 'refused'), wouldLose: (r.wouldLose as string[]) ?? [] };
   }
 
-  /** Forget a task without touching the host — for a task whose worktree the user already removed. */
+  /**
+   * Forget a task without touching the host: the attachment goes, the worktree and branch are left
+   * in place (the UI says so). For a task whose worktree the user already removed, or whose host
+   * they will not reconnect.
+   */
   function dismiss(taskId: string): void {
     const hit = find(taskId);
     if (!hit) return;
@@ -329,43 +463,109 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     send('desktop:forgetAttachment', { id: taskId });
   }
 
+  /** `sessionManagerId` when it is connected to `hostKey`, else nothing: never another host's. */
+  function sessionOn(hostKey: string, sessionManagerId: string | undefined): string {
+    return sessionManagerId && hostOf(sessionManagerId)?.key === hostKey ? sessionManagerId : '';
+  }
+
   /**
-   * Bring tasks back from the layout. Status is unknown until the first refresh, which restore
-   * triggers per task. Replaces rather than appends: restore may run twice for one desktop.
+   * Bring tasks back from the layout. `processes` are the desktop's processes as they stand now
+   * (usually not connected yet — `bindOwner` binds each as it connects). Status is unknown until
+   * the first refresh. Replaces rather than appends: restore may run twice for one desktop.
+   *
+   * Resolution, and nothing else: the owner on the desktop → its own session; the owner gone → a
+   * process on the desktop connected to the same host adopts it (persisted), else it waits for
+   * one; no owner or no host on the record → dropped and its row forgotten.
    */
   function restore(
     desktopId: string,
     attachments: readonly TaskAttachment[],
-    resolveSessionManagerId: (ownerProcessId: string | null) => string | undefined
+    processes: readonly TaskOwnerCandidate[]
   ): void {
     const restored: Task[] = [];
+    const adopted: Task[] = [];
     for (const a of attachments) {
       if (a.kind !== TASK_ATTACHMENT_KIND) continue;
       const p = a.payload;
       if (!p?.repoPath || !p.worktreePath || !p.branch) continue; // a binding with no tree cannot be re-established
+      if (!a.ownerProcessId || !p.hostKey) {
+        // Written before tasks knew their host. Nothing can say which host it meant, and guessing
+        // is how a task reopened against another host's checkout. The worktree is left alone.
+        send('desktop:forgetAttachment', { id: a.id });
+        continue;
+      }
+      const hostKey = p.hostKey;
+      const owner = processes.find((x) => x.id === a.ownerProcessId);
+      let ownerProcessId = a.ownerProcessId;
+      let sessionManagerId = sessionOn(hostKey, owner?.sessionManagerId);
+      let ownerMissing = !owner;
+      if (!owner) {
+        const adopter = processes.find((x) => sessionOn(hostKey, x.sessionManagerId));
+        if (adopter) {
+          ownerProcessId = adopter.id;
+          sessionManagerId = adopter.sessionManagerId!;
+          ownerMissing = false;
+        }
+      }
+      // A second restore of the same desktop (reattach) keeps what only this page knew.
+      const previous = tasksFor(desktopId).find((t) => t.id === a.id);
       const task: Task = $state({
         id: a.id,
         title: p.title ?? p.branch,
-        target: { sessionManagerId: resolveSessionManagerId(a.ownerProcessId ?? null) ?? '', repoPath: p.repoPath },
+        target: { sessionManagerId, repoPath: p.repoPath },
         worktreePath: p.worktreePath,
         branch: p.branch,
         baseRef: p.baseRef ?? 'HEAD',
-        workerId: p.workerId ?? null,
-        status: { ...UNKNOWN }
+        ownerProcessId,
+        hostKey,
+        hostLabel: p.hostLabel ?? hostKey,
+        ownerMissing,
+        workerId: previous?.workerId ?? null,
+        workerKey: p.workerKey ?? null,
+        workerGen: Number(p.workerGen ?? 0),
+        status: previous?.status ?? { ...UNKNOWN }
       });
       restored.push(task);
+      if (ownerProcessId !== a.ownerProcessId) adopted.push(task);
     }
     if (restored.length === 0) return;
     const existing = tasksFor(desktopId).filter((t) => !restored.some((r) => r.id === t.id));
     byDesktop = { ...byDesktop, [desktopId]: [...existing, ...restored] };
     flushSync();
-    for (const t of restored) if (t.target.sessionManagerId) void refresh(t.id);
+    for (const t of adopted) persist(desktopId, t);
+    for (const t of restored) if (isBound(t)) void refresh(t.id);
   }
 
-  /** Give a restored task its host once its owner has reconnected. */
-  function bindSession(taskId: string, sessionManagerId: string): void {
-    mutate(taskId, (t) => (t.target = { ...t.target, sessionManagerId }));
-    void refresh(taskId);
+  /**
+   * A desktop process connected (or was re-bound to the session it kept). Every task it owns is
+   * pointed at that session, and a task whose owner is gone is adopted by it if it is on the same
+   * host. Called beside `widgetPanelStore.bindSession` on both connect paths; each task waits for
+   * its own owner, so the order the desktop's sessions come up in decides nothing.
+   */
+  function bindOwner(desktopId: string, processId: string, sessionManagerId: string): void {
+    const host = hostOf(sessionManagerId);
+    if (!host) return;
+    const changed: Task[] = [];
+    const adopted: Task[] = [];
+    for (const t of tasksFor(desktopId)) {
+      if (t.hostKey !== host.key) continue; // never bound to another host, owner or not
+      if (t.ownerProcessId === processId) {
+        if (t.target.sessionManagerId === sessionManagerId) continue;
+      } else if (t.ownerMissing) {
+        t.ownerProcessId = processId;
+        t.ownerMissing = false;
+        adopted.push(t);
+      } else {
+        continue;
+      }
+      t.target = { ...t.target, sessionManagerId };
+      changed.push(t);
+    }
+    if (changed.length === 0) return;
+    byDesktop = { ...byDesktop };
+    flushSync();
+    for (const t of adopted) persist(desktopId, t);
+    for (const t of changed) void refresh(t.id);
   }
 
   function reset(): void {
@@ -383,7 +583,16 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     byDesktop = rest;
   }
 
-  return { tasksFor, start, startFromCwd, setWorker, refresh, diff, finish, dismiss, restore, bindSession, reset, forgetDesktop, setGitCall: (g: GitCall) => (call = g), setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f) };
+  return {
+    tasksFor, start, startFromCwd, setWorker, workerBound, refresh, diff, finish, dismiss, restore, bindOwner,
+    reset, forgetDesktop,
+    isBound,
+    setGitCall: (g: GitCall) => (call = g),
+    /** Test seam: how a session manager's host is read (default: the session-manager store). */
+    setHostOf: (h: HostOf | null) => (hostOf = h ?? defaultHostOf),
+    setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f),
+    setWorkerLocator: (f: ((workerKey: string) => string | null) | null) => (locateWorker = f)
+  };
 }
 
 export const taskStore = createTaskStore();

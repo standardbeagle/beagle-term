@@ -3,9 +3,15 @@
    * The tasks of one desktop: each is a branch in its own worktree, so an agent working in it
    * cannot write into the checkout the user is standing in. Finish removes the worktree; the
    * daemon refuses when that would lose work, and this asks the user to confirm exactly what.
+   *
+   * A task reads its OWN host (tasks.svelte.ts): until its owner — or a session on the same host —
+   * has connected, it says which host to connect and reads nothing.
    */
+  import { tick } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { taskStore, type Task, type TaskRefusal } from '$lib/stores/tasks.svelte';
+  import {
+    taskStore, hostDisplayName, workerDaemonProcessId, type Task, type TaskRefusal
+  } from '$lib/stores/tasks.svelte';
 
   interface Props {
     desktopId: string;
@@ -13,20 +19,46 @@
 
   let { desktopId }: Props = $props();
 
-  // The worker is a block's terminal; ending it is the desktop store's act.
+  // The worker is a block's terminal; ending it is the desktop store's act. After a reload the
+  // block has a new id, so the task finds it again by the worker's daemon process.
   taskStore.setWorkerStopper((id) => desktopStore.endInlinePty(id));
+  taskStore.setWorkerLocator((key) => {
+    const pid = workerDaemonProcessId(key);
+    return (pid && desktopStore.locateDaemonProcessPane(pid)?.executionId) || null;
+  });
 
   const tasks = $derived(taskStore.tasksFor(desktopId));
   let refusals = $state<Record<string, TaskRefusal>>({});
   let notes = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
+  let confirmingDismiss = $state<Record<string, boolean>>({});
 
   function chip(task: Task): string {
     const s = task.status;
+    if (!taskStore.isBound(task)) return 'not connected';
     if (s.state === 'missing') return 'worktree missing';
     if (s.state === 'unknown') return '…';
     if (s.state === 'clean') return s.unpushed > 0 ? `${s.unpushed} unpushed` : 'clean';
     return `${s.dirty + s.untracked} changed`;
+  }
+
+  /** Where the worker's process is showing now (a block or a tile), or nothing on this page. */
+  function workerPane(task: Task) {
+    const pid = workerDaemonProcessId(task.workerKey);
+    return pid ? desktopStore.locateDaemonProcessPane(pid) : undefined;
+  }
+
+  async function openWorker(task: Task) {
+    const pane = workerPane(task);
+    if (!pane) return;
+    desktopStore.setActiveDesktop(pane.desktopId);
+    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+    if (!pane.executionId) return;
+    await tick();
+    const id = pane.executionId.replace(/["\\]/g, '\\$&');
+    const header = document.querySelector<HTMLElement>(`[data-execution-id="${id}"] [data-block-header]`);
+    header?.focus();
+    header?.scrollIntoView({ block: 'nearest' });
   }
 
   async function showDiff(task: Task) {
@@ -56,13 +88,19 @@
 </script>
 
 {#each tasks as task (task.id)}
-  <div class="task-card" data-testid="task-card">
+  {@const bound = taskStore.isBound(task)}
+  {@const worker = workerPane(task)}
+  <div class="task-card" data-testid="task-card" data-task-host={task.hostKey}>
     <div class="task-head">
       <span class="task-title" title={task.worktreePath}>{task.title}</span>
-      <span class="task-chip" data-state={task.status.state}>{chip(task)}</span>
+      <span class="task-chip" data-state={bound ? task.status.state : 'unbound'}>{chip(task)}</span>
     </div>
-    <div class="task-branch">{task.branch}</div>
-    {#if notes[task.id]}<div class="task-note">{notes[task.id]}</div>{/if}
+    <div class="task-branch">{task.branch} · {hostDisplayName(task)}</div>
+    {#if !bound}
+      <div class="task-note" data-testid="task-connect">Connect {hostDisplayName(task)} to review</div>
+    {:else if notes[task.id]}
+      <div class="task-note" data-testid="task-note">{notes[task.id]}</div>
+    {/if}
     {#if refusals[task.id]}
       <div class="task-refusal" role="alert">
         Finishing would discard: {refusals[task.id].wouldLose.join(', ') || refusals[task.id].reason}.
@@ -70,10 +108,20 @@
         <button type="button" onclick={() => delete refusals[task.id]}>Keep</button>
       </div>
     {/if}
+    {#if confirmingDismiss[task.id]}
+      <div class="task-refusal" role="alert">
+        The worktree and branch are left in place.
+        <button type="button" onclick={() => taskStore.dismiss(task.id)}>Dismiss task</button>
+        <button type="button" onclick={() => delete confirmingDismiss[task.id]}>Keep</button>
+      </div>
+    {/if}
     <div class="task-actions">
-      <button type="button" disabled={busy[task.id]} onclick={() => showDiff(task)}>Diff</button>
-      {#if task.status.state === 'missing'}
-        <button type="button" onclick={() => taskStore.dismiss(task.id)}>Dismiss</button>
+      <button type="button" disabled={busy[task.id] || !bound} onclick={() => showDiff(task)}>Diff</button>
+      {#if worker}
+        <button type="button" onclick={() => openWorker(task)}>Open worker</button>
+      {/if}
+      {#if !bound || task.status.state === 'missing'}
+        <button type="button" onclick={() => (confirmingDismiss[task.id] = true)}>Dismiss task</button>
       {:else}
         <button type="button" disabled={busy[task.id]} onclick={() => finish(task)}>Finish</button>
       {/if}

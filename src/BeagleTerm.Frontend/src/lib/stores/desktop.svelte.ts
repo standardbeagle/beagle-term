@@ -505,7 +505,7 @@ function createDesktopStore() {
    * of a running block, which belongs to the process that holds the block.
    */
   function findDaemonProcessOwner(daemonProcessId: string):
-    { desktopId: string; processId: string; detached: boolean; label: string } | undefined {
+    { desktopId: string; processId: string; detached: boolean; label: string; executionId?: string } | undefined {
     if (!daemonProcessId) return undefined;
     const tile = membership.find((p) => (p.daemonProcessId ?? p.id) === daemonProcessId);
     if (tile) return { desktopId: tile.desktopId, processId: tile.process.id, detached: tile.detached, label: tile.process.name };
@@ -515,9 +515,21 @@ function createDesktopStore() {
       if (!block) continue;
       const owner = membership.ownerOf(processId);
       if (!owner) return undefined;
-      return { desktopId: owner.desktopId, processId, detached: owner.detached, label: block.command || 'A terminal' };
+      return { desktopId: owner.desktopId, processId, detached: owner.detached, label: block.command || 'A terminal', executionId: block.id };
     }
     return undefined;
+  }
+
+  /**
+   * Where a daemon process is showing in this page right now — its tile (a desktop process), or
+   * the block whose live terminal it is — on an open desktop. Undefined when nothing on the page
+   * shows it. A task's "Open worker" goes here (tasks.svelte.ts `workerKey`).
+   */
+  function locateDaemonProcessPane(daemonProcessId: string):
+    { desktopId: string; processId: string; executionId?: string } | undefined {
+    const found = findDaemonProcessOwner(daemonProcessId);
+    if (!found || found.detached) return undefined;
+    return { desktopId: found.desktopId, processId: found.processId, executionId: found.executionId };
   }
 
   /**
@@ -864,6 +876,8 @@ function createDesktopStore() {
     // Registered before the ownership checks below: even an execution the layout cannot
     // attribute has a process that must be re-attached on remount and ended on clear.
     runtime.setLiveSession(executionId, sessionId);
+    // A task's worker is found again by this process id after a reload, not by its block id.
+    taskStore.workerBound(executionId, sessionId);
     // Stopped while the spawn was out (Stop waits on it rather than calling it unreachable): end
     // the process the moment it is ours. Its exit then closes the block like any stopped terminal.
     for (const [, state] of processStates) {
@@ -1869,6 +1883,7 @@ function createDesktopStore() {
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
+    locateDaemonProcessPane,
     sessionManagerOfSource,
     resolveNotificationTarget,
     focusNotificationTarget
