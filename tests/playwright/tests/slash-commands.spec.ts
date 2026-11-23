@@ -228,6 +228,50 @@ test.describe('/claude command', () => {
     await say(page, 'after-stop');
     await expect.soft(chatMessages(page), 'prompt after an interrupt is taken').toContainText('Echo: after-stop', { timeout: 15_000 });
   });
+
+  // B11: the daemon counts a /claude turn — the prompt's write is marked `turnStart`, the CLI's own
+  // result line ends it — and reports each change as `process:turn`. These are read off the socket,
+  // so a chat that only settled its own working state locally cannot pass.
+  test('turn state: the daemon reports each turn begun and ended, and the chat follows it', async ({ localPage: page }) => {
+    type TurnFrame = { kind: string; turnOrdinal: number; completedOrdinal: number; stateVersion: number };
+    await openClaude(page);
+    await page.evaluate(() => {
+      const w = window as unknown as { __beagleBackendSocket?: WebSocket; __turnFrames?: unknown[] };
+      w.__turnFrames = [];
+      w.__beagleBackendSocket?.addEventListener('message', (e) => {
+        try {
+          const m = JSON.parse(String(e.data));
+          if (m.type === 'process:turn') w.__turnFrames!.push(m.payload);
+        } catch { /* not a JSON frame */ }
+      });
+    });
+    const frames = () => page.evaluate(() => ((window as unknown as { __turnFrames?: unknown[] }).__turnFrames ?? []) as TurnFrame[]);
+    const stop = claudeChat(page).getByTestId('chat-stop');
+
+    // A turn the CLI holds open: begun, and the chat shows it running.
+    await say(page, '/hang');
+    await expect.poll(async () => (await frames()).find((f) => f.kind === 'began' && f.turnOrdinal > f.completedOrdinal),
+      { message: 'the daemon never reported the /hang turn as begun', timeout: 15_000 }).toBeTruthy();
+    const began = (await frames()).find((f) => f.kind === 'began')!;
+    await expect(stop, 'the chat does not show the begun turn as running').toBeVisible({ timeout: 10_000 });
+
+    // Stop: the CLI's result ends it, the daemon says so, and the chat stops working.
+    await stop.click();
+    await expect.poll(async () => (await frames()).some((f) => f.kind === 'ended' && f.completedOrdinal >= began.turnOrdinal),
+      { message: 'the daemon never reported the interrupted turn as ended', timeout: 15_000 }).toBe(true);
+    await expect(stop, 'the chat still shows the ended turn as running').toHaveCount(0, { timeout: 10_000 });
+
+    // A turn the CLI answers at once is counted too: the next ordinal begins and ends.
+    await say(page, 'turn-two');
+    await expect(chatMessages(page)).toContainText('Echo: turn-two', { timeout: 15_000 });
+    await expect.poll(async () => (await frames()).some((f) => f.kind === 'ended' && f.completedOrdinal >= began.turnOrdinal + 1),
+      { message: 'the second turn was never reported as ended', timeout: 15_000 }).toBe(true);
+    await expect(stop).toHaveCount(0);
+
+    // One ordered chain per process: the versions arrive rising.
+    const versions = (await frames()).map((f) => f.stateVersion);
+    expect(versions).toEqual([...versions].sort((a, b) => a - b));
+  });
 });
 
 // ── /x PTY ──────────────────────────────────────────────────────────────────
