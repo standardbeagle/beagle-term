@@ -4,6 +4,7 @@ import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
+import { connectionKeyFromUri } from '$lib/utils/connection';
 
 /**
  * Severity ranking for session manager states (higher = worse).
@@ -510,6 +511,22 @@ function createSessionManagerStore() {
   }
 
   /**
+   * The session managers on one connection, keyed by the backend-sent `connectionKey` (the URI only
+   * for a manager adopted from an older backend), in the order this page learned of them. A local
+   * manager is on `local`. Ordering by desktop is the caller's: this store does not know desktops.
+   */
+  function managersOn(connectionKey: string): SessionManagerModel[] {
+    const out: SessionManagerModel[] = [];
+    for (const sm of managers.values()) {
+      const key = sm.connectionKind === 'local'
+        ? 'local'
+        : sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
+      if (key === connectionKey) out.push(sm);
+    }
+    return out;
+  }
+
+  /**
    * Get all session manager IDs that are currently in a 'connected' state.
    */
   function getConnectedSessionManagerIds(): string[] {
@@ -541,6 +558,7 @@ function createSessionManagerStore() {
     isRemoteProcess,
     hasRemoteProcesses,
     getConnectedSessionManagerIds,
+    managersOn,
     initialize,
     cleanup
   };

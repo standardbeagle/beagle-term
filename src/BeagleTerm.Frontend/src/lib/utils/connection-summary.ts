@@ -1,0 +1,485 @@
+/**
+ * What the app says about a host, and what it does about one (spec v11 §4.2): the sentence a host
+ * note or the banner reads, the acts it offers, the footer strip's phrase, and the reconnect act
+ * itself — shared, so the rail and `OverlayStack`'s banner say the same thing and press the same
+ * button. A reconnect in flight is ONE state per connection key, read by both.
+ *
+ * The pure half (labels, sentences, acts, the strip) takes plain facts. The reconnect is a factory
+ * over injected dependencies (`createHostReconnect`) so its sequencing is unit-tested with fakes;
+ * `hostReconnect()` is the app's instance, bound to the stores on first use.
+ */
+import { SvelteMap } from 'svelte/reactivity';
+import type { SessionManagerState } from '$lib/types/session-models';
+import { request, tryRequest } from '$lib/stores/rpc';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import {
+  connectionStore,
+  formatFailureReason,
+  processConnectionKey,
+  LOCAL_CONNECTION_KEY,
+  type ConnectionFailureReason,
+  type ConnectionStateName
+} from '$lib/stores/connection.svelte';
+
+// --- Names ---------------------------------------------------------------------------------------
+
+/**
+ * The host as a person names it. The backend's label when there is one; else the host part of an
+ * SSH key (`user@host:22` → `host`), the distro of a WSL key, and "This PC" for local.
+ */
+export function hostLabelOf(key: string, label?: string | null): string {
+  if (key === LOCAL_CONNECTION_KEY) return 'This PC';
+  if (label) return label;
+  const ssh = key.match(/^[^@]*@(.+?)(?::\d+)?$/);
+  if (ssh) return ssh[1];
+  if (key === 'default') return 'WSL';
+  return key;
+}
+
+// --- Sentences -----------------------------------------------------------------------------------
+
+/** The facts a sentence is made of; `ConnectionState` and the rail's `HostCell` both satisfy it. */
+export interface HostFacts {
+  state: ConnectionStateName;
+  attempt?: number | null;
+  maxAttempts?: number | null;
+  failureReason?: ConnectionFailureReason | null;
+  error?: string | null;
+  stageMessage?: string | null;
+}
+
+export const isHostDown = (s: ConnectionStateName | undefined): boolean => s === 'disconnected' || s === 'failed';
+export const isHostBusy = (s: ConnectionStateName | undefined): boolean => s === 'connecting' || s === 'reconnecting';
+
+/** Generic failure texts that say no more than "unreachable" (formatFailureReason's fallbacks). */
+const GENERIC_FAILURES = new Set(['Connection failed', 'Disconnected', 'Host unreachable', 'Connection timed out']);
+
+/**
+ * A host's state as phrases, joined by a separator where shown: ["Reconnecting to prod-db",
+ * "try 3 of 5"]. Empty for a connected host: nothing is wrong, so nothing is said.
+ */
+export function hostPhrases(label: string, f: HostFacts): string[] {
+  switch (f.state) {
+    case 'connected':
+      return [];
+    case 'connecting':
+      return f.stageMessage ? [`Connecting to ${label}`, lowerFirst(f.stageMessage)] : [`Connecting to ${label}`];
+    case 'reconnecting': {
+      const tries = f.attempt ? (f.maxAttempts ? `try ${f.attempt} of ${f.maxAttempts}` : `try ${f.attempt}`) : null;
+      return tries ? [`Reconnecting to ${label}`, tries] : [`Reconnecting to ${label}`];
+    }
+    case 'disconnected':
+      return [`${label} unreachable`, 'sessions kept'];
+    case 'failed': {
+      if (f.failureReason === 'cancelled') return [`Connecting to ${label} was cancelled`, 'sessions kept'];
+      const reason = formatFailureReason({
+        state: 'failed',
+        failureReason: f.failureReason ?? undefined,
+        error: f.error ?? undefined
+      });
+      return GENERIC_FAILURES.has(reason) ? [`${label} unreachable`, 'sessions kept'] : [`${label}: ${reason}`, 'sessions kept'];
+    }
+  }
+}
+
+function lowerFirst(s: string): string {
+  const t = s.trim().replace(/\.+$/, '');
+  return t.length > 1 && t[1] === t[1].toLowerCase() ? t[0].toLowerCase() + t.slice(1) : t;
+}
+
+// --- Acts ----------------------------------------------------------------------------------------
+
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop';
+
+export interface HostActButton {
+  act: HostActName;
+  label: string;
+  disabled?: boolean;
+}
+
+/** What the reconnect act is doing, or what it last concluded, for one key. */
+export type HostActView =
+  | { phase: 'reconnecting'; startedAt: number }
+  | { phase: 'refused'; message: string }
+  | { phase: 'nothing-to-reconnect' };
+
+export interface HostNote {
+  phrases: string[];
+  /** A second line: the backend's allowlisted refusal. */
+  message?: string;
+  tone: 'warn' | 'err';
+  acts: HostActButton[];
+}
+
+/**
+ * The note a desktop shows for one host (and the banner's text and buttons): null when nothing is
+ * wrong. The first act is what Enter does.
+ */
+export function hostNote(label: string, f: HostFacts | undefined, view?: HostActView): HostNote | null {
+  const state = f?.state;
+  if (view?.phase === 'nothing-to-reconnect' && state !== 'connected') {
+    return {
+      phrases: [`Nothing to reconnect: no session is open on ${label}.`],
+      tone: 'warn',
+      acts: [{ act: 'new-desktop', label: `New desktop on ${label}` }]
+    };
+  }
+  if (view?.phase === 'reconnecting') {
+    const phrases = f && f.state !== 'connected' && f.state !== 'disconnected' && f.state !== 'failed'
+      ? hostPhrases(label, f)
+      : f?.state === 'connected' ? [`Reconnecting to ${label}`, 'restoring sessions'] : [`Reconnecting to ${label}`];
+    return {
+      phrases,
+      tone: 'warn',
+      acts: [{ act: 'reconnect', label: 'Reconnecting…', disabled: true }, { act: 'cancel', label: 'Cancel' }]
+    };
+  }
+  if (!f || state === 'connected') return null;
+  const phrases = hostPhrases(label, f);
+  const message = view?.phase === 'refused' ? view.message : undefined;
+  switch (f.state) {
+    case 'connecting':
+      return { phrases, tone: 'warn', acts: [{ act: 'cancel', label: 'Cancel' }] };
+    case 'reconnecting':
+      return {
+        phrases, message, tone: 'warn',
+        acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: 'Cancel' }]
+      };
+    default:
+      return {
+        phrases, message, tone: 'err',
+        acts: [{ act: 'reconnect', label: 'Reconnect' }, { act: 'diagnose', label: 'Diagnose…' }]
+      };
+  }
+}
+
+const ENTER_VERB: Record<HostActName, string> = {
+  reconnect: 'reconnect',
+  'reconnect-now': 'reconnect now',
+  cancel: 'cancel',
+  diagnose: 'diagnose',
+  'new-desktop': 'open a new desktop there'
+};
+
+/** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
+export function hostNoteAccessibleName(note: HostNote): string {
+  const said = [...note.phrases.map((p) => p.replace(/\.$/, '')), ...(note.message ? [note.message.replace(/\.$/, '')] : [])].join(', ');
+  const primary = note.acts[0];
+  const enter = !primary ? '' : primary.disabled ? ` ${primary.label.replace(/…$/, '')}.` : ` Enter to ${ENTER_VERB[primary.act]}`;
+  const more = note.acts.length > 1 && !primary?.disabled ? '; menu for more.' : primary && !primary.disabled ? '.' : '';
+  return `${said}.${enter}${more}`;
+}
+
+// --- The footer strip ----------------------------------------------------------------------------
+
+export interface StripHost {
+  key: string;
+  label: string;
+  /** Undefined for a host nothing has reported on (local, before any event): counted as up. */
+  state: ConnectionStateName | undefined;
+}
+
+const SEVERITY: Record<ConnectionStateName, number> = { connected: 0, connecting: 1, reconnecting: 2, disconnected: 3, failed: 4 };
+const STATE_WORD: Record<ConnectionStateName, string> = {
+  connected: 'connected',
+  connecting: 'connecting',
+  reconnecting: 'reconnecting',
+  disconnected: 'unreachable',
+  failed: 'unreachable'
+};
+
+/**
+ * One phrase with nothing wrong ("4 hosts connected": one fact, no separator); the worst host and
+ * its state otherwise (["prod-db", "reconnecting"]).
+ */
+export function stripSummary(hosts: readonly StripHost[]): { phrases: string[]; worst: StripHost | null } {
+  let worst: StripHost | null = null;
+  for (const h of hosts) {
+    const s = h.state ?? 'connected';
+    if (s === 'connected') continue;
+    if (!worst || SEVERITY[s] > SEVERITY[worst.state ?? 'connected']) worst = h;
+  }
+  if (worst) return { phrases: [worst.label, STATE_WORD[worst.state!]], worst };
+  const n = hosts.length;
+  return { phrases: [`${n} ${n === 1 ? 'host' : 'hosts'} connected`], worst: null };
+}
+
+// --- The reconnect act ---------------------------------------------------------------------------
+
+export type ReconnectOutcome =
+  /** The connection reports connected and every session this page holds on it is connected. */
+  | 'connected'
+  /** The backend refused `sm:reconnect` (its allowlisted message is in the view). */
+  | 'refused'
+  /** No session manager on the key and nothing cached to retry. */
+  | 'nothing-to-reconnect'
+  /** The attempt the backend started ended without a connection. */
+  | 'failed'
+  /** Neither came back inside the connect budget. */
+  | 'timed-out'
+  | 'cancelled'
+  /** One is already in flight for this key; nothing was sent. */
+  | 'already-reconnecting';
+
+export interface HostReconnectDeps {
+  /** Every manager on the key, the page's own in desktop order first. */
+  managersOn(key: string): string[];
+  /** The managers this page's open processes hold on the key: all must connect for "usable". */
+  heldManagersOn(key: string): string[];
+  managerState(id: string): SessionManagerState | undefined;
+  connectionState(key: string): ConnectionStateName | undefined;
+  /** `sm:reconnect`, awaited: ok once the backend has started an attempt. */
+  smReconnect(id: string): Promise<{ ok: true } | { ok: false; message: string }>;
+  /** `connection:reconnect`: whether the backend had anything to retry. */
+  connectionReconnect(key: string): Promise<boolean>;
+  /** The backend half of Cancel. */
+  cancelBackend(key: string, managerId: string | undefined, state: ConnectionStateName | undefined): void;
+  now?: () => number;
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (id: unknown) => void;
+  /** Timing; production values by default. */
+  pollMs?: number;
+  /** How long after the connection is back a manager may stay unconnected before it is sent its own. */
+  graceMs?: number;
+  /** How long one straggler's own reconnect is waited for. */
+  stragglerMs?: number;
+  /** The whole act's bound: the longest connect budget (WSL, 180s). */
+  boundMs?: number;
+}
+
+export const RECONNECT_GRACE_MS = 5_000;
+export const RECONNECT_BOUND_MS = 180_000;
+
+export function createHostReconnect(deps: HostReconnectDeps) {
+  const now = deps.now ?? Date.now;
+  const setT = deps.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearT = deps.clearTimeout ?? ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>));
+  const pollMs = deps.pollMs ?? 250;
+  const graceMs = deps.graceMs ?? RECONNECT_GRACE_MS;
+  const stragglerMs = deps.stragglerMs ?? 30_000;
+  const boundMs = deps.boundMs ?? RECONNECT_BOUND_MS;
+
+  /** Shared by every surface: the banner and the rail read the same entry. */
+  const views = new SvelteMap<string, HostActView>();
+  const inFlight = new Map<string, { cancelled: boolean; wake: () => void }>();
+
+  /** Resolves when `ready()` is true, the act is cancelled, or `ms` passes. Polls: the stores
+   *  update in their own message handlers, and a poll never reads one mid-update. */
+  function waitFor(ready: () => boolean, ms: number, ctl: { cancelled: boolean; wake: () => void }): Promise<boolean> {
+    return new Promise((resolve) => {
+      const until = now() + ms;
+      let timer: unknown = null;
+      const check = () => {
+        timer = null;
+        if (ctl.cancelled) return resolve(false);
+        if (ready()) return resolve(true);
+        if (now() >= until) return resolve(false);
+        timer = setT(check, Math.min(pollMs, Math.max(0, until - now())));
+      };
+      ctl.wake = () => {
+        if (timer !== null) clearT(timer);
+        check();
+      };
+      check();
+    });
+  }
+
+  function connectionUp(key: string, first: string | undefined): boolean {
+    const cs = deps.connectionState(key);
+    if (cs !== undefined) return cs === 'connected';
+    // Nothing has reported on the key (a host only the page's own manager knows): its manager says.
+    return !!first && deps.managerState(first) === 'connected';
+  }
+
+  function stragglersOn(key: string): string[] {
+    return deps.heldManagersOn(key).filter((id) => deps.managerState(id) !== 'connected');
+  }
+
+  async function sequence(
+    key: string,
+    first: string | undefined,
+    ctl: { cancelled: boolean; wake: () => void }
+  ): Promise<ReconnectOutcome> {
+    const deadline = now() + boundMs;
+    const left = () => Math.max(0, deadline - now());
+
+    // 1. The attempt the backend started ends one way or the other. A failure is read from the
+    //    manager it was started for: `sm:reconnect` reports `reconnecting` before it answers, and
+    //    `failed` (or `disconnected`, when cancelled elsewhere) if the attempt ends without a link.
+    let sawAttempt = false;
+    let failed = false;
+    const up = await waitFor(() => {
+      if (connectionUp(key, first)) return true;
+      const ms = first ? deps.managerState(first) : undefined;
+      const cs = deps.connectionState(key);
+      if (ms === 'reconnecting' || cs === 'reconnecting' || cs === 'connecting') sawAttempt = true;
+      if (sawAttempt && (ms === 'failed' || ms === 'disconnected') && cs !== 'reconnecting' && cs !== 'connecting') {
+        failed = true;
+        return true;
+      }
+      return false;
+    }, left(), ctl);
+    if (ctl.cancelled) return 'cancelled';
+    if (failed) return 'failed';
+    if (!up) return 'timed-out';
+
+    // 2. Usable: every session the page holds on the key is connected. One reconnect usually
+    //    brings the others back (the page re-binds them when the connection returns); a manager
+    //    still down after the grace period is sent its own, one at a time.
+    const settled = await waitFor(() => stragglersOn(key).length === 0, Math.min(graceMs, left()), ctl);
+    if (ctl.cancelled) return 'cancelled';
+    if (settled) return 'connected';
+
+    const tried = new Set<string>();
+    while (left() > 0) {
+      const next = stragglersOn(key).find((id) => !tried.has(id));
+      if (!next) break;
+      tried.add(next);
+      const r = await deps.smReconnect(next).catch(() => ({ ok: false as const, message: '' }));
+      if (ctl.cancelled) return 'cancelled';
+      if (!r.ok) continue;
+      await waitFor(
+        () => deps.managerState(next) === 'connected' || !deps.heldManagersOn(key).includes(next),
+        Math.min(stragglerMs, left()),
+        ctl
+      );
+      if (ctl.cancelled) return 'cancelled';
+    }
+    if (stragglersOn(key).length === 0 && connectionUp(key, first)) return 'connected';
+    return left() > 0 ? 'failed' : 'timed-out';
+  }
+
+  /**
+   * Reconnects a host (spec §4.2). The caller's own manager goes first — the banner passes its
+   * pane's, a rail row its desktop's, the popover nothing — and ONE manager is sent, not every
+   * manager. Settles when the host is usable, not when the backend acknowledges: that
+   * acknowledgement only says an attempt started. While it runs the key's view is `reconnecting`
+   * and a second call sends nothing.
+   */
+  async function reconnectHost(key: string, preferSessionManagerId?: string | null): Promise<ReconnectOutcome> {
+    if (inFlight.has(key)) return 'already-reconnecting';
+    const ctl = { cancelled: false, wake: () => {} };
+    inFlight.set(key, ctl);
+    views.set(key, { phase: 'reconnecting', startedAt: now() });
+    let outcome: ReconnectOutcome = 'failed';
+    try {
+      const sms = deps.managersOn(key);
+      const first = sms.find((id) => id === preferSessionManagerId) ?? sms[0];
+      if (first) {
+        const r = await deps.smReconnect(first).catch((e: unknown) => ({
+          ok: false as const,
+          message: e instanceof Error ? e.message : 'The reconnect request failed'
+        }));
+        if (!r.ok) {
+          outcome = 'refused';
+          views.set(key, { phase: 'refused', message: r.message || 'The reconnect was refused' });
+          return outcome;
+        }
+      } else {
+        const triggered = await deps.connectionReconnect(key).catch(() => false);
+        if (!triggered) {
+          outcome = 'nothing-to-reconnect';
+          views.set(key, { phase: 'nothing-to-reconnect' });
+          return outcome;
+        }
+      }
+      if (ctl.cancelled) return (outcome = 'cancelled');
+      outcome = await sequence(key, first, ctl);
+      return outcome;
+    } finally {
+      inFlight.delete(key);
+      if (outcome !== 'refused' && outcome !== 'nothing-to-reconnect' && views.get(key)?.phase === 'reconnecting') {
+        views.delete(key);
+      }
+    }
+  }
+
+  /** Ends the act (if one runs) and asks the backend to stop what it is attempting. */
+  function cancelHost(key: string, preferSessionManagerId?: string | null): void {
+    const ctl = inFlight.get(key);
+    if (ctl) {
+      ctl.cancelled = true;
+      ctl.wake();
+    }
+    const sms = deps.managersOn(key);
+    const manager = sms.find((id) => id === preferSessionManagerId) ?? sms[0];
+    deps.cancelBackend(key, manager, deps.connectionState(key));
+    if (views.get(key)?.phase === 'reconnecting') views.delete(key);
+  }
+
+  return {
+    reconnectHost,
+    cancelHost,
+    view: (key: string): HostActView | undefined => views.get(key),
+    isReconnecting: (key: string): boolean => views.get(key)?.phase === 'reconnecting',
+    /** Forgets a concluded outcome (the user acted on it, e.g. made a desktop on the host). */
+    clearOutcome(key: string) {
+      if (views.get(key)?.phase !== 'reconnecting') views.delete(key);
+    },
+    /** Test seam. */
+    get pendingKeys(): string[] {
+      return [...inFlight.keys()];
+    }
+  };
+}
+
+export type HostReconnect = ReturnType<typeof createHostReconnect>;
+
+// --- The app's instance ----------------------------------------------------------------------------
+
+/** The managers this page's open desktops hold on a key, in desktop and process order. */
+function heldManagersOn(key: string): string[] {
+  const out: string[] = [];
+  for (const d of desktopStore.desktops) {
+    for (const p of d.processes) {
+      if (!p.sessionManagerId || out.includes(p.sessionManagerId)) continue;
+      if (processConnectionKey(p) === key) out.push(p.sessionManagerId);
+    }
+  }
+  return out;
+}
+
+/**
+ * The manager a desktop's own act passes for a host (§4.2): its foreground process's when that is
+ * on the host, else its first process's on the host.
+ */
+export function preferredManagerFor(desktopId: string, key: string): string | undefined {
+  const d = desktopStore.desktops.find((x) => x.id === desktopId);
+  if (!d) return undefined;
+  const fg = d.processes.find((p) => p.id === d.foregroundProcessId);
+  if (fg?.sessionManagerId && processConnectionKey(fg) === key) return fg.sessionManagerId;
+  return d.processes.find((p) => p.sessionManagerId && processConnectionKey(p) === key)?.sessionManagerId;
+}
+
+let app: HostReconnect | null = null;
+
+export function hostReconnect(): HostReconnect {
+  if (app) return app;
+  app = createHostReconnect({
+    managersOn(key) {
+      const held = heldManagersOn(key);
+      for (const sm of sessionManagerStore.managersOn(key)) if (!held.includes(sm.id)) held.push(sm.id);
+      return held;
+    },
+    heldManagersOn,
+    managerState: (id) => sessionManagerStore.getSessionManager(id)?.state,
+    connectionState: (key) => connectionStore.getConnectionState(key)?.state,
+    async smReconnect(id) {
+      const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
+      return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+    },
+    async connectionReconnect(key) {
+      const r = await request<{ triggered?: boolean }>('connection:reconnect', { connectionKey: key });
+      return r?.triggered === true;
+    },
+    cancelBackend(key, managerId, state) {
+      if (state === 'connecting') connectionStore.cancelConnect(key);
+      // `sm:cancel-reconnect` ends both the attempt in flight and the loop; the by-key message
+      // ends only the loop, so it is the fallback for a key with no manager.
+      else if (managerId) sessionManagerStore.cancelReconnect(managerId);
+      else connectionStore.cancelReconnect(key);
+    }
+  });
+  return app;
+}

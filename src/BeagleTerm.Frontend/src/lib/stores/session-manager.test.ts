@@ -787,4 +787,18 @@ describe('sessionManagerStore', () => {
       expect(sessionManagerStore.getConnectedSessionManagerIds()).toEqual([]);
     });
   });
+
+  describe('managersOn', () => {
+    it('groups managers by connection key, falling back to the URI when the backend sent none', async () => {
+      await setupSm('sm-1', 'ssh', 'workspace://user@host:22');
+      await setupSm('sm-2', 'ssh', 'workspace://user@host:22');
+      await setupSm('sm-3', 'wsl', 'wsl://Ubuntu');
+      await setupSm('sm-4', 'local', null);
+
+      expect(sessionManagerStore.managersOn('user@host:22').map((m) => m.id)).toEqual(['sm-1', 'sm-2']);
+      expect(sessionManagerStore.managersOn('Ubuntu').map((m) => m.id)).toEqual(['sm-3']);
+      expect(sessionManagerStore.managersOn('local').map((m) => m.id)).toEqual(['sm-4']);
+      expect(sessionManagerStore.managersOn('elsewhere')).toEqual([]);
+    });
+  });
 });

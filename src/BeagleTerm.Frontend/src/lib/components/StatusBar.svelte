@@ -3,7 +3,8 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { connectionStore, remoteConnectionKey } from '$lib/stores/connection.svelte';
+  import { hostReconnect } from '$lib/utils/connection-summary';
   import { getConnectionKind, uriHost } from '$lib/utils/source';
   import type { ConnectionKind } from '$lib/types/session-models';
 
@@ -125,12 +126,21 @@
     }
   }
 
+  // The same reconnect the banner and the rail press (connection-summary): one per host in flight.
+  const hostActs = hostReconnect();
+  const activeHostKey = $derived(remoteConnectionKey(activeSessionManagerId));
+  const reconnectInFlight = $derived(!!activeHostKey && hostActs.isReconnecting(activeHostKey));
+
   function handleReconnect() {
-    if (activeSessionManagerId) sessionManagerStore.reconnect(activeSessionManagerId);
+    if (!activeSessionManagerId) return;
+    if (activeHostKey) void hostActs.reconnectHost(activeHostKey, activeSessionManagerId);
+    else sessionManagerStore.reconnect(activeSessionManagerId);
   }
 
   function handleDisconnect() {
-    if (activeSessionManagerId) sessionManagerStore.cancelReconnect(activeSessionManagerId);
+    if (!activeSessionManagerId) return;
+    if (activeHostKey) hostActs.cancelHost(activeHostKey, activeSessionManagerId);
+    else sessionManagerStore.cancelReconnect(activeSessionManagerId);
   }
 </script>
 
@@ -166,8 +176,8 @@
     {/if}
     {#if isDisconnected && isRemote}
       <span class="separator">|</span>
-      <button class="item reconnect-btn" onclick={handleReconnect} title="Reconnect">
-        Reconnect
+      <button class="item reconnect-btn" onclick={handleReconnect} title="Reconnect" disabled={reconnectInFlight}>
+        {reconnectInFlight ? 'Reconnecting…' : 'Reconnect'}
       </button>
     {/if}
   </div>

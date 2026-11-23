@@ -13,6 +13,7 @@ import {
   closeStages,
   type ConnectionStageEntry
 } from '$lib/utils/connection-stages';
+import { connectionKeyFromUri } from '$lib/utils/connection';
 
 export type ConnectionStateName =
   | 'connected'
@@ -133,21 +134,7 @@ export function connectionKeyFromProfile(profile: {
   return undefined;
 }
 
-/**
- * Derive a connectionKey from a process source URI.
- * workspace://user@host:port  ->  user@host:port
- * wsl://Ubuntu                ->  Ubuntu
- * Returns undefined for local processes or missing URIs.
- */
-export function connectionKeyFromUri(uri?: string): string | undefined {
-  if (!uri) return undefined;
-  const match = uri.match(/^(workspace|wsl|ssh):\/\/(.*)$/);
-  if (!match) return undefined;
-  // `wsl://` names the default distro, which the backend keys as "default". Reading it as "no
-  // key" made a default-distro WSL tab follow the LOCAL daemon's connection state.
-  if (match[1] === 'wsl') return match[2] || 'default';
-  return match[2] || undefined;
-}
+export { connectionKeyFromUri };
 
 /**
  * The connection key of a REMOTE session manager, or undefined for a local one (or none).

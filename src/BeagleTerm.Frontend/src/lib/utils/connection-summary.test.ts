@@ -1,0 +1,313 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionManagerState } from '$lib/types/session-models';
+import type { ConnectionStateName } from '$lib/stores/connection.svelte';
+import {
+  createHostReconnect,
+  hostLabelOf,
+  hostNote,
+  hostNoteAccessibleName,
+  hostPhrases,
+  stripSummary,
+  type HostReconnectDeps
+} from './connection-summary';
+
+describe('hostLabelOf', () => {
+  it('names local, SSH and WSL keys the way a person would', () => {
+    expect(hostLabelOf('local')).toBe('This PC');
+    expect(hostLabelOf('testuser@beagle-test-ssh:2232')).toBe('beagle-test-ssh');
+    expect(hostLabelOf('Ubuntu-24.04')).toBe('Ubuntu-24.04');
+    expect(hostLabelOf('default')).toBe('WSL');
+  });
+
+  it('prefers the backend label', () => {
+    expect(hostLabelOf('u@10.0.0.5:22', 'prod-db')).toBe('prod-db');
+  });
+});
+
+describe('hostPhrases', () => {
+  it('says nothing about a connected host', () => {
+    expect(hostPhrases('devbox', { state: 'connected' })).toEqual([]);
+  });
+
+  it('says what a connect is doing', () => {
+    expect(hostPhrases('devbox', { state: 'connecting', stageMessage: 'Uploading server...' }))
+      .toEqual(['Connecting to devbox', 'uploading server']);
+  });
+
+  it('counts reconnect tries', () => {
+    expect(hostPhrases('prod-db', { state: 'reconnecting', attempt: 3, maxAttempts: 5 }))
+      .toEqual(['Reconnecting to prod-db', 'try 3 of 5']);
+    expect(hostPhrases('prod-db', { state: 'reconnecting', attempt: 2, maxAttempts: null }))
+      .toEqual(['Reconnecting to prod-db', 'try 2']);
+  });
+
+  it('says a down host is unreachable and its sessions are kept, or why when it knows', () => {
+    expect(hostPhrases('prod-db', { state: 'disconnected' })).toEqual(['prod-db unreachable', 'sessions kept']);
+    expect(hostPhrases('prod-db', { state: 'failed', failureReason: 'hostunreachable' }))
+      .toEqual(['prod-db unreachable', 'sessions kept']);
+    expect(hostPhrases('prod-db', { state: 'failed', failureReason: 'authfailed' }))
+      .toEqual(['prod-db: Authentication failed', 'sessions kept']);
+    expect(hostPhrases('prod-db', { state: 'failed', failureReason: 'cancelled' }))
+      .toEqual(['Connecting to prod-db was cancelled', 'sessions kept']);
+  });
+});
+
+describe('hostNote', () => {
+  it('is null for a connected host with nothing pending', () => {
+    expect(hostNote('devbox', { state: 'connected' })).toBeNull();
+    expect(hostNote('devbox', undefined)).toBeNull();
+  });
+
+  it('offers the acts of each state, the first being what Enter does', () => {
+    expect(hostNote('d', { state: 'connecting' })!.acts.map((a) => a.act)).toEqual(['cancel']);
+    expect(hostNote('d', { state: 'reconnecting' })!.acts.map((a) => a.act)).toEqual(['reconnect-now', 'cancel']);
+    expect(hostNote('d', { state: 'failed' })!.acts.map((a) => a.act)).toEqual(['reconnect', 'diagnose']);
+  });
+
+  it('disables Reconnect while one is in flight, on every surface', () => {
+    const n = hostNote('d', { state: 'disconnected' }, { phase: 'reconnecting', startedAt: 0 })!;
+    expect(n.acts[0]).toEqual({ act: 'reconnect', label: 'Reconnecting…', disabled: true });
+    // Still pending once the connection is back: the sessions are not usable yet.
+    const back = hostNote('d', { state: 'connected' }, { phase: 'reconnecting', startedAt: 0 })!;
+    expect(back.phrases).toEqual(['Reconnecting to d', 'restoring sessions']);
+  });
+
+  it('turns Reconnect into New desktop when there is nothing to reconnect, and says why', () => {
+    const n = hostNote('staging', { state: 'disconnected' }, { phase: 'nothing-to-reconnect' })!;
+    expect(n.phrases).toEqual(['Nothing to reconnect: no session is open on staging.']);
+    expect(n.acts).toEqual([{ act: 'new-desktop', label: 'New desktop on staging' }]);
+  });
+
+  it('keeps Reconnect and shows the refusal', () => {
+    const n = hostNote('d', { state: 'failed' }, { phase: 'refused', message: 'Unknown session manager; nothing to reconnect' })!;
+    expect(n.message).toBe('Unknown session manager; nothing to reconnect');
+    expect(n.acts[0].act).toBe('reconnect');
+  });
+
+  it('names what Enter does', () => {
+    const n = hostNote('prod-db', { state: 'reconnecting', attempt: 3, maxAttempts: 5 })!;
+    expect(hostNoteAccessibleName(n)).toBe('Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more.');
+  });
+});
+
+describe('stripSummary', () => {
+  it('is one phrase with nothing wrong', () => {
+    expect(stripSummary([
+      { key: 'local', label: 'This PC', state: undefined },
+      { key: 'a', label: 'devbox', state: 'connected' }
+    ]).phrases).toEqual(['2 hosts connected']);
+    expect(stripSummary([{ key: 'local', label: 'This PC', state: undefined }]).phrases).toEqual(['1 host connected']);
+  });
+
+  it('names the worst host otherwise', () => {
+    const s = stripSummary([
+      { key: 'a', label: 'devbox', state: 'connecting' },
+      { key: 'b', label: 'prod-db', state: 'reconnecting' },
+      { key: 'c', label: 'Ubuntu', state: 'connected' }
+    ]);
+    expect(s.phrases).toEqual(['prod-db', 'reconnecting']);
+    expect(stripSummary([
+      { key: 'b', label: 'prod-db', state: 'reconnecting' },
+      { key: 'd', label: 'staging', state: 'failed' }
+    ]).phrases).toEqual(['staging', 'unreachable']);
+  });
+});
+
+// --- The act -------------------------------------------------------------------------------------
+
+interface World {
+  managers: Map<string, { key: string; state: SessionManagerState }>;
+  held: string[];
+  connection: Map<string, ConnectionStateName>;
+  sent: string[];
+  byKey: string[];
+  cancels: { key: string; manager?: string }[];
+  refuse?: Set<string>;
+  triggered: boolean;
+}
+
+function world(): World {
+  return {
+    managers: new Map(),
+    held: [],
+    connection: new Map(),
+    sent: [],
+    byKey: [],
+    cancels: [],
+    triggered: false
+  };
+}
+
+function deps(w: World, onSend?: (id: string) => void): HostReconnectDeps {
+  return {
+    managersOn: (key) => [
+      ...w.held.filter((id) => w.managers.get(id)?.key === key),
+      ...[...w.managers.entries()].filter(([id, m]) => m.key === key && !w.held.includes(id)).map(([id]) => id)
+    ],
+    heldManagersOn: (key) => w.held.filter((id) => w.managers.get(id)?.key === key),
+    managerState: (id) => w.managers.get(id)?.state,
+    connectionState: (key) => w.connection.get(key),
+    async smReconnect(id) {
+      w.sent.push(id);
+      if (w.refuse?.has(id)) return { ok: false, message: 'A local session does not reconnect' };
+      const m = w.managers.get(id);
+      if (m) m.state = 'reconnecting';
+      onSend?.(id);
+      return { ok: true };
+    },
+    async connectionReconnect(key) {
+      w.byKey.push(key);
+      return w.triggered;
+    },
+    cancelBackend(key, manager) {
+      w.cancels.push({ key, manager });
+    },
+    pollMs: 50,
+    graceMs: 5_000,
+    stragglerMs: 10_000,
+    boundMs: 60_000
+  };
+}
+
+describe('createHostReconnect', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  function twoDesktopsOneHost(): World {
+    const w = world();
+    w.managers.set('smA', { key: 'u@h:22', state: 'disconnected' });
+    w.managers.set('smB', { key: 'u@h:22', state: 'disconnected' });
+    w.held = ['smA', 'smB'];
+    w.connection.set('u@h:22', 'disconnected');
+    return w;
+  }
+
+  it('sends the preferred manager first, and only it', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    const done = acts.reconnectHost('u@h:22', 'smB');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.sent).toEqual(['smB']);
+    // The connection comes back and the page re-binds both sessions.
+    w.connection.set('u@h:22', 'connected');
+    w.managers.get('smA')!.state = 'connected';
+    w.managers.get('smB')!.state = 'connected';
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+    expect(w.sent).toEqual(['smB']);
+  });
+
+  it('falls back to the first manager in desktop order when none is preferred', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    void acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.sent).toEqual(['smA']);
+    acts.cancelHost('u@h:22');
+  });
+
+  it('stays pending past the acknowledgement until the session is usable', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    let settled = false;
+    const done = acts.reconnectHost('u@h:22', 'smB').then((o) => {
+      settled = true;
+      return o;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Acknowledged (the backend started an attempt), not usable.
+    expect(w.sent).toEqual(['smB']);
+    expect(settled).toBe(false);
+    expect(acts.isReconnecting('u@h:22')).toBe(true);
+
+    w.connection.set('u@h:22', 'connected');
+    w.managers.get('smB')!.state = 'connected';
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The link is back but smA is not yet: still pending.
+    expect(settled).toBe(false);
+    w.managers.get('smA')!.state = 'connected';
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+    expect(acts.isReconnecting('u@h:22')).toBe(false);
+    expect(acts.view('u@h:22')).toBeUndefined();
+  });
+
+  it('a second press while one is in flight sends nothing', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    void acts.reconnectHost('u@h:22', 'smA');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(acts.reconnectHost('u@h:22', 'smB')).resolves.toBe('already-reconnecting');
+    expect(w.sent).toEqual(['smA']);
+    acts.cancelHost('u@h:22');
+  });
+
+  it('sends a straggler its own reconnect after the grace period, one at a time', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w, (id) => {
+      if (id === 'smB') {
+        w.connection.set('u@h:22', 'connected');
+        w.managers.get('smB')!.state = 'connected';
+      }
+    }));
+    const done = acts.reconnectHost('u@h:22', 'smB');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(w.sent).toEqual(['smB']);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(w.sent).toEqual(['smB', 'smA']);
+    w.managers.get('smA')!.state = 'connected';
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+  });
+
+  it('settles failed when the attempt ends without a link', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    const done = acts.reconnectHost('u@h:22', 'smA');
+    await vi.advanceTimersByTimeAsync(500);
+    w.managers.get('smA')!.state = 'failed';
+    w.connection.set('u@h:22', 'failed');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('failed');
+    expect(acts.isReconnecting('u@h:22')).toBe(false);
+  });
+
+  it('reports a refusal and keeps its message', async () => {
+    const w = twoDesktopsOneHost();
+    w.refuse = new Set(['smA']);
+    const acts = createHostReconnect(deps(w));
+    await expect(acts.reconnectHost('u@h:22')).resolves.toBe('refused');
+    expect(acts.view('u@h:22')).toEqual({ phase: 'refused', message: 'A local session does not reconnect' });
+  });
+
+  it('asks by key when no manager is on the host, and says when there is nothing to reconnect', async () => {
+    const w = world();
+    w.connection.set('staging', 'disconnected');
+    const acts = createHostReconnect(deps(w));
+    await expect(acts.reconnectHost('staging')).resolves.toBe('nothing-to-reconnect');
+    expect(w.byKey).toEqual(['staging']);
+    expect(w.sent).toEqual([]);
+    expect(acts.view('staging')).toEqual({ phase: 'nothing-to-reconnect' });
+    acts.clearOutcome('staging');
+    expect(acts.view('staging')).toBeUndefined();
+  });
+
+  it('cancel ends the act and asks the backend to stop, for the preferred manager', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    const done = acts.reconnectHost('u@h:22', 'smB');
+    await vi.advanceTimersByTimeAsync(200);
+    acts.cancelHost('u@h:22', 'smB');
+    await expect(done).resolves.toBe('cancelled');
+    expect(w.cancels).toEqual([{ key: 'u@h:22', manager: 'smB' }]);
+    expect(acts.isReconnecting('u@h:22')).toBe(false);
+  });
+
+  it('gives up inside its bound', async () => {
+    const w = twoDesktopsOneHost();
+    const acts = createHostReconnect(deps(w));
+    const done = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(61_000);
+    await expect(done).resolves.toBe('timed-out');
+  });
+});

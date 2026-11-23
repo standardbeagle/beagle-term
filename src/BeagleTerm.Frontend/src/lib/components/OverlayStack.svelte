@@ -31,6 +31,7 @@
   import { on } from '$lib/stores/messages';
   import { remoteConnectionKey, connectionStore, formatFailureReason, describeOlderServer } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
+  import { hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
@@ -171,6 +172,30 @@
   );
   const isUploadStage = $derived(uploadPct !== null);
 
+  // The banner and the rail press the same reconnect (connection-summary): one in flight per host,
+  // shown here and on the rail alike, and pending until the session is usable — not until the
+  // backend says it started. The banner's own manager goes first.
+  const hostActs = hostReconnect();
+  const reconnectInFlight = $derived(!!activeConnectionKey && hostActs.isReconnecting(activeConnectionKey));
+  const reconnectRefusal = $derived.by(() => {
+    const v = activeConnectionKey ? hostActs.view(activeConnectionKey) : undefined;
+    return v?.phase === 'refused' ? v.message : null;
+  });
+
+  function reconnectFromBanner() {
+    const smId = activeSessionManagerId;
+    if (!smId) return;
+    if (activeConnectionKey) void hostActs.reconnectHost(activeConnectionKey, smId);
+    else sessionManagerStore.reconnect(smId);
+  }
+
+  function cancelFromBanner() {
+    const smId = activeSessionManagerId;
+    if (!smId) return;
+    if (activeConnectionKey) hostActs.cancelHost(activeConnectionKey, smId);
+    else sessionManagerStore.cancelReconnect(smId);
+  }
+
   // --- Agent chat switcher -----------------------------------------------------------------
   // A desktop can hold several chats of one kind; each is a slot in the overlay store with its
   // own session. The overlay shows the active one, and a switcher (only when there is more than
@@ -297,6 +322,9 @@
           {:else}
             Connection lost
           {/if}
+          {#if reconnectRefusal}
+            <span class="reconnect-refusal">· {reconnectRefusal}</span>
+          {/if}
         </span>
         {#if isUploadStage && uploadPct !== null}
           <span class="upload-progress-bar">
@@ -304,20 +332,15 @@
           </span>
         {/if}
         <div class="reconnect-actions">
-          {#if activeSmState === 'reconnecting'}
-            <button
-              type="button"
-              class="reconnect-btn cancel"
-              onclick={() => sessionManagerStore.cancelReconnect(activeSessionManagerId!)}
-            >
+          {#if activeSmState === 'reconnecting' || reconnectInFlight}
+            {#if reconnectInFlight && activeSmState !== 'reconnecting'}
+              <button type="button" class="reconnect-btn primary" disabled>Reconnecting…</button>
+            {/if}
+            <button type="button" class="reconnect-btn cancel" onclick={cancelFromBanner}>
               Cancel
             </button>
           {:else}
-            <button
-              type="button"
-              class="reconnect-btn primary"
-              onclick={() => sessionManagerStore.reconnect(activeSessionManagerId!)}
-            >
+            <button type="button" class="reconnect-btn primary" onclick={reconnectFromBanner}>
               Reconnect
             </button>
           {/if}
@@ -808,6 +831,16 @@
 
   .reconnect-btn.primary:hover {
     background-color: color-mix(in srgb, var(--accent) 85%, white);
+  }
+
+  .reconnect-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .reconnect-refusal {
+    margin-left: 4px;
+    opacity: 0.85;
   }
 
   .reconnect-btn.cancel {
