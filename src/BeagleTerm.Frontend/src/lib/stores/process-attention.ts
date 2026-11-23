@@ -12,6 +12,7 @@
 import type { ProcessActivity, ProcessActivityListener, ProcessNotification } from './process-activity.svelte';
 import type { AttentionOptions } from './attention.svelte';
 import { attentionReason } from '$lib/utils/attention-message';
+import { titleWorthShowing } from '$lib/utils/terminal-context';
 
 /** Where a daemon process is on screen. */
 export interface DaemonProcessLocation {
@@ -42,6 +43,13 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
   /** Daemon id → the desktop whose tab holds its "waiting for you". Cleared from there, not re-located. */
   const raised = new Map<string, string>();
   const workingSince = new Map<string, number>();
+  /** Daemon id → its title, for a notification (which carries none of its own). */
+  const titles = new Map<string, string>();
+
+  /** What it is working on, when its title says more than its own name. */
+  function about(id: string, label: string): string | null {
+    return titleWorthShowing(titles.get(id), label);
+  }
 
   function lower(id: string) {
     const desktopId = raised.get(id);
@@ -52,6 +60,8 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
 
   function activity(id: string, next: ProcessActivity | undefined) {
     const state = next?.state;
+    if (next?.title) titles.set(id, next.title);
+    else if (!next) titles.delete(id);
     if (state !== 'needs-input') lower(id);
 
     if (state === 'working') {
@@ -67,7 +77,8 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       if (!where) return;
       raised.set(id, where.desktopId);
       // Durable: a question stays asked until it is answered, however often the user glances.
-      deps.request(where.desktopId, waitingSource(id), attentionReason('needs-input', where.label, next?.evidence),
+      deps.request(where.desktopId, waitingSource(id),
+        attentionReason('needs-input', where.label, next?.evidence, about(id, where.label)),
         { desktopName: where.desktopName, kind: 'needs-input', origin: { daemonProcessId: id } });
       return;
     }
@@ -75,8 +86,10 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     if (state === 'idle' && began !== undefined && now() - began >= MIN_TURN_MS) {
       const where = deps.locate(id);
       if (!where) return;
-      // Non-durable: looking at it is the only acknowledgement "it finished" ever gets.
-      deps.request(where.desktopId, `process-done:${id}`, attentionReason('finished', where.label),
+      // Non-durable: looking at it is the only acknowledgement "it finished" ever gets. The evidence
+      // of an idle agent is the first line of its last reply — what it finished WITH.
+      deps.request(where.desktopId, `process-done:${id}`,
+        attentionReason('finished', where.label, next?.evidence, about(id, where.label)),
         { desktopName: where.desktopName, durable: false, kind: 'finished', origin: { daemonProcessId: id } });
     }
   }
@@ -85,8 +98,9 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     const where = deps.locate(id);
     if (!where) return;
     const said = n.title && n.body ? `${n.title}: ${n.body}` : n.title || n.body;
-    deps.request(where.desktopId, `process-notify:${id}`, attentionReason('notice', where.label, said),
-      { desktopName: where.desktopName, durable: false, kind: 'notice' });
+    deps.request(where.desktopId, `process-notify:${id}`,
+      attentionReason('notice', where.label, said, about(id, where.label)),
+      { desktopName: where.desktopName, durable: false, kind: 'notice', origin: { daemonProcessId: id } });
   }
 
   let unsubscribe: (() => void) | null = null;
@@ -99,6 +113,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       unsubscribe = null;
       for (const id of [...raised.keys()]) lower(id);
       workingSince.clear();
+      titles.clear();
     }
   };
 }

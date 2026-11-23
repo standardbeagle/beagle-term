@@ -85,6 +85,7 @@ internal sealed class ActivityPublisher : IDisposable
                     status = surface.Status,
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
+                    title = surface.Title,
                 });
                 _ = owner.WriteLineAsync(notification, CancellationToken.None);
             }

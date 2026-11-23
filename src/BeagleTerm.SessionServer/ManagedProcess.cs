@@ -256,6 +256,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal const int MaxPendingNotifications = 8;
     private readonly Queue<(string Title, string Body)> _notifications = new();
     private string? _status;
+    private string? _title;
     private (string State, int? Percent)? _progress;
 
     /// <summary>
@@ -265,6 +266,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void OnOsc(string payload)
     {
+        if (OscSignals.ParseTitle(payload) is { } title)
+        {
+            lock (_activityLock) _title = title.Length == 0 ? null : title;
+            return;
+        }
         if (OscSignals.Parse(payload) is not { } signal) return;
         lock (_activityLock)
         {
@@ -308,12 +314,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    internal sealed record Surface(string? Status, string? ProgressState, int? Progress);
+    /// <param name="Title">
+    /// The window title the program set (OSC 0/2), activity glyph removed — Claude Code titles its
+    /// terminal with what the session is about. Null when it set none.
+    /// </param>
+    internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null);
 
-    /// <summary>The program's own status line and progress, as last stated.</summary>
+    /// <summary>The program's own status line, progress and title, as last stated.</summary>
     internal Surface CurrentSurface()
     {
-        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent);
+        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent, _title);
     }
 
     /// <summary>Notifications raised since the last call, oldest first. Each is returned exactly once.</summary>

@@ -22,9 +22,12 @@ export interface ProcessActivity {
   progress?: number;
   /** normal | error | indeterminate | paused — absent when no progress is shown. */
   progressState?: string;
+  /** The window title the program set (OSC 0/2) — for Claude Code, what the session is about. */
+  title?: string;
 }
 
 interface ActivityPayload {
+  title?: string | null;
   processId?: string;
   state?: string;
   evidence?: string | null;
@@ -82,7 +85,8 @@ function createProcessActivityStore() {
         lastOutputAt: payload.lastOutputAt ?? undefined,
         status: payload.status ?? undefined,
         progress: typeof payload.progress === 'number' ? payload.progress : undefined,
-        progressState: payload.progressState ?? undefined
+        progressState: payload.progressState ?? undefined,
+        title: payload.title ?? undefined
       }
     };
     flushSync();

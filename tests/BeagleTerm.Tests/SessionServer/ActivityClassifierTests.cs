@@ -179,6 +179,91 @@ public class ActivityClassifierTests
         Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, ActivityClassifier.QuietBeforeIdle).State);
     }
 
+    // ---- a turn that handed work to background agents is not finished -----------------------------
+
+    /// <summary>
+    /// The main turn is over — the footer has lost "esc to interrupt" — but agents it started are still
+    /// running and will wake it. Written from <see cref="ClaudeWorking"/>'s footer and panel with the busy
+    /// marker removed; replace with a real capture of this state when one is taken.
+    /// </summary>
+    private const string ClaudeIdleWithBackgroundAgents = """
+        ● I've started two agents on the remaining suites; I'll pick up their results when they finish.
+
+        ────────────────────────────────────────────────────────────────────────────────
+        ❯
+        ────────────────────────────────────────────────────────────────────────────────
+          [main *19] app Opus 5.5 | 14%
+          ⏵⏵ bypass permissions on · 7 shells, 2 monitors · ← 2 agents · ↓ to manage
+
+          ● main
+          ◯ general-purpose  Running RespRowCeilingTests after RESP fix
+          ◯ general-purpose  waiting on 2 shells · Core correctness leftovers · since 11:09 AM
+        """;
+
+    [Fact]
+    public void ClaudeBetweenTurns_WithBackgroundAgentsRunning_IsWorking_NotFinished()
+    {
+        var verdict = Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5));
+
+        Assert.Equal(ActivityClassifier.Working, verdict.State);
+        Assert.Equal("2 background agents running", verdict.Evidence);
+    }
+
+    [Fact]
+    public void BackgroundShellsAlone_DoNotKeepClaudeWorking()
+    {
+        // A backgrounded dev server runs until killed; counting it would mean the session never finishes.
+        var screen = """
+            ● The dev server is up on :5173.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on · 7 shells, 2 monitors · ↓ to manage
+            """;
+
+        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, TimeSpan.FromMinutes(5)).State);
+    }
+
+    [Fact]
+    public void AgentsMentionedInTheReply_AreNotBackgroundAgents()
+    {
+        // Only the chrome under the input box counts: prose that says "3 agents" is not the footer.
+        var screen = """
+            ● Done. I compared 3 agents and picked the fastest.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on (shift+tab to cycle)
+            """;
+
+        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, ActivityClassifier.QuietBeforeIdle).State);
+    }
+
+    [Fact]
+    public void ClaudeAtItsIdlePrompt_SaysWhatItLastSaid()
+    {
+        // The first line of the last reply is what a "finished" notice can say that "claude" cannot.
+        var screen = """
+            ● Bash(dotnet test)
+              ⎿  Passed: 14
+
+            ● Done. All 14 tests pass.
+              The fix was in the retry loop.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on (shift+tab to cycle)
+            """;
+
+        var verdict = Decide("claude", screen, ActivityClassifier.QuietBeforeIdle);
+
+        Assert.Equal(ActivityClassifier.Idle, verdict.State);
+        Assert.Equal("Done. All 14 tests pass.", verdict.Evidence);
+    }
+
     // ---- any program: a stdin prompt at the cursor -----------------------------------------------
 
     [Theory]

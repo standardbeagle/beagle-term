@@ -85,6 +85,25 @@ internal static class OscSignals
     }
 
     /// <summary>
+    /// The window title an OSC 0/2 payload (<c>"0;title"</c>) sets, or null when it is not one; empty
+    /// when it clears the title. A leading activity glyph is removed: Claude Code titles its terminal
+    /// "⠐ Fix the login flow" while working and "✳ Fix the login flow" at rest, and that spinner frame
+    /// is not part of the name — keeping it would make the title change ten times a second.
+    /// </summary>
+    internal static string? ParseTitle(string? payload)
+    {
+        if (payload is null || payload.Length < 2 || payload[1] != ';' || payload[0] is not ('0' or '2'))
+            return null;
+        var title = Clean(payload[2..], MaxTitleChars * 2);
+        var i = 0;
+        while (i < title.Length && (char.IsSymbol(title[i]) || title[i] is '*' or '·' || title[i] is >= '⠀' and <= '⣿'))
+            i++;
+        if (i > 0 && i < title.Length && char.IsWhiteSpace(title[i])) title = title[i..].TrimStart();
+        else if (i == title.Length) title = "";
+        return title.Length > MaxTitleChars ? title[..MaxTitleChars] : title;
+    }
+
+    /// <summary>
     /// <c>99;key=val:key=val;payload</c>. Handled: <c>p=title|body</c> (default title), <c>e=1</c> (base64
     /// payload). A chunk with <c>d=0</c> says more follows; there is no per-terminal state here to join
     /// them, so each chunk is delivered as it is and the owner sees a title and then a body.

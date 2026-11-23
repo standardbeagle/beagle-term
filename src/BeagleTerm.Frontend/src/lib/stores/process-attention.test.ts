@@ -38,7 +38,7 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
   it('raises a durable "waiting" on the desktop showing a terminal that asks a question', () => {
     make();
     act('dp-1', { state: 'needs-input', evidence: 'Do you want to proceed?' });
-    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1', 'Do you want to proceed?',
+    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1', 'claude: Do you want to proceed?',
       // The origin is what lets the drawer entry this records go to the terminal, not just the tab.
       { desktopName: 'Desktop 2', kind: 'needs-input', origin: { daemonProcessId: 'dp-1' } });
   });
@@ -98,8 +98,42 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
   it('relays a program notification non-durably', () => {
     make();
     listener.notify?.('dp-1', { seq: 1, title: 'Build', body: 'Finished' });
-    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process-notify:dp-1', 'Build: Finished',
-      { desktopName: 'Desktop 2', durable: false, kind: 'notice' });
+    expect(request).toHaveBeenCalledExactlyOnceWith('d2', 'process-notify:dp-1', 'claude: Build: Finished',
+      { desktopName: 'Desktop 2', durable: false, kind: 'notice', origin: { daemonProcessId: 'dp-1' } });
+  });
+
+  it('names what the terminal is about and what it finished with, not only its command', () => {
+    make();
+    act('dp-1', { state: 'working', title: 'Fix the login flow' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle', title: 'Fix the login flow', evidence: 'Done. All 14 tests pass.' });
+    expect(request.mock.calls[0][2]).toBe('claude (Fix the login flow) finished: Done. All 14 tests pass.');
+
+    act('dp-1', { state: 'needs-input', title: 'Fix the login flow', evidence: 'Do you want to proceed?' });
+    expect(request.mock.calls[1][2]).toBe('claude (Fix the login flow): Do you want to proceed?');
+
+    // A notification carries no title of its own: the terminal's last one is used.
+    listener.notify?.('dp-1', { seq: 1, title: '', body: 'Build green' });
+    expect(request.mock.calls[2][2]).toBe('claude (Fix the login flow): Build green');
+  });
+
+  it('leaves out a title that is only the program\'s own name', () => {
+    make();
+    act('dp-1', { state: 'needs-input', title: 'claude' });
+    expect(request.mock.calls[0][2]).toBe('claude is waiting for you');
+  });
+
+  it('says nothing while background agents keep the session working past its turn', () => {
+    // The daemon reports a Claude whose turn ended with agents still running as working, so the
+    // one "finished" comes when the work it handed off is done, not when it handed it off.
+    make();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'working', evidence: '2 background agents running' });
+    clock += 60_000;
+    expect(request).not.toHaveBeenCalled();
+    act('dp-1', { state: 'idle' });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('stays quiet for a process no open desktop shows', () => {

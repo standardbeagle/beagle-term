@@ -83,6 +83,41 @@ internal static class ActivityClassifier
         };
 
     /// <summary>
+    /// What an agent CLI draws in its chrome while work it started is still running in the background,
+    /// keyed like <see cref="BusyMarkers"/>. The main turn has ended — no busy marker — but the agent is
+    /// not done: each background agent wakes it with a new turn when it finishes, so the ball is not in
+    /// the user's court yet. Reporting that as idle raised "finished" for every turn that handed work to
+    /// a background agent, and then again when the agent came back.
+    ///
+    /// <para>
+    /// Only background AGENTS count, not shells or monitors: a backgrounded dev server or a watch runs
+    /// until killed, and counting it would mean the session never finishes. Matched only below the last
+    /// horizontal rule — the footer and the agent panel under the input box — so a reply that says
+    /// "2 agents" is not read as one. Claude Code's footer: "⏵⏵ bypass permissions on · 7 shells,
+    /// 2 monitors · ← 2 agents · ↓ to manage".
+    /// </para>
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, Regex> BackgroundMarkers =
+        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude"] = R(@"\b(\d+) (?:background )?agents?\b", RegexOptions.IgnoreCase),
+        };
+
+    /// <summary>
+    /// The first line of what an agent CLI last said, for a finished turn — "what did it conclude" is
+    /// the one thing a "finished" notice can say that the program's name cannot. Claude Code marks each
+    /// message (and tool call) with a bullet at the start of the row.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, Regex> ReplyMarkers =
+        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude"] = R(@"^\s*[●⏺]\s+(\S.*)$"),
+        };
+
+    /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
+    private static readonly Regex RuleLine = R(@"^\s*[─━]{8,}\s*$");
+
+    /// <summary>
     /// A line-oriented program waiting for the user to type: the prompt is the END of the cursor's row,
     /// where the program left the cursor to read the answer. Only the cursor's row is ever tested, so the
     /// same words anywhere else — prose, a log line, a TUI's footer, a menu entry — are not a prompt, and
@@ -206,14 +241,42 @@ internal static class ActivityClassifier
                 if (lastRule.Choice.IsMatch(after) || ChoiceOnAnyLine(lastRule.Choice, after))
                     return new Verdict(NeedsInput, lastQuestion.Value.Trim());
             }
+
+            var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
+            if (chromeFrom >= 0 && BackgroundMarkers.TryGetValue(program, out var background)
+                && background.Match(string.Join('\n', live[(chromeFrom + 1)..])) is { Success: true } agents
+                && int.TryParse(agents.Groups[1].Value, out var count) && count > 0)
+                return new Verdict(Working, count == 1 ? "1 background agent running" : $"{count} background agents running");
+
+            return new Verdict(Idle, LastReply(program, live, chromeFrom));
         }
         catch (RegexMatchTimeoutException)
         {
             // A pathological screen must cost a bounded 250ms and fall back to "unknown".
             return Verdict.UnknownVerdict;
         }
+    }
 
-        return new Verdict(Idle);
+    /// <summary>The first line of the agent's last message above its input box, or null.</summary>
+    private static string? LastReply(string program, string[] live, int chromeFrom)
+    {
+        if (!ReplyMarkers.TryGetValue(program, out var marker)) return null;
+        // Above the input box: its top rule is the last rule before the chrome's.
+        var end = chromeFrom >= 0 ? LastIndex(live[..chromeFrom], l => RuleLine.IsMatch(l)) : -1;
+        if (end < 0) end = live.Length;
+        for (var i = end - 1; i >= 0; i--)
+        {
+            if (marker.Match(live[i]) is { Success: true } m)
+                return OscSignals.Clean(m.Groups[1].Value, OscSignals.MaxTextChars) is { Length: > 0 } said ? said : null;
+        }
+        return null;
+    }
+
+    private static int LastIndex(string[] lines, Func<string, bool> predicate)
+    {
+        for (var i = lines.Length - 1; i >= 0; i--)
+            if (predicate(lines[i])) return i;
+        return -1;
     }
 
     /// <summary>
@@ -263,6 +326,7 @@ internal static class ActivityClassifier
 
         if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : new Verdict(Working);
         if (match.State == NeedsInput) return match;
-        return quiet >= QuietBeforeIdle ? new Verdict(Idle) : new Verdict(Working);
+        // Idle keeps what the match found (the agent's last words) for the "finished" notice.
+        return quiet >= QuietBeforeIdle ? match : new Verdict(Working);
     }
 }

@@ -13,6 +13,36 @@ public class OscSignalsTests
 {
     // ── The parser: pure ─────────────────────────────────────────────────────────────
 
+    [Theory]
+    // Claude Code: a spinner frame while working, a static glyph at rest — the same title either way.
+    [InlineData("0;⠐ Fix the login flow", "Fix the login flow")]
+    [InlineData("0;✳ Fix the login flow", "Fix the login flow")]
+    [InlineData("2;user@host: ~/src", "user@host: ~/src")]
+    [InlineData("2;", "")]
+    [InlineData("0;✳", "")]
+    [InlineData("0;*nix tools", "*nix tools")]
+    public void Osc0And2_SetTheTitle_WithoutItsActivityGlyph(string payload, string expected)
+    {
+        Assert.Equal(expected, OscSignals.ParseTitle(payload));
+    }
+
+    [Theory]
+    [InlineData("9;Build finished")]
+    [InlineData("1;icon name")]
+    [InlineData("7;file:///home")]
+    [InlineData("0")]
+    public void OtherOscs_AreNotTitles(string payload)
+    {
+        Assert.Null(OscSignals.ParseTitle(payload));
+    }
+
+    [Fact]
+    public void ATitle_IsBoundedAndControlStripped()
+    {
+        var title = OscSignals.ParseTitle("0;" + new string('x', 500) + "\u0007");
+        Assert.Equal(OscSignals.MaxTitleChars, title!.Length);
+    }
+
     [Fact]
     public void Osc9_IsANotification()
     {
