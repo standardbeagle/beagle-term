@@ -102,6 +102,8 @@
    */
   let outputFlow: OutputFlow | null = null;
   let gpuObserver: IntersectionObserver | null = null;
+  /** Re-measures the DOM renderer when the terminal gets a box back (`pty.remeasure`). */
+  let boxObserver: ResizeObserver | null = null;
   let gpuVisibility: GpuVisibility | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -329,6 +331,20 @@
       gpuVisibility.setVisible(entry.isIntersecting && r.width > 0 && r.height > 0);
     }, { threshold: 0 });
     gpuObserver.observe(containerRef);
+
+    // The IntersectionObserver above answers after the first visible frame has painted, and a DOM
+    // renderer built while this terminal had no box paints that frame double-spaced. A
+    // ResizeObserver answers after layout and before paint, so the spacing is right in frame one.
+    if (typeof ResizeObserver === 'undefined') return;
+    let hadNoBox = false;
+    boxObserver = new ResizeObserver((entries) => {
+      if (destroyed) return;
+      const r = entries[entries.length - 1].contentRect;
+      const noBox = r.width === 0 || r.height === 0;
+      if (hadNoBox && !noBox) pty?.remeasure();
+      hadNoBox = noBox;
+    });
+    boxObserver.observe(containerRef);
   }
 
   function growLiveFit() {
@@ -447,6 +463,8 @@
       liveFitFrameId = null;
       gpuObserver?.disconnect();
       gpuObserver = null;
+      boxObserver?.disconnect();
+      boxObserver = null;
       gpuVisibility?.dispose();
       gpuVisibility = null;
       outputFlow?.end();

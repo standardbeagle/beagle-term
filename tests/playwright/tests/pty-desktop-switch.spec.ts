@@ -233,4 +233,51 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     // PTY should still be there
     await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
   });
+  test('a terminal whose renderer was rebuilt while hidden is not double-spaced when shown', async ({ localPage: page }) => {
+    // A live terminal out of sight for 5s gives its WebGL context back, and the addon's dispose
+    // builds a DOM renderer there and then — inside the hidden desktop's display:none, where every
+    // glyph measures 0 wide, so the rows' letter-spacing came out a whole cell and the first frame
+    // on switching back was double-spaced. Automation never runs WebGL, so this does what that
+    // dispose does (`setRenderer(_createRenderer())`) to the hidden terminal directly.
+    await textarea(page).fill('/x pwsh');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await page.evaluate(() => {
+      document.querySelector('.desktop-content:not(.hidden) .xterm')?.setAttribute('data-spacing-probe', '');
+    });
+
+    await clickNewDesktop(page);
+    await expect(tabs(page)).toHaveCount(2);
+    await expect(page.locator('[data-spacing-probe]')).toBeHidden();
+
+    const hidden = await page.evaluate(() => {
+      const el = document.querySelector('[data-spacing-probe]') as HTMLElement & { __beagleXterm?: any };
+      const core = el.__beagleXterm._core;
+      core._renderService.setRenderer(core._createRenderer());
+      core._renderService.handleResize(el.__beagleXterm.cols, el.__beagleXterm.rows);
+      return {
+        spacing: parseFloat(getComputedStyle(el.querySelector('.xterm-rows')!).letterSpacing) || 0,
+        cell: core._renderService.dimensions.css.cell.width as number,
+      };
+    });
+    // The reproduction holds: built hidden, the renderer spaced every glyph a whole cell apart.
+    expect(hidden.cell).toBeGreaterThan(4);
+    expect(hidden.spacing).toBeGreaterThan(hidden.cell / 2);
+
+    // Read the spacing the first frame paints: a ResizeObserver made after the terminal's own runs
+    // after it in the same frame, after layout and before paint.
+    const firstFrame = page.evaluate(() => new Promise<number>((resolve) => {
+      const el = document.querySelector('[data-spacing-probe]') as HTMLElement;
+      const ro = new ResizeObserver((entries) => {
+        const r = entries[entries.length - 1].contentRect;
+        if (r.width === 0 || r.height === 0) return;
+        ro.disconnect();
+        resolve(parseFloat(getComputedStyle(el.querySelector('.xterm-rows')!).letterSpacing) || 0);
+      });
+      ro.observe(el);
+    }));
+    await tabs(page).nth(0).click();
+    const shown = await firstFrame;
+    expect(Math.abs(shown)).toBeLessThan(hidden.cell / 4);
+  });
 });

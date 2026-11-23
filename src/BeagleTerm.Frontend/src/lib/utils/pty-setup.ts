@@ -58,6 +58,14 @@ export interface PtyInstance {
    * block) or while it is out of sight, acquired again when it is seen. See gpu-renderer.ts.
    */
   gpuRenderer: GpuRenderer;
+  /**
+   * Re-measures the DOM renderer's glyph spacing. A DOM renderer built while the terminal had no
+   * box — WebGL released in a background desktop or parked slot (`display:none`), or a terminal
+   * opened there — measured every glyph as 0 wide and set the rows' letter-spacing to a whole
+   * cell, so its first frame on being shown is double-spaced. Call it once the terminal has a box
+   * again, before paint (a ResizeObserver callback). A no-op on WebGL, which measures its own.
+   */
+  remeasure: () => void;
   dispose: () => void;
 }
 
@@ -310,6 +318,11 @@ export function createPtyInstance(
     promptMarks,
     restorePromptMarks,
     gpuRenderer: renderer,
+    remeasure: () => {
+      if (renderer.active) return;
+      // Not paused while hidden, unlike a refresh: it resets the spacing before this frame paints.
+      (terminal as any)._core?._renderService?.handleCharSizeChanged?.();
+    },
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
