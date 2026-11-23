@@ -23,6 +23,8 @@ export const THEME_SLOTS = [
   'obj-file', 'obj-dir', 'obj-process', 'obj-generic',
   // Translucent intents (store rgba()/#rrggbbaa)
   'scrim-overlay', 'focus-glow', 'surface-hover-scrim',
+  // The mark drawn ON an attention fill (the needs orb's "!", the failed orb's "×", the count badge)
+  'on-attention',
   // Terminal (xterm)
   'term-bg', 'term-fg', 'term-cursor', 'term-cursor-accent',
   'term-selection-bg', 'term-selection-fg',

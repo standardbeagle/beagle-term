@@ -48,6 +48,7 @@ export const lightTheme: Theme = {
     'scrim-overlay': 'rgba(0, 0, 0, 0.35)',
     'focus-glow': 'rgba(0, 102, 184, 0.35)',
     'surface-hover-scrim': 'rgba(0, 0, 0, 0.05)',
+    'on-attention': '#ffffff',
     'term-bg': '#ffffff',
     'term-fg': '#1e1e1e',
     'term-cursor': '#1e1e1e',

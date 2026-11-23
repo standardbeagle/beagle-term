@@ -1,0 +1,182 @@
+<script lang="ts" module>
+  import type { RailIconName } from './rail-icons.svelte';
+
+  export interface RailLens {
+    id: string;
+    label: string;
+    icon: RailIconName;
+    /** The tooltip: what the lens holds, in a sentence (§2.2). */
+    tip: string;
+  }
+
+  /**
+   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as ANY label plus its
+   * padding is wider than its segment. Pure, so the rule is tested without a layout engine.
+   */
+  export function lensesNeedIcons(segments: { labelWidth: number; segmentWidth: number }[], padding = 16): boolean {
+    return segments.some((s) => s.labelWidth + padding > s.segmentWidth);
+  }
+</script>
+
+<script lang="ts">
+  /**
+   * The rail's lens switcher: `role=tablist aria-label="Sidebar view"`, which holds lens tabs and
+   * never a desktop row (§5.3). Phase 1b ships one lens, Sessions; Inbox (2a) and Projects (3) join
+   * this list. The tabs never carry the class `tab` — `.tab-bar .tab` means desktops to the E2E suite.
+   *
+   * The header switches to icon tabs by MEASURING its labels with a ResizeObserver, not by a
+   * breakpoint: a larger UI font or a narrower rail flips it on its own. A hidden label stays in
+   * layout-free measurement (absolutely positioned, invisible), so the decision is stable — showing
+   * icons does not change the width it was made at.
+   */
+  import { onMount } from 'svelte';
+  import RailIcon from './rail-icons.svelte';
+
+  interface Props {
+    lenses: RailLens[];
+    selected: string;
+    /** Forces icons (the collapsed rail has no room for words). */
+    iconsOnly?: boolean;
+    onSelect: (id: string) => void;
+    /** id prefix for tab/panel wiring; the panel is `${idPrefix}-panel-${lens.id}`. */
+    idPrefix?: string;
+  }
+
+  let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail' }: Props = $props();
+
+  let listEl = $state<HTMLDivElement | undefined>();
+  let measuredIcons = $state(false);
+  const icons = $derived(iconsOnly || measuredIcons);
+
+  function measure() {
+    if (!listEl) return;
+    const segments = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
+      labelWidth: b.querySelector<HTMLElement>('.lbl')?.offsetWidth ?? 0,
+      segmentWidth: b.clientWidth
+    }));
+    measuredIcons = lensesNeedIcons(segments);
+  }
+
+  onMount(() => {
+    let destroyed = false;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (destroyed) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { if (!destroyed) measure(); });
+    });
+    if (listEl) {
+      observer.observe(listEl);
+      // A font change resizes the labels without resizing the list.
+      for (const l of listEl.querySelectorAll('.lbl')) observer.observe(l);
+    }
+    measure();
+    return () => {
+      destroyed = true;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  });
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (lenses.length < 2) return;
+    const at = lenses.findIndex((l) => l.id === selected);
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    onSelect(lenses[(at + step + lenses.length) % lenses.length].id);
+  }
+</script>
+
+<div
+  bind:this={listEl}
+  class="lens"
+  class:icons
+  role="tablist"
+  aria-label="Sidebar view"
+  tabindex="-1"
+  style:grid-template-columns="repeat({lenses.length}, 1fr)"
+  onkeydown={handleKeydown}
+  data-testid="rail-lenses"
+>
+  {#each lenses as lens (lens.id)}
+    <button
+      type="button"
+      role="tab"
+      class="lens-tab"
+      id="{idPrefix}-tab-{lens.id}"
+      aria-selected={lens.id === selected}
+      aria-controls="{idPrefix}-panel-{lens.id}"
+      aria-label={icons ? lens.label : undefined}
+      tabindex={lens.id === selected ? 0 : -1}
+      data-lens={lens.id}
+      title={lens.tip}
+      onclick={() => onSelect(lens.id)}
+    >
+      <RailIcon name={lens.icon} class="lens-ic" />
+      <span class="lbl">{lens.label}</span>
+    </button>
+  {/each}
+</div>
+
+<style>
+  .lens {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--surface-base);
+    border: 1px solid var(--border);
+  }
+
+  .lens-tab {
+    position: relative;
+    height: 24px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: var(--fs-meta);
+    white-space: nowrap;
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  .lens-tab[aria-selected='true'] {
+    background: var(--surface-overlay);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .lens-tab:hover {
+    color: var(--text-primary);
+  }
+
+  .lens-tab:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .lens-tab :global(.lens-ic) {
+    display: none;
+  }
+
+  .lens.icons .lens-tab :global(.lens-ic) {
+    display: block;
+  }
+
+  /* Kept measurable while hidden: out of flow and invisible, never display:none. */
+  .lens.icons .lbl {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+</style>

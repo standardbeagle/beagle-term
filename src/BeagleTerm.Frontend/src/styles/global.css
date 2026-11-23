@@ -52,6 +52,7 @@
   --scrim-overlay: rgba(0, 0, 0, 0.6);
   --focus-glow: rgba(86, 156, 214, 0.4);
   --surface-hover-scrim: rgba(255, 255, 255, 0.06);
+  --on-attention: #1e1e1e;
   --term-bg: #1e1e1e;
   --term-fg: #d4d4d4;
   --term-cursor: #d4d4d4;
@@ -97,12 +98,36 @@
   --info: var(--intent-info);
   --border-color: var(--border);
 
+  /* === Left rail (spec v11 §7.2) ===
+     Derived from the slots, so every theme gets them. State colours for TEXT are mixed toward
+     --text-primary; text never uses a raw intent colour or an opacity. rail-contrast.test.ts reads
+     this block, so a pair that falls under its target fails the gate. Keep one declaration per
+     line: the test parses them. */
+  --rail-bg: var(--surface-raised);
+  --rail-hover: var(--surface-hover-scrim);
+  --on-accent: var(--surface-base);
+  --st-needs: var(--accent-orange);
+  --st-working: var(--accent);
+  --st-stalled: var(--intent-warning);
+  --st-off: var(--text-subtle);
+  --st-error: var(--intent-error);
+  --st-done: var(--intent-success);
+  --tx-needs: color-mix(in srgb, var(--accent-orange) 88%, var(--text-primary));
+  --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
+  --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
+  --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
+  /* === end left rail === */
+
   /* === Non-color tokens (unchanged, not theme-dependent) === */
   --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;
   /* Interface font. Defaults to the mono stack — see body below. Both are overwritten at runtime
      by typographyStore from the stored preference. */
   --font-ui: var(--font-mono);
   --font-size: 14px;
+  /* The rail's three sizes (§7.3), as multiples of the UI size typographyStore sets on :root. */
+  --fs-title: calc(var(--font-size) * 0.9);
+  --fs-meta: calc(var(--font-size) * 0.8);
+  --fs-label: calc(var(--font-size) * 0.72);
   --line-height: 1.5;
   --spacing-xs: 4px;
   --spacing-sm: 8px;

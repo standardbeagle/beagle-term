@@ -23,10 +23,24 @@ function isTheme(t: unknown): t is Theme {
   );
 }
 
+/**
+ * A theme imported before a slot existed lacks it, and `isTheme` would then drop the whole theme on
+ * load. The import itself builds on the base theme of its appearance (`paletteToTheme`), so a slot it
+ * never had takes the value it would have been given then.
+ */
+function withNewSlots(t: unknown): unknown {
+  if (!t || typeof t !== 'object') return t;
+  const x = t as Partial<Theme>;
+  if (!x.tokens || typeof x.tokens !== 'object') return t;
+  const base = x.appearance === 'light' ? lightTheme : x.appearance === 'dark' ? darkTheme : null;
+  if (!base) return t;
+  return { ...x, tokens: { ...base.tokens, ...x.tokens } };
+}
+
 function stored(): Theme[] {
   try {
     const parsed = JSON.parse(globalThis.localStorage?.getItem(KEY) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter(isTheme) : [];
+    return Array.isArray(parsed) ? parsed.map(withNewSlots).filter(isTheme) : [];
   } catch {
     return [];
   }

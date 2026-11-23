@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Mounts the REAL component; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+import { mount, unmount, tick } from 'svelte';
+import DesktopRow from './DesktopRow.svelte';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+});
+
+async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(DesktopRow, {
+    target: host,
+    props: {
+      desktop: { id: 'd1', name: 'Desktop 1', processes: [{ id: 'p1' }] },
+      isActive: false,
+      canClose: true,
+      collapsed: false,
+      executing: false,
+      onActivate: () => {},
+      onClose: () => {},
+      onRename: () => {},
+      ...props
+    }
+  } as never) as Record<string, unknown>;
+  await tick();
+  return host.querySelector<HTMLElement>('.tab')!;
+}
+
+/** What the tile's corner draws: the orb's shape, or null when quiet. */
+const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
+const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
+
+describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
+  it('rests with no badge, and the indicator still present and idle', async () => {
+    const row = await rowFor({});
+    expect(orb(row)).toBeNull();
+    expect(classes(row)).toContain('state-idle');
+  });
+
+  it('shows work in flight, and the indicator says executing', async () => {
+    const row = await rowFor({ executing: true });
+    expect(orb(row)).toBe('working');
+    expect(classes(row)).toContain('state-executing');
+  });
+
+  it('shows a dropped host over work in flight', async () => {
+    expect(orb(await rowFor({ connectionIndicator: 'failed', executing: true }))).toBe('off');
+  });
+
+  it('puts a question above everything, a dropped host included', async () => {
+    const row = await rowFor({ needsInput: true, connectionIndicator: 'disconnected' });
+    expect(orb(row)).toBe('needs');
+    expect(row.classList).toContain('needs-input');
+  });
+
+  it('a failed last command outranks a dropped host', async () => {
+    const row = await rowFor({ hasError: true, connectionIndicator: 'failed' });
+    expect(orb(row)).toBe('fail');
+    expect(classes(row)).toContain('state-error');
+  });
+
+  it('works on a collapsed rail too, with no name and the tile kept', async () => {
+    const row = await rowFor({ collapsed: true, needsInput: true });
+    expect(orb(row)).toBe('needs');
+    expect(row.querySelector('.tab-name')).toBeNull();
+    expect(row.querySelector('.card-initials')?.textContent?.trim()).toBe('D1');
+  });
+
+  it('marks unseen activity on a background desktop, never on the open one', async () => {
+    const away = await rowFor({ unreadCount: 3 });
+    expect(orb(away)).toBe('unseen');
+    expect(away.querySelector('.unread-badge')).not.toBeNull();
+    expect(away.getAttribute('aria-label')).toContain('3 unread');
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
+
+    const open = await rowFor({ unreadCount: 3, isActive: true });
+    expect(orb(open)).toBeNull();
+    expect(open.querySelector('.unread-badge')).toBeNull();
+  });
+});
+
+describe('a desktop row says where it runs', () => {
+  it('a local desktop has no host tag', async () => {
+    expect((await rowFor({})).querySelector('.connection-badge')).toBeNull();
+  });
+
+  it('a remote desktop shows its host, never an empty tag', async () => {
+    const row = await rowFor({ host: { label: 'devbox', title: 'ssh devbox', state: 'connected' } });
+    const tag = row.querySelector('.connection-badge')!;
+    expect(tag.textContent?.trim()).toBe('devbox');
+    expect(tag.getAttribute('data-c')).toBe('ok');
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, on devbox, press Delete to close');
+  });
+
+  it('a reconnecting host is dashed, a lost one is down', async () => {
+    expect((await rowFor({ host: { label: 'h', title: 'ssh h', state: 'reconnecting' } }))
+      .querySelector('.connection-badge')?.getAttribute('data-c')).toBe('re');
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
+    expect((await rowFor({ host: { label: 'h', title: 'ssh h', state: 'failed' } }))
+      .querySelector('.connection-badge')?.getAttribute('data-c')).toBe('down');
+  });
+
+  it('a phrase after the host tag carries a separator; the first phrase never does', async () => {
+    const row = await rowFor({ gitBranch: 'main', cwd: '~/src' });
+    const phrases = [...row.querySelectorAll('.m .sg')];
+    expect(phrases.map((p) => p.textContent)).toEqual(['main', '~/src']);
+    expect(phrases[0].classList).not.toContain('d');
+    expect(phrases[1].classList).toContain('d');
+  });
+});
+
+describe('a desktop row keeps the card contracts (§9.1)', () => {
+  it('has no close affordance when it is the last desktop', async () => {
+    expect((await rowFor({ canClose: false })).querySelector('.tab-close')).toBeNull();
+  });
+
+  it('closes on mousedown of the close mark, and on Delete', async () => {
+    const onClose = vi.fn();
+    const row = await rowFor({ onClose });
+    row.querySelector('.tab-close')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

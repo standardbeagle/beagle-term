@@ -1,0 +1,132 @@
+<script lang="ts" module>
+  /**
+   * The rail's state shapes (spec v11 §7.5). Told apart by SHAPE first, colour second, so the
+   * greyscale strip in the mockup reads the same as the colour one.
+   *
+   *   needs    filled disc with "!"        working  270° arc over a faint track
+   *   stalled  dashed ring + dot           off      ring + slash
+   *   unv      ring + "?"                  fail     filled rounded square with "×"
+   *   exit     hollow rounded square       done     check
+   *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
+   */
+  export type OrbState = 'needs' | 'working' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen';
+</script>
+
+<script lang="ts">
+  interface Props {
+    state: OrbState;
+    /** Output is flowing: the working arc turns. Steady work keeps it still. */
+    flow?: boolean;
+    /** The needs halo. A tree leaf only (§7.5): static on tiles and Inbox cards. */
+    halo?: boolean;
+    size?: number;
+  }
+
+  let { state, flow = false, halo = false, size = 12 }: Props = $props();
+</script>
+
+<!--
+  Inline, never a <use> of a sprite: the marks drawn ON a fill ("!" and "×") take
+  --on-attention, which an external symbol's inner shapes could not be given (v2's failed orb
+  rendered as a blank square). The working arc's start angle stays an attribute of the inner
+  circle and the OUTER group turns, so the arc stays concentric with its track (§7.5).
+-->
+<svg
+  class="orb"
+  class:flow
+  class:halo
+  data-s={state}
+  width={size}
+  height={size}
+  viewBox="0 0 12 12"
+  aria-hidden="true"
+  focusable="false"
+>
+  {#if state === 'needs'}
+    <circle cx="6" cy="6" r="5.75" fill="currentColor" />
+    <rect class="on-fill" x="5.15" y="2.4" width="1.7" height="4.6" rx=".85" />
+    <circle class="on-fill" cx="6" cy="9.05" r="1" />
+  {:else if state === 'working'}
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".28" />
+    <g class="spin">
+      <circle
+        cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9"
+        stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
+      />
+    </g>
+  {:else if state === 'stalled'}
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.9 1.92" />
+    <circle cx="6" cy="6" r="1.7" fill="currentColor" />
+  {:else if state === 'off'}
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+    <path d="M2.4 9.6 9.6 2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+  {:else if state === 'unv'}
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+    <path d="M4.6 4.9a1.5 1.5 0 1 1 2 1.4c-.4.2-.6.5-.6.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    <circle cx="6" cy="8.9" r=".8" fill="currentColor" />
+  {:else if state === 'fail'}
+    <rect x=".75" y=".75" width="10.5" height="10.5" rx="2.75" fill="currentColor" />
+    <path class="on-stroke" d="M3.9 3.9l4.2 4.2M8.1 3.9 3.9 8.1" fill="none" stroke-width="1.7" stroke-linecap="round" />
+  {:else if state === 'exit'}
+    <rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+  {:else if state === 'done'}
+    <path d="M2.25 6.5 4.9 9.1 9.9 3.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+  {:else}
+    <circle cx="6" cy="6" r="3.4" fill="currentColor" />
+  {/if}
+</svg>
+
+<style>
+  .orb {
+    flex: none;
+    overflow: visible;
+  }
+
+  .orb[data-s='needs'] { color: var(--st-needs); }
+  .orb[data-s='working'] { color: var(--st-working); }
+  .orb[data-s='stalled'] { color: var(--st-stalled); }
+  .orb[data-s='off'],
+  .orb[data-s='exit'],
+  .orb[data-s='unv'] { color: var(--st-off); }
+  .orb[data-s='fail'] { color: var(--st-error); }
+  .orb[data-s='done'] { color: var(--st-done); }
+  .orb[data-s='unseen'] { color: var(--accent); }
+
+  .on-fill { fill: var(--on-attention); }
+  .on-stroke { stroke: var(--on-attention); }
+
+  /* The group turns about the centre of its own box; the start angle stays on the arc inside. */
+  .spin {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .orb.flow .spin {
+    animation: orb-spin 1.1s linear infinite;
+  }
+
+  .orb.halo {
+    border-radius: 50%;
+    animation: orb-halo 1.8s ease-in-out infinite;
+  }
+
+  @keyframes orb-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes orb-halo {
+    0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-needs) 32%, transparent); }
+    50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--st-needs) 6%, transparent); }
+  }
+
+  /* One rule set stops the loops (§7.6): reduced motion and a page nobody can see. */
+  @media (prefers-reduced-motion: reduce) {
+    .orb.flow .spin, .orb.halo { animation: none; }
+    .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
+  }
+
+  :global(:root[data-dormant]) .orb.flow .spin,
+  :global(:root[data-dormant]) .orb.halo {
+    animation: none;
+  }
+</style>

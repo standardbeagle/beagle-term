@@ -1,4 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
+import {
+  RAIL_DEFAULT_WIDTH,
+  RAIL_PREF_COLLAPSED,
+  RAIL_PREF_WIDTH,
+  clampStoredRailWidth,
+} from '$lib/utils/rail-width';
 
 /**
  * These tests cover the prefsLoaded race-gating logic in DesktopSidebar.svelte
@@ -17,11 +23,9 @@ import { describe, it, expect, vi } from 'vitest';
  * mirrors the exact shape, so keep them in sync.
  */
 
-const PREF_KEY_WIDTH = 'sidebar.width';
-const PREF_KEY_COLLAPSED = 'sidebar.collapsed';
-const DEFAULT_WIDTH = 200;
-const MIN_WIDTH = 180;
-const MAX_WIDTH = 350;
+const PREF_KEY_WIDTH = RAIL_PREF_WIDTH;
+const PREF_KEY_COLLAPSED = RAIL_PREF_COLLAPSED;
+const DEFAULT_WIDTH = RAIL_DEFAULT_WIDTH;
 
 interface PrefReply {
   key: string;
@@ -60,8 +64,8 @@ function createPrefLoader() {
 
   function reply(p: PrefReply) {
     if (p.key === PREF_KEY_WIDTH && p.value != null) {
-      const w = parseInt(p.value, 10);
-      if (Number.isFinite(w) && w >= MIN_WIDTH && w <= MAX_WIDTH) state.sidebarWidth = w;
+      const w = clampStoredRailWidth(p.value);
+      if (w !== null) state.sidebarWidth = w;
     } else if (p.key === PREF_KEY_COLLAPSED && p.value != null) {
       state.collapsed = p.value === 'true';
     }
@@ -164,12 +168,26 @@ describe('DesktopSidebar pref-load gating', () => {
     ]);
   });
 
-  it('width out of range is ignored', () => {
+  it('a stored width out of range is kept, clamped into 180–420 (spec §7.7)', () => {
     const loader = createPrefLoader();
     loader.reply({ key: PREF_KEY_WIDTH, value: '50' });
-    expect(loader.state.sidebarWidth).toBe(DEFAULT_WIDTH);
+    expect(loader.state.sidebarWidth).toBe(180);
     loader.reply({ key: PREF_KEY_WIDTH, value: '9999' });
+    expect(loader.state.sidebarWidth).toBe(420);
+  });
+
+  it('a width that is not a number leaves the current width alone', () => {
+    const loader = createPrefLoader();
+    loader.reply({ key: PREF_KEY_WIDTH, value: 'wide' });
     expect(loader.state.sidebarWidth).toBe(DEFAULT_WIDTH);
+    expect(clampStoredRailWidth('')).toBeNull();
+  });
+
+  it('the fresh-install width is 264, and a stored 200 (the old default) is kept', () => {
+    expect(DEFAULT_WIDTH).toBe(264);
+    const loader = createPrefLoader();
+    loader.reply({ key: PREF_KEY_WIDTH, value: '200' });
+    expect(loader.state.sidebarWidth).toBe(200);
   });
 });
 

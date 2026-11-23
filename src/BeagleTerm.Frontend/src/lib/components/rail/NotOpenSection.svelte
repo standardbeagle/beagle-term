@@ -14,6 +14,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostDesktopsStore, connectedHostUris } from '$lib/stores/host-desktops.svelte';
   import { uriHost } from '$lib/utils/source';
+  import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
 
   interface Props {
     collapsed: boolean;
@@ -160,7 +161,8 @@
       {#if detachedExpanded}
         <ul class="detached-list">
           {#each detached as d (d.id)}
-            <li class="detached-item">
+            {@const failure = d.reattaching ? undefined : reattachFailures.get(d.id)}
+            <li class="detached-item" class:failed={!!failure}>
               <button
                 type="button"
                 class="detached-name"
@@ -172,6 +174,8 @@
                 <span class="detached-meta">
                   {#if d.reattaching}
                     reattaching…
+                  {:else if failure}
+                    <span class="detached-failed" title={failure}>Couldn't attach · {failure}</span>
                   {:else}
                     {d.processCount} {d.processCount === 1 ? 'process' : 'processes'} · {describeAge(d.detachedAt)}
                   {/if}
@@ -180,8 +184,8 @@
               <button
                 type="button"
                 class="detached-action"
-                title={d.reattaching ? `Reattaching ${d.name}…` : `Reattach ${d.name}`}
-                aria-label={`Reattach ${d.name}`}
+                title={d.reattaching ? `Reattaching ${d.name}…` : failure ? `Try again to reattach ${d.name}` : `Reattach ${d.name}`}
+                aria-label={failure ? `Try again to reattach ${d.name}` : `Reattach ${d.name}`}
                 disabled={d.reattaching}
                 onclick={() => desktopStore.reattachDesktop(d.id)}
               >⟳</button>
@@ -286,6 +290,16 @@
   .detached-meta {
     font-size: 0.68rem;
     color: var(--text-muted, #888);
+  }
+
+  /* Reattach failed (§4.4): the row stays, says why in the error text colour, and offers it again. */
+  .detached-failed {
+    display: block;
+    color: var(--tx-error);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .detached-action {

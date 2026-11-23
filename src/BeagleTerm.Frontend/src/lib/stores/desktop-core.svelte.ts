@@ -10,6 +10,7 @@ import { tryRequest } from '$lib/stores/rpc';
 import { sendLayoutCommand } from './layout-commands';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
+import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
 import { getConnectionKind } from '$lib/utils/source';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -149,6 +150,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry || entry.reattaching) return;
     flushSync(() => {
+      reattachFailures.clear(id);
       setReattaching(id, true);
     });
 
@@ -169,7 +171,10 @@ export function createDesktopCore(ctx: DesktopContext) {
       // clicking again just repeated it. The desktop may well still be detached, so the entry
       // stays and the message says as much.
       if (outcome.error.code !== 'backend') {
-        flushSync(() => setReattaching(id, false));
+        flushSync(() => {
+          setReattaching(id, false);
+          reattachFailures.set(id, outcome.error.message);
+        });
         notificationStore.showToast(
           'Could not confirm the reattach',
           `${entry.name}: ${outcome.error.message}. The desktop may still be detached — try again.`,
@@ -185,6 +190,7 @@ export function createDesktopCore(ctx: DesktopContext) {
           ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
         } else {
           setReattaching(id, false);
+          reattachFailures.set(id, outcome.error.message);
         }
       });
       notificationStore.showToast(

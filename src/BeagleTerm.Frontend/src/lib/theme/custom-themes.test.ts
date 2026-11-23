@@ -22,3 +22,30 @@ describe('importThemeText', () => {
     expect(r).toHaveProperty('error');
   });
 });
+
+describe('stored custom themes', () => {
+  it('a theme saved before a slot existed still loads, with that slot from its base theme', async () => {
+    const { vi } = await import('vitest');
+    const { darkTheme } = await import('./themes/dark');
+    const tokens: Record<string, string> = { ...darkTheme.tokens };
+    delete tokens['on-attention'];
+    const old = { id: 'custom-older', label: 'Older', appearance: 'dark', tokens };
+    // The node environment has no usable localStorage; the module reads globalThis.localStorage.
+    const store = new Map<string, string>([['beagle.themes.custom', JSON.stringify([old])]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k)
+    });
+    try {
+      vi.resetModules();
+      const registry = await import('./registry');
+      await import('./custom-themes');
+      const loaded = registry.THEMES.find((t) => t.id === 'custom-older');
+      expect(loaded?.tokens['on-attention']).toBe(darkTheme.tokens['on-attention']);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+});

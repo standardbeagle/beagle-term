@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { desktopActivityState, desktopConnectionIndicator, desktopStateIndicator } from './desktop-aggregate';
+import { desktopActivityState, desktopBadge, desktopConnectionIndicator, desktopStateIndicator } from './desktop-aggregate';
 
 describe('desktopActivityState', () => {
   it('rests at ready', () => {
@@ -57,5 +57,46 @@ describe('desktopStateIndicator', () => {
 
   it('keeps the classes non-exclusive, as the card always set them', () => {
     expect(desktopStateIndicator(0, true, false)).toEqual({ idle: false, executing: true, error: false, none: true });
+  });
+});
+
+describe('desktopBadge (the parent aggregate, spec §2.4)', () => {
+  const quiet = { needsInput: false, executing: false, failed: false, unseen: false };
+
+  it('a quiet desktop carries no badge', () => {
+    expect(desktopBadge(quiet)).toBeNull();
+    expect(desktopBadge({ ...quiet, connection: 'connected' })).toBeNull();
+    expect(desktopBadge({ ...quiet, connection: 'reconnecting' })).toBeNull();
+  });
+
+  it('ranks needs-you > failed > disconnected > unseen > working', () => {
+    const all = { needsInput: true, executing: false, failed: true, unseen: true, connection: 'failed' as const };
+    expect(desktopBadge(all)).toBe('needs');
+    expect(desktopBadge({ ...all, needsInput: false })).toBe('fail');
+    expect(desktopBadge({ ...all, needsInput: false, failed: false })).toBe('off');
+    expect(desktopBadge({ ...all, needsInput: false, failed: false, connection: 'connected' })).toBe('unseen');
+    expect(desktopBadge({ ...quiet, executing: true })).toBe('working');
+  });
+
+  it('unseen outranks work in flight', () => {
+    expect(desktopBadge({ ...quiet, executing: true, unseen: true })).toBe('unseen');
+  });
+
+  it('a failure that is being re-run is shown as the work, not the old failure', () => {
+    // Mirrors `.state-indicator`: error is `hasError && !executing`.
+    expect(desktopBadge({ ...quiet, executing: true, failed: true })).toBe('working');
+  });
+
+  it('agrees with the desktop ring wherever the ring has a word', () => {
+    for (const needsInput of [false, true]) {
+      for (const executing of [false, true]) {
+        for (const connection of [undefined, 'connected', 'reconnecting', 'disconnected', 'failed'] as const) {
+          const ring = desktopActivityState({ needsInput, executing, connection });
+          const badge = desktopBadge({ needsInput, executing, connection, failed: false, unseen: false });
+          const expected = { 'needs-input': 'needs', disconnected: 'off', working: 'working', ready: null }[ring as string];
+          expect(badge).toBe(expected);
+        }
+      }
+    }
   });
 });

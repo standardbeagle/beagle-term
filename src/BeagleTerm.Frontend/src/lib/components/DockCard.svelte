@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * One docked process on the right rail — the process-level counterpart to
-   * {@link DesktopCard} on the left, and deliberately the same object: a title, a source
-   * badge, and the shared activity ring, so "what is this thing doing" reads identically
-   * whether you are looking at a desktop or at a process inside one.
+   * {@link DesktopRow} on the left: a title, a source badge, and a state mark from the same
+   * vocabulary, so "what is this thing doing" reads identically whether you are looking at a
+   * desktop or at a process inside one.
    *
    * The indicator comes from `resolveActivityState`, the app's one vocabulary for this
    * question, rather than from a private set of status strings. That is the whole point of

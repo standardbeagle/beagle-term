@@ -49,6 +49,7 @@ export const darkTheme: Theme = {
     'scrim-overlay': 'rgba(0, 0, 0, 0.6)',
     'focus-glow': 'rgba(86, 156, 214, 0.4)',
     'surface-hover-scrim': 'rgba(255, 255, 255, 0.06)',
+    'on-attention': '#1e1e1e',
     'term-bg': '#1e1e1e',
     'term-fg': '#d4d4d4',
     'term-cursor': '#d4d4d4',

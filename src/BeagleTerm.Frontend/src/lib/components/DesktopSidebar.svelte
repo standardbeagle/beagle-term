@@ -10,7 +10,9 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
-  import DesktopCard from './DesktopCard.svelte';
+  import DesktopRow, { type DesktopRowHost } from './rail/DesktopRow.svelte';
+  import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
+  import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
   import ContextMenu from './ContextMenu.svelte';
   import ConnectionPicker from './ConnectionPicker.svelte';
@@ -19,13 +21,23 @@
   import type { Desktop } from '$lib/types/desktop';
   import { buildDesktopMenu, remoteSessionManagerIdsOf } from '$lib/utils/desktop-menu';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
+  import {
+    RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH,
+    RAIL_DEFAULT_WIDTH as DEFAULT_WIDTH,
+    RAIL_MAX_WIDTH as MAX_WIDTH,
+    RAIL_MIN_WIDTH as MIN_WIDTH,
+    RAIL_PREF_COLLAPSED as PREF_KEY_COLLAPSED,
+    RAIL_PREF_WIDTH as PREF_KEY_WIDTH,
+    clampStoredRailWidth
+  } from '$lib/utils/rail-width';
 
-  const PREF_KEY_WIDTH = 'sidebar.width';
-  const PREF_KEY_COLLAPSED = 'sidebar.collapsed';
-  const DEFAULT_WIDTH = 200;
-  const MIN_WIDTH = 180;
-  const MAX_WIDTH = 350;
-  const COLLAPSED_WIDTH = 40;
+  /**
+   * The rail's lenses (spec v11 §2.2). Phase 1b ships Sessions alone; Inbox and Projects join this
+   * list in their own phases, and the header measures whatever is here.
+   */
+  const LENSES: RailLens[] = [
+    { id: 'sessions', label: 'Sessions', icon: 'sessions', tip: 'Sessions — your desktops and what runs on them' }
+  ];
 
   interface Props {
     onAttachSession?: () => void;
@@ -44,6 +56,7 @@
   let pickerOpen = $state(false);
   let editorOpen = $state(false);
   let newBtnEl: HTMLButtonElement | undefined = $state();
+  let lens = $state('sessions');
 
   let dragFromIndex = $state<number | null>(null);
   let dropTargetIndex = $state<number | null>(null);
@@ -111,17 +124,20 @@
     }
   }
 
-  function getDesktopConnectionInfo(desktop: Desktop): { badge?: string; color?: string } {
+  /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
+  function getDesktopConnectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string } {
     for (const proc of desktop.processes) {
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
-      const host = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
-      const badge = host ? `${kind} ${host}` : kind;
+      const hostName = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
-      return { badge, color: profile?.color };
+      return {
+        host: { label: hostName || kind, title: hostName ? `${kind} ${hostName}` : kind, color: profile?.color },
+        color: profile?.color
+      };
     }
     return {};
   }
@@ -173,8 +189,10 @@
     void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
       if (value == null) return;
       if (key === PREF_KEY_WIDTH) {
-        const w = parseInt(value, 10);
-        if (Number.isFinite(w) && w >= MIN_WIDTH && w <= MAX_WIDTH) sidebarWidth = w;
+        // A stored width is the user's choice and is kept, clamped to today's range (§7.7): the
+        // 264 default is for a fresh install, not a reason to override a width someone dragged.
+        const w = clampStoredRailWidth(value);
+        if (w !== null) sidebarWidth = w;
       } else if (key === PREF_KEY_COLLAPSED) {
         collapsed = value === 'true';
       }
@@ -239,32 +257,38 @@
 </script>
 
 <!--
-  <nav> rather than <div>: the desktop switcher is the app's primary navigation,
-  and without a landmark its contents sit outside any region (axe-core "region").
+  <nav> rather than <div>: the rail is the app's primary navigation, and without a landmark its
+  contents sit outside any region (axe-core "region"). Named "Workspace": it holds the lens
+  switcher as well as the desktops, and "Desktops" is the name of the list inside it (§5.3).
 -->
 <nav
   class="sidebar"
   class:collapsed={collapsed}
   class:resizing={resizing}
-  aria-label="Desktops"
+  aria-label="Workspace"
   style:width="{collapsed ? COLLAPSED_WIDTH : sidebarWidth}px"
 >
   <div class="sidebar-content">
     <div class="sidebar-header">
+      {#if !collapsed}
+        <LensTabs lenses={LENSES} selected={lens} onSelect={(id) => { lens = id; }} />
+      {/if}
       <button
         type="button"
         class="sidebar-btn new-btn tab-new"
         bind:this={newBtnEl}
         onclick={handleNewClick}
+        aria-label={hasProfiles ? 'New desktop or connection' : 'New desktop'}
         title={hasProfiles ? 'New desktop or connection' : 'New desktop (Ctrl+T)'}
-      >{collapsed ? '+' : '+ New'}</button>
+      ><RailIcon name="plus" size={14} /></button>
     </div>
-    <!--
-      role="tablist" is required: each DesktopCard is a role="tab", and a tab
-      without a tablist parent is an axe-core critical (aria-required-parent) —
-      assistive tech cannot announce "tab 2 of 4" without the owning list.
-    -->
-    <div class="sidebar-cards tab-bar" role="tablist" aria-label="Desktops" aria-orientation="vertical">
+    <div
+      class="sidebar-panel"
+      role="tabpanel"
+      id="rail-panel-sessions"
+      aria-labelledby={collapsed ? undefined : 'rail-tab-sessions'}
+      aria-label={collapsed ? 'Sessions' : undefined}
+    >
       <!--
         An empty list is ambiguous by itself: it looks identical whether the backend genuinely has
         no desktops (it never does — LayoutService guarantees one) or the layout request was lost.
@@ -272,78 +296,100 @@
         and a window the user assumes is broken.
       -->
       {#if desktopStore.desktops.length === 0}
-        <div class="sidebar-empty" data-testid="sidebar-desktops-empty">
+        <div
+          class="sidebar-empty"
+          class:failed={restoreStatus.isBootstrapFailed}
+          data-testid="sidebar-desktops-empty"
+          role="status"
+        >
           {#if restoreStatus.isBootstrapFailed}
-            <span>Could not load your desktops.</span>
+            <span class="empty-title">Could not load your desktops.</span>
+            {#if !collapsed && restoreStatus.error}<span class="empty-detail">{restoreStatus.error}</span>{/if}
             <button type="button" class="sidebar-retry" onclick={() => restoreStatus.retry()}>
-              Retry
+              <RailIcon name="retry" />
+              {#if !collapsed}<span>Retry</span>{/if}
             </button>
           {:else}
-            <span>Loading desktops…</span>
+            <span class="empty-loading" aria-hidden="true"></span>
+            {#if !collapsed}<span>Loading desktops…</span>{/if}
           {/if}
         </div>
       {/if}
-      {#each desktopStore.desktops as desktop, idx (desktop.id)}
-        {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
-        {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
-        {@const isActive = desktop.id === desktopStore.activeDesktopId}
-        {@const executing = desktopStore.isDesktopExecuting(desktop.id)}
-        {@const desktopHasError = desktopStore.hasDesktopError(desktop.id)}
-        {@const sourceKind = desktopStore.getDesktopSourceKind(desktop.id)}
-        {@const unreadCount = desktopStore.getDesktopUnreadCount(desktop.id)}
-        {@const urgency = attentionStore.urgencyFor(desktop.id)}
-        {@const connInfo = getDesktopConnectionInfo(desktop)}
-        {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
-        {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
-        {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
-        <DesktopCard
-          {desktop}
-          {isActive}
-          {collapsed}
-          {executing}
-          hasError={desktopHasError}
-          needsInput={urgency === 'needs-input'}
-          hasNews={urgency === 'news'}
-          {unreadCount}
-          {sourceKind}
-          canClose={desktopStore.desktops.length > 1}
-          connectionIndicator={desktopConnectionIndicator(hasRemote, worstState)}
-          connectionBadge={hasRemote ? connInfo.badge : undefined}
-          profileColor={connInfo.color}
-          gitBranch={isActive ? fgEnv?.gitBranch : undefined}
-          cwd={isActive
-            ? collapseHome(
-                sessionManagerStore.getCwd(fgProc?.sessionManagerId),
-                fgSm?.env?.home ?? fgEnv?.home,
-                isCaseInsensitivePlatform(fgSm?.env?.platform ?? fgEnv?.platform),
-              ) || undefined
-            : undefined}
-          renameRequested={renamingDesktopId === desktop.id}
-          onActivate={() => { desktopStore.setActiveDesktop(desktop.id); attentionStore.clearDesktop(desktop.id); }}
-          onClose={() => desktopStore.closeDesktop(desktop.id)}
-          onRename={(newName) => desktopStore.renameDesktop(desktop.id, newName)}
-          onRenameHandled={() => { renamingDesktopId = null; }}
-          onContextMenu={(e) => handleDesktopContextMenu(e, desktop.id)}
-          dragging={dragFromIndex === idx}
-          dropPosition={dropTargetIndex === idx ? dropPosition : null}
-          onDragStart={(e) => handleCardDragStart(e, idx)}
-          onDragOver={(e) => handleCardDragOver(e, idx)}
-          onDragLeave={handleCardDragLeave}
-          onDrop={(e) => handleCardDrop(e, idx)}
-          onDragEnd={handleCardDragEnd}
-        />
-      {/each}
+      <!--
+        role="tablist" is required: each DesktopRow is a role="tab", and a tab without a tablist
+        parent is an axe-core critical (aria-required-parent) — assistive tech cannot announce
+        "tab 2 of 4" without the owning list. Tree roles arrive with child rows (§5.3).
+        It holds tabs and nothing else (aria-required-children): the empty state and the not-open
+        list sit beside it in the panel, which is what scrolls. With no rows yet it is aria-busy.
+      -->
+      <div
+        class="sidebar-cards tab-bar"
+        role="tablist"
+        aria-label="Desktops"
+        aria-orientation="vertical"
+        aria-busy={desktopStore.desktops.length === 0}
+      >
+        {#each desktopStore.desktops as desktop, idx (desktop.id)}
+          {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
+          {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
+          {@const isActive = desktop.id === desktopStore.activeDesktopId}
+          {@const executing = desktopStore.isDesktopExecuting(desktop.id)}
+          {@const desktopHasError = desktopStore.hasDesktopError(desktop.id)}
+          {@const unreadCount = desktopStore.getDesktopUnreadCount(desktop.id)}
+          {@const urgency = attentionStore.urgencyFor(desktop.id)}
+          {@const connInfo = getDesktopConnectionInfo(desktop)}
+          {@const connection = desktopConnectionIndicator(hasRemote, worstState)}
+          {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
+          {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
+          {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
+          <DesktopRow
+            {desktop}
+            {isActive}
+            {collapsed}
+            {executing}
+            hasError={desktopHasError}
+            needsInput={urgency === 'needs-input'}
+            hasNews={urgency === 'news'}
+            {unreadCount}
+            canClose={desktopStore.desktops.length > 1}
+            connectionIndicator={connection}
+            host={hasRemote && connInfo.host ? { ...connInfo.host, state: connection } : undefined}
+            profileColor={connInfo.color}
+            gitBranch={isActive ? fgEnv?.gitBranch : undefined}
+            cwd={isActive
+              ? collapseHome(
+                  sessionManagerStore.getCwd(fgProc?.sessionManagerId),
+                  fgSm?.env?.home ?? fgEnv?.home,
+                  isCaseInsensitivePlatform(fgSm?.env?.platform ?? fgEnv?.platform),
+                ) || undefined
+              : undefined}
+            renameRequested={renamingDesktopId === desktop.id}
+            onActivate={() => { desktopStore.setActiveDesktop(desktop.id); attentionStore.clearDesktop(desktop.id); }}
+            onClose={() => desktopStore.closeDesktop(desktop.id)}
+            onRename={(newName) => desktopStore.renameDesktop(desktop.id, newName)}
+            onRenameHandled={() => { renamingDesktopId = null; }}
+            onContextMenu={(e) => handleDesktopContextMenu(e, desktop.id)}
+            dragging={dragFromIndex === idx}
+            dropPosition={dropTargetIndex === idx ? dropPosition : null}
+            onDragStart={(e) => handleCardDragStart(e, idx)}
+            onDragOver={(e) => handleCardDragOver(e, idx)}
+            onDragLeave={handleCardDragLeave}
+            onDrop={(e) => handleCardDrop(e, idx)}
+            onDragEnd={handleCardDragEnd}
+          />
+        {/each}
+      </div>
 
       <NotOpenSection {collapsed} />
     </div>
     <div class="sidebar-footer">
-
       <button
         type="button"
         class="sidebar-btn collapse-btn"
         onclick={toggleCollapse}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-      >{collapsed ? '\u25B6' : '\u25C0'}</button>
+      ><RailIcon name={collapsed ? 'expand' : 'collapse'} /></button>
     </div>
   </div>
   {#if !collapsed}
@@ -379,34 +425,19 @@
 {/if}
 
 <style>
-  .sidebar-empty {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xs);
-    padding: var(--spacing-sm);
-    color: var(--text-secondary);
-    font-size: 0.85em;
-    text-align: center;
-  }
-
-  .sidebar-retry {
-    background: var(--bg-secondary);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 2px 8px;
-    cursor: pointer;
-    font: inherit;
-  }
-
   .sidebar {
     display: flex;
     flex-shrink: 0;
-    background-color: var(--bg-secondary);
-    border-right: 1px solid var(--border-color);
+    background-color: var(--rail-bg);
+    border-right: 1px solid var(--border);
     position: relative;
     overflow: hidden;
+    font-family: var(--font-ui);
+    font-size: var(--fs-title);
+    color: var(--text-primary);
     transition: width 0.15s ease;
+    /* Rows and phrases switch their wrapping on the rail's own width (§7.7). */
+    container: rail / inline-size;
   }
 
   .sidebar.resizing {
@@ -424,74 +455,139 @@
 
   .sidebar-header {
     display: flex;
-    justify-content: flex-end;
     align-items: center;
-    padding: var(--spacing-xs);
-    border-bottom: 1px solid var(--border-color);
+    gap: 6px;
+    padding: 8px 8px 6px;
   }
 
   .sidebar.collapsed .sidebar-header {
     justify-content: center;
+    padding: 8px 0 6px;
   }
 
-  .sidebar-cards {
+  .sidebar-panel {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    padding-bottom: 6px;
   }
 
   .sidebar-footer {
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: var(--spacing-xs);
-    border-top: 1px solid var(--border-color);
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
   }
 
   .sidebar.collapsed .sidebar-footer {
-    flex-direction: column;
+    justify-content: center;
+    padding: 4px 0;
   }
 
   .sidebar-btn {
-    flex: 1;
-    padding: 4px var(--spacing-xs);
+    display: grid;
+    place-items: center;
     background: transparent;
     border: none;
-    color: var(--fg-muted);
-    font-family: var(--font-mono);
-    font-size: calc(var(--font-size) * 0.8);
+    color: var(--text-muted);
     cursor: pointer;
-    border-radius: var(--border-radius);
+    border-radius: 4px;
     transition: color 0.1s, background-color 0.1s;
-    white-space: nowrap;
   }
 
   .sidebar-btn:hover {
-    color: var(--fg-primary);
-    background-color: var(--bg-hover, var(--bg-tertiary));
+    color: var(--text-primary);
+    background-color: var(--surface-hover);
   }
 
+  .sidebar-btn:focus-visible,
+  .sidebar-retry:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* The one filled control in the rail: making something new is the header's verb. */
   .new-btn {
-    flex: 0 0 auto;
-    padding: 5px 12px;
-    background-color: var(--accent-blue);
-    color: var(--bg-primary);
-    font-weight: 600;
-    border-radius: var(--border-radius);
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background-color: var(--accent);
+    color: var(--on-accent);
   }
 
   .new-btn:hover {
-    color: var(--bg-primary);
-    background-color: color-mix(in srgb, var(--accent-blue) 85%, white);
-  }
-
-  .sidebar.collapsed .new-btn {
-    padding: 5px 9px;
+    color: var(--on-accent);
+    background-color: var(--accent-hover, color-mix(in srgb, var(--accent) 85%, white));
   }
 
   .collapse-btn {
-    flex: 0;
-    padding: 4px 6px;
+    width: 26px;
+    height: 26px;
+  }
+
+  .sidebar-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 6px;
+    padding: 12px 8px;
+    color: var(--text-muted);
+    font-size: var(--fs-meta);
+    text-align: center;
+  }
+
+  .sidebar-empty.failed .empty-title {
+    color: var(--tx-error);
+    font-weight: 600;
+  }
+
+  .empty-detail {
+    color: var(--text-subtle);
+    overflow-wrap: anywhere;
+  }
+
+  .empty-loading {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--st-working) 28%, transparent);
+    border-top-color: var(--st-working);
+    animation: rail-spin 1.1s linear infinite;
+  }
+
+  @keyframes rail-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .empty-loading { animation: none; }
+    .sidebar { transition: none; }
+  }
+
+  :global(:root[data-dormant]) .empty-loading {
+    animation: none;
+  }
+
+  .sidebar-retry {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 10px;
+    background: var(--surface-base);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .sidebar-retry:hover {
+    background: var(--surface-hover);
   }
 
   .resize-handle {
@@ -506,11 +602,8 @@
     z-index: 1;
   }
 
-  .resize-handle:hover {
-    background-color: var(--accent-blue);
-  }
-
+  .resize-handle:hover,
   .resizing .resize-handle {
-    background-color: var(--accent-blue);
+    background-color: var(--accent);
   }
 </style>

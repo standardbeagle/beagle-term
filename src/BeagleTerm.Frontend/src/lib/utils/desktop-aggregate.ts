@@ -6,9 +6,9 @@
  * `DesktopSidebar.svelte`'s `{#each}` — which is how two places come to answer one question two
  * ways. Pure, so the ranking is tested without mounting a card.
  *
- * Today's ranking only. The rail's parent aggregate (spec §2.4: needs-you > failed/lost >
- * disconnected > unseen return > working > none) extends THIS function when those facts exist;
- * it is not a second definition beside it.
+ * `desktopActivityState` is the desktop-wide ranking; `desktopBadge` is the rail's parent
+ * aggregate (spec §2.4: needs-you > failed/lost > disconnected > unseen return > working > none)
+ * and is built ON it, not beside it: it only inserts the two facts the ring has no word for.
  */
 import type { ActivityState } from '$lib/utils/activity-state';
 import type { SessionManagerState } from '$lib/types/session-models';
@@ -64,3 +64,41 @@ export function desktopStateIndicator(processCount: number, executing: boolean, 
     none: processCount === 0
   };
 }
+
+/** The orb a desktop's monogram tile carries in its corner (spec §7.5), or none when quiet. */
+export type DesktopBadge = 'needs' | 'fail' | 'off' | 'unseen' | 'working';
+
+export interface DesktopBadgeFacts extends DesktopAggregateFacts {
+  /** The desktop's last command failed (`desktopStore.hasDesktopError`). */
+  failed: boolean;
+  /**
+   * Something ended or arrived while the user was away (`attentionStore` news, unread output).
+   * The open desktop has nothing unseen by definition; the caller passes false for it.
+   */
+  unseen: boolean;
+}
+
+/**
+ * The tile badge. The rail's parent aggregate, phase 1b: a desktop's own facts, before child rows
+ * exist. `failed` sits above a dropped host because it is a result the user has not read yet
+ * and a reconnect will not change; `unseen` sits below it because a host that went away is
+ * the more urgent news.
+ */
+export function desktopBadge(f: DesktopBadgeFacts): DesktopBadge | null {
+  const ring = desktopActivityState(f);
+  if (ring === 'needs-input') return 'needs';
+  if (f.failed && !f.executing) return 'fail';
+  if (ring === 'disconnected') return 'off';
+  if (f.unseen) return 'unseen';
+  if (ring === 'working') return 'working';
+  return null;
+}
+
+/** What the badge says, for the row's accessible name and the tile's tooltip. */
+export const DESKTOP_BADGE_LABEL: Record<DesktopBadge, string> = {
+  needs: 'needs you',
+  fail: 'last command failed',
+  off: 'host disconnected',
+  unseen: 'new activity',
+  working: 'working'
+};
