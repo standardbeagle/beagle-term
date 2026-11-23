@@ -51,10 +51,20 @@ defaults {
 
 // ---- one-shot build / test ----
 
+// Floors (`cores`, `mem`) on the dotnet aliases. With dotnet's defaults, which is how Windows runs
+// them (the fleet's MSBUILDDISABLENODEREUSE/UseSharedCompilation=false env is Linux-only), the
+// compile runs in reused MSBuild nodes and VBCSCompiler outside the run's tree, so the queue's
+// measured history books the client and misses the compile. A floor lifts the estimate to the
+// measured total; it never lowers it. Measured on buildhost3, 2026-11-23, build servers on, with every
+// process carrying a marker env var sampled every 0.5s and split into run tree vs escaped:
+//   build after a one-file edit (3 runs): mean 2.8-4.2 cores, peak 2.2-2.5 GB, of which the build
+//   servers held up to 1.8 GB.   gate after an edit (2 runs): mean 3.0-3.4 cores, peak 4.5-4.9 GB.
 alias "build" {
     command "dotnet"
     args "build" "BeagleTerm.sln"
     max-time "12m"
+    cores 4
+    mem "2530m"
 }
 
 // THE per-change gate (AGENTS.md): ~4000 tests, ~55-65s of test phase + build. Excludes Live/SSH/Integration
@@ -79,6 +89,8 @@ alias "gate" {
     // stops a hung run, because only it can record which test hung (blame sequence) and kill the
     // whole dotnet/vstest/testhost tree. tman killing first leaves no record and orphans the host.
     max-time "20m"
+    cores 3.4   // floor: measured gate total, see "build"
+    mem "4940m"
 }
 
 // Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
@@ -86,6 +98,8 @@ alias "test" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "20m"  // above the run-tests watchdog; see "gate"
+    cores 3.4       // floor: gate's measured total, which this broader tier contains; see "build"
+    mem "4940m"
 }
 
 // Focused run — append the filter expression after `--`:
@@ -94,6 +108,8 @@ alias "testf" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
     max-time "20m"  // above the run-tests watchdog; see "gate"
+    cores 4         // floor: a filter narrows the tests, not the build every run starts with; see "build"
+    mem "2530m"
 }
 
 // The edit-run loop: the unit tests that mention what changed (uncommitted changes, else the
@@ -104,6 +120,8 @@ alias "affected" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/test-affected.ps1"
     max-time "20m"  // above the run-tests watchdog; see "gate"
+    cores 4         // floor: it builds before it narrows, as testf does; see "build"
+    mem "2530m"
 }
 
 // Where test time goes: latest gate/vitest run's slowest groups and tests, and the latest E2E
@@ -150,12 +168,16 @@ alias "check" {
 // ends (`tman kill fixtures`, or max-time). For poking at the fixtures by hand: the test entry points
 // (e2e, e2e1, integration) create and remove their own, and wait while this run holds them.
 // Docker lives in the WSL distro on Windows; scripts/with-fixtures.ps1 carries the run id there.
+// The fixtures run under dockerd, not this run's tree, so their memory is a floor: the eight SSH
+// containers measured 388 MB with their workspace servers up (docker stats, buildhost3, 2026-11-23).
+// The docker-target fixture was not measured (its compose mem_limit is 512m).
 alias "fixtures" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/with-fixtures.ps1" "all"
     service true
     max-time "4h"
     stall "4h"
+    mem "390m"
 }
 
 // The SSH integration tier against fresh fixtures: the xUnit tests in Category=SshIntegration
@@ -169,6 +191,10 @@ alias "integration" {
     args "-NoProfile" "-File" "scripts/with-fixtures.ps1" "ssh" \
         "pwsh" "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "integration" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" "Category=SshIntegration"
     max-time "30m"
+    // Floor: the build's measured total (see "build") plus the eight SSH fixture containers, which
+    // run under dockerd outside this tree: 388 MB measured (docker stats, buildhost3, 2026-11-23).
+    cores 4
+    mem "2920m"
 }
 
 // Playwright E2E against the ALREADY-RUNNING dev servers.
