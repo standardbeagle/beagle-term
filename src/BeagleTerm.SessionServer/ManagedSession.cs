@@ -255,7 +255,10 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {
-        var buffer = new byte[4096];
+        // 32 KB (one ring page): a read returns whatever is ready up to this, so an idle prompt
+        // still gets its few bytes at once, while a flood arrives as an eighth as many chunks —
+        // and as many notifications, each of which costs the page a dispatch whatever its size.
+        var buffer = new byte[ManagedProcess.ReadBufferBytes];
         long totalBytes = 0;
 
         ServerLog.Log($"ReadOutputAsync started for session {Id}, hasClient={_pump.HasClient}");

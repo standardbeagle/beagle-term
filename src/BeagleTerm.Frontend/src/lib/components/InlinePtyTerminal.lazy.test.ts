@@ -308,6 +308,46 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(FakeTerminal.WebglAddon.live).toBe(0);
   });
 
+  it('a running terminal out of sight gives its context back, and takes one again when seen', async () => {
+    const observers: Array<{ cb: IntersectionObserverCallback; targets: Element[] }> = [];
+    class FakeObserver {
+      private rec: { cb: IntersectionObserverCallback; targets: Element[] };
+      constructor(cb: IntersectionObserverCallback) { this.rec = { cb, targets: [] }; observers.push(this.rec); }
+      observe(el: Element) { this.rec.targets.push(el); }
+      unobserve() {}
+      disconnect() { this.rec.targets = []; }
+    }
+    vi.stubGlobal('IntersectionObserver', FakeObserver);
+    const report = (visible: boolean) => {
+      for (const o of observers) {
+        if (!o.targets.length) continue;
+        const size = visible ? 300 : 0;
+        o.cb([{ target: o.targets[0], isIntersecting: visible,
+          boundingClientRect: { width: size, height: size } } as unknown as IntersectionObserverEntry],
+        o as unknown as IntersectionObserver);
+      }
+    };
+    try {
+      mountBlock({ executionId: 'exec-gpu-hidden', command: 'htop' });
+      await vi.waitFor(() => expect(observers.some((o) => o.targets.length)).toBe(true));
+      expect(FakeTerminal.WebglAddon.live).toBe(1);
+
+      vi.useFakeTimers();
+      // A background desktop is display:none — no box — which is "not on screen".
+      report(false);
+      vi.advanceTimersByTime(1000);
+      expect(FakeTerminal.WebglAddon.live, 'a quick switch away keeps the context').toBe(1);
+      vi.advanceTimersByTime(5000);
+      expect(FakeTerminal.WebglAddon.live).toBe(0);
+
+      report(true);
+      expect(FakeTerminal.WebglAddon.live).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('frees a running terminal\'s context when it is unmounted', async () => {
     const { instance } = mountBlock({ executionId: 'exec-gpu-unmount', command: 'htop' });
     await vi.waitFor(() => expect(FakeTerminal.WebglAddon.live).toBe(1));

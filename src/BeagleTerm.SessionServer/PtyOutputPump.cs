@@ -41,6 +41,27 @@ namespace BeagleTerm.SessionServer;
 /// <c>_deliverGate</c>, so buffered output precedes live output with no gap and no duplicate. No
 /// await is ever held across <c>_lock</c>. A send into a dead transport releases the client and
 /// keeps the unsent tail for the next attach (the VPN-blip contract).</para>
+///
+/// <para><b>Flow control.</b> A holder that acknowledges what it has consumed
+/// (<see cref="AckOutput"/>) gets a credit window: the pump counts the bytes of every confirmed
+/// send, the holder's acks subtract, and while more than <see cref="OutputAckWindow"/> is
+/// unacknowledged the read loop waits in <see cref="WaitForOutputWindowAsync"/> before its next
+/// read. The PTY's own buffer then fills and the program blocks in <c>write</c> — which is what
+/// makes Ctrl+C land at once instead of behind megabytes already on their way to a terminal
+/// (perf-pty-throughput.spec.ts measured 8.6 MB in flight and 4 s to quiet). The window counts
+/// bytes wherever they are: in the GUI backend's socket queue, the browser, or xterm's parser.
+/// Measuring only xterm's backlog missed the case that overflowed the GUI's per-client queue and
+/// dropped the page — a page draining slower than xterm parses has no xterm backlog at all.
+/// Delivery is never what is held: the ring evicts when full, so holding delivery would drop
+/// output, while holding the reader loses nothing.</para>
+///
+/// <para>Off until the holder's first ack, so a client that never acks (the <c>/claude</c> pipe
+/// reader, an older page) is never throttled. Only the holder's acks count, and the window never
+/// outlives the claim — every claim, release, background and dead send turns it off, so a
+/// detached program runs freely (ownership is not lifetime). A reader held for
+/// <see cref="OutputAckStallLimit"/> with no ack at all (a lost stream, a page that died
+/// mid-flood, a count that drifted) turns flow control off for the rest of the claim and logs it:
+/// the worst case is the old behaviour, never a stuck or throttled program.</para>
 /// </summary>
 internal sealed class PtyOutputPump
 {
@@ -74,6 +95,24 @@ internal sealed class PtyOutputPump
     // it belongs to (a send in flight across a claim must not move the new claim's watermark).
     private long _deliveredThroughSeq = -1;
     private long _claimEpoch;
+
+    // Flow control (see the class remarks). Guarded by _lock. The signal is created by a waiting
+    // reader and completed by every ack and by whatever turns flow control off.
+    private bool _acksEnabled;
+    private long _unackedBytes;
+    private TaskCompletionSource? _ackSignal;
+
+    /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
+    internal long OutputAckWindow { get; set; } = 512 * 1024;
+
+    /// <summary>How long a held reader waits with no ack before flow control is turned off.</summary>
+    internal TimeSpan OutputAckStallLimit { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Whether the holder is acknowledging output (diagnostics and tests).</summary>
+    internal bool OutputAcksEnabled { get { lock (_lock) return _acksEnabled; } }
+
+    /// <summary>Bytes sent to the holder and not yet acknowledged (diagnostics and tests).</summary>
+    internal long UnackedOutputBytes { get { lock (_lock) return _unackedBytes; } }
 
     // UTC ticks of the last chunk read, 0 before any. A plain timestamp write per chunk: classification
     // reads it on a poll, never on the read path (the throughput comment on Append is why).
@@ -183,6 +222,7 @@ internal sealed class PtyOutputPump
             _client = client;
             _forwarding = true;
             _paintPending = holdForPaint;
+            ClearOutputAcksLocked(); // a new holder has a new terminal and no backlog yet
         }
         return true;
     }
@@ -195,6 +235,7 @@ internal sealed class PtyOutputPump
             _client = null;
             _forwarding = false;
             _paintPending = false; // a hold with no holder is a stall waiting to confuse someone
+            ClearOutputAcksLocked();
         }
     }
 
@@ -216,6 +257,7 @@ internal sealed class PtyOutputPump
             _client = null;
             _forwarding = false;
             _paintPending = false;
+            ClearOutputAcksLocked();
             return true;
         }
     }
@@ -227,7 +269,107 @@ internal sealed class PtyOutputPump
         {
             _forwarding = false;
             _paintPending = false;
+            ClearOutputAcksLocked(); // nothing is delivered to fall behind on
         }
+    }
+
+    /// <summary>
+    /// The holder has consumed <paramref name="bytes"/> more of what was sent to it. The first ack
+    /// of a claim turns the credit window on (and counts from then: what was in flight before it
+    /// is not owed). From anyone but the holder it changes nothing.
+    /// </summary>
+    public bool AckOutput(ServerClient client, long bytes)
+    {
+        TaskCompletionSource? signal;
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_client, client)) return false;
+            if (!_acksEnabled)
+            {
+                _acksEnabled = true;
+                _unackedBytes = 0;
+            }
+            else
+            {
+                // Clamped: an ack for bytes sent before the window opened is not credit to bank.
+                _unackedBytes = Math.Max(0, _unackedBytes - Math.Max(0, bytes));
+            }
+            signal = _ackSignal;
+            _ackSignal = null;
+        }
+        signal?.TrySetResult(); // the reader re-checks the window
+        return true;
+    }
+
+    /// <summary>The holder will ack no more (its terminal is gone): read freely again.</summary>
+    public bool StopOutputAcks(ServerClient client)
+    {
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_client, client) || !_acksEnabled) return false;
+            ClearOutputAcksLocked();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Completes at once unless more than <see cref="OutputAckWindow"/> is unacknowledged; then
+    /// when acks bring it back under, flow control is turned off, or no ack arrives for
+    /// <see cref="OutputAckStallLimit"/>. The read loop calls this before every read.
+    /// </summary>
+    public Task WaitForOutputWindowAsync(CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return Task.CompletedTask;
+        }
+        return WaitForCreditAsync(cancellationToken);
+    }
+
+    private async Task WaitForCreditAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            TaskCompletionSource signal;
+            lock (_lock)
+            {
+                if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return;
+                signal = _ackSignal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            try
+            {
+                // Each ack completes the signal, so the stall clock restarts with every ack.
+                await signal.Task.WaitAsync(OutputAckStallLimit, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                long unacked;
+                lock (_lock)
+                {
+                    if (!_acksEnabled || !ReferenceEquals(_ackSignal, signal)) continue;
+                    unacked = _unackedBytes;
+                    ClearOutputAcksLocked();
+                }
+                ServerLog.Log($"{_label}: no output ack in {OutputAckStallLimit.TotalSeconds:0}s with {unacked} bytes unacknowledged; flow control off for this claim");
+                return;
+            }
+        }
+    }
+
+    /// <summary>Under the lock, after a confirmed send to the claim it was taken for.</summary>
+    private void CountSentLocked(ServerClient? client, long claimEpoch, long rawBytes)
+    {
+        if (_acksEnabled && claimEpoch == _claimEpoch && ReferenceEquals(client, _client))
+            _unackedBytes += rawBytes;
+    }
+
+    private void ClearOutputAcksLocked()
+    {
+        _acksEnabled = false;
+        _unackedBytes = 0;
+        var signal = _ackSignal;
+        _ackSignal = null;
+        signal?.TrySetResult(); // continuations run asynchronously, never under _lock
     }
 
     /// <summary>
@@ -263,11 +405,13 @@ internal sealed class PtyOutputPump
             byte[]? snapshot = null;
             int snapshotLength = 0;
             long watermark = -1;
+            long epoch = 0;
             if (_hasScreen)
             {
                 lock (_lock)
                 {
                     client = _client;
+                    epoch = _claimEpoch;
                     snapshot = client is null ? null : _screen.TrySerializeUtf8(out snapshotLength);
                     // Captured with the snapshot, under the lock that also guards Append and the
                     // screen feed: it names exactly the chunks this snapshot reflects.
@@ -279,6 +423,7 @@ internal sealed class PtyOutputPump
             {
                 byte[] frame;
                 int frameLength;
+                var paintedBytes = snapshotLength;
                 try { frame = _frame.Rent(snapshot.AsSpan(0, snapshotLength), out frameLength); }
                 finally { ArrayPool<byte>.Shared.Return(snapshot); }
 
@@ -286,7 +431,11 @@ internal sealed class PtyOutputPump
                 {
                     // Only what the snapshot covers: chunks appended DURING the send are on neither
                     // the painted screen nor anywhere else if the whole ring is cleared.
-                    lock (_lock) _ring.DropThrough(watermark);
+                    lock (_lock)
+                    {
+                        _ring.DropThrough(watermark);
+                        CountSentLocked(client, epoch, paintedBytes);
+                    }
                 }
             }
         }
@@ -399,6 +548,7 @@ internal sealed class PtyOutputPump
 
                 lock (_lock)
                 {
+                    CountSentLocked(next.Client, next.ClaimEpoch, next.RawLength);
                     if (next.MarkerBytes > 0)
                         _ring.CommitDropMarker(next.MarkerBytes); // the marker does not consume a chunk
                     else if (_hasScreen)
@@ -417,7 +567,7 @@ internal sealed class PtyOutputPump
     /// <summary>What one pass of the drain sends: a frame and what a confirmed send of it settles.</summary>
     private readonly record struct PendingSend(
         ServerClient? Client, byte[]? Frame, int FrameLength, long Seq, long MarkerBytes,
-        long ClaimEpoch, long UnannouncedPipeBytes);
+        long ClaimEpoch, long UnannouncedPipeBytes, int RawLength = 0);
 
     /// <summary>
     /// Under the lock: decides what goes next and builds its frame. The frame is built HERE, not
@@ -449,8 +599,9 @@ internal sealed class PtyOutputPump
 
             if (droppedBytes > 0)
             {
-                var marker = _frame.Rent(DetachOutputRing.BuildDropMarker(droppedBytes), out var markerLength);
-                return new PendingSend(client, marker, markerLength, -1, droppedBytes, _claimEpoch, 0);
+                var markerText = DetachOutputRing.BuildDropMarker(droppedBytes);
+                var marker = _frame.Rent(markerText, out var markerLength);
+                return new PendingSend(client, marker, markerLength, -1, droppedBytes, _claimEpoch, 0, markerText.Length);
             }
 
             // Screen mode consumes the ring (everything in it is undelivered, so read from the
@@ -460,7 +611,7 @@ internal sealed class PtyOutputPump
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
             var frame = _frame.Rent(run, out var frameLength);
-            return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes);
+            return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
         }
     }
 
@@ -495,6 +646,7 @@ internal sealed class PtyOutputPump
                 {
                     _client = null;
                     _forwarding = false;
+                    ClearOutputAcksLocked(); // nobody left to resume it
                 }
             }
             ServerLog.Log($"{_label} output delivery failed (client faulted), retained for replay on reattach");

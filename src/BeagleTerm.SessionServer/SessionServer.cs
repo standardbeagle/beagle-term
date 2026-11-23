@@ -1183,7 +1183,9 @@ public sealed class SessionServer : IAsyncDisposable
         // Don't log high-frequency input. The line carries method and id only, never params, so
         // this is about noise: process.input is the production keystroke path (inline PTYs,
         // /claude) and was writing one line per keystroke.
-        if (request.Method is not "session.input" and not "process.input" and not "ai.input")
+        // Flow-control acks arrive many times a second under a flood: same treatment.
+        if (request.Method is not "session.input" and not "process.input" and not "ai.input"
+            and not "process.ackOutput")
             ServerLog.Log($"<< {request.Method} id={request.Id} client={client.Id[..8]}");
 
         // Take ownership of the enqueue-time heartbeat (or start one if this is a direct call),

@@ -216,7 +216,10 @@ internal static class DispatchOrdering
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview",
             // A request to the window, not to the process: nothing of the process's own is touched.
-            "process.openUrl");
+            "process.openUrl",
+            // Flow control acts on the reader, not the stream: an ack must never queue behind the
+            // process's own chain (an input or attach stuck there would hold the reader).
+            "process.ackOutput");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
         Add(Unordered, "desktop.list");
         Add((_, _) => "desktop:layout",
@@ -335,7 +338,8 @@ internal static class DispatchOrdering
     /// their own ordering chain.
     /// </summary>
     public static bool IsByteStreamInput(string method) =>
-        method is "session.input" or "process.input" or "session.resize" or "process.resize";
+        method is "session.input" or "process.input" or "session.resize" or "process.resize"
+            or "process.ackOutput";
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

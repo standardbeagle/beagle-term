@@ -718,9 +718,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public Task ResumeAfterAttachAsync() => _pump.ResumeAsync();
 
+    /// <summary>The holder consumed more output (<see cref="PtyOutputPump.AckOutput"/>).</summary>
+    public bool AckOutput(ServerClient client, long bytes) => _pump.AckOutput(client, bytes);
+
+    /// <summary>The holder will ack no more (<see cref="PtyOutputPump.StopOutputAcks"/>).</summary>
+    public bool StopOutputAcks(ServerClient client) => _pump.StopOutputAcks(client);
+
+    /// <summary>Largest single PTY read (see the read loop).</summary>
+    internal const int ReadBufferBytes = 32 * 1024;
+
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {
-        var buffer = new byte[4096];
+        // 32 KB (one ring page): a read returns whatever is ready up to this, so an idle prompt
+        // still gets its few bytes at once, while a flood arrives as an eighth as many chunks —
+        // and as many notifications, each of which costs the page a dispatch whatever its size.
+        var buffer = new byte[ReadBufferBytes];
 
         try
         {
@@ -733,6 +745,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
                     // Dispose() Kills+disposes _connection, closing the master fd so
                     // the orphaned read unblocks.
+                    // Flow control: while the attached terminal is too far behind on acks, wait,
+                    // so a flood backs up into the program rather than into its window (PtyOutputPump).
+                    await _pump.WaitForOutputWindowAsync(cancellationToken);
                     bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
                         _connection.ReaderStream, buffer, cancellationToken);
                 }

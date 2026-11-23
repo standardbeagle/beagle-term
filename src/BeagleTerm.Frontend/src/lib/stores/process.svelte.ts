@@ -5,6 +5,7 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import { isRemoteSessionManager } from '$lib/utils/source';
 import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
 import { tryTransition } from '$lib/types/session-models';
+import { base64ToBytes } from '$lib/utils/base64';
 
 interface ProcessCreatedPayload {
   correlationId: string;
@@ -489,6 +490,15 @@ function createProcessStore() {
     send('process:input', payload);
   }
 
+  /**
+   * Flow control (terminal/output-flow.ts): the terminal consumed `bytes` more output, or with
+   * `stop` it will ack no more. Fire-and-forget — never answered.
+   */
+  function ackOutput(processId: string, ack: { bytes: number } | { stop: true }): void {
+    const smId = processes.get(processId)?.sessionManagerId;
+    send('process:ack-output', smId ? { processId, ...ack, sessionManagerId: smId } : { processId, ...ack });
+  }
+
   function resizeProcess(processId: string, cols: number, rows: number): void {
     const smId = processes.get(processId)?.sessionManagerId;
     send('process:resize', smId ? { processId, cols, rows, sessionManagerId: smId } : { processId, cols, rows });
@@ -623,7 +633,8 @@ function createProcessStore() {
 
         // Session server sends output as base64-encoded bytes; decode before
         // passing to xterm so the terminal receives raw bytes, not base64 text.
-        const bytes = Uint8Array.from(atob(payload.data), (c) => c.charCodeAt(0));
+        // The hot path of every flood (utils/base64.ts: why not Uint8Array.from(atob(...))).
+        const bytes = base64ToBytes(payload.data);
 
         const listeners = outputListeners.get(payload.processId);
         if (listeners && listeners.size > 0) {
@@ -784,6 +795,7 @@ function createProcessStore() {
     killProcess,
     sendInput,
     resizeProcess,
+    ackOutput,
     onOutput,
     /** Sizes of the per-process bookkeeping. Test/diagnostic use — growth with no live work is a leak. */
     retainedCounts: () => ({

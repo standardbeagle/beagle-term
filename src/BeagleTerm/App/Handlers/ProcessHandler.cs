@@ -67,6 +67,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:spawn", HandleProcessSpawnAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:resize", HandleProcessResizeAsync);
+        register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
         register("process:background", HandleProcessBackgroundAsync);
         register("process:foreground", HandleProcessForegroundAsync);
@@ -267,6 +268,42 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // The daemon's own refusal names the process: the daemon reached it and said no.
         if (reply.IsRefused)
             scope.Error(reply.Refusal!.Message ?? "process.input failed", data: Fields(("processId", processId)));
+    }
+
+    /// <summary>
+    /// Flow-control acks from a live terminal (terminal/output-flow.ts): how many output bytes it
+    /// has consumed, or <c>stop</c> when it will ack no more. The daemon holds the PTY's reader
+    /// while too much is unacknowledged (PtyOutputPump). Sent on as a notification and never
+    /// answered — no reply, no deadline, and no error to the page: an ack from a closing terminal
+    /// after the connection dropped is not a failure anyone needs told about, and the daemon turns
+    /// flow control off itself on the next attach, on release, and when acks stop coming.
+    /// </summary>
+    private async Task HandleAckOutputAsync(JsonElement payload)
+    {
+        var sessionManagerId = SessionManagerIdOf(RequestIds.From(payload));
+        var processId = ProcessIdOf(payload);
+        if (processId is null) return;
+        var stop = payload.TryGetProperty("stop", out var s) && s.ValueKind == JsonValueKind.True;
+        long bytes = 0;
+        if (payload.TryGetProperty("bytes", out var b) && b.ValueKind == JsonValueKind.Number) b.TryGetInt64(out bytes);
+        const string rpcMethod = "process.ackOutput";
+
+        // A NAMED manager this backend does not know is never defaulted to the local daemon
+        // (GetConnectedBridgeForInputAsync: same reason).
+        var route = _pipeline.RouteFor(sessionManagerId);
+        if (!route.IsKnown) return;
+        try
+        {
+            var bridge = route.Manager.CanReportConnectedBridge
+                ? route.Manager.TryGetConnectedBridge(route.Config)
+                : await route.Manager.GetOrCreateBridgeAsync(route.Config);
+            if (bridge is null) return;
+            await bridge.SendNotificationAsync(rpcMethod, stop ? new { processId, stop } : (object)new { processId, bytes });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] {rpcMethod} for {processId} not delivered: {ex.Message}");
+        }
     }
 
     private async Task HandleProcessResizeAsync(JsonElement payload)

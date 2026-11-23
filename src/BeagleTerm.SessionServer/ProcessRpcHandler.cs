@@ -88,6 +88,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.kill", HandleProcessKill);
         Register("process.input", HandleProcessInput);
         Register("process.resize", HandleProcessResize);
+        Register("process.ackOutput", HandleProcessAckOutput);
         Register("process.background", HandleProcessBackground);
         Register("process.foreground", HandleProcessForeground);
         Register("process.resume", HandleProcessResume);
@@ -743,6 +744,26 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             await client.WriteResponseAsync(request.Id, new { processId, written = true },
                 cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// <c>process.ackOutput {processId, bytes}</c> — the attached terminal consumed that much more
+    /// output; <c>{processId, stop: true}</c> — it will ack no more. Flow control
+    /// (see <see cref="PtyOutputPump"/>). Normally a notification; nothing here is an error worth
+    /// a reply — an unknown process or a non-holder simply changes nothing.
+    /// </summary>
+    private async Task HandleProcessAckOutput(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var processId = request.GetStringParam("processId");
+        var stop = request.GetParam("stop") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        long bytes = 0;
+        if (request.GetParam("bytes") is { ValueKind: System.Text.Json.JsonValueKind.Number } b)
+            b.TryGetInt64(out bytes);
+        var applied = !string.IsNullOrEmpty(processId) && _processIndex.TryGetValue(processId, out var managed)
+            && (stop ? managed.StopOutputAcks(client) : managed.AckOutput(client, bytes));
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new { processId, applied }, cancellationToken);
     }
 
     private async Task HandleProcessResize(ServerClient client, JsonRpcRequest request,

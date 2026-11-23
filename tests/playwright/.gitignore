@@ -6,3 +6,6 @@ node_modules/
 # useful for local before/after diffing, meaningless as a committed artifact.
 perf-report.txt
 perf-report.json
+perf-pty-report.txt
+perf-pty-report.json
+perf-pty-*.cpuprofile

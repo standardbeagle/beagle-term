@@ -31,6 +31,8 @@
    */
   import { onMount } from 'svelte';
   import { openPage } from '$lib/stores/browser-open';
+  import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
+  import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { computeLiveFitHeight, nextMaxCursorY } from '$lib/utils/pty-shrink';
@@ -87,6 +89,19 @@
   let lastCols = 0;
   let lastRows = 0;
   let resizeObserver: ResizeObserver | null = null;
+  /**
+   * A live terminal holds its WebGL context only while it can be seen (gpu-renderer.ts). It watches
+   * its own container, not the block: the terminal moves (dock, fullscreen) and a background desktop
+   * or a parked slot has no box at all — both are "not on screen" here.
+   */
+  /**
+   * Flow-control acks for a live stream (terminal/output-flow.ts): created when this block knows
+   * its process id, ended on exit and on teardown — a terminal that goes away must tell the daemon
+   * to stop counting, or a program it was holding waits out the daemon's stall limit first.
+   */
+  let outputFlow: OutputFlow | null = null;
+  let gpuObserver: IntersectionObserver | null = null;
+  let gpuVisibility: GpuVisibility | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
@@ -292,6 +307,29 @@
     wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, wrapperBorderH(), containerHeight + wrapperBorderH())}px`;
   }
 
+  // A flood calls back once per parsed chunk — hundreds a second — and growLiveFit scans the buffer
+  // from the bottom and touches layout. Its answer only matters once per painted frame.
+  let liveFitFrameId: number | null = null;
+  function scheduleGrowLiveFit() {
+    if (!liveFit || liveFitFrameId !== null || destroyed) return;
+    liveFitFrameId = requestAnimationFrame(() => {
+      liveFitFrameId = null;
+      if (!destroyed) growLiveFit();
+    });
+  }
+
+  function watchGpuVisibility() {
+    if (!pty || !containerRef || destroyed || typeof IntersectionObserver === 'undefined') return;
+    gpuVisibility = createGpuVisibility(pty.gpuRenderer);
+    gpuObserver = new IntersectionObserver((entries) => {
+      if (destroyed || !gpuVisibility) return;
+      const entry = entries[entries.length - 1];
+      const r = entry.boundingClientRect;
+      gpuVisibility.setVisible(entry.isIntersecting && r.width > 0 && r.height > 0);
+    }, { threshold: 0 });
+    gpuObserver.observe(containerRef);
+  }
+
   function growLiveFit() {
     if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
     const buf = pty.terminal.buffer.active;
@@ -404,6 +442,14 @@
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
       if (contextTimeoutId !== null) clearTimeout(contextTimeoutId);
       contextTimeoutId = null;
+      if (liveFitFrameId !== null) cancelAnimationFrame(liveFitFrameId);
+      liveFitFrameId = null;
+      gpuObserver?.disconnect();
+      gpuObserver = null;
+      gpuVisibility?.dispose();
+      gpuVisibility = null;
+      outputFlow?.end();
+      outputFlow = null;
       unsubProcessSpawned?.();
       unsubProcessExited?.();
       unsubProcessError?.();
@@ -502,6 +548,7 @@
         // host's address: forwarded first, then opened in the user's browser.
         onLink: (uri) => { void openPage({ url: uri, sessionManagerId, processId: processId ?? attachSessionId }); },
       });
+      watchGpuVisibility();
 
       let spawnCorrelationId: string | null = null;
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
@@ -514,8 +561,23 @@
         setupResizeObserver();
       }
 
+      /** This stream's flow-control acks, made on first use once the process id is known. */
+      function flowFor(id: string | null): OutputFlow | null {
+        if (!id || exited || destroyed) return null;
+        if (!outputFlow) {
+          outputFlow = createOutputFlow(
+            (bytes) => processStore.ackOutput(id, { bytes }),
+            () => processStore.ackOutput(id, { stop: true })
+          );
+        }
+        return outputFlow;
+      }
+
       function handleExit(exitCode: number) {
         exited = true;
+        // The program is gone: no reader left to free, and nothing more streams in.
+        outputFlow?.end(false);
+        outputFlow = null;
         focused = false;
         // shrinkToContent sets the final height itself; just release the live fit's pixel lock.
         endLiveFit(true);
@@ -535,8 +597,11 @@
             pty.terminal.write('\x1b[?1049l', () => { pendingWrites--; });
             shrinkTimeoutId = setTimeout(waitAndShrink, 0);
           } else {
-            // Nothing streams into it any more: hand its WebGL context back (gpu-renderer.ts).
-            pty?.releaseGpuRenderer();
+            // Nothing streams into it any more: hand its WebGL context back for good (gpu-renderer.ts).
+            gpuObserver?.disconnect();
+            gpuObserver = null;
+            if (gpuVisibility) gpuVisibility.retire();
+            else pty?.gpuRenderer.release();
             shrinkToContent();
             shrinkTimeoutId = null;
           }
@@ -556,12 +621,17 @@
         unsubReattach?.();
         unsubReattach = ptyReattach.on(id, () => {
           if (destroyed || exited || !pty || processId !== id) return;
+          // The daemon turned flow control off with the old claim; the next output starts a new
+          // window (flowFor), acked from zero on the new claim.
+          outputFlow?.end(false);
+          outputFlow = null;
           maxCursorY = 0;
           pendingWrites++;
           pty.terminal.write('\x1bc', () => { pendingWrites--; });
           attachCorrelationId = processStore.attachProcess(id, undefined, lastCols, lastRows);
         });
       }
+
       function writeOutputData(data: Uint8Array) {
         if (!pty) return;
         // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
@@ -571,11 +641,13 @@
         const sid = processId ?? '';
         perfOutputReceived(sid);
         pendingWrites++;
+        const flow = flowFor(processId);
         pty.terminal.write(data, () => {
           pendingWrites--;
+          flow?.parsed(data.length);
           if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
           maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
-          growLiveFit();
+          scheduleGrowLiveFit();
         });
       }
 

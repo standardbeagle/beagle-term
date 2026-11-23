@@ -4,7 +4,7 @@
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
-import { attachGpuRenderer } from '$lib/terminal/gpu-renderer';
+import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52Request } from './osc52';
 import { applyOsc52 } from './clipboard-policy';
@@ -50,13 +50,13 @@ export interface PtyInstance {
   promptMarks: () => PromptMark[];
   /** Re-creates saved marks on a terminal the saved screen has just been written into. */
   restorePromptMarks: (marks: readonly PromptMark[]) => void;
+  /**
+   * The terminal's WebGL renderer: released when nothing will stream into it again (an exited
+   * block) or while it is out of sight, acquired again when it is seen. See gpu-renderer.ts.
+   */
+  gpuRenderer: GpuRenderer;
   dispose: () => void;
 }
-  /**
-   * Back to the DOM renderer, freeing the terminal's WebGL context: for a terminal nothing will
-   * stream into again (an exited block, a replayed record). See gpu-renderer.ts.
-   */
-  releaseGpuRenderer: () => void;
 
 type XtermElement = HTMLElement & { __beagleXterm?: Terminal };
 
@@ -103,7 +103,11 @@ export function createPtyInstance(
     fontFamily: typographyStore.current.monoFamily,
     fontSize: typographyStore.current.terminalSize,
     lineHeight: typographyStore.current.terminalLineHeight,
-    convertEol: true,
+    // A bare LF is a cursor DOWN, column kept — never CR+LF. ConPTY uses it to reach the cell below
+    // the cursor (`  A<LF>B` puts B under A's end); converting it threw that text to column 0, which
+    // is how Claude Code's two-space-indented lines came out flush left with stray fragments while it
+    // redrew. A Linux PTY turns `\n` into `\r\n` itself (onlcr), and every write of our own sends CR LF.
+    convertEol: false,
     rescaleOverlappingGlyphs: true,
     theme: themeStore.getXtermTheme(),
     allowProposedApi: true
@@ -226,6 +230,9 @@ export function createPtyInstance(
   });
 
   terminal.open(container);
+  // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
+  const { WebglAddon } = xterm;
+  const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);
 
   // A focused terminal takes the whole keyboard. xterm cancels every key it turns into input, so
   // what bubbles up to here is what it did not take — and that would otherwise reach the page's
@@ -238,9 +245,6 @@ export function createPtyInstance(
         return;
       case 'copy': {
         event.preventDefault();
-  // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
-  const { WebglAddon } = xterm;
-  const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);
         event.stopPropagation();
         const selection = terminal.getSelection();
         if (selection) {
@@ -267,10 +271,12 @@ export function createPtyInstance(
     serializeAddon,
     promptMarks,
     restorePromptMarks,
+    gpuRenderer: renderer,
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       unregisterTheme();
       disposeTestExposure();
+      renderer.release();
       terminal.dispose();
     }
   };
@@ -279,12 +285,10 @@ export function createPtyInstance(
 export function measureCellDimensions(terminal: Terminal): { width: number; height: number } {
   const core = (terminal as any)?._core;
   const dims = core?._renderService?.dimensions;
-    releaseGpuRenderer: renderer.release,
   if (dims?.css?.cell?.width && dims?.css?.cell?.height) {
     return { width: dims.css.cell.width, height: dims.css.cell.height };
   }
   const canvas = document.createElement('canvas');
-      renderer.release();
   const ctx = canvas.getContext('2d')!;
   ctx.font = `${PTY_FONT_SIZE}px ${PTY_FONT_FAMILY}`;
   const metrics = ctx.measureText('W');

@@ -86,6 +86,48 @@ public sealed class ProcessHandlerInputConnectivityTests
     }
 
     /// <summary>
+    /// Flow-control acks ride the live bridge as notifications and never answer the page: an ack
+    /// sent by a closing terminal after the host went away is nobody's error.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "bytes": 65536 }""", """{"processId":"p1","bytes":65536}""")]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "stop": true }""", """{"processId":"p1","stop":true}""")]
+    public async Task OutputAcks_AreNotificationsOnTheLiveBridge(string payload, string forwarded)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge();
+        var wsl = new ProbeManager(live: bridge);
+        var routes = Routes(new ProbeManager(live: null), wsl);
+
+        await routes["process:ack-output"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { "process.ackOutput" }, bridge.Notified);
+        Assert.Equal(new[] { forwarded }, bridge.NotifiedParams);
+        Assert.Empty(bridge.Sent);
+        Assert.Equal(0, wsl.ConnectCalls);
+        Assert.Empty(Messages());
+    }
+
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1" }""")]       // host down
+    [InlineData("""{ "sessionManagerId": "sm-unknown", "processId": "p1" }""")] // never registered
+    public async Task OutputAcks_WithNowhereToGo_AreDroppedSilently(string payload)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var localBridge = new RecordingBridge();
+        var local = new ProbeManager(live: localBridge);
+        var wsl = new ProbeManager(live: null);
+        var routes = Routes(local, wsl);
+
+        await routes["process:ack-output"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, wsl.ConnectCalls);
+        Assert.Equal(0, local.ConnectCalls);
+        Assert.Empty(localBridge.Notified); // an unknown manager is never defaulted to the local daemon
+        Assert.Empty(Messages());
+    }
+
+    /// <summary>
     /// A spawn naming a manager this backend does not know used to fall through to the LOCAL
     /// daemon, the same hole input and resize had already closed: a stale remote id after a
     /// backend restart started its program on the wrong machine, or was refused there with a
@@ -195,8 +237,15 @@ public sealed class ProcessHandlerInputConnectivityTests
             return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
         }
 
+        public List<string> Notified { get; } = [];
+        public List<string> NotifiedParams { get; } = [];
+
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
-            => Task.CompletedTask;
+        {
+            Notified.Add(method);
+            NotifiedParams.Add(JsonSerializer.Serialize(@params));
+            return Task.CompletedTask;
+        }
 
         public void Dispose() { }
     }

@@ -29,6 +29,7 @@
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeClaudeProcess } from '$lib/stores/agent-close';
+  import { base64ToBytes } from '$lib/utils/base64';
 
   interface Props {
     session: AiChatSession;
@@ -204,7 +205,7 @@
       const parser = createClaudeOutputParser();
       for (const chunk of result.chunks ?? []) {
         try {
-          parseOutputLines(parser, Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0)), helpers);
+          parseOutputLines(parser, base64ToBytes(chunk), helpers);
         } catch {
           // One undecodable chunk does not cost the transcript.
         }
