@@ -1,0 +1,45 @@
+<Project>
+  <!--
+    Ships the patched win-x64 Photino.Native.dll (README.md here) in place of the package's.
+
+    Photino.Native 4.0.22 leaks a UTF-16 copy of every message SendWebMessage posts, so the GUI's
+    private memory grew by twice the characters it ever sent the page. The package asset is swapped
+    after NuGet has resolved it, so everything downstream — the copy into bin, the deps.json entry,
+    a RID-specific publish — handles the patched file exactly as it handled the original, and every
+    other RID keeps the package's own binary.
+
+    Both item lists are swapped: a RID-less build copies runtimes/win-x64/native/ through
+    RuntimeTargetsCopyLocalItems; a win-x64 publish flattens it through NativeCopyLocalItems.
+  -->
+  <PropertyGroup>
+    <!-- The upstream version the patch was built from. Any other resolved version fails the build:
+         a newer package may have fixed the leak or changed the exports, and either way this binary
+         would silently replace it. -->
+    <PatchedPhotinoNativeVersion>4.0.22</PatchedPhotinoNativeVersion>
+    <PatchedPhotinoNativeWinX64>$(MSBuildThisFileDirectory)win-x64\Photino.Native.dll</PatchedPhotinoNativeWinX64>
+  </PropertyGroup>
+
+  <Target Name="UsePatchedPhotinoNative" AfterTargets="ResolvePackageAssets">
+    <Error Condition="!Exists('$(PatchedPhotinoNativeWinX64)')"
+           Text="The patched Photino.Native.dll is missing: $(PatchedPhotinoNativeWinX64). Rebuild it with third_party/photino.Native/build-win.ps1." />
+
+    <ItemGroup>
+      <_StockPhotinoNativeTargets Include="@(RuntimeTargetsCopyLocalItems)"
+        Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Photino.Native' and '%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' == 'win-x64' and '%(RuntimeTargetsCopyLocalItems.Filename)%(RuntimeTargetsCopyLocalItems.Extension)' == 'Photino.Native.dll'" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_StockPhotinoNativeTargets)" />
+      <RuntimeTargetsCopyLocalItems Include="@(_StockPhotinoNativeTargets->'$(PatchedPhotinoNativeWinX64)')" />
+
+      <_StockPhotinoNativeFlat Include="@(NativeCopyLocalItems)"
+        Condition="'$(RuntimeIdentifier)' == 'win-x64' and '%(NativeCopyLocalItems.NuGetPackageId)' == 'Photino.Native' and '%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'Photino.Native.dll'" />
+      <NativeCopyLocalItems Remove="@(_StockPhotinoNativeFlat)" />
+      <NativeCopyLocalItems Include="@(_StockPhotinoNativeFlat->'$(PatchedPhotinoNativeWinX64)')" />
+    </ItemGroup>
+
+    <Error Condition="'%(_StockPhotinoNativeTargets.NuGetPackageVersion)' != '' and '%(_StockPhotinoNativeTargets.NuGetPackageVersion)' != '$(PatchedPhotinoNativeVersion)'"
+           Text="Photino.Native resolved to %(_StockPhotinoNativeTargets.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage." />
+    <Error Condition="'%(_StockPhotinoNativeFlat.NuGetPackageVersion)' != '' and '%(_StockPhotinoNativeFlat.NuGetPackageVersion)' != '$(PatchedPhotinoNativeVersion)'"
+           Text="Photino.Native resolved to %(_StockPhotinoNativeFlat.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage." />
+    <Error Condition="'@(_StockPhotinoNativeTargets)' == '' and '@(_StockPhotinoNativeFlat)' == '' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')"
+           Text="Photino.Native's win-x64 asset was not found to replace; the package layout changed. Check third_party/photino.Native/README.md before upgrading Photino." />
+  </Target>
+</Project>

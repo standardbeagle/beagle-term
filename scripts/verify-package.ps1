@@ -55,6 +55,19 @@ if (Test-Path $indexPath) {
     }
 }
 
+# The window's native host is the patched Photino.Native (third_party/photino.Native): the
+# package's own leaks a UTF-16 copy of every message the GUI posts to the page, which took the
+# installed app to 4.8 GB of private memory in two days. A stock binary ships silently, so compare.
+if ($Rid -eq 'win-x64') {
+    $photino = Join-Path $Path 'Photino.Native.dll'
+    $patched = Join-Path $PSScriptRoot '../third_party/photino.Native/win-x64/Photino.Native.dll'
+    if (-not (Test-Path $photino)) {
+        $problems += 'missing Photino.Native.dll'
+    } elseif ((Get-FileHash $photino).Hash -ne (Get-FileHash $patched).Hash) {
+        $problems += 'Photino.Native.dll is not the patched build (third_party/photino.Native): the stock one leaks every message sent to the page'
+    }
+}
+
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {

@@ -1,0 +1,20 @@
+--- a/Photino.Native/Photino.Windows.cpp	2026-11-23 08:31:30.322620100 -0600
++++ b/Photino.Native/Photino.Windows.cpp	2026-11-23 08:31:30.379617600 -0600
+@@ -695,8 +695,15 @@
+ 
+ void Photino::SendWebMessage(AutoString message)
+ {
+-	message = ToUTF16String(message);
+-	_webviewWindow->PostWebMessageAsString(message);
++	// BeagleTerm patch: ToUTF16String returns a heap std::wstring it never frees, so every message
++	// sent leaked a UTF-16 copy of itself (2 bytes a character). Convert into a local instead;
++	// PostWebMessageAsString copies the string before it returns.
++	int inLen = (int)strlen((char*)message);
++	int wideLen = MultiByteToWideChar(CP_UTF8, 0, (char*)message, inLen, NULL, 0);
++	std::wstring wide(wideLen > 0 ? wideLen : 0, L'\0');
++	if (wideLen > 0)
++		MultiByteToWideChar(CP_UTF8, 0, (char*)message, inLen, &wide[0], wideLen);
++	_webviewWindow->PostWebMessageAsString(wide.c_str());
+ }
+ 
+ 
