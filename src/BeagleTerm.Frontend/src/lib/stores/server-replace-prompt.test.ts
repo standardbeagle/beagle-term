@@ -34,6 +34,11 @@ describe('serverReplacePromptStore', () => {
     });
   });
 
+  it('keeps the host label the backend names on the question (B7)', () => {
+    serverReplacePromptStore.request({ ...basePrompt, hostLabel: 'Ubuntu-24.04' });
+    expect(serverReplacePromptStore.current?.hostLabel).toBe('Ubuntu-24.04');
+  });
+
   it('fills in defaults for a payload missing optional fields', () => {
     serverReplacePromptStore.request({ requestId: 'req-2' });
     const current = serverReplacePromptStore.current!;

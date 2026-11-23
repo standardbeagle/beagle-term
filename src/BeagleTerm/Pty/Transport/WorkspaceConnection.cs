@@ -330,6 +330,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     public override string ConnectionKey =>
         $"{_config.Username ?? Environment.UserName}@{_config.Hostname}:{_config.Port}";
 
+    public override string? HostLabel => _config.HostLabel;
+
     // --- RemoteConnectionBase hooks ---
 
     protected override bool IsConnected => _state == WorkspaceConnectionState.Connected;

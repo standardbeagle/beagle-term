@@ -105,10 +105,15 @@ public enum ServerReplacementQuestion
 /// Which confirmation this is. Defaults to <see cref="ServerReplacementQuestion.VersionMismatch"/>,
 /// the deploy question that owns the version fields.
 /// </param>
+/// <param name="HostLabel">
+/// The host's display name, so the question can name it beside its connection key. Not part of
+/// what a remembered answer is keyed on: it describes the host, it does not change the question.
+/// </param>
 public readonly record struct ServerReplacementContext(
     string? LocalVersion,
     string? RemoteVersion,
-    ServerReplacementQuestion Question = ServerReplacementQuestion.VersionMismatch);
+    ServerReplacementQuestion Question = ServerReplacementQuestion.VersionMismatch,
+    string? HostLabel = null);
 
 /// <summary>
 /// The default when nobody has wired a UI to ask through.

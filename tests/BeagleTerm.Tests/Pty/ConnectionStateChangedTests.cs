@@ -583,10 +583,10 @@ public class RemoteConnectionManagerAsymmetryTests
         Assert.NotNull(typeof(WorkspaceConnectionManager).GetProperty(
             "Default", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(typeof(WorkspaceConnectionManager).GetProperty(
-            "PasswordProvider", BindingFlags.Public | BindingFlags.Instance));
-        // PasswordProvider is SSH-only; WSL has no interactive auth.
+            "PasswordProviderFor", BindingFlags.Public | BindingFlags.Instance));
+        // The password provider is SSH-only; WSL has no interactive auth.
         Assert.Null(typeof(WslConnectionManager).GetProperty(
-            "PasswordProvider", BindingFlags.Public | BindingFlags.Instance));
+            "PasswordProviderFor", BindingFlags.Public | BindingFlags.Instance));
     }
 
     [Theory]

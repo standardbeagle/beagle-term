@@ -298,6 +298,75 @@ public class CredentialPromptServiceTests
         Assert.Equal(2, transport.PayloadsOfType("auth:required").Count);
     }
 
+    // ---- B7: a question names the host that asks it ----
+
+    [Fact]
+    public async Task ACredentialQuestion_NamesItsHost_AndSoDoesItsResend()
+    {
+        // It carried only its sentence, so with two hosts asking at once the page could not say
+        // which one wanted a password, and a second question replaced the first on screen.
+        var (service, transport) = Create();
+        var provider = service.CreateCancellablePasswordProvider(new CredentialHost("u@devbox:2232", "devbox"));
+        var pending = provider("Password for u@devbox:", CancellationToken.None);
+
+        var asked = Assert.Single(transport.PayloadsOfType("auth:required"));
+        Assert.Equal("u@devbox:2232", asked.GetProperty("connectionKey").GetString());
+        Assert.Equal("devbox", asked.GetProperty("hostLabel").GetString());
+        Assert.Equal("Password for u@devbox:", asked.GetProperty("prompt").GetString());
+
+        service.ResendPending();
+        var reasked = transport.PayloadsOfType("auth:required")[1];
+        Assert.Equal(asked.GetProperty("requestId").GetString(), reasked.GetProperty("requestId").GetString());
+        Assert.Equal("u@devbox:2232", reasked.GetProperty("connectionKey").GetString());
+        Assert.Equal("devbox", reasked.GetProperty("hostLabel").GetString());
+
+        service.HandleResponse(asked.GetProperty("requestId").GetString()!, "hunter2");
+        Assert.Equal("hunter2", await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task ACredentialQuestionWithNoHost_SaysSoRatherThanGuessing()
+    {
+        // A raw ssh:// PTY has no session server and so no connection key: the field is null,
+        // never a made-up key the page would match against some other host's row.
+        var (service, transport) = Create();
+        var provider = service.CreateCancellablePasswordProvider(
+            CredentialHost.Of(new SshTransportConfig { Hostname = "devbox", Username = "u" }));
+        var pending = provider("Password for u@devbox:", CancellationToken.None);
+
+        var asked = Assert.Single(transport.PayloadsOfType("auth:required"));
+        Assert.Equal(JsonValueKind.Null, asked.GetProperty("connectionKey").ValueKind);
+        Assert.Equal("devbox", asked.GetProperty("hostLabel").GetString());
+
+        service.HandleCancel(asked.GetProperty("requestId").GetString()!);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public void AHostsCredentialIdentity_IsItsConfigsConnectionKeyAndLabel()
+    {
+        var config = new WorkspaceTransportConfig { Hostname = "devbox", Port = 2232, Username = "u" };
+        var host = CredentialHost.Of(config);
+        Assert.Equal(config.ConnectionKey, host.ConnectionKey);
+        Assert.Equal("u@devbox:2232", host.ConnectionKey);
+        Assert.Equal("devbox", host.HostLabel);
+    }
+
+    [Fact]
+    public async Task TheReplaceQuestion_NamesItsHost()
+    {
+        var (service, transport) = Create();
+        var pending = service.ConfirmReplaceAsync("u@devbox:2232",
+            new ServerReplacementContext("mine", "theirs", HostLabel: "devbox"), CancellationToken.None);
+        var payload = await WaitForConfirmAsync(transport, 0);
+
+        Assert.Equal("u@devbox:2232", payload.GetProperty("connectionKey").GetString());
+        Assert.Equal("devbox", payload.GetProperty("hostLabel").GetString());
+
+        service.HandleResponse(payload.GetProperty("requestId").GetString()!, "no");
+        await pending;
+    }
+
     // ---- D: a non-answer is not a decision ----
 
     [Fact]

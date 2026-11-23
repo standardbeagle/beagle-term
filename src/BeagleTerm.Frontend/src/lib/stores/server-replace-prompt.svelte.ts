@@ -50,6 +50,8 @@ export interface ServerReplacePrompt {
    * click was a silent no-op and the user believed they had approved the replacement.
    */
   timeoutMs: number;
+  /** The host's display label (B7), beside `connectionKey`. Absent from an older backend. */
+  hostLabel?: string;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
   deadline?: number;
 }
@@ -79,7 +81,8 @@ function normalize(payload: Partial<ServerReplacePrompt> | null | undefined): Se
     timeoutMs:
       typeof payload.timeoutMs === 'number' && payload.timeoutMs > 0
         ? payload.timeoutMs
-        : DEFAULT_TIMEOUT_MS
+        : DEFAULT_TIMEOUT_MS,
+    ...(typeof payload.hostLabel === 'string' && payload.hostLabel !== '' ? { hostLabel: payload.hostLabel } : {})
   };
 }
 

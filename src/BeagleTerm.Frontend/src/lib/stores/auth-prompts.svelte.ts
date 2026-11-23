@@ -16,6 +16,13 @@ import { serverReplacePromptStore, type ServerReplacePrompt } from '$lib/stores/
 export interface CredentialPrompt {
   requestId: string;
   prompt: string;
+  /**
+   * The host asking (B7): its connection key, as the rail keys hosts, and its display label.
+   * Absent from an older backend; the key is null for a raw `ssh://` PTY, which has no session
+   * server and so no connection key.
+   */
+  connectionKey?: string | null;
+  hostLabel?: string | null;
 }
 
 function createAuthPromptStore() {
@@ -27,7 +34,12 @@ function createAuthPromptStore() {
       // From the WebSocket, outside any Svelte event: mutate, then flush (flush-sync rule — the
       // wrapped form never runs its callback under vitest).
       on<CredentialPrompt>('auth:required', (payload) => {
-        credential = { requestId: payload.requestId, prompt: payload.prompt };
+        credential = {
+          requestId: payload.requestId,
+          prompt: payload.prompt,
+          ...(payload.connectionKey != null ? { connectionKey: payload.connectionKey } : {}),
+          ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {})
+        };
         flushSync();
       }),
       // A remote daemon on a different build is currently serving; replacing it ends its

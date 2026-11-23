@@ -321,16 +321,12 @@ public sealed class MessageRouter : IDisposable
         // keeps the in-flight requests and the remembered answers across that boundary.
         var credentialPrompt = new CredentialPromptService(
             _dispatcher.Sender, CredentialPromptState.Shared);
-        WorkspaceConnectionManager.Default.PasswordProvider = credentialPrompt.CreatePasswordProvider();
-        WorkspaceConnectionManager.Default.CancellablePasswordProvider =
-            credentialPrompt.CreateCancellablePasswordProvider();
+        WorkspaceConnectionManager.Default.PasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
 
         // A bare ssh:// PTY builds its transport straight from TransportFactory, outside any
         // connection manager, so it had no provider at all: password and encrypted-key auth
         // failed with no dialog ever shown. Same service, same dialog, same budgets.
-        SshPtyTransport.DefaultPasswordProvider = credentialPrompt.CreatePasswordProvider();
-        SshPtyTransport.DefaultCancellablePasswordProvider =
-            credentialPrompt.CreateCancellablePasswordProvider();
+        SshPtyTransport.DefaultPasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
 
         // Without this the replace-a-serving-daemon question had nobody to ask, so it was
         // answered NO by default and a genuinely stale daemon could never be replaced. Both

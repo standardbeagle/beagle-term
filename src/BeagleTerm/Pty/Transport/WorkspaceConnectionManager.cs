@@ -519,16 +519,13 @@ public sealed class WorkspaceConnectionManager
     public static WorkspaceConnectionManager Default => Instance.Value;
 
     /// <summary>
-    /// Set this to provide passwords for SSH connections requiring interactive auth.
-    /// SSH-only: WSL has no interactive auth step.
+    /// Set this to provide passwords for SSH connections requiring interactive auth: given a
+    /// connection's host, it returns that connection's provider, so every question it asks names
+    /// the host (<see cref="CredentialHost"/>). The token is the connection's credential-prompt
+    /// budget, so an expired prompt is dismissed, not abandoned. SSH-only: WSL has no interactive
+    /// auth step.
     /// </summary>
-    public Func<string, Task<string>>? PasswordProvider { get; set; }
-
-    /// <summary>
-    /// Cancellable form of <see cref="PasswordProvider"/>, preferred when set: the token is the
-    /// connection's credential-prompt budget, so an expired prompt is dismissed, not abandoned.
-    /// </summary>
-    public Func<string, CancellationToken, Task<string>>? CancellablePasswordProvider { get; set; }
+    public Func<CredentialHost, Func<string, CancellationToken, Task<string>>>? PasswordProviderFor { get; set; }
 
     /// <summary>
     /// Fired when a connection is re-established after a transient drop.
@@ -554,21 +551,8 @@ public sealed class WorkspaceConnectionManager
     {
         var connection = new WorkspaceConnection(config);
         connection.ReplacementConfirmer = EffectiveReplacementConfirmer;
-        connection.PasswordProvider = PasswordProvider is null
-            ? null
-            : async host =>
-            {
-                if (BeagleTrace.IsEnabled(BeagleTrace.Category.Auth))
-                {
-                    BeagleTrace.Emit(BeagleTrace.Category.Auth, "auth_prompt", new
-                    {
-                        connectionKey = key,
-                        host,
-                    });
-                }
-                return await PasswordProvider(host).ConfigureAwait(false);
-            };
-        connection.CancellablePasswordProvider = CancellablePasswordProvider is null
+        var provider = PasswordProviderFor?.Invoke(new CredentialHost(key, config.HostLabel));
+        connection.CancellablePasswordProvider = provider is null
             ? null
             : async (host, ct) =>
             {
@@ -580,7 +564,7 @@ public sealed class WorkspaceConnectionManager
                         host,
                     });
                 }
-                return await CancellablePasswordProvider(host, ct).ConfigureAwait(false);
+                return await provider(host, ct).ConfigureAwait(false);
             };
         connection.Disconnected += OnConnectionDisconnected;
 

@@ -93,12 +93,22 @@ async function connectWorkspaceWithAuth(
   credential: string,
   // See connectWorkspace.
   timeoutMs = 150_000
-): Promise<{ context: BrowserContext; page: Page }> {
+): Promise<{ context: BrowserContext; page: Page; asked: AuthRequired[] }> {
   // From an empty layout. Otherwise the page restores every remote desktop an earlier group or spec
   // left in the E2E instance and reconnects them all beside this connect, which then loses the race.
   await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
+  // Every credential question the backend put on the wire (B7: each names the host asking it).
+  const asked: AuthRequired[] = [];
+  page.on('websocket', (ws) => {
+    ws.on('framereceived', ({ payload }) => {
+      try {
+        const msg = JSON.parse(String(payload));
+        if (msg?.type === 'auth:required') asked.push(msg.payload);
+      } catch { /* not JSON */ }
+    });
+  });
   try {
     // Start navigation — the page will show the auth dialog before connecting.
     // We do NOT await waitForSession here; instead we race connection completion
@@ -124,11 +134,26 @@ async function connectWorkspaceWithAuth(
       ),
     ]);
 
-    return { context, page };
+    return { context, page, asked };
   } catch (err) {
     await context.close();
     throw err;
   }
+}
+
+interface AuthRequired {
+  requestId: string;
+  prompt: string;
+  connectionKey?: string | null;
+  hostLabel?: string | null;
+}
+
+/** B7: the credential question names the host asking it, by the key the rest of the page uses. */
+function expectQuestionNamesHost(asked: AuthRequired[], port: number): void {
+  expect(asked.length).toBeGreaterThan(0);
+  const key = asked[0].connectionKey ?? '';
+  expect(key.startsWith('testuser@') && key.endsWith(`:${port}`), `connectionKey ${key}`).toBe(true);
+  expect(asked[0].hostLabel ?? '').not.toBe('');
 }
 
 // ── Group 1: PTY via ED25519 key (port 2226) ─────────────────────────────────
@@ -298,7 +323,7 @@ test.describe('PTY via ECDSA key (beagle-test-ssh-ecdsa)', () => {
 // ── Group 3: PTY via password auth (port 2223) ───────────────────────────────
 
 test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
-  let conn: { context: BrowserContext; page: Page } | null = null;
+  let conn: { context: BrowserContext; page: Page; asked: AuthRequired[] } | null = null;
   let sshAvailable = false;
   let port2223Available = false;
   let workspaceServerDeployed = false;
@@ -348,6 +373,7 @@ test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
   test('password auth — credential dialog appears and accepts password', async ({ browser }) => {
     test.setTimeout(90_000);
     if (skipIfUnavailable()) return;
+    expectQuestionNamesHost(conn!.asked, 2223);
 
     // Verify the connection succeeded by running a command.
     const p = conn!.page;
@@ -383,7 +409,7 @@ test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
 // ── Group 4: PTY via passphrase-protected key (port 2228) ────────────────────
 
 test.describe('PTY via passphrase-protected key (beagle-test-ssh-passphrase)', () => {
-  let conn: { context: BrowserContext; page: Page } | null = null;
+  let conn: { context: BrowserContext; page: Page; asked: AuthRequired[] } | null = null;
   let sshAvailable = false;
   let port2228Available = false;
   let workspaceServerDeployed = false;
@@ -433,6 +459,7 @@ test.describe('PTY via passphrase-protected key (beagle-test-ssh-passphrase)', (
   test('passphrase auth — credential dialog appears and accepts passphrase', async () => {
     test.setTimeout(90_000);
     if (skipIfUnavailable()) return;
+    expectQuestionNamesHost(conn!.asked, 2228);
 
     // Verify the connection succeeded by running a command.
     const p = conn!.page;

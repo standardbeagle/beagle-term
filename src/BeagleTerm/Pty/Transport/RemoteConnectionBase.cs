@@ -64,6 +64,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>Stable identity for this connection, used when asking about replacement.</summary>
     public virtual string ConnectionKey => Host;
 
+    /// <summary>The host's display name (its config's <c>HostLabel</c>), named in a question to the user.</summary>
+    public virtual string? HostLabel => null;
+
     /// <summary>
     /// The manager's connect budget for the initial bootstrap, handed in for the duration of
     /// that connect so steps that wait on a PERSON can stop its clock
@@ -306,7 +309,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var answer = await ReplacementConfirmer
             .AskReplaceAsync(
                 ConnectionKey,
-                new ServerReplacementContext(localHash, remoteHash),
+                new ServerReplacementContext(localHash, remoteHash, HostLabel: HostLabel),
                 ct)
             .ConfigureAwait(false);
 
@@ -1606,7 +1609,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
                     // RemoteVersion is what the daemon reported at bootstrap — the confirmer keys
                     // its remembered answers on it, so an answer about the build running now
                     // cannot silently cover the one that replaces it.
-                    new ServerReplacementContext(null, LastKnownRemoteVersion, question),
+                    new ServerReplacementContext(null, LastKnownRemoteVersion, question, HostLabel),
                     ct)
                 .ConfigureAwait(false);
             LogBridge(restart

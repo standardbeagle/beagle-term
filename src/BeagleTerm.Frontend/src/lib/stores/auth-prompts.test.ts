@@ -43,6 +43,17 @@ describe('authPromptStore', () => {
     expect(authPromptStore.credential).toBeNull();
   });
 
+  it('keeps the host the backend names on the question (B7)', () => {
+    emit('auth:required', { requestId: 'r3', prompt: 'Password', connectionKey: 'u@devbox:2232', hostLabel: 'devbox' });
+    expect(authPromptStore.credential).toEqual({
+      requestId: 'r3', prompt: 'Password', connectionKey: 'u@devbox:2232', hostLabel: 'devbox'
+    });
+    // A raw ssh:// PTY has no connection key: null is "none", not a key.
+    emit('auth:required', { requestId: 'r4', prompt: 'Password', connectionKey: null, hostLabel: 'devbox' });
+    expect(authPromptStore.credential).toEqual({ requestId: 'r4', prompt: 'Password', hostLabel: 'devbox' });
+    authPromptStore.cancel('r4');
+  });
+
   it('a cancel answers the request and takes the dialog down', () => {
     emit('auth:required', { requestId: 'r2', prompt: 'Passphrase' });
     authPromptStore.cancel('r2');

@@ -78,17 +78,17 @@ public sealed class SshPtyTransport : IPtyTransport
     /// the honest shape for a single-GUI desktop process: the dialog belongs to the window, not
     /// to a connection. An explicit per-instance assignment still wins.
     /// </para>
+    /// <para>
+    /// A factory, not a provider: each transport gets one that names ITS host on every question
+    /// (<see cref="CredentialHost"/>), so the page can say which host is asking.
+    /// </para>
     /// </summary>
-    internal static Func<string, Task<string>>? DefaultPasswordProvider { get; set; }
-
-    /// <inheritdoc cref="DefaultPasswordProvider"/>
-    internal static Func<string, CancellationToken, Task<string>>? DefaultCancellablePasswordProvider { get; set; }
+    internal static Func<CredentialHost, Func<string, CancellationToken, Task<string>>>? DefaultPasswordProviderFor { get; set; }
 
     public SshPtyTransport(SshTransportConfig config)
     {
         _config = config;
-        PasswordProvider = DefaultPasswordProvider;
-        CancellablePasswordProvider = DefaultCancellablePasswordProvider;
+        CancellablePasswordProvider = DefaultPasswordProviderFor?.Invoke(CredentialHost.Of(config));
     }
 
     public int Pid => -1; // Remote PID not available through SSH channel
@@ -317,8 +317,8 @@ internal sealed class CredentialPromptTimeoutException : TimeoutException
 /// tolerable only because the GUI dialog auto-cancels itself at 60s
 /// (<c>CredentialPromptService.PromptAsync</c>, <c>AuthDialog.svelte</c>) — shorter than
 /// <see cref="DefaultPromptTimeoutMs"/>, so the dialog always comes down before this budget fires.
-/// A provider set through the token-aware shape is dismissed by the token itself; wiring the GUI
-/// to it is a one-line change in <c>CredentialPromptService.CreatePasswordProvider</c>.
+/// A provider set through the token-aware shape is dismissed by the token itself, which is the
+/// shape the GUI wires (<c>CredentialPromptService.CreateCancellablePasswordProvider</c>).
 /// </para>
 /// </remarks>
 internal sealed class CredentialPrompter

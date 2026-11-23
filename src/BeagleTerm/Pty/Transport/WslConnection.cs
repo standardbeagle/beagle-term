@@ -179,6 +179,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     public WslTransportConfig Config => _config;
 
+    public override string? HostLabel => _config.HostLabel;
+
     // --- RemoteConnectionBase hooks ---
     // wsl.exe stays alive (and no EOF arrives) even when the daemon inside WSL dies or the relay
     // stalls, so the read-loop EOF path alone never transitions such a connection to Disconnected;
