@@ -12,6 +12,10 @@ import (
 var version = "0.1.0"
 
 func main() {
+	// Started as `tmux` (the daemon's tmux-shim copy): be tmux, not beaglectl.
+	if isTmuxName(os.Args[0]) {
+		os.Exit(tmuxMain(os.Args[1:]))
+	}
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
@@ -60,6 +64,8 @@ func main() {
 		cmdBrowser(args)
 	case "mcp":
 		cmdMCP(args)
+	case "tmux":
+		os.Exit(tmuxMain(args))
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -112,6 +118,9 @@ Usage:
   (term commands take --host like "op")
   beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
                                 (claude mcp add beagleterm -- beaglectl mcp)
+  beaglectl tmux <tmux command>     The tmux personality: split-window, send-keys, capture-pane, list-panes,
+                                kill-pane, display-message -p … against this terminal's panes. Terminals
+                                find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
   beaglectl version                 Print version
   beaglectl help                   Show this help
 

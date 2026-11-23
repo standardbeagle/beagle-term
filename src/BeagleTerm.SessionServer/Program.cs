@@ -156,6 +156,10 @@ static async Task<int> RunDaemonAsync()
     // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
     DaemonLaunchEnvironment.RemoveFromProcess();
 
+    // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
+    // first terminal puts them on its PATH.
+    PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
+
     var server = new SessionServer();
     if (SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();

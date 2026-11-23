@@ -158,6 +158,13 @@ for rid in "${RIDS[@]}"; do
         win-*) build_beaglectl "$rid" "$outdir/beaglectl.exe" ;;
         *)     build_beaglectl "$rid" "$outdir/beaglectl" ;;
     esac
+    # ...and its tmux shim: the same binary named tmux, which the daemon puts FIRST on a
+    # terminal's PATH (FakeTmuxEnvironment). A copy, not a symlink.
+    mkdir -p "$outdir/tmux-shim"
+    case "$rid" in
+        win-*) cp -f "$outdir/beaglectl.exe" "$outdir/tmux-shim/tmux.exe" ;;
+        *)     cp -f "$outdir/beaglectl" "$outdir/tmux-shim/tmux" ;;
+    esac
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -233,6 +240,11 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     # covers every file), so a terminal on the host finds it.
     build_beaglectl "$server_rid" "$server_outdir/beaglectl"
     cp -f "$server_outdir/beaglectl" "$server_fd_outdir/beaglectl"
+    # The tmux shim (FakeTmuxEnvironment): the same binary as tmux-shim/tmux, a copy.
+    for shim_dir in "$server_outdir" "$server_fd_outdir"; do
+        mkdir -p "$shim_dir/tmux-shim"
+        cp -f "$server_outdir/beaglectl" "$shim_dir/tmux-shim/tmux"
+    done
 
     # Embed both variants in each main app publish dir
     for rid in "${RIDS[@]}"; do

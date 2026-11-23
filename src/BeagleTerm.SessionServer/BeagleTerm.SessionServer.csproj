@@ -26,4 +26,27 @@
     <ProjectReference Include="..\..\third_party\XTerm.NET\XTerm.NET.csproj" />
   </ItemGroup>
 
+  <!--
+    The dev daemon's tmux shim. In a package the shim is beaglectl copied to tmux-shim/tmux[.exe]
+    (scripts/publish-windows.ps1, scripts/build.sh); the local daemon of a dev tree runs from this
+    project's bin directory, which had no copy, so its terminals were never tmux panes
+    (FakeTmuxEnvironment switches itself off without the shim). Debug builds on Windows only, with
+    no RuntimeIdentifier, so no publish (the linux payloads) ever picks it up. Incremental on the
+    Go sources; a missing `go` is a warning, never a failed build. BEAGLE_SKIP_TMUX_SHIM=true skips it.
+  -->
+  <ItemGroup>
+    <_BeaglectlSource Include="..\..\tools\beaglectl\*.go;..\..\tools\beaglectl\go.mod" Exclude="..\..\tools\beaglectl\*_test.go" />
+  </ItemGroup>
+  <Target Name="BuildDevTmuxShim" AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Debug' and '$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT' and '$(BEAGLE_SKIP_TMUX_SHIM)' != 'true'"
+          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe">
+    <Exec Command="where go" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
+      <Output TaskParameter="ExitCode" PropertyName="_GoProbeExit" />
+    </Exec>
+    <Warning Condition="'$(_GoProbeExit)' != '0'" Text="go is not on PATH: the dev daemon has no tmux shim, so its terminals are not tmux panes (tools/beaglectl)." />
+    <Exec Condition="'$(_GoProbeExit)' == '0'" Command="go build -trimpath -o &quot;$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', 'tmux-shim', 'tmux.exe'))&quot; ."
+          WorkingDirectory="$(MSBuildThisFileDirectory)..\..\tools\beaglectl"
+          EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0" ContinueOnError="WarnAndContinue" />
+  </Target>
+
 </Project>

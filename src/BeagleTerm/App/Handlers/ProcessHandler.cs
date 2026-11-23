@@ -55,6 +55,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // continued. Re-sent to a new owner while suspended, so a reload still shows it docked.
             ["process.suspended"] = "process:suspended",
             ["process.resumed"] = "process:resumed",
+            // The fake tmux (pane.*): a program in one of this window's terminals opened, replaced,
+            // closed or titled a pane, and the window shows it as a tile beside the leader.
+            ["process.paneOpened"] = "process:paneOpened",
+            ["process.paneRespawned"] = "process:paneRespawned",
+            ["process.paneClosed"] = "process:paneClosed",
+            ["process.paneTitled"] = "process:paneTitled",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),

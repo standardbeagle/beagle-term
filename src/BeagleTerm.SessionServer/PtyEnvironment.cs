@@ -90,6 +90,43 @@ internal static class PtyEnvironment
         return env;
     }
 
+    /// <summary>
+    /// Restores the execute bit on the tools a host payload carries — <c>beaglectl</c> and its
+    /// <c>tmux-shim/tmux</c> copy — and returns how many it changed. The Windows packager builds
+    /// the Linux payload on NTFS and archives it with the system bsdtar, which records those files
+    /// <c>0644</c>, and the deploy marks only the server binary executable: a deployed
+    /// <c>beaglectl</c> was <c>-rw-r--r--</c>, so <c>$BROWSER</c> and the documented command were
+    /// "Permission denied", and a shell searching PATH for <c>tmux</c> skips a non-executable shim
+    /// and runs the host's real tmux. Fixed where the files are used rather than in each
+    /// transport's extract script: the daemon is the one thing every deploy path starts.
+    /// Best-effort; a no-op on Windows and for a file that is already executable.
+    /// </summary>
+    internal static int MakeToolsExecutable(string directory)
+    {
+        if (OperatingSystem.IsWindows() || string.IsNullOrEmpty(directory)) return 0;
+        var changed = 0;
+        foreach (var tool in new[] { Path.Combine(directory, "beaglectl"), FakeTmuxEnvironment.ShimPath(directory) })
+        {
+            try
+            {
+                if (!File.Exists(tool)) continue;
+                var mode = File.GetUnixFileMode(tool);
+                if ((mode & UnixFileMode.UserExecute) != 0) continue;
+                // Execute wherever read is granted: the same audience the file already has.
+                var add = UnixFileMode.UserExecute;
+                if ((mode & UnixFileMode.GroupRead) != 0) add |= UnixFileMode.GroupExecute;
+                if ((mode & UnixFileMode.OtherRead) != 0) add |= UnixFileMode.OtherExecute;
+                File.SetUnixFileMode(tool, mode | add);
+                changed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Log($"could not mark {tool} executable: {ex.Message}");
+            }
+        }
+        return changed;
+    }
+
     internal const string BrowserEnvVar = "BROWSER";
 
     /// <summary>

@@ -11,7 +11,7 @@ namespace BeagleTerm.SessionServer;
 /// Handles process.* RPC methods: run (standalone), spawn, list, kill, input, resize.
 /// process.spawn creates PTY processes owned by a SessionManagerInstance.
 /// </summary>
-internal sealed class ProcessRpcHandler : RpcHandlerBase
+internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 {
     private static readonly TimeSpan ProcessRunTimeout = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
@@ -98,6 +98,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         Register("process.openUrl", HandleOpenUrl);
         Register("process.listActivity", HandleListActivity);
         Register("process.preview", HandlePreview);
+        RegisterPaneMethods();
     }
 
     private async Task HandleProcessSpawn(ServerClient client, JsonRpcRequest request,
@@ -184,8 +185,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         try
         {
+            // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
+            var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
-                OnProcessExited, cancellationToken, usePty, cwd, extraEnv);
+                OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
+                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null);
+            if (usePty) _panes.Bind(managed.Id, pane, window: pane, cwd: cwd);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
@@ -1105,6 +1110,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         _processIndex.TryRemove(processId, out _);
+        _panes.Forget(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 

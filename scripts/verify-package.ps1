@@ -69,12 +69,19 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/beaglectl"))) {
         $problems += "session-server/$variant missing beaglectl"
     }
+    # ...and its tmux shim. Absent, nothing breaks loudly: terminals are simply not tmux panes,
+    # and an agent that splits panes falls back to running its teammates out of sight.
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
+        $problems += "session-server/$variant missing tmux-shim/tmux"
+    }
 }
 
 # The command-line tool beside the app. The local daemon runs from this directory and puts it
 # on the PATH of the terminals it spawns, so this is the whole "install".
 $ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
+$shim = Join-Path $Path ($(if ($Rid -like 'win-*') { 'tmux-shim/tmux.exe' } else { 'tmux-shim/tmux' }))
+if (-not (Test-Path $shim)) { $problems += "missing tmux-shim/$(Split-Path $shim -Leaf)" }
 
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.

@@ -909,7 +909,8 @@ internal sealed class SessionManagerInstance : IDisposable
         CancellationToken cancellationToken = default,
         bool usePty = true,
         string? cwdOverride = null,
-        IReadOnlyDictionary<string, string>? extraEnv = null)
+        IReadOnlyDictionary<string, string>? extraEnv = null,
+        string? tmuxPane = null)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -931,6 +932,10 @@ internal sealed class SessionManagerInstance : IDisposable
             // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
                 foreach (var (k, v) in extraEnv) env[k] = v;
+            // A tmux pane to any program that asks (FakeTmuxEnvironment): after the spawner's
+            // variables, before the command's own `env` prefix, which may still opt out.
+            if (tmuxPane is not null)
+                FakeTmuxEnvironment.Apply(env, SnapshotEnvironmentOverlay(), tmuxPane);
             // `env NAME=value prog` becomes prog with those variables, on every host (Windows has
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);

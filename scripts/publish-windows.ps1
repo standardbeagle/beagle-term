@@ -167,6 +167,11 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     # Built BEFORE the hash below, which covers every file in the directory.
     Write-Host "==> Building beaglectl (linux) into session-server/$variant" -ForegroundColor Cyan
     Build-Beaglectl -Goos 'linux' -Output (Join-Path $dst 'beaglectl')
+    # ...and again as tmux-shim/tmux: started under that name it answers tmux's commands from the
+    # daemon's pane.* RPCs, and the daemon puts the directory FIRST on a terminal's PATH
+    # (FakeTmuxEnvironment). A copy, not a symlink: the archive and the hash stay plain files.
+    New-Item -ItemType Directory -Force -Path (Join-Path $dst 'tmux-shim') | Out-Null
+    Copy-Item -Force (Join-Path $dst 'beaglectl') (Join-Path $dst 'tmux-shim\tmux')
 
     # tar.gz + .hash alongside the directory
     $tar  = "$dst.tar.gz"
@@ -222,6 +227,9 @@ Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gra
 # (PtyEnvironment.AppendToolDirectory), so the tool is found with no PATH edit and no install step.
 Write-Host "==> Building beaglectl (windows)" -ForegroundColor Cyan
 Build-Beaglectl -Goos 'windows' -Output (Join-Path $publishDir 'beaglectl.exe')
+# The local daemon's tmux shim (FakeTmuxEnvironment): the same binary under the name tmux.exe.
+New-Item -ItemType Directory -Force -Path (Join-Path $publishDir 'tmux-shim') | Out-Null
+Copy-Item -Force (Join-Path $publishDir 'beaglectl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one

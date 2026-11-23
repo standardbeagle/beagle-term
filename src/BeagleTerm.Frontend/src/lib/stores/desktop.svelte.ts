@@ -39,6 +39,7 @@ import type { DaemonProcessLocation } from './process-attention';
 import { resolveNotificationTarget as resolveTarget, type NotificationTarget, type NotificationTargetDeps } from './notification-target';
 import type { FrontendNotification } from '$lib/types/notification-types';
 import { createInlinePtyDock } from './inline-pty-dock';
+import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
@@ -696,6 +697,21 @@ function createDesktopStore() {
       restore.dropInlinePty(sessionId);
       send('desktop:forgetAttachment', { id: sessionId });
     }
+  });
+  // Terminals an agent opened with the fake tmux (`tmux split-window`) shown as tiles (tmux-panes.ts).
+  const tmuxPanes = createTmuxPanes({
+    ctx,
+    findDaemonProcessOwner,
+    createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    splitPartner: (desktopId) => {
+      const d = desktops.find((x) => x.id === desktopId);
+      return d ? effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, splitPartnerOf(d)) : null;
+    },
+    splitWith,
+    renameProcess: (desktopId, processId, name) => proc.renameProcess(desktopId, processId, name),
+    daemonInstanceOf: (sessionManagerId) => sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
+    on,
+    flush: () => flushSync()
   });
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
@@ -1664,6 +1680,7 @@ function createDesktopStore() {
     unsubscribes.push(...subscribeLifecycleEvents());
     unsubscribes.push(...sessions.subscribe());
     unsubscribes.push(...subscribeInlineSpawnEvents());
+    unsubscribes.push(...tmuxPanes.subscribe());
     unsubscribes.push(...exec.subscribeTerminalEvents());
     unsubscribes.push(...hist.subscribeHistoryEvents());
     unsubscribes.push(...unverified.subscribe());

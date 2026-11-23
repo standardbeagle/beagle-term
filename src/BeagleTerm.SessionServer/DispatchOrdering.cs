@@ -209,6 +209,10 @@ internal static class DispatchOrdering
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",
             "process.resume");
+        // The fake tmux's panes (ProcessRpcHandler.Panes). A split creates a terminal and a list reads
+        // the registry: neither owns a stream. Changes to one pane stay in order against each other.
+        Add(Unordered, "pane.split", "pane.list");
+        Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
         // these may sit on a manager or process chain: that would block sm.exec / process.input for as
         // long as a client chose to wait.

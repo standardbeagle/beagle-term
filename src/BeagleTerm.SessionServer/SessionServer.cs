@@ -1262,6 +1262,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("process."):
                     await _processHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("pane."):
+                    await _processHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("desktop."):
                     await _desktopHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
