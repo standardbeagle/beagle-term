@@ -45,7 +45,7 @@ public sealed class DesktopProcessArgsTests
 
         var store = fixture.OpenStore();
 
-        Assert.Equal(11, store.GetSchemaVersion());
+        Assert.Equal(SessionStore.LatestSchemaVersion, store.GetSchemaVersion());
         var row = fixture.GetRawRow("desktop_processes", "id", "old-pty");
         Assert.NotNull(row);
         Assert.True(row!.ContainsKey("args_json"));

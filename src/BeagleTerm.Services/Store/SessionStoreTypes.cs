@@ -57,6 +57,13 @@ public sealed record Desktop
     /// </para>
     /// </summary>
     public DateTime? DetachedAt { get; init; }
+
+    /// <summary>
+    /// What was live and blocked in the desktop when it was closed, as the layout's JSON (see
+    /// <c>BeagleTerm.Layout.DesktopCloseSummary</c>). Opaque here; null while it is a tab, and for
+    /// a desktop detached before the summary existed.
+    /// </summary>
+    public string? CloseSummaryJson { get; init; }
 }
 
 /// <summary>

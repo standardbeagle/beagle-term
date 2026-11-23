@@ -13,7 +13,7 @@ import { environmentStore } from '$lib/stores/environment.svelte';
 import { getConnectionKind } from '$lib/utils/source';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
-import type { DesktopContext } from './desktop-shared';
+import type { DesktopContext, DesktopCloseSummary } from './desktop-shared';
 
 // --- Desktop construction ---
 
@@ -87,7 +87,7 @@ export function createDesktopCore(ctx: DesktopContext) {
    * This used to delete the desktop, which left its sessions running with nothing pointing at
    * them — work you could neither see nor stop. Ending work is `shutdownDesktop`.
    */
-  function closeDesktop(id: string) {
+  function closeDesktop(id: string, closeSummary?: DesktopCloseSummary) {
     const desktops = ctx.getDesktops();
     const idx = desktops.findIndex((d) => d.id === id);
     if (idx === -1) return;
@@ -121,15 +121,18 @@ export function createDesktopCore(ctx: DesktopContext) {
             id,
             name: detaching.name,
             detachedAt: new Date().toISOString(),
-            processCount: detaching.processes.length
+            processCount: detaching.processes.length,
+            closeSummary: closeSummary ?? null
           }
         ])
       ]);
     });
 
-    sendLayoutCommand('desktop:close', replacement
-      ? { id, replacementId: replacement.id, replacementName: replacement.name }
-      : { id });
+    sendLayoutCommand('desktop:close', {
+      id,
+      ...(replacement ? { replacementId: replacement.id, replacementName: replacement.name } : {}),
+      ...(closeSummary ? { closeSummary } : {})
+    });
   }
 
   /**

@@ -174,7 +174,12 @@ internal sealed class DesktopRpcHandler : RpcHandlerBase
 
     private object HandleDetach(JsonRpcRequest r)
     {
-        _layout.DetachDesktop(Id(r, "id"), OptionalId(r, "replacementId"), Text(r, "replacementName", MaxNameChars));
+        // What was live and blocked in it as it closed. Checked before anything is stored, like
+        // every other field: kinds are short identifiers, counts are bounded.
+        var summary = DesktopCloseSummary.Parse(r.GetParam("closeSummary"), out var summaryError);
+        if (summaryError is not null) throw new Invalid(summaryError);
+        _layout.DetachDesktop(Id(r, "id"), OptionalId(r, "replacementId"), Text(r, "replacementName", MaxNameChars),
+            summary);
         return Ok;
     }
 

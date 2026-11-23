@@ -241,9 +241,17 @@ internal sealed class LayoutHandler : IMessageHandler
     private Task HandleDetach(JsonElement p)
     {
         var id = Str(p, "id");
+        if (id is null) return Task.CompletedTask;
+        // What was live and blocked in it as it closed. A malformed summary is dropped, never a
+        // reason to refuse the close: the tab is already gone from the window, and the summary is
+        // a label on the Closed-here row.
+        var summary = DesktopCloseSummary.Parse(
+            p.TryGetProperty("closeSummary", out var s) ? s : null, out var summaryError);
+        if (summaryError is not null)
+            DiagnosticLog.Log($"[LayoutHandler] desktop:close {id}: close summary dropped ({summaryError})");
         // replacementId/replacementName: the stand-in tab the GUI rendered when this was its last
         // one, so the backend's replacement is that desktop rather than a second, unknown one.
-        return id is null ? Task.CompletedTask : _layout.DetachAsync(id, Str(p, "replacementId"), Str(p, "replacementName"));
+        return _layout.DetachAsync(id, Str(p, "replacementId"), Str(p, "replacementName"), summary);
     }
 
     /// <summary>Allowlisted <c>desktop:reattach:error</c> messages — both echo nothing but the outcome.</summary>

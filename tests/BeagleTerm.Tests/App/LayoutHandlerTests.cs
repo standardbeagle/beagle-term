@@ -363,6 +363,63 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal("gui-tab", layout.ActiveDesktopId);
     }
 
+    /// <summary>
+    /// B6a: the close carries what was live and blocked in the desktop, and the detached list
+    /// (desktop:restored) hands it back, so the Closed-here row can say "1 agent was working".
+    /// </summary>
+    [Fact]
+    public async Task Close_KeepsTheCloseSummary_AndRestoreReturnsIt()
+    {
+        _layout.GetLayout();
+        var second = _layout.CreateDesktop("B");
+
+        await Invoke("desktop:close", $$"""
+            { "id": "{{second}}",
+              "closeSummary": { "live": { "agent": 1, "terminal": 2, "task": 0 }, "blocked": { "agent": 1 } } }
+            """);
+        await Invoke("desktop:restore", """{ "correlationId": "r1" }""");
+
+        var msg = Last();
+        Assert.Equal("desktop:restored", msg.Type);
+        var desktop = msg.Payload.GetProperty("desktops").EnumerateArray()
+            .Single(d => d.GetProperty("id").GetString() == second);
+        var summary = desktop.GetProperty("closeSummary");
+        Assert.Equal(1, summary.GetProperty("live").GetProperty("agent").GetInt32());
+        Assert.Equal(2, summary.GetProperty("live").GetProperty("terminal").GetInt32());
+        // A zero count is not stored: an absent kind means zero.
+        Assert.False(summary.GetProperty("live").TryGetProperty("task", out _));
+        Assert.Equal(1, summary.GetProperty("blocked").GetProperty("agent").GetInt32());
+
+        // An attached desktop has none.
+        var attached = msg.Payload.GetProperty("desktops").EnumerateArray()
+            .First(d => d.GetProperty("id").GetString() != second);
+        Assert.False(attached.TryGetProperty("closeSummary", out var none) && none.ValueKind != JsonValueKind.Null);
+    }
+
+    /// <summary>
+    /// The tab has already left the window when desktop:close is sent, so a summary the backend
+    /// cannot accept must never refuse the close: the desktop is detached without one.
+    /// </summary>
+    [Theory]
+    [InlineData("""[1, 2]""")]
+    [InlineData("""{ "live": { "Agent!": 1 } }""")]
+    [InlineData("""{ "live": { "agent": -1 } }""")]
+    [InlineData("""{ "live": { "agent": 1.5 } }""")]
+    [InlineData("""{ "blocked": { "agent": 100001 } }""")]
+    [InlineData("""{ "live": "agent" }""")]
+    public async Task Close_WithAMalformedSummary_StillDetaches_WithoutOne(string summaryJson)
+    {
+        _layout.GetLayout();
+        var second = _layout.CreateDesktop("B");
+
+        await Invoke("desktop:close", $$"""{ "id": "{{second}}", "correlationId": "c1", "closeSummary": {{summaryJson}} }""");
+
+        Assert.Equal("desktop:close:result", Last().Type);
+        var detached = Assert.Single(_layout.GetLayout().Desktops, d => d.Id == second);
+        Assert.NotNull(detached.DetachedAt);
+        Assert.Null(detached.CloseSummary);
+    }
+
     [Fact]
     public async Task Reattach_BringsADetachedDesktopBack()
     {

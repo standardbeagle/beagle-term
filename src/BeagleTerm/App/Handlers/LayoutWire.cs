@@ -61,6 +61,9 @@ internal static class LayoutWire
         // Null while the desktop is a tab. The GUI splits on this: attached desktops are tabs,
         // detached ones are the reconnect list.
         detachedAt = d.DetachedAt?.ToString("O"),
+        // What was live and blocked in it when it was closed: { live: { kind: n }, blocked: { kind: n } }.
+        // Null while it is a tab, and for a desktop detached before this was recorded.
+        closeSummary = d.CloseSummary is { } summary ? new { live = summary.Live, blocked = summary.Blocked } : null,
         processes = d.Processes.Select(p => new
         {
             id = p.Id,

@@ -89,6 +89,56 @@ describe('closing a desktop detaches it', () => {
     expect(sent('closeSession')).toHaveLength(0);
   });
 
+  /**
+   * B6a: the close carries what was live and blocked in the desktop, so the Closed-here row can
+   * say "1 agent was working" about a desktop whose children are no longer in memory.
+   */
+  it('sends the close summary with the close and keeps it on the detached entry', () => {
+    restore([
+      attachedDesktop(),
+      attachedDesktop({ id: 'd-two', name: 'Two', isActive: false, foregroundProcessId: null })
+    ]);
+    const summary = { live: { agent: 1, terminal: 2 }, blocked: { agent: 1 } };
+
+    desktopStore.closeDesktop('d-two', summary);
+
+    expect(sent('desktop:close')).toEqual([expect.objectContaining({ id: 'd-two', closeSummary: summary })]);
+    expect(desktopStore.detachedDesktops[0]).toMatchObject({ id: 'd-two', closeSummary: summary });
+  });
+
+  it('a close with no summary sends none', () => {
+    restore([
+      attachedDesktop(),
+      attachedDesktop({ id: 'd-two', name: 'Two', isActive: false, foregroundProcessId: null })
+    ]);
+
+    desktopStore.closeDesktop('d-two');
+
+    expect(sent('desktop:close')[0]).not.toHaveProperty('closeSummary');
+    expect(desktopStore.detachedDesktops[0].closeSummary).toBeNull();
+  });
+
+  it('reads the stored close summary back from the layout', () => {
+    const closeSummary = { live: { agent: 1 }, blocked: {} };
+    restore([
+      attachedDesktop(),
+      attachedDesktop({
+        id: 'd-old', name: 'Yesterday', isActive: false, foregroundProcessId: null,
+        detachedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), closeSummary
+      }),
+      attachedDesktop({
+        id: 'd-older', name: 'Last week', isActive: false, foregroundProcessId: null,
+        detachedAt: new Date(Date.now() - 7 * 86_400_000).toISOString()
+      })
+    ]);
+
+    expect(desktopStore.detachedDesktops).toEqual([
+      expect.objectContaining({ id: 'd-old', closeSummary }),
+      // Detached before the summary existed: no summary, not an empty one.
+      expect.objectContaining({ id: 'd-older', closeSummary: null })
+    ]);
+  });
+
   it('renders detached desktops from the layout as the reconnect list, not as tabs', () => {
     restore([
       attachedDesktop(),

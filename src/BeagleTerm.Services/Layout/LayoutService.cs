@@ -66,6 +66,8 @@ public sealed class LayoutService
         public DesktopLayout? Layout { get; set; }
         /// <summary>When this desktop stopped being a tab, or null while it is one.</summary>
         public DateTime? DetachedAt { get; set; }
+        /// <summary>What was live and blocked in it when it was closed; null while it is a tab.</summary>
+        public DesktopCloseSummary? CloseSummary { get; set; }
         /// <summary>
         /// The <c>is_active</c> flag as last read from (or written to) the store. Written back
         /// unchanged when this process's active desktop has not moved, so a persist never
@@ -189,7 +191,14 @@ public sealed class LayoutService
     /// the GUI — which does not consume the layout broadcast — is left with an id the backend
     /// never heard of, or with no desktop at all.
     /// </param>
-    public void DetachDesktop(string id, string? replacementId = null, string? replacementName = null)
+    /// <param name="closeSummary">
+    /// What was live and blocked in the desktop as it closed, counted by the GUI (the only side
+    /// that holds activity state). Kept on the row and returned with the detached list, so the
+    /// Closed-here row can say what was going on there. A repeat detach keeps the first one, as it
+    /// keeps the first detach time: the second close of a desktop that is already away saw nothing.
+    /// </param>
+    public void DetachDesktop(string id, string? replacementId = null, string? replacementName = null,
+        DesktopCloseSummary? closeSummary = null)
     {
         lock (_lock)
         {
@@ -198,6 +207,7 @@ public sealed class LayoutService
             if (idx < 0 || _desktops[idx].DetachedAt is not null) return;
 
             _desktops[idx].DetachedAt = DateTime.UtcNow;
+            _desktops[idx].CloseSummary = closeSummary;
             HandOverActiveLocked(id, idx);
 
             // A desktop still exists here — it is only detached — so this creates one to show
@@ -230,6 +240,9 @@ public sealed class LayoutService
             if (entry is null || entry.DetachedAt is null) return false;
 
             entry.DetachedAt = null;
+            // The summary described the desktop while it was away. Back as a tab, its children are
+            // live again and are read from the page; a stale "was working" must not outlive that.
+            entry.CloseSummary = null;
             _activeDesktopId = id;
             PersistLocked();
             return true;
@@ -713,6 +726,7 @@ public sealed class LayoutService
                     Name = d.Name,
                     CreatedAt = d.CreatedAt,
                     DetachedAt = d.DetachedAt,
+                    CloseSummary = DesktopCloseSummary.FromJson(d.CloseSummaryJson),
                     StoredIsActive = d.IsActive,
                 };
                 foreach (var p in rows.Processes[d.Id])
@@ -832,7 +846,7 @@ public sealed class LayoutService
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d), attachments, d.DetachedAt));
+                EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
@@ -911,6 +925,7 @@ public sealed class LayoutService
                     CreatedAt = d.CreatedAt,
                     UpdatedAt = DateTime.UtcNow,
                     DetachedAt = d.DetachedAt,
+                    CloseSummaryJson = d.CloseSummary?.ToJson(),
                 });
                 writtenActive.Add((d, isActive));
                 _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));

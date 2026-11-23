@@ -19,7 +19,7 @@ import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
-  type PendingOverlayRestore, type DetachedDesktop, type TabState,
+  type PendingOverlayRestore, type DetachedDesktop, type DesktopCloseSummary, type TabState,
   fallbackForegroundProcessId, successorForegroundProcessId, endExecution } from './desktop-shared';
 import { turnIndex, ptyWorkKey } from './turn-index.svelte';
 import { restoreResults } from './restore-results.svelte';
@@ -763,7 +763,7 @@ function createDesktopStore() {
    * could light nothing but the OS, and clearing is keyed on activating the tab it no longer has.
    * The chat raises it again the moment the desktop is back and still blocked.
    */
-  function closeDesktop(id: string) {
+  function closeDesktop(id: string, closeSummary?: DesktopCloseSummary) {
     const desktop = desktops.find((d) => d.id === id);
     if (desktop) {
       restore.rememberDetached(desktop);
@@ -774,7 +774,7 @@ function createDesktopStore() {
     // appendOutputToExecution). The dock and the split stay: they are how the desktop is shown,
     // and a reattach brings back the same processes under the same ids.
     clearDesktopUnread(id);
-    core.closeDesktop(id);
+    core.closeDesktop(id, closeSummary);
   }
 
   function clearDesktopUnread(id: string) {

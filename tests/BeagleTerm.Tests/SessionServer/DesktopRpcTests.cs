@@ -118,6 +118,55 @@ public class DesktopRpcTests : IAsyncLifetime
         Assert.False(unknown.GetProperty("known").GetBoolean());
     }
 
+    /// <summary>
+    /// B6a: production desktops live in the daemon, so the close summary crosses desktop.detach
+    /// and comes back on desktop.list. A reattach clears it.
+    /// </summary>
+    [Fact]
+    public async Task Detach_KeepsTheCloseSummary_AndListReturnsIt_UntilReattach()
+    {
+        await SendAsync("desktop.create", new { id = "sum" });
+        await SendAsync("desktop.create", new { id = "other" });
+
+        var reply = await SendAsync("desktop.detach", new
+        {
+            id = "sum",
+            closeSummary = new
+            {
+                live = new Dictionary<string, int> { ["agent"] = 1, ["inline-pty"] = 2 },
+                blocked = new Dictionary<string, int> { ["agent"] = 1 },
+            },
+        });
+        Assert.False(reply.TryGetProperty("error", out _));
+
+        var summary = (await DesktopAsync("sum")).GetProperty("closeSummary");
+        Assert.Equal(1, summary.GetProperty("live").GetProperty("agent").GetInt32());
+        Assert.Equal(2, summary.GetProperty("live").GetProperty("inline-pty").GetInt32());
+        Assert.Equal(1, summary.GetProperty("blocked").GetProperty("agent").GetInt32());
+
+        await SendAsync("desktop.reattach", new { id = "sum" });
+        var cleared = (await DesktopAsync("sum")).TryGetProperty("closeSummary", out var after)
+            && after.ValueKind != JsonValueKind.Null;
+        Assert.False(cleared);
+    }
+
+    /// <summary>A malformed summary is refused before anything is stored: the desktop stays a tab.</summary>
+    [Fact]
+    public async Task Detach_WithAMalformedSummary_IsRefused_AndDetachesNothing()
+    {
+        await SendAsync("desktop.create", new { id = "bad" });
+        await SendAsync("desktop.create", new { id = "other" });
+
+        var response = await SendAsync("desktop.detach",
+            JsonDocument.Parse("""{"id":"bad","closeSummary":{"live":{"Agent!":1}}}""").RootElement);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.DoesNotContain("Agent!", response.GetProperty("error").GetProperty("message").GetString());
+        var stillATab = !(await DesktopAsync("bad")).TryGetProperty("detachedAt", out var detachedAt)
+            || detachedAt.ValueKind != JsonValueKind.String;
+        Assert.True(stillATab);
+    }
+
     [Fact]
     public async Task Shutdown_ForgetsTheDesktopAndItsRows()
     {

@@ -23,7 +23,7 @@ internal interface IDesktopBackend
     /// <summary>One desktop wherever its owner is, or null when none is known by that id.</summary>
     Task<DesktopSnapshot?> FindDesktopAsync(string id);
     Task CreateAsync(string? host, string? name, string? id);
-    Task DetachAsync(string id, string? replacementId, string? replacementName);
+    Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
     /// <summary>Forgets the desktop's rows. Stopping its work is the caller's job and comes first.</summary>
     Task ShutdownAsync(string id, DesktopSnapshot? expected);
@@ -56,8 +56,8 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     public Task CreateAsync(string? host, string? name, string? id) { layout.CreateDesktop(name, id); return Task.CompletedTask; }
-    public Task DetachAsync(string id, string? replacementId, string? replacementName)
-    { layout.DetachDesktop(id, replacementId, replacementName); return Task.CompletedTask; }
+    public Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null)
+    { layout.DetachDesktop(id, replacementId, replacementName, closeSummary); return Task.CompletedTask; }
 
     public Task<ReattachResult> ReattachAsync(string id)
     {
@@ -253,10 +253,11 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         _activeId = made;
     }
 
-    public async Task DetachAsync(string id, string? replacementId, string? replacementName)
+    public async Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null)
     {
         var host = OwnerOfDesktop(id);
-        await CallAsync(host, "desktop.detach", new { id, replacementId, replacementName }).ConfigureAwait(false);
+        // An older daemon ignores `closeSummary`; its Closed-here row then simply has no summary.
+        await CallAsync(host, "desktop.detach", new { id, replacementId, replacementName, closeSummary }).ConfigureAwait(false);
         if (replacementId is not null) _desktopHost.TryAdd(replacementId, host);
         if (_activeId == id) _activeId = null;
     }

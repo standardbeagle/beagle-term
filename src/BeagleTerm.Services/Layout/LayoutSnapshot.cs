@@ -33,7 +33,10 @@ public sealed record DesktopSnapshot(
     // When this desktop stopped being a tab, or null while it is one. The GUI renders attached
     // desktops as tabs and detached ones in the reconnect list; the timestamp is what lets that
     // list say how long ago.
-    DateTime? DetachedAt = null);
+    DateTime? DetachedAt = null,
+    // What was live and blocked in it when it was closed, by kind ("closed 2h ago · 1 agent was
+    // working"). Null while it is a tab, and for a desktop detached before this was recorded.
+    DesktopCloseSummary? CloseSummary = null);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.

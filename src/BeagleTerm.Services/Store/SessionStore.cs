@@ -275,14 +275,15 @@ public sealed class SessionStore : IDisposable
     public void UpsertDesktop(Desktop desktop)
     {
         const string sql = """
-            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at)
-            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt)
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 sort_order = excluded.sort_order,
                 is_active = excluded.is_active,
                 updated_at = excluded.updated_at,
-                detached_at = excluded.detached_at
+                detached_at = excluded.detached_at,
+                close_summary_json = excluded.close_summary_json
             """;
 
         lock (_connectionLock)
@@ -297,6 +298,7 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@updatedAt", desktop.UpdatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@detachedAt",
                 (object?)desktop.DetachedAt?.ToString("o") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@closeSummary", (object?)desktop.CloseSummaryJson ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1088,6 +1090,7 @@ public sealed class SessionStore : IDisposable
             CreatedAt = GetTimestamp(reader, "created_at"),
             UpdatedAt = GetTimestamp(reader, "updated_at"),
             DetachedAt = GetNullableTimestamp(reader, "detached_at"),
+            CloseSummaryJson = GetNullableString(reader, "close_summary_json"),
         };
     }
 
@@ -1390,6 +1393,14 @@ public sealed class SessionStore : IDisposable
         // installed build unable to read the database.
         (11, """
             ALTER TABLE desktop_processes ADD COLUMN args_json TEXT;
+            """),
+
+        // What was live and blocked in a desktop when it was closed, by kind, so the Closed-here
+        // row can say "1 agent was working" about a desktop whose children are no longer in the
+        // page's memory. A JSON object the layout keeps opaque to SQL. Additive and nullable: a
+        // desktop detached before this reads as "no summary recorded".
+        (12, """
+            ALTER TABLE desktops ADD COLUMN close_summary_json TEXT;
             """),
     ];
 }

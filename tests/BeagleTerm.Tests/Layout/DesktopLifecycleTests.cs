@@ -229,4 +229,92 @@ public sealed class DesktopLifecycleTests : IDisposable
         Assert.Contains(layout.Desktops, d => d.Id == a);
         Assert.Contains(layout.Desktops, d => d.Id == b);
     }
+
+    // -- The close summary (B6a) ---------------------------------------------
+
+    private static DesktopCloseSummary Summary(int liveAgents, int blockedAgents = 0) => new(
+        new Dictionary<string, int> { ["agent"] = liveAgents, ["terminal"] = 2 },
+        blockedAgents > 0 ? new Dictionary<string, int> { ["agent"] = blockedAgents } : new Dictionary<string, int>());
+
+    /// <summary>
+    /// A detached desktop's children are not in the page's memory, so what was going on in it when
+    /// it closed has to be stored: "closed 2h ago · 1 agent was working" reads it back.
+    /// </summary>
+    [Fact]
+    public void Detach_KeepsTheCloseSummary_AcrossARestart()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+
+        svc.DetachDesktop(second, closeSummary: Summary(liveAgents: 1, blockedAgents: 1));
+
+        var summary = Find(new LayoutService(_store).GetLayout(), second)!.CloseSummary;
+        Assert.NotNull(summary);
+        Assert.Equal(1, summary!.Live["agent"]);
+        Assert.Equal(2, summary.Live["terminal"]);
+        Assert.Equal(1, summary.Blocked["agent"]);
+    }
+
+    /// <summary>
+    /// Every mutation re-reads and rewrites the desktop rows. A rename of ANOTHER desktop, or of
+    /// this one, must carry the summary through rather than writing it back as null.
+    /// </summary>
+    [Fact]
+    public void LaterMutations_DoNotEraseTheSummary()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+        svc.DetachDesktop(second, closeSummary: Summary(liveAgents: 1));
+
+        var other = new LayoutService(_store);
+        other.CreateDesktop("Third");
+        other.RenameDesktop(second, "Renamed");
+        other.ReorderDesktop(0, 1);
+
+        Assert.Equal(1, Find(new LayoutService(_store).GetLayout(), second)!.CloseSummary!.Live["agent"]);
+    }
+
+    [Fact]
+    public void Reattach_ClearsTheSummary_BecauseItDescribedTheDesktopWhileItWasAway()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+        svc.DetachDesktop(second, closeSummary: Summary(liveAgents: 1));
+
+        Assert.True(svc.ReattachDesktop(second));
+
+        Assert.Null(Find(new LayoutService(_store).GetLayout(), second)!.CloseSummary);
+    }
+
+    /// <summary>
+    /// A second close of a desktop that is already away saw nothing of it; like the detach time,
+    /// the summary of the first close stands.
+    /// </summary>
+    [Fact]
+    public void ARepeatDetach_KeepsTheFirstSummary()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+        svc.DetachDesktop(second, closeSummary: Summary(liveAgents: 3));
+
+        svc.DetachDesktop(second, closeSummary: Summary(liveAgents: 0));
+
+        Assert.Equal(3, Find(svc.GetLayout(), second)!.CloseSummary!.Live["agent"]);
+    }
+
+    [Fact]
+    public void ADetachWithoutASummary_ReadsAsNone()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+
+        svc.DetachDesktop(second);
+
+        Assert.Null(Find(new LayoutService(_store).GetLayout(), second)!.CloseSummary);
+    }
 }

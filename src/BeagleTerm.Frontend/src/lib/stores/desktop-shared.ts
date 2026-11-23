@@ -279,6 +279,21 @@ export interface PendingOverlayRestore {
 }
 
 /**
+ * What was going on in a desktop as it was closed: how many of its children were live, and how
+ * many were blocked on the user, each counted by node kind (`agent`, `terminal`, `process`,
+ * `task`, ...). Sent with `desktop:close`, kept by the layout on the desktop row, and returned as
+ * `closeSummary` on each detached desktop of `desktop:restored`. Past tense by construction: a
+ * detached desktop's children are not in memory, so nothing updates it while the desktop is away.
+ *
+ * The backend checks the shape only — kinds match `^[a-z][a-zA-Z0-9-]{0,31}$`, at most 16 per
+ * bucket, counts are integers 0..100000 — and drops zero counts, so an absent kind means zero.
+ */
+export interface DesktopCloseSummary {
+  live: Record<string, number>;
+  blocked: Record<string, number>;
+}
+
+/**
  * A desktop that is no longer a tab but still exists, with everything it owns and its sessions
  * still running in the daemon. The reconnect list.
  */
@@ -289,6 +304,8 @@ export interface DetachedDesktop {
   detachedAt: string;
   /** How much is still running on it — what makes shutting it down a considered decision. */
   processCount: number;
+  /** What was live and blocked in it when it was closed; null when none was recorded. */
+  closeSummary?: DesktopCloseSummary | null;
   /**
    * A `desktop:reattach` is in flight. The entry stays in the list until the reply renders the
    * desktop as a tab: removing it early left the id in neither list, which the OverlayManager
