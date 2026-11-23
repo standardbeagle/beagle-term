@@ -279,5 +279,11 @@ describe('the rail keys (spec §5.1)', () => {
     await settle();
     expect(e.defaultPrevented).toBe(false);
     expect(sent('desktop:close')).toEqual([]);
+    // Esc ends the rename and puts the keyboard back on the row, not on <body>.
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(host!.querySelector('.tab-rename-input')).toBeNull();
+    expect(document.activeElement).toBe(row('desktop:dB'));
   });
 });

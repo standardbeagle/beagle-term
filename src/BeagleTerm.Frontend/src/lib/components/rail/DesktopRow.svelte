@@ -122,6 +122,16 @@
   let renaming = $state(false);
   let renameValue = $state('');
   let renameInput = $state<HTMLInputElement | undefined>();
+  let rowEl: HTMLDivElement | undefined = $state();
+
+  /** The rename field is gone: a keyboard user who was in it is back on the row, not on <body>. */
+  function endRename() {
+    renaming = false;
+    void tick().then(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body) rowEl?.focus();
+    });
+  }
 
   const processCount = $derived(desktop.processes.length);
   const initials = $derived(monogram(desktop.name));
@@ -175,7 +185,7 @@
     if (!renaming) return;
     const trimmed = renameValue.trim();
     if (trimmed) onRename(trimmed);
-    renaming = false;
+    endRename();
   }
 
   function handleRenameKeydown(e: KeyboardEvent) {
@@ -184,7 +194,8 @@
       commitRename();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      renaming = false;
+      e.stopPropagation();
+      endRename();
     }
   }
 
@@ -204,6 +215,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
+  bind:this={rowEl}
   class="card tab"
   class:active={isActive}
   class:needs-input={needsInput}

@@ -279,7 +279,7 @@
     padding: 3px 2px;
     cursor: pointer;
     text-align: left;
-    color: var(--text-secondary, #bbb);
+    color: var(--text-primary);
   }
 
   .detached-title {
@@ -384,7 +384,7 @@
     padding: 3px 2px;
     cursor: pointer;
     text-align: left;
-    color: var(--text-secondary, #bbb);
+    color: var(--text-primary);
   }
 
   .host-title {

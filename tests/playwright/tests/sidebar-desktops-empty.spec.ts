@@ -76,7 +76,10 @@ test('the rail says it is loading, then that it failed, and Retry brings the des
     await expect(empty).toBeVisible({ timeout: 15_000 });
     await expect(empty).toContainText('Loading desktops…');
     await expect(empty.locator('.sidebar-retry')).toHaveCount(0);
-    expect(control.requests, 'desktop:restore was never seen: the route did not match the app socket').toBeGreaterThan(0);
+    // The loading state renders before the socket is up, so the request may still be on its way.
+    await expect
+      .poll(() => control.requests, { message: 'desktop:restore was never seen: the route did not match the app socket', timeout: 15_000 })
+      .toBeGreaterThan(0);
     // The header is there while the list is empty: the Sessions lens, selected, and New.
     await expect(sessionsLens(page)).toHaveAttribute('aria-selected', 'true');
     await expect(rail.locator('.tab-new')).toBeVisible();
