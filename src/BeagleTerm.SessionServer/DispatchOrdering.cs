@@ -283,6 +283,9 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.CapabilityMethods.List,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample);
 
+        // Each save writes a file under a fresh name and touches nothing shared: no chain.
+        Add(Unordered, BeagleTerm.Capabilities.PasteCapabilityMethods.SaveImage);
+
         return p;
     }
 

@@ -19,6 +19,9 @@ public static class CapabilityIds
 
     /// <summary>Live process metrics, read on the host that runs the processes.</summary>
     public const string ProcessInfo = "procinfo";
+
+    /// <summary>Clipboard content too big or too binary to type: stored on the host, handed over by path.</summary>
+    public const string Paste = "paste";
 }
 
 /// <summary>

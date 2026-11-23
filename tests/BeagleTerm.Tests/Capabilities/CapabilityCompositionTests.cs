@@ -13,7 +13,8 @@ public class CapabilityCompositionTests
 
         var response = await composition.Catalog.ListAsync(CancellationToken.None);
 
-        Assert.Equal(4, response.Capabilities.Count);
+        Assert.Equal(5, response.Capabilities.Count);
+        Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.Paste);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.ProcessInfo);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.FileTree);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.Git);

@@ -15,6 +15,7 @@ import { typographyStore } from '$lib/theme/typography.svelte';
 import { isTerminalCopyChord, isTerminalPasteChord, unclaimedTerminalKey } from './terminal-focus';
 import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
+import { pastedImage } from './terminal-image-paste';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
@@ -82,6 +83,12 @@ export interface PtyContextListener {
    * `window.open` — a bare WebView in the desktop window.
    */
   onLink?: (uri: string) => void;
+  /**
+   * An image was pasted with no text beside it (a screenshot). The terminal's owner stores it on
+   * the terminal's host and pastes the path (terminal-image-paste.ts). Without it, the paste does
+   * what it always did: xterm pastes the clipboard's text, of which there is none.
+   */
+  onImagePaste?: (image: File) => void;
 }
 
 export function createPtyInstance(
@@ -269,6 +276,19 @@ export function createPtyInstance(
     }
   };
   container.addEventListener('keydown', onUnclaimedKey);
+
+  // Capture phase, ahead of xterm's own paste handler on its textarea: an image-only clipboard is
+  // taken here, anything with text goes on to xterm unchanged.
+  const onImagePaste = context?.onImagePaste;
+  const onPaste = (event: ClipboardEvent) => {
+    if (!onImagePaste) return;
+    const image = pastedImage(event.clipboardData);
+    if (!image) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onImagePaste(image);
+  };
+  container.addEventListener('paste', onPaste, true);
   const disposeTestExposure = exposeTerminalForTests(terminal);
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
@@ -280,6 +300,7 @@ export function createPtyInstance(
     gpuRenderer: renderer,
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
+      container.removeEventListener('paste', onPaste, true);
       unregisterTheme();
       disposeTestExposure();
       renderer.release();

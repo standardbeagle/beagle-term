@@ -13,7 +13,8 @@ internal sealed class CapabilityComposition : IDisposable
         FileTreeRpcHandler fileTree,
         GitRpcHandler git,
         DbRpcHandler db,
-        ProcessInfoRpcHandler processInfo)
+        ProcessInfoRpcHandler processInfo,
+        PasteRpcHandler paste)
     {
         Catalog = catalog;
         Capabilities = capabilities;
@@ -21,6 +22,7 @@ internal sealed class CapabilityComposition : IDisposable
         Git = git;
         Db = db;
         ProcessInfo = processInfo;
+        Paste = paste;
     }
 
     public CapabilityCatalog Catalog { get; }
@@ -29,6 +31,7 @@ internal sealed class CapabilityComposition : IDisposable
     public GitRpcHandler Git { get; }
     public DbRpcHandler Db { get; }
     public ProcessInfoRpcHandler ProcessInfo { get; }
+    public PasteRpcHandler Paste { get; }
 
     public static CapabilityComposition Create()
     {
@@ -38,10 +41,13 @@ internal sealed class CapabilityComposition : IDisposable
             Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "task-worktrees.json")));
         var db = new DbRpcHandler();
         var processInfo = new ProcessInfoRpcHandler();
+        var paste = new PasteRpcHandler(
+            Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "pasted-images"));
         catalog.Register(fileTree);
         catalog.Register(git);
         catalog.Register(db);
         catalog.Register(processInfo);
+        catalog.Register(paste);
 
         return new CapabilityComposition(
             catalog,
@@ -49,7 +55,8 @@ internal sealed class CapabilityComposition : IDisposable
             fileTree,
             git,
             db,
-            processInfo);
+            processInfo,
+            paste);
     }
 
     public void Dispose()

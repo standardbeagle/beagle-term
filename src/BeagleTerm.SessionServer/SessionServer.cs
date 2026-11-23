@@ -92,7 +92,7 @@ public sealed class SessionServer : IAsyncDisposable
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
             _processHandler, _operationHandler, _desktopHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
-            _capabilities.Db, _capabilities.ProcessInfo,
+            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste,
         ];
         return new[] { "health", "auth", "server.shutdown" }
             .Concat(handlers.SelectMany(h => h.RegisteredMethods));
@@ -1255,6 +1255,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("procinfo."):
                     await _capabilities.ProcessInfo.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("paste."):
+                    await _capabilities.Paste.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("process."):
                     await _processHandler.HandleAsync(m, client, request, cancellationToken);

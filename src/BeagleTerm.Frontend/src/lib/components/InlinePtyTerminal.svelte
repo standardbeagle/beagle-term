@@ -31,6 +31,7 @@
    */
   import { onMount } from 'svelte';
   import { openPage } from '$lib/stores/browser-open';
+  import { imagePasteText } from '$lib/stores/image-paste';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { ptyReattach } from '$lib/stores/pty-reattach';
@@ -547,6 +548,15 @@
         // A link printed on a remote host (a dev server's "Local: http://localhost:5173") is that
         // host's address: forwarded first, then opened in the user's browser.
         onLink: (uri) => { void openPage({ url: uri, sessionManagerId, processId: processId ?? attachSessionId }); },
+        // A screenshot pasted here goes to this terminal's host; its path is what the program gets.
+        onImagePaste: (image) => {
+          // A reattached terminal knows only its process; the desktop says whose it is.
+          const source = processId ?? attachSessionId;
+          const owner = sessionManagerId ?? (source ? desktopStore.sessionManagerOfSource(source) : undefined);
+          void imagePasteText(image, owner).then((text) => {
+            if (text && pty && !destroyed) pty.terminal.paste(text);
+          });
+        },
       });
       watchGpuVisibility();
 
