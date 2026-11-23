@@ -15,6 +15,8 @@ import { typographyStore } from '$lib/theme/typography.svelte';
 import { isTerminalCopyChord, isTerminalPasteChord, unclaimedTerminalKey } from './terminal-focus';
 import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
+import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-enter';
+import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedImage } from './terminal-image-paste';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -231,6 +233,16 @@ export function createPtyInstance(
     // the event: a paste then arrives through the browser's native `paste` event on xterm's
     // textarea, multiline included, and a copy is done by the listener below.
     if (isTerminalPasteChord(event) || isTerminalCopyChord(event)) return false;
+    // xterm sends `\r` for Shift+Enter — indistinguishable from Enter, so Claude Code submitted
+    // instead of breaking the line. Send Alt+Enter, as its /terminal-setup does (terminal-shift-enter.ts).
+    const mode = shiftEnterMode();
+    const shiftEnter = shiftEnterSequence(event, mode);
+    if (shiftEnter !== null) {
+      event.preventDefault();
+      terminal.input(shiftEnter, true);
+      return false;
+    }
+    if (isShiftEnterCompanion(event, mode)) return false;
     // Prompt jump scrolls the shell's own scrollback. A full-screen program (alternate screen) has
     // none to jump through and may bind the chord itself, so there it is the program's key.
     if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey &&
