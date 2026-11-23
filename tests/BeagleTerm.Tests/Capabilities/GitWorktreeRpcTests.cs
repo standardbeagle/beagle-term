@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.Capabilities;
 /// Worktree and branch RPCs against real git: the cleanup refusals are the feature, so they are
 /// proven with real dirty trees, not a faked runner.
 /// </summary>
-public sealed class GitWorktreeRpcTests : IDisposable
+public sealed partial class GitWorktreeRpcTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-wt-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly string _main;
@@ -88,9 +88,9 @@ public sealed class GitWorktreeRpcTests : IDisposable
 
         string Paths(JsonElement d) => string.Join(",", d.GetProperty("files").EnumerateArray()
             .Select(f => f.GetProperty("path").GetString()).OrderBy(x => x));
-        Assert.Equal("only-a.txt", Paths(await Ok(GitCapabilityMethods.DiffSinceBase, new { cwd = a, @base = "trunk" })));
+        Assert.Equal("only-a.txt", Paths(await Ok(GitCapabilityMethods.ChangesSinceBase, new { cwd = a, @base = "trunk" })));
         // Committed AND uncommitted work show, and tracked-file edits count.
-        Assert.Equal("a.txt,only-b.txt", Paths(await Ok(GitCapabilityMethods.DiffSinceBase, new { cwd = b, @base = "trunk" })));
+        Assert.Equal("a.txt,only-b.txt", Paths(await Ok(GitCapabilityMethods.ChangesSinceBase, new { cwd = b, @base = "trunk" })));
 
         var list = await Ok(GitCapabilityMethods.WorktreeList, new { cwd = _main });
         Assert.Equal(3, list.GetProperty("worktrees").GetArrayLength());
@@ -228,7 +228,8 @@ public sealed class GitWorktreeRpcTests : IDisposable
     {
         Assert.NotNull(Error(await Call(GitCapabilityMethods.WorktreeAdd, new { cwd = _main, path = Wt("opt"), branch = "ok", @base = baseRef })));
         Assert.NotNull(Error(await Call(GitCapabilityMethods.BranchCreate, new { cwd = _main, name = "ok2", @base = baseRef })));
-        Assert.NotNull(Error(await Call(GitCapabilityMethods.DiffSinceBase, new { cwd = _main, @base = baseRef })));
+        Assert.NotNull(Error(await Call(GitCapabilityMethods.DiffSinceBase, new { cwd = _main, @base = baseRef, path = "a.txt" })));
+        Assert.NotNull(Error(await Call(GitCapabilityMethods.ChangesSinceBase, new { cwd = _main, @base = baseRef })));
     }
 
     [Fact]

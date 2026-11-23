@@ -160,22 +160,229 @@ public sealed partial class GitStatusService : GitServiceBase
     }
 
     /// <summary>
-    /// What a branch has changed since it left <paramref name="baseRef"/>: the working tree against the
-    /// merge-base, so committed and uncommitted work both show. Null when the two share no history.
+    /// At most this many paths go into one inventory reply, files first and then untracked, in
+    /// git's order. The totals still describe the whole listing.
     /// </summary>
-    public async Task<(string MergeBase, GitDiffResult Diff)?> GetDiffSinceBase(
-        string dir, string baseRef, string? path = null, CancellationToken ct = default)
+    public const int MaxListedPaths = 2000;
+
+    /// <summary>
+    /// The patch of ONE path since the branch left <paramref name="baseRef"/>: the working tree
+    /// against the merge-base, so committed and uncommitted work both show. Passing the rename
+    /// source as <paramref name="oldPath"/> lets git pair the two into one rename patch.
+    /// </summary>
+    /// <remarks>
+    /// The answer is typed: <c>no-merge-base</c> only when git says the two share no history,
+    /// <c>git-failed</c> with an allowlisted reason for anything else that went wrong, and
+    /// <see cref="GitPatchSinceBase.Partial"/> when this one patch hit the output cap. A path that
+    /// no longer differs is <c>ok</c> with no files. Paths are root-relative and taken literally
+    /// (<c>:(literal)</c>), so no pathspec magic in a name can widen the request.
+    /// </remarks>
+    public async Task<GitPatchSinceBase> GetDiffSinceBase(
+        string dir, string baseRef, string? path = null, string? oldPath = null, CancellationToken ct = default)
     {
         RequireNonOption(baseRef, nameof(baseRef));
+        var (sha, failure) = await MergeBaseAsync(dir, baseRef, ct).ConfigureAwait(false);
+        if (sha is null) return new GitPatchSinceBase { Result = failure!.Value.Result, Reason = failure.Value.Reason };
+
+        var args = new List<string> { "diff", "--no-color", "--no-ext-diff", "-M", sha, "--" };
+        if (!string.IsNullOrEmpty(oldPath)) args.Add(LiteralPathspec(oldPath));
+        if (!string.IsNullOrEmpty(path)) args.Add(LiteralPathspec(path));
+        var result = await RunGitAsync(args, dir, ct).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            return new GitPatchSinceBase { Result = GitSinceBaseResult.GitFailed, Reason = FailureReason(result, GitSinceBaseFailure.DiffFailed), MergeBase = sha };
+        return new GitPatchSinceBase
+        {
+            Result = GitSinceBaseResult.Ok,
+            MergeBase = sha,
+            Diff = ParseDiffOutput(result.Stdout, result.StdoutTruncated),
+            Partial = result.StdoutTruncated,
+        };
+    }
+
+    /// <summary>
+    /// A branch's change inventory since it left <paramref name="baseRef"/>: which paths differ
+    /// from the merge-base (committed or not), their status letters and line counts, and the
+    /// untracked files beside them. Names and counts cost a few bytes per file, so this is complete
+    /// where one capped patch stream was not — a file whose patch would sort past the cap is still
+    /// listed, and its own patch is one <see cref="GetDiffSinceBase"/> away.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Three listings, run once each and parsed whole: <c>diff --name-status -z</c> IS the list
+    /// (which paths, and their status), <c>diff --numstat -z</c> is joined to it by path (the new
+    /// path of a rename), and <c>ls-files --others --exclude-standard -z</c> gives the untracked
+    /// files. They are three invocations, not a snapshot, so the join is one-sided on purpose: a
+    /// listed path with no numstat line has no counts, and a numstat line for a path not in the
+    /// list is dropped. <see cref="GitChangeTotals.Insertions"/> / <c>Deletions</c> sum only joined
+    /// lines, so the totals always describe the rows that exist.
+    /// </para>
+    /// <para>
+    /// At most <see cref="MaxListedPaths"/> paths are carried; the totals count the whole listing.
+    /// A listing that hit the output cap makes <see cref="GitChangesSinceBase.Complete"/> false and
+    /// loses only its unterminated last record. <paramref name="pathPrefix"/> narrows all three to
+    /// one subtree as a literal pathspec; the caller contains it first.
+    /// </para>
+    /// </remarks>
+    public async Task<GitChangesSinceBase> GetChangesSinceBase(
+        string dir, string baseRef, string? pathPrefix = null, CancellationToken ct = default)
+    {
+        RequireNonOption(baseRef, nameof(baseRef));
+        var (sha, failure) = await MergeBaseAsync(dir, baseRef, ct).ConfigureAwait(false);
+        if (sha is null) return new GitChangesSinceBase { Result = failure!.Value.Result, Reason = failure.Value.Reason };
+
+        var pathspec = new List<string> { "--" };
+        if (!string.IsNullOrEmpty(pathPrefix)) pathspec.Add(LiteralPathspec(pathPrefix));
+
+        var nameStatus = await RunGitAsync(
+            ["diff", "--no-color", "--no-ext-diff", "-M", "--name-status", "-z", sha, .. pathspec], dir, ct).ConfigureAwait(false);
+        if (nameStatus.ExitCode != 0) return ChangesFailed(nameStatus, sha);
+        var numstat = await RunGitAsync(
+            ["diff", "--no-color", "--no-ext-diff", "-M", "--numstat", "-z", sha, .. pathspec], dir, ct).ConfigureAwait(false);
+        if (numstat.ExitCode != 0) return ChangesFailed(numstat, sha);
+        var others = await RunGitAsync(
+            ["ls-files", "--others", "--exclude-standard", "-z", .. pathspec], dir, ct).ConfigureAwait(false);
+        if (others.ExitCode != 0) return ChangesFailed(others, sha);
+
+        var counts = ParseNumstatZ(numstat.Stdout);
+        var all = new List<GitChangedFile>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int insertions = 0, deletions = 0;
+        foreach (var (status, path, oldPath) in ParseNameStatusZ(nameStatus.Stdout))
+        {
+            if (!seen.Add(path)) continue; // an unmerged path can be reported twice
+            var file = new GitChangedFile { Path = path, OldPath = oldPath, Status = status };
+            if (counts.TryGetValue(path, out var c))
+            {
+                file = file with { Insertions = c.Binary ? null : c.Insertions, Deletions = c.Binary ? null : c.Deletions, Binary = c.Binary };
+                if (!c.Binary) { insertions += c.Insertions; deletions += c.Deletions; }
+            }
+            all.Add(file);
+        }
+        var untracked = SplitZ(others.Stdout).ToList();
+
+        var files = all.Take(MaxListedPaths).ToList();
+        var listedUntracked = untracked.Take(MaxListedPaths - files.Count).ToList();
+        return new GitChangesSinceBase
+        {
+            Result = GitSinceBaseResult.Ok,
+            MergeBase = sha,
+            Files = files,
+            Untracked = listedUntracked,
+            Totals = new GitChangeTotals { Files = all.Count, Insertions = insertions, Deletions = deletions, Untracked = untracked.Count },
+            Listed = files.Count + listedUntracked.Count,
+            Complete = !nameStatus.StdoutTruncated && !numstat.StdoutTruncated && !others.StdoutTruncated,
+        };
+    }
+
+    /// <summary>
+    /// The merge-base, or why there is none. <c>git merge-base</c> exits 1 with nothing printed for
+    /// "no common ancestor" and 128 for an error, so only the first is <c>no-merge-base</c>.
+    /// </summary>
+    private async Task<(string? Sha, (string Result, string? Reason)? Failure)> MergeBaseAsync(
+        string dir, string baseRef, CancellationToken ct)
+    {
         var mb = await RunGitAsync(["merge-base", baseRef, "HEAD"], dir, ct).ConfigureAwait(false);
         var sha = mb.Stdout.Trim();
-        if (mb.ExitCode != 0 || sha.Length == 0) return null;
+        if (mb.ExitCode == 0 && sha.Length > 0) return (sha, null);
+        if (mb.ExitCode == 1 && sha.Length == 0) return (null, (GitSinceBaseResult.NoMergeBase, null));
+        var reason = mb.ExitCode == 128 && mb.Stderr.Contains("Not a valid object name", StringComparison.Ordinal)
+            ? GitSinceBaseFailure.BadRevision
+            : FailureReason(mb, GitSinceBaseFailure.MergeBaseFailed);
+        return (null, (GitSinceBaseResult.GitFailed, reason));
+    }
 
-        var args = new List<string> { "diff", sha, "--" };
-        if (!string.IsNullOrEmpty(path)) args.Add(path);
-        var result = await RunGitAsync(args, dir, ct).ConfigureAwait(false);
-        if (result.ExitCode != 0) return null;
-        return (sha, ParseDiffOutput(result.Stdout, result.StdoutTruncated));
+    private static GitChangesSinceBase ChangesFailed(GitCommandResult r, string sha) => new()
+    {
+        Result = GitSinceBaseResult.GitFailed,
+        Reason = FailureReason(r, GitSinceBaseFailure.ListFailed),
+        MergeBase = sha,
+    };
+
+    /// <summary>An allowlisted reason for a failed invocation; the runner's own markers for a timeout and a missing git, else <paramref name="fallback"/>.</summary>
+    private static string FailureReason(GitCommandResult r, string fallback)
+    {
+        if (r.ExitCode == -1 && r.Stderr.StartsWith("git command timed out", StringComparison.Ordinal)) return GitSinceBaseFailure.TimedOut;
+        if (r.ExitCode == -1 && r.Stderr.StartsWith("git is not installed", StringComparison.Ordinal)) return GitSinceBaseFailure.GitUnavailable;
+        return fallback;
+    }
+
+    /// <summary>
+    /// A root-relative path as a pathspec git takes literally — no <c>:(top)</c>, <c>:!</c> or glob
+    /// can ride in on a file name. Containment is the caller's; this refuses only what no contained
+    /// path can be.
+    /// </summary>
+    internal static string LiteralPathspec(string path)
+    {
+        // A backslash is a separator only on Windows; on Linux it is a legal file-name character.
+        var p = OperatingSystem.IsWindows() ? path.Replace('\\', '/') : path;
+        if (p.Length == 0 || p[0] == '/' || p.Contains('\0') || System.IO.Path.IsPathRooted(path)
+            || p.Split('/').Any(segment => segment == ".."))
+            throw new ArgumentException("A since-base path must be relative to the worktree root", nameof(path));
+        return ":(literal)" + p;
+    }
+
+    /// <summary>NUL-terminated records; an unterminated last record (a capped listing) is dropped.</summary>
+    internal static IEnumerable<string> SplitZ(string output)
+    {
+        var tokens = output.Split('\0');
+        // The last token is "" when the output ended on a terminator; otherwise it is the record
+        // the cap cut in half. Either way it is not a record.
+        for (var i = 0; i < tokens.Length - 1; i++)
+            if (tokens[i].Length > 0) yield return tokens[i];
+    }
+
+    /// <summary><c>--name-status -z</c>: <c>X\0path\0</c>, or <c>R100\0old\0new\0</c> for a rename or copy.</summary>
+    internal static IEnumerable<(string Status, string Path, string? OldPath)> ParseNameStatusZ(string output)
+    {
+        var tokens = SplitZ(output).ToList();
+        for (var i = 0; i < tokens.Count;)
+        {
+            var status = tokens[i];
+            var letter = status[..1];
+            if (letter is "R" or "C")
+            {
+                if (i + 2 >= tokens.Count) yield break; // a capped listing ended inside the record
+                yield return (letter, tokens[i + 2], tokens[i + 1]);
+                i += 3;
+            }
+            else
+            {
+                if (i + 1 >= tokens.Count) yield break;
+                yield return (letter, tokens[i + 1], null);
+                i += 2;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>--numstat -z</c> by path: <c>ins\tdel\tpath\0</c>, or <c>ins\tdel\t\0old\0new\0</c> for a
+    /// rename (keyed by the new path). <c>-</c> counts are a binary file.
+    /// </summary>
+    internal static Dictionary<string, (int Insertions, int Deletions, bool Binary)> ParseNumstatZ(string output)
+    {
+        var byPath = new Dictionary<string, (int, int, bool)>(StringComparer.Ordinal);
+        var tokens = output.Split('\0');
+        for (var i = 0; i < tokens.Length - 1; i++)
+        {
+            var parts = tokens[i].Split('\t', 3);
+            if (parts.Length < 3) continue;
+            string path;
+            if (parts[2].Length == 0)
+            {
+                if (i + 2 >= tokens.Length - 1) break; // capped inside a rename record
+                path = tokens[i + 2];
+                i += 2;
+            }
+            else
+            {
+                path = parts[2];
+            }
+            var binary = parts[0] == "-" || parts[1] == "-";
+            int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ins);
+            int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var del);
+            byPath[path] = (ins, del, binary);
+        }
+        return byPath;
     }
 
     /// <summary>

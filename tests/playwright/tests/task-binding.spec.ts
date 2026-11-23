@@ -20,7 +20,7 @@ import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type
  * different number of files (local 1, WSL 3). Restore used to bind every task on a desktop to the
  * desktop's first process to connect, so after a reload in which the hosts connected in the
  * "wrong" order, the WSL task's Diff ran `git diff` against the LOCAL daemon — and a path that does
- * not exist there. The assertions are through TaskPanel's own Diff (`git:diffSinceBase`, run in the
+ * not exist there. The assertions are through TaskPanel's own Diff (`git:changesSinceBase`, run in the
  * task worktree on the task's host) and its Open worker link (found by the worker's daemon process,
  * since the block id is re-minted per page).
  *

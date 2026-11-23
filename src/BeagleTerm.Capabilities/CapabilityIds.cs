@@ -91,6 +91,7 @@ public static class GitCapabilityMethods
     public const string ResolveFile = "git.resolveFile";
     public const string CheckoutConflict = "git.checkoutConflict";
     public const string DiffSinceBase = "git.diffSinceBase";
+    public const string ChangesSinceBase = "git.changesSinceBase";
     public const string WorktreeList = "git.worktree.list";
     public const string WorktreeStatus = "git.worktree.status";
     public const string WorktreeAdd = "git.worktree.add";

@@ -19,7 +19,10 @@ public sealed record GitBisectStartRequest(string Cwd, string Bad, string Good) 
 public sealed record GitPushRequest(string Cwd, string? Remote = null, string? Branch = null, bool SetUpstream = false) : GitCwdRequest(Cwd);
 public sealed record GitPullRequest(string Cwd, string? Remote = null, string? Branch = null, bool Rebase = false) : GitCwdRequest(Cwd);
 public sealed record GitFetchRequest(string Cwd, string? Remote = null, bool Prune = false) : GitCwdRequest(Cwd);
-public sealed record GitDiffSinceBaseRequest(string Cwd, string Base, string? Path = null) : GitCwdRequest(Cwd);
+/// <summary>The patch of ONE root-relative <c>Path</c> since the branch left <c>Base</c>; <c>OldPath</c> is a rename's source, so git pairs the two.</summary>
+public sealed record GitDiffSinceBaseRequest(string Cwd, string Base, string? Path = null, string? OldPath = null) : GitCwdRequest(Cwd);
+/// <summary>The change inventory since the branch left <c>Base</c>, optionally under one root-relative <c>PathPrefix</c>.</summary>
+public sealed record GitChangesSinceBaseRequest(string Cwd, string Base, string? PathPrefix = null) : GitCwdRequest(Cwd);
 /// <summary>Add a worktree at an absolute, not-yet-existing <c>Path</c> on a new branch <c>Branch</c> cut from <c>Base</c> (default HEAD). A <c>TaskId</c> binds the worktree to that task: later requests naming the task are held to it.</summary>
 public sealed record GitWorktreeAddRequest(string Cwd, string Path, string Branch, string? Base = null, string? TaskId = null) : GitCwdRequest(Cwd);
 /// <summary>

@@ -367,3 +367,87 @@ public record GitRebaseState
     public List<GitRebaseTodoEntry> Done { get; init; } = new();
     public List<GitRebaseTodoEntry> Todo { get; init; } = new();
 }
+
+/// <summary>
+/// The three answers a read "since the base" can give. Distinct on purpose: a branch that shares no
+/// history with its base and a git invocation that failed used to be the same <c>null</c>, so the
+/// review said "no shared history" about a timeout. Wire strings, not an enum: the daemon's JSON
+/// options camelCase names and carry no string-enum converter.
+/// </summary>
+public static class GitSinceBaseResult
+{
+    public const string Ok = "ok";
+    public const string NoMergeBase = "no-merge-base";
+    public const string GitFailed = "git-failed";
+}
+
+/// <summary>
+/// Why a since-base read failed — the only reasons a reply may carry (security requirement 3:
+/// git's stderr names paths and configuration, so it never leaves the daemon).
+/// </summary>
+public static class GitSinceBaseFailure
+{
+    /// <summary>The base, or HEAD, does not name a commit (an unknown ref, an unborn branch).</summary>
+    public const string BadRevision = "bad-revision";
+    public const string TimedOut = "timed-out";
+    public const string GitUnavailable = "git-unavailable";
+    public const string MergeBaseFailed = "merge-base-failed";
+    public const string ListFailed = "list-failed";
+    public const string DiffFailed = "diff-failed";
+
+    public static IReadOnlyList<string> All { get; } =
+        [BadRevision, TimedOut, GitUnavailable, MergeBaseFailed, ListFailed, DiffFailed];
+}
+
+/// <summary>
+/// One row of a task's change inventory. <c>Status</c> is git's own letter (<c>A</c>, <c>M</c>,
+/// <c>D</c>, <c>R</c>, <c>T</c>; <c>C</c>/<c>U</c> where git reports them). The counts are absent
+/// when the numstat listing had no line for this path, and absent for a binary file.
+/// </summary>
+public record GitChangedFile
+{
+    public required string Path { get; init; }
+    public string? OldPath { get; init; }
+    public required string Status { get; init; }
+    public int? Insertions { get; init; }
+    public int? Deletions { get; init; }
+    public bool Binary { get; init; }
+}
+
+/// <summary>Counts over the WHOLE listing, not just the rows that were sent.</summary>
+public record GitChangeTotals
+{
+    public int Files { get; init; }
+    public int Insertions { get; init; }
+    public int Deletions { get; init; }
+    public int Untracked { get; init; }
+}
+
+/// <summary>
+/// A branch's change inventory since it left its base: names, status letters and counts, never
+/// patches, so it is complete where one capped patch stream is not. See
+/// <see cref="GitStatusService.GetChangesSinceBase"/>.
+/// </summary>
+public record GitChangesSinceBase
+{
+    public required string Result { get; init; }
+    public string? Reason { get; init; }
+    public string? MergeBase { get; init; }
+    public List<GitChangedFile> Files { get; init; } = new();
+    public List<string> Untracked { get; init; } = new();
+    public GitChangeTotals Totals { get; init; } = new();
+    /// <summary>How many paths <see cref="Files"/> and <see cref="Untracked"/> carry together.</summary>
+    public int Listed { get; init; }
+    /// <summary>False when a listing hit the output cap: the totals are then a lower bound.</summary>
+    public bool Complete { get; init; } = true;
+}
+
+/// <summary>The patch of one path since the base. <c>Partial</c>: that one patch hit the output cap.</summary>
+public record GitPatchSinceBase
+{
+    public required string Result { get; init; }
+    public string? Reason { get; init; }
+    public string? MergeBase { get; init; }
+    public GitDiffResult? Diff { get; init; }
+    public bool Partial { get; init; }
+}

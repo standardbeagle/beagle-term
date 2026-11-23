@@ -119,7 +119,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.RebaseSkip, GitCapabilityMethods.RebaseEditTodo, GitCapabilityMethods.CherryPick,
         GitCapabilityMethods.CherryPickAbort, GitCapabilityMethods.CherryPickContinue,
         GitCapabilityMethods.ResolveFile, GitCapabilityMethods.CheckoutConflict,
-        GitCapabilityMethods.DiffSinceBase, GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
+        GitCapabilityMethods.DiffSinceBase, GitCapabilityMethods.ChangesSinceBase,
+        GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete
     ];
@@ -218,6 +219,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.ResolveFile => await ResolveFile(parameters, ct),
             var m when m == GitCapabilityMethods.CheckoutConflict => await CheckoutConflict(parameters, ct),
             var m when m == GitCapabilityMethods.DiffSinceBase => await DiffSinceBase(parameters, ct),
+            var m when m == GitCapabilityMethods.ChangesSinceBase => await ChangesSinceBase(parameters, ct),
             var m when m == GitCapabilityMethods.WorktreeList => await Worktree(() => _worktrees.ListResponseAsync(P<GitCwdRequest>(parameters).Cwd, ct)),
             var m when m == GitCapabilityMethods.WorktreeStatus => await Worktree(() => { var p = P<GitWorktreePathRequest>(parameters); return _worktrees.StatusAsync(p.Cwd, p.Path, ct); }),
             var m when m == GitCapabilityMethods.WorktreeAdd => await WorktreeAdd(P<GitWorktreeAddRequest>(parameters), ct),
@@ -263,13 +265,84 @@ internal sealed class GitRpcHandler : CapabilityHandler
         { throw new GitRequestValidationException(ex.Message, ex); }
     }
 
+    /// <summary>
+    /// The patch of one path since the base: <c>{ result: 'ok', mergeBase, path, hunks, binary, partial }</c>,
+    /// <c>{ result: 'no-merge-base' }</c> or <c>{ result: 'git-failed', reason }</c>. A path that no
+    /// longer differs is <c>ok</c> with no hunks. The path (and a rename's <c>oldPath</c>) must stay
+    /// inside the worktree, through the same containment as every child-path capability.
+    /// </summary>
     private async Task<object> DiffSinceBase(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitDiffSinceBaseRequest>(x);
-        var r = await _git.GetDiffSinceBase(p.Cwd, p.Base, p.Path, ct).ConfigureAwait(false);
-        return r is { } v
-            ? new { mergeBase = v.MergeBase, files = v.Diff.Files, stats = v.Diff.Stats, truncated = v.Diff.Truncated }
-            : new { mergeBase = (string?)null, files = Array.Empty<object>(), stats = (object?)null, truncated = false };
+        var path = ContainedGitPath(p.Cwd, p.Path!, "path");
+        var oldPath = p.OldPath is null ? null : ContainedGitPath(p.Cwd, p.OldPath, "oldPath");
+        var r = await _git.GetDiffSinceBase(p.Cwd, p.Base, path, oldPath, ct).ConfigureAwait(false);
+        if (r.Result != GitSinceBaseResult.Ok) return SinceBaseRefusal(r.Result, r.Reason);
+        var files = r.Diff?.Files ?? [];
+        var file = files.FirstOrDefault(f => string.Equals(f.Path, path, StringComparison.Ordinal)) ?? files.FirstOrDefault();
+        return new
+        {
+            result = r.Result,
+            mergeBase = r.MergeBase,
+            path,
+            oldPath = file?.OldPath,
+            hunks = file?.Hunks ?? [],
+            binary = file?.IsBinary ?? false,
+            partial = r.Partial,
+        };
+    }
+
+    /// <summary>
+    /// The change inventory since the base (SPEC 3.8): <c>{ result: 'ok', mergeBase, files, untracked,
+    /// totals, listed, complete }</c>, <c>{ result: 'no-merge-base' }</c> or <c>{ result: 'git-failed',
+    /// reason }</c>. One reply, no cursor; <c>pathPrefix</c> narrows it to a contained subtree.
+    /// </summary>
+    private async Task<object> ChangesSinceBase(JsonElement? x, CancellationToken ct)
+    {
+        var p = P<GitChangesSinceBaseRequest>(x);
+        var prefix = p.PathPrefix is null ? null : ContainedGitPath(p.Cwd, p.PathPrefix, "pathPrefix");
+        var r = await _git.GetChangesSinceBase(p.Cwd, p.Base, prefix, ct).ConfigureAwait(false);
+        if (r.Result != GitSinceBaseResult.Ok) return SinceBaseRefusal(r.Result, r.Reason);
+        return new
+        {
+            result = r.Result,
+            mergeBase = r.MergeBase,
+            files = r.Files.Select(f => new
+            {
+                path = f.Path,
+                oldPath = f.OldPath,
+                status = f.Status,
+                insertions = f.Insertions,
+                deletions = f.Deletions,
+                binary = f.Binary,
+            }).ToArray(),
+            untracked = r.Untracked,
+            totals = new { files = r.Totals.Files, insertions = r.Totals.Insertions, deletions = r.Totals.Deletions, untracked = r.Totals.Untracked },
+            listed = r.Listed,
+            complete = r.Complete,
+        };
+    }
+
+    /// <summary>A since-base read that did not produce changes. The reason is re-checked against the allowlist here, at the edge.</summary>
+    private static object SinceBaseRefusal(string result, string? reason) => result == GitSinceBaseResult.NoMergeBase
+        ? new { result }
+        : new { result = GitSinceBaseResult.GitFailed, reason = reason is not null && GitSinceBaseFailure.All.Contains(reason) ? reason : GitSinceBaseFailure.DiffFailed };
+
+    /// <summary>
+    /// A caller's root-relative path, contained to the worktree (<see cref="ResolveContainedChild"/>:
+    /// no rooted path, no escape through <c>..</c>, no link or reparse point on the way) and
+    /// re-expressed the way git names it. It need not exist — a deleted file is a change.
+    /// </summary>
+    private static string ContainedGitPath(string cwd, string path, string name)
+    {
+        string full;
+        try { full = ResolveContainedChild(cwd, path); }
+        catch (GitRequestValidationException) { throw new GitRequestValidationException($"'{name}' must be a path inside the worktree"); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { throw new GitRequestValidationException($"'{name}' must be a path inside the worktree"); }
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
+        var relative = Path.GetRelativePath(root, full);
+        return OperatingSystem.IsWindows() ? relative.Replace('\\', '/') : relative;
     }
 
     private static void ValidateRequest(string method, JsonElement? parameters)
@@ -290,6 +363,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 or GitCapabilityMethods.CherryPickContinue => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.Diff => P<GitDiffRequest>(parameters),
             var m when m == GitCapabilityMethods.DiffSinceBase => P<GitDiffSinceBaseRequest>(parameters),
+            var m when m == GitCapabilityMethods.ChangesSinceBase => P<GitChangesSinceBaseRequest>(parameters),
             var m when m == GitCapabilityMethods.WorktreeList => P<GitCwdRequest>(parameters),
             var m when m is GitCapabilityMethods.WorktreeStatus => P<GitWorktreePathRequest>(parameters),
             var m when m == GitCapabilityMethods.WorktreeAdd => P<GitWorktreeAddRequest>(parameters),
@@ -637,7 +711,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitWorktreePathRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); break;
             case GitWorktreeAddRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); Required(p.Branch, "branch"); break;
             case GitWorktreeRemoveRequest p: Required(p.Cwd, "cwd"); Required(p.Path, "path"); break;
-            case GitDiffSinceBaseRequest p: Required(p.Cwd, "cwd"); Revision(p.Base, "base"); break;
+            case GitDiffSinceBaseRequest p:
+                Required(p.Cwd, "cwd"); Revision(p.Base, "base"); Required(p.Path, "path");
+                if (p.OldPath is not null) Required(p.OldPath, "oldPath");
+                break;
+            case GitChangesSinceBaseRequest p:
+                Required(p.Cwd, "cwd"); Revision(p.Base, "base");
+                if (p.PathPrefix is not null) Required(p.PathPrefix, "pathPrefix");
+                break;
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;

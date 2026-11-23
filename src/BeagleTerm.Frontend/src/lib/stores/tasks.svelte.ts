@@ -149,6 +149,43 @@ export interface TaskRefusal {
   wouldLose: string[];
 }
 
+/** One changed path in a task's inventory. Counts are absent when git listed no counts for it, and for a binary file. */
+export interface TaskChangedFile {
+  path: string;
+  oldPath?: string | null;
+  /** git's own letter: A, M, D, R, T (C or U where git reports them). */
+  status: string;
+  insertions?: number | null;
+  deletions?: number | null;
+  binary: boolean;
+}
+
+/**
+ * A task's change inventory since it left its base (`git:changesSinceBase`). `totals` describe the
+ * whole listing; `files` + `untracked` carry at most 2,000 paths (`listed`). `complete` is false
+ * when a listing hit the daemon's output cap, so the totals are a lower bound. `no-merge-base` is
+ * git saying the branch shares no history with the base; anything that went wrong is
+ * `git-failed`, never that.
+ */
+export type TaskChanges =
+  | {
+      result: 'ok';
+      mergeBase: string;
+      files: TaskChangedFile[];
+      untracked: string[];
+      totals: { files: number; insertions: number; deletions: number; untracked: number };
+      listed: number;
+      complete: boolean;
+    }
+  | { result: 'no-merge-base' }
+  | { result: 'git-failed'; reason: string };
+
+/** One path's patch since the base (`git:diffSinceBase`). No hunks: the path no longer differs. `partial`: the patch hit the cap. */
+export type TaskPatch =
+  | { result: 'ok'; mergeBase: string; path: string; oldPath?: string | null; hunks: unknown[]; binary: boolean; partial: boolean }
+  | { result: 'no-merge-base' }
+  | { result: 'git-failed'; reason: string };
+
 export type GitCall = (target: GitTarget, method: string, params: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
 
 const defaultGitCall: GitCall = async (target, method, params) => {
@@ -366,15 +403,34 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     });
   }
 
-  /** The task's own diff: everything since it left its base, committed or not. */
-  async function diff(taskId: string): Promise<Record<string, unknown> | null> {
+  /**
+   * The task's change inventory: every path that differs since it left its base, committed or
+   * not, with counts, plus its untracked files. `pathPrefix` (root-relative) narrows it to one
+   * subtree when the list is longer than one reply carries. Null: the host could not be asked.
+   */
+  async function changes(taskId: string, pathPrefix?: string): Promise<TaskChanges | null> {
     const hit = find(taskId);
     if (!hit || !isBound(hit.task)) return null;
-    return call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:diffSinceBase', {
+    const reply = await call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:changesSinceBase', {
       base: hit.task.baseRef,
       // The daemon holds this request to the worktree it bound to the task at creation.
-      taskId: hit.task.id
+      taskId: hit.task.id,
+      ...(pathPrefix ? { pathPrefix } : {})
     });
+    return reply ? (reply as unknown as TaskChanges) : null;
+  }
+
+  /** One path's patch since the base, read fresh: it does not depend on the inventory that listed it. */
+  async function patch(taskId: string, path: string, oldPath?: string | null): Promise<TaskPatch | null> {
+    const hit = find(taskId);
+    if (!hit || !isBound(hit.task)) return null;
+    const reply = await call({ ...hit.task.target, repoPath: hit.task.worktreePath }, 'git:diffSinceBase', {
+      base: hit.task.baseRef,
+      taskId: hit.task.id,
+      path,
+      ...(oldPath ? { oldPath } : {})
+    });
+    return reply ? (reply as unknown as TaskPatch) : null;
   }
 
   /**
@@ -584,7 +640,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   }
 
   return {
-    tasksFor, start, startFromCwd, setWorker, workerBound, refresh, diff, finish, dismiss, restore, bindOwner,
+    tasksFor, start, startFromCwd, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
     reset, forgetDesktop,
     isBound,
     setGitCall: (g: GitCall) => (call = g),

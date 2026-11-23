@@ -156,8 +156,8 @@ describe('binding: each task reads its own host', () => {
   const task = (id: string) => taskStore.tasksFor(D).find((t) => t.id === id)!;
   const diffTargetOf = async (id: string) => {
     calls = [];
-    await taskStore.diff(id);
-    return (calls.find((c) => c.method === 'git:diffSinceBase')?.target as { sessionManagerId: string } | undefined)
+    await taskStore.changes(id);
+    return (calls.find((c) => c.method === 'git:changesSinceBase')?.target as { sessionManagerId: string } | undefined)
       ?.sessionManagerId;
   };
 
@@ -298,14 +298,42 @@ describe('worker key', () => {
   });
 });
 
-describe('diff', () => {
-  it('asks in the task worktree, against its base', async () => {
+describe('changes and patch', () => {
+  it('asks for the inventory in the task worktree, against its base, held to the task', async () => {
     const t = (await taskStore.start(D, target, 'x', 'main', 'p1'))!;
-    await taskStore.diff(t.id);
-    const c = calls.find((x) => x.method === 'git:diffSinceBase')!;
+    await taskStore.changes(t.id);
+    const c = calls.find((x) => x.method === 'git:changesSinceBase')!;
     expect((c.target as { repoPath: string }).repoPath).toBe(t.worktreePath);
     expect(c.params).toEqual({ base: 'main', taskId: t.id });
     expect(calls.find((x) => x.method === 'git:worktree:add')!.params).toMatchObject({ taskId: t.id });
+  });
+
+  it('narrows the inventory to a path prefix only when one is given', async () => {
+    const t = (await taskStore.start(D, target, 'x', 'main', 'p1'))!;
+    await taskStore.changes(t.id, 'src/lib');
+    expect(calls.find((x) => x.method === 'git:changesSinceBase')!.params).toEqual({
+      base: 'main', taskId: t.id, pathPrefix: 'src/lib'
+    });
+  });
+
+  it('asks for ONE path\'s patch, with the rename source when there is one, held to the task', async () => {
+    const t = (await taskStore.start(D, target, 'x', 'main', 'p1'))!;
+    await taskStore.patch(t.id, 'b.txt');
+    await taskStore.patch(t.id, 'new.txt', 'old.txt');
+    const patches = calls.filter((x) => x.method === 'git:diffSinceBase');
+    expect(patches.map((c) => c.params)).toEqual([
+      { base: 'main', taskId: t.id, path: 'b.txt' },
+      { base: 'main', taskId: t.id, path: 'new.txt', oldPath: 'old.txt' }
+    ]);
+    expect((patches[0].target as { repoPath: string }).repoPath).toBe(t.worktreePath);
+  });
+
+  it('hands back the typed reply as it came', async () => {
+    const t = (await taskStore.start(D, target, 'x', 'main', 'p1'))!;
+    replies['git:changesSinceBase'] = { result: 'no-merge-base' };
+    expect(await taskStore.changes(t.id)).toEqual({ result: 'no-merge-base' });
+    replies['git:diffSinceBase'] = { result: 'git-failed', reason: 'timed-out' };
+    expect(await taskStore.patch(t.id, 'a.txt')).toEqual({ result: 'git-failed', reason: 'timed-out' });
   });
 });
 

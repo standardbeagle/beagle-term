@@ -63,6 +63,7 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:resolveFile"] = GitCapabilityMethods.ResolveFile,
             ["git:checkoutConflict"] = GitCapabilityMethods.CheckoutConflict,
             ["git:diffSinceBase"] = GitCapabilityMethods.DiffSinceBase,
+            ["git:changesSinceBase"] = GitCapabilityMethods.ChangesSinceBase,
             ["git:worktree:list"] = GitCapabilityMethods.WorktreeList,
             ["git:worktree:status"] = GitCapabilityMethods.WorktreeStatus,
             ["git:worktree:add"] = GitCapabilityMethods.WorktreeAdd,

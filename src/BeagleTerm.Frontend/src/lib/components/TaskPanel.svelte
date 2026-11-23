@@ -64,9 +64,15 @@
   async function showDiff(task: Task) {
     busy[task.id] = true;
     try {
-      const r = await taskStore.diff(task.id);
-      const files = (r?.files as unknown[] | undefined)?.length;
-      notes[task.id] = files === undefined ? 'No diff available' : `${files} file(s) differ from ${task.baseRef}`;
+      const r = await taskStore.changes(task.id);
+      notes[task.id] =
+        r?.result === 'ok'
+          ? `${r.totals.files} file(s) differ from ${task.baseRef}`
+          : r?.result === 'no-merge-base'
+            ? `This branch shares no history with ${task.baseRef}`
+            : r?.result === 'git-failed'
+              ? "Couldn't read the changes"
+              : 'No diff available';
     } finally {
       busy[task.id] = false;
     }
