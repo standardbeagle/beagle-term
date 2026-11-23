@@ -246,10 +246,16 @@ alias "demo" {
 // WSL/SSH host, its own ~/.beagle-term-dev, socket directory and deploy lock — never the installed
 // app's (`default`). The first start copies the default sessions.db in once. To share the
 // installed app's daemon and desktops on purpose, start it with BEAGLETERM_INSTANCE=default.
+//
+// SERVICE: each of these three is `service true`. tman 0.7.14 puts every run in the machine's
+// `default` queue; a server never ends, so as an ordinary run it would sit admitted forever and
+// every exclusive or starving run in the queue would wait on it. A service books its cost like a
+// `tman hold` and holds nobody back.
 
 alias "backend" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280"
+    service true
     max-time "24h"
     stall "24h"
 }
@@ -265,6 +271,7 @@ alias "backend" {
 alias "backend-e2e" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1"
+    service true
     max-time "24h"
     stall "24h"
 }
@@ -272,6 +279,7 @@ alias "backend-e2e" {
 alias "frontend" {
     command "pwsh"
     args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port 5273"
+    service true
     max-time "24h"
     stall "24h"
 }
