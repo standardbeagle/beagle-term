@@ -251,8 +251,8 @@
     padding: 0.3rem 0.5rem;
     font-size: 0.76rem;
     border-radius: 4px;
-    background: var(--surface-2, #1e1e1e);
-    color: var(--warn, #d19a66);
+    background: var(--surface-raised, #1e1e1e);
+    color: var(--intent-warning, #d19a66);
   }
   .sq-dot {
     width: 0.5rem;
@@ -318,9 +318,9 @@
   }
   .call { border-left: 2px solid var(--border, #3a3a3a); }
   .call-in_progress { border-left-color: var(--accent, #4a9eff); }
-  .call-failed { border-left-color: var(--error, #e05561); }
-  .call-completed { border-left-color: var(--ok, #4a9); }
-  .call-interrupted { border-left-color: var(--warn, #d19a66); }
+  .call-failed { border-left-color: var(--intent-error, #e05561); }
+  .call-completed { border-left-color: var(--intent-success, #4a9); }
+  .call-interrupted { border-left-color: var(--intent-warning, #d19a66); }
 
   .call-head {
     display: grid;
@@ -337,21 +337,21 @@
     padding: 0.2rem 0.4rem;
     cursor: pointer;
   }
-  .call-head:hover { background: var(--surface-2, #1e1e1e); }
+  .call-head:hover { background: var(--surface-raised, #1e1e1e); }
   .call-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .call-time { font-variant-numeric: tabular-nums; opacity: 0.65; white-space: nowrap; }
-  .call-quiet { color: var(--warn, #d19a66); }
+  .call-quiet { color: var(--intent-warning, #d19a66); }
 
   .call-body { padding: 0 0.4rem 0.3rem 1.8rem; }
-  .call-loc { opacity: 0.6; font-family: var(--mono, monospace); font-size: 0.72rem; }
+  .call-loc { opacity: 0.6; font-family: var(--font-mono, monospace); font-size: 0.72rem; }
   .call-out {
     margin: 0.2rem 0 0;
     padding: 0.3rem 0.4rem;
     max-height: 14rem;
     overflow: auto;
-    background: var(--surface-2, #1e1e1e);
+    background: var(--surface-raised, #1e1e1e);
     border-radius: 4px;
-    font-family: var(--mono, monospace);
+    font-family: var(--font-mono, monospace);
     font-size: 0.72rem;
     white-space: pre-wrap;
     word-break: break-word;

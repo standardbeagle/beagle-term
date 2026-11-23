@@ -187,7 +187,7 @@
     flex: 1;
     resize: vertical;
     font-family: var(--font-mono, monospace);
-    background: var(--bg-input, #111);
+    background: var(--surface-base, #111);
     color: inherit;
     border: 1px solid var(--border-color, #555);
     border-radius: 4px;
@@ -199,6 +199,6 @@
     padding: 6px 10px;
   }
   .db-error {
-    color: var(--error-color, #f66);
+    color: var(--intent-error, #f66);
   }
 </style>

@@ -209,7 +209,7 @@
     font: inherit;
     font-size: 13px;
     cursor: pointer;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: left;
   }
 
@@ -233,7 +233,7 @@
   .picker-indicator {
     font-family: monospace;
     width: 12px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .picker-state {
@@ -248,11 +248,11 @@
   }
 
   .picker-source {
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .picker-duration {
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     font-variant-numeric: tabular-nums;
   }
 
@@ -265,7 +265,7 @@
   .picker-footer {
     padding: 8px 16px;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;
   }

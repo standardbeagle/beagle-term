@@ -371,7 +371,7 @@
   }
 
   .detached-action:hover {
-    background: var(--bg-active, #383838);
+    background: var(--surface-selected, #383838);
     color: var(--intent-success, #6cc96c);
   }
 
@@ -519,7 +519,7 @@
   }
 
   .host-action:hover {
-    background: var(--bg-active, #383838);
+    background: var(--surface-selected, #383838);
     color: var(--intent-success, #6cc96c);
   }
 

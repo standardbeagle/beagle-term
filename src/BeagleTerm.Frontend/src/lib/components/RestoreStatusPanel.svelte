@@ -73,18 +73,18 @@
   }
 
   .detail {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     margin: 0 0 var(--spacing-xs);
   }
 
   .hint {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-size: 0.9em;
     margin: 0 0 var(--spacing-sm);
   }
 
   .primary {
-    background: var(--accent-color, var(--bg-tertiary));
+    background: var(--accent, var(--bg-tertiary));
     color: var(--text-primary);
     border: 1px solid var(--border-color);
     border-radius: 4px;

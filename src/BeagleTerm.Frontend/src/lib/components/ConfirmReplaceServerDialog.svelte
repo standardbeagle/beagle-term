@@ -227,7 +227,7 @@
   }
 
   .reason {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-size: 0.8em;
     margin: 0 0 4px;
   }

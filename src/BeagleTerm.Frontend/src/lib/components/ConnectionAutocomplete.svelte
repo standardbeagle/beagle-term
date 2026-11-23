@@ -189,13 +189,13 @@
 
   .empty-title {
     font-size: 18px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     margin-bottom: 4px;
   }
 
   .empty-subtitle {
     font-size: 14px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .autocomplete-container {
@@ -232,7 +232,7 @@
     padding: 8px 14px 4px;
     font-size: 11px;
     font-weight: 600;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
@@ -247,7 +247,7 @@
     background: none;
     cursor: pointer;
     font-size: 13px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: left;
   }
 
@@ -263,7 +263,7 @@
   .item-kind {
     font-size: 10px;
     font-weight: 700;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     min-width: 28px;
   }
 
@@ -273,14 +273,14 @@
   }
 
   .item-uri {
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     font-size: 12px;
   }
 
   .autocomplete-hint {
     padding: 12px 14px;
     font-size: 13px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     font-style: italic;
   }
 
@@ -299,7 +299,7 @@
     background: none;
     border: 1px solid var(--border-color);
     border-radius: 4px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     cursor: pointer;
   }
 

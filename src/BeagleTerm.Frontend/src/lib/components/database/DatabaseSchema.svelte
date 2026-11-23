@@ -33,4 +33,4 @@
   {#if schema.truncated}<p role="status">Schema truncated.</p>{/if}
 {/if}
 
-<style>.table-scroll{overflow:auto;max-width:100%}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid var(--border-color, #555)}.db-table-button{background:none;border:none;padding:0;color:var(--accent-color, #6cf);font:inherit;cursor:pointer;text-decoration:underline}</style>
+<style>.table-scroll{overflow:auto;max-width:100%}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid var(--border-color, #555)}.db-table-button{background:none;border:none;padding:0;color:var(--accent, #6cf);font:inherit;cursor:pointer;text-decoration:underline}</style>

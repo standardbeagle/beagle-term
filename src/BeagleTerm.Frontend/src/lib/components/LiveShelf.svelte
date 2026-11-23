@@ -312,7 +312,7 @@
   }
 
   .stub:focus-visible {
-    outline: 1px solid var(--accent-color);
+    outline: 1px solid var(--accent);
     outline-offset: 1px;
   }
 

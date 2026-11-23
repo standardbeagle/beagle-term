@@ -166,19 +166,19 @@
     box-shadow: 0 8px 32px var(--scrim-overlay);
   }
   h2 { margin: 0 0 8px; font-size: 1.1em; font-weight: 600; }
-  .lead { margin: 0 0 12px; color: var(--text-secondary); }
+  .lead { margin: 0 0 12px; color: var(--text-muted); }
   .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
-  .field span { font-size: 0.85em; color: var(--text-secondary); }
+  .field span { font-size: 0.85em; color: var(--text-muted); }
   input[type='text'], select, textarea {
     font: inherit;
     padding: 6px 8px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    background: var(--surface);
+    background: var(--surface-raised);
     color: inherit;
   }
   .include { border: 1px solid var(--border); border-radius: 4px; margin: 0 0 10px; padding: 8px 10px; }
-  .include legend { font-size: 0.85em; color: var(--text-secondary); padding: 0 4px; }
+  .include legend { font-size: 0.85em; color: var(--text-muted); padding: 0 4px; }
   .include label { display: block; padding: 2px 0; }
   .preview {
     max-height: 240px;
@@ -187,7 +187,7 @@
     padding: 8px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    background: var(--surface);
+    background: var(--surface-raised);
     font-size: 0.8em;
     white-space: pre-wrap;
   }
@@ -199,7 +199,7 @@
     padding: 6px 14px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    background: var(--surface);
+    background: var(--surface-raised);
     color: inherit;
     cursor: pointer;
   }

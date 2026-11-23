@@ -181,7 +181,7 @@
   .error {
     margin: 0;
     padding: 4px 8px;
-    color: var(--error-color, #f66);
+    color: var(--intent-error, #f66);
     font-size: 12px;
   }
   .page {

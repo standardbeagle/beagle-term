@@ -26,7 +26,7 @@ export function createPluginAPI(pluginName: string): PluginAPI {
         fgPrimary: style.getPropertyValue('--fg-primary'),
         fgMuted: style.getPropertyValue('--fg-muted'),
         borderColor: style.getPropertyValue('--border-color'),
-        accentColor: style.getPropertyValue('--accent-color'),
+        accentColor: style.getPropertyValue('--accent'),
       };
     },
 

@@ -76,7 +76,7 @@
     color: var(--text-primary);
   }
   h3 { margin: 0 0 8px; font-size: 1.05em; }
-  p { margin: 0 0 12px; color: var(--text-secondary, var(--text-primary)); font-size: 0.9em; }
+  p { margin: 0 0 12px; color: var(--text-muted, var(--text-primary)); font-size: 0.9em; }
   .hint { margin: 12px 0 0; color: var(--text-subtle); font-size: 0.8em; }
   .preview {
     max-height: 180px;

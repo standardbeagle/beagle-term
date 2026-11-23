@@ -188,11 +188,11 @@
     border: 1px solid var(--border-color);
     border-radius: 999px;
     background: none;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     cursor: pointer;
   }
   .chip.on { background-color: var(--bg-tertiary); color: var(--text-primary); }
-  .chip .n { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+  .chip .n { color: var(--text-subtle); font-variant-numeric: tabular-nums; }
   .list { overflow-y: auto; padding: 4px 0; }
   .row {
     display: flex;
@@ -204,14 +204,14 @@
     background: none;
     font: inherit;
     font-size: 13px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: left;
     cursor: pointer;
   }
   .row:hover { background-color: var(--bg-secondary); }
   .row.selected { background-color: var(--bg-tertiary); color: var(--text-primary); }
   .name { font-weight: 500; }
-  .where { color: var(--text-tertiary); }
+  .where { color: var(--text-subtle); }
   .detail {
     flex: 1;
     min-width: 0;
@@ -219,19 +219,19 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: right;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-tertiary); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-subtle); }
   .dot.needs-input { background: var(--intent-warning, #d4a017); }
   .dot.working { background: var(--intent-success, #2e9e5b); }
   .dot.disconnected { background: var(--intent-error, #d14343); }
-  .dot.unverified { background: transparent; box-shadow: inset 0 0 0 1px var(--text-secondary, #888); }
+  .dot.unverified { background: transparent; box-shadow: inset 0 0 0 1px var(--text-muted, #888); }
   .dot.exited { opacity: 0.4; }
-  .empty { padding: 16px; text-align: center; color: var(--text-tertiary); }
+  .empty { padding: 16px; text-align: center; color: var(--text-subtle); }
   .footer {
     padding: 8px 16px;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;
   }

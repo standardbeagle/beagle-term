@@ -1629,7 +1629,7 @@ import type { Execution } from '$lib/types';
   .split-handle:hover, .split-handle:focus-visible { opacity: 1; }
   .pane-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
-  .pane.focused { border-color: var(--accent-color, var(--border-color)); }
+  .pane.focused { border-color: var(--accent, var(--border-color)); }
   .output-container {
     flex: 1;
     overflow-y: auto;

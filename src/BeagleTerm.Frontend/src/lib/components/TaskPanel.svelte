@@ -140,8 +140,8 @@
   .task-head { display: flex; justify-content: space-between; gap: 6px; }
   .task-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .task-chip { font-size: 10px; opacity: 0.8; }
-  .task-chip[data-state='dirty'] { color: var(--warning-color, #d9a400); }
-  .task-chip[data-state='missing'] { color: var(--error-color, #d9534f); }
+  .task-chip[data-state='dirty'] { color: var(--intent-warning, #d9a400); }
+  .task-chip[data-state='missing'] { color: var(--intent-error, #d9534f); }
   .task-branch, .task-note { font-size: 10px; opacity: 0.65; overflow: hidden; text-overflow: ellipsis; }
   .task-refusal { font-size: 11px; margin-top: 4px; }
   .task-actions { display: flex; gap: 4px; margin-top: 4px; }

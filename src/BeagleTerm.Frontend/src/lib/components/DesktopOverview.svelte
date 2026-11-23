@@ -238,7 +238,7 @@
     border-radius: 4px;
     padding: 2px 8px;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     cursor: pointer;
   }
 
@@ -261,7 +261,7 @@
   }
 
   .desktop-card:hover {
-    border-color: var(--text-tertiary);
+    border-color: var(--text-subtle);
   }
 
   .desktop-card.active {
@@ -292,7 +292,7 @@
     gap: 6px;
     padding: 3px 12px;
     font-size: 12px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .card-process.selected {
@@ -303,7 +303,7 @@
   .card-process-fg {
     font-family: monospace;
     width: 10px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .card-process-state {
@@ -317,20 +317,20 @@
   }
 
   .card-process-source {
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .card-empty {
     padding: 8px 12px;
     font-size: 12px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     font-style: italic;
   }
 
   .card-cwd {
     padding: 6px 12px;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     white-space: nowrap;
     overflow: hidden;
@@ -348,19 +348,19 @@
 
   .new-card-content {
     font-size: 32px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
   }
 
   .new-card-label {
     font-size: 13px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     margin-top: 4px;
   }
 
   .overview-footer {
     padding: 12px 20px;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;
   }

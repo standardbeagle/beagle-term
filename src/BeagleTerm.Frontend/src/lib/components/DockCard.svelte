@@ -122,7 +122,7 @@
       runs: usableRuns(s.runs, s.rows),
       fg,
       bg,
-      defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--bg-terminal, #000)' }
+      defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--term-bg, #000)' }
     };
   });
   $effect(() => {
@@ -315,7 +315,7 @@
   }
 
   .dock-card.foreground {
-    border-color: var(--accent-color, #4a9eff);
+    border-color: var(--accent, #4a9eff);
   }
 
   .dock-card.exited {
@@ -345,8 +345,8 @@
     margin: 0;
     padding: 4px 6px;
     border-radius: 3px;
-    background-color: var(--bg-terminal, rgba(0, 0, 0, 0.35));
-    color: var(--fg-terminal, inherit);
+    background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
+    color: var(--term-fg, inherit);
     font-family: var(--font-mono, monospace);
     font-size: 9px;
     line-height: 1.25;
@@ -365,7 +365,7 @@
     container-type: inline-size;
     overflow: hidden;
     border-radius: 3px;
-    background-color: var(--bg-terminal, rgba(0, 0, 0, 0.35));
+    background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
   }
 
   .dock-preview-mini {
@@ -388,7 +388,7 @@
   .dock-progress-fill {
     display: block;
     height: 100%;
-    background-color: var(--accent-color, #4a9eff);
+    background-color: var(--accent, #4a9eff);
     transition: width 0.3s ease;
   }
 

@@ -112,7 +112,7 @@
     min-width: 0;
     border: 1px solid var(--border-color, #444);
     border-radius: 6px;
-    background: var(--bg-elevated, #1b1b1b);
+    background: var(--surface-overlay, #1b1b1b);
     overflow: hidden;
   }
 
@@ -129,7 +129,7 @@
     gap: 8px;
     padding: 4px 6px 4px 10px;
     border-bottom: 1px solid var(--border-color, #444);
-    background: var(--bg-subtle, #232323);
+    background: var(--surface-raised, #232323);
   }
 
   .panel-identity {

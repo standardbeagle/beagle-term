@@ -685,7 +685,7 @@
     margin: 0 0.5rem;
     max-height: 14rem;
     overflow-y: auto;
-    background: var(--surface-1, #181818);
+    background: var(--surface-base, #181818);
     border: 1px solid var(--border, #3a3a3a);
     border-radius: 6px;
     padding: 0.2rem;
@@ -701,12 +701,12 @@
     text-align: left;
     background: none;
     border: 0;
-    color: var(--text, #ddd);
+    color: var(--text-primary, #ddd);
     padding: 0.25rem 0.5rem;
     border-radius: 4px;
     cursor: pointer;
   }
-  .slash-item[data-highlighted='true'] { background: var(--accent-dim, #2a3f5f); }
+  .slash-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
   .slash-name { font-weight: 600; }
   .slash-hint { opacity: 0.7; font-style: italic; }
   .slash-desc {
@@ -938,7 +938,7 @@
   .markdown-error {
     margin: var(--spacing-xs) var(--spacing-sm) 0;
     padding: var(--spacing-xs) var(--spacing-sm);
-    border: 1px solid var(--color-warning, #b58900);
+    border: 1px solid var(--intent-warning, #b58900);
     border-radius: 4px;
     background: var(--bg-tertiary);
     font-size: 0.85em;
@@ -1165,7 +1165,7 @@
     text-align: center;
     color: var(--fg-muted);
     margin: auto;
-    padding: var(--spacing-xl);
+    padding: var(--spacing-lg);
   }
 
   .empty-state p {
@@ -1184,7 +1184,7 @@
     gap: var(--spacing-sm);
     margin: 0 var(--spacing-sm) var(--spacing-xs);
     padding: var(--spacing-xs) var(--spacing-sm);
-    border: 1px solid var(--color-warning, #b58900);
+    border: 1px solid var(--intent-warning, #b58900);
     border-radius: 4px;
     background: var(--bg-tertiary);
     font-size: 0.85em;
@@ -1206,10 +1206,10 @@
     gap: var(--spacing-sm);
     margin: 0 var(--spacing-sm) var(--spacing-xs);
     padding: var(--spacing-xs) var(--spacing-sm);
-    border: 1px dashed var(--fg-muted, var(--text-secondary));
+    border: 1px dashed var(--fg-muted, var(--text-muted));
     border-radius: 4px;
     background: var(--bg-tertiary);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-size: 0.85em;
   }
 

@@ -133,7 +133,7 @@
     gap: var(--spacing-sm);
     flex-wrap: wrap;
     padding: var(--spacing-xs) var(--spacing-sm);
-    border: 1px solid var(--color-warning, #b58900);
+    border: 1px solid var(--intent-warning, #b58900);
     border-radius: 4px;
     background: var(--bg-tertiary);
     color: var(--text-primary);

@@ -298,8 +298,8 @@
   .pms-trigger, .pms-input {
     font: inherit;
     font-size: 0.78rem;
-    background: var(--surface-2, #1e1e1e);
-    color: var(--text, #ddd);
+    background: var(--surface-overlay, #1e1e1e);
+    color: var(--text-primary, #ddd);
     border: 1px solid var(--border, #3a3a3a);
     border-radius: 4px;
     padding: 0.15rem 0.4rem;
@@ -327,7 +327,7 @@
     min-width: 26ch;
     max-height: 18rem;
     overflow-y: auto;
-    background: var(--surface-1, #181818);
+    background: var(--surface-base, #181818);
     border: 1px solid var(--border, #3a3a3a);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
@@ -341,7 +341,7 @@
     padding: 0.35rem 0.5rem 0.15rem;
     position: sticky;
     top: 0;
-    background: var(--surface-1, #181818);
+    background: var(--surface-base, #181818);
   }
   .pms-item {
     display: flex;
@@ -353,12 +353,12 @@
     text-align: left;
     background: none;
     border: 0;
-    color: var(--text, #ddd);
+    color: var(--text-primary, #ddd);
     padding: 0.25rem 0.5rem;
     border-radius: 4px;
     cursor: pointer;
   }
-  .pms-item[data-highlighted='true'] { background: var(--accent-dim, #2a3f5f); }
+  .pms-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
   .pms-check { opacity: 0.8; }
   /* The recent list is not grouped under a provider heading, so each row carries its own —
      otherwise two same-named models from different providers are indistinguishable. */

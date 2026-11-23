@@ -967,7 +967,7 @@
 
   .pty-resize-handle:hover,
   .pty-resize-handle.resizing {
-    background-color: var(--accent-color, #4a9eff);
+    background-color: var(--accent, #4a9eff);
     opacity: 0.5;
   }
 

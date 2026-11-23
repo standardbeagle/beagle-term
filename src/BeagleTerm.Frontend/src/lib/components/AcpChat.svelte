@@ -987,7 +987,7 @@
     align-items: center;
     gap: 0.25rem;
     font-size: 0.75rem;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .acp-config-label {

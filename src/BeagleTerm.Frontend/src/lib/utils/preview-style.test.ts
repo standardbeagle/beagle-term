@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { previewColor, runStyle, usableRuns } from './preview-style';
 
-const defaults = { fg: 'currentColor', bg: 'var(--bg-terminal, #000)' };
+const defaults = { fg: 'currentColor', bg: 'var(--term-bg, #000)' };
 
 describe('previewColor', () => {
   it('maps the first sixteen indices to the active theme', () => {
@@ -41,10 +41,10 @@ describe('runStyle', () => {
 
   it('swaps the sides for inverse, using the panel defaults where a side is unset', () => {
     expect(runStyle({ t: 'x', a: 16 }, defaults)).toBe(
-      'color:var(--bg-terminal, #000);background-color:currentColor'
+      'color:var(--term-bg, #000);background-color:currentColor'
     );
     expect(runStyle({ t: 'x', fg: 1, a: 16 }, defaults)).toBe(
-      'color:var(--bg-terminal, #000);background-color:var(--ansi-red)'
+      'color:var(--term-bg, #000);background-color:var(--ansi-red)'
     );
   });
 
