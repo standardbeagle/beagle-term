@@ -579,8 +579,8 @@ async function establishSession(page: Page, url: string): Promise<void> {
  * - User: testuser / Password: testpass
  * - PowerShell Core installed
  *
- * To start the fixture: cd tests/playwright/fixtures/ssh && ./setup.sh
- * To stop the fixture: cd tests/playwright/fixtures/ssh && ./teardown.sh
+ * The run creates it (global-setup, or run-e2e.ps1 for a full run) and removes it when it ends;
+ * run specs through tman (`tman e2e1 <spec>`) so a killed run's fixtures are reaped too.
  */
 export async function checkSshFixture(): Promise<boolean> {
   try {
@@ -625,7 +625,7 @@ export async function checkSshFixture(): Promise<boolean> {
  * This checks for the Docker-based SSH test fixture at localhost:2229.
  * The fixture has no .NET runtime installed and requires a self-contained binary.
  *
- * To start the fixture: cd tests/playwright/fixtures/ssh && ./setup.sh
+ * Created and removed per run like the 2232 fixture above (`tman e2e1 <spec>`).
  */
 export async function checkNoDotnetFixture(): Promise<boolean> {
   try {
@@ -768,7 +768,7 @@ export async function gotoDockerApp(page: Page, container: string): Promise<void
 
 /**
  * Check if the Docker fixture container is running.
- * To start: cd tests/playwright/fixtures/docker && ./setup.sh
+ * Created and removed per run (global-setup / run-e2e.ps1); run specs through `tman e2e1 <spec>`.
  */
 export async function checkDockerFixture(
   containerName = "beagleterm-docker-fixture"

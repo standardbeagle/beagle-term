@@ -26,6 +26,12 @@ $env:BASE_URL = 'http://127.0.0.1:5273'
 
 $repo = Split-Path $PSScriptRoot -Parent
 
+# The Docker fixtures belong to this run: labelled tman.run=$TMAN_RUN_ID, removed when it ends (the
+# full run's finally below; a targeted run's playwright global teardown), and reaped by tman if it
+# is killed first. WSLENV carries the id to every wsl.exe this run and its playwright processes start.
+. (Join-Path $PSScriptRoot 'docker-fixtures.ps1')
+Enable-TmanRunIdInWsl
+
 # Leading bare words are this script's own; the first argument that is not one starts what
 # playwright gets. They are words rather than switches for the reason given above.
 $modes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -553,7 +559,7 @@ function Wait-ForMemory {
     return $free
 }
 
-function Initialize-Fixtures([bool]$Fresh) {
+function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
     # so doing it per batch cost minutes and memory ten times over — and its failure was
@@ -572,10 +578,9 @@ function Initialize-Fixtures([bool]$Fresh) {
 
     $script:fixturesManaged = $true
     Start-DockerDistroKeepAlive
-    if (-not $Fresh) {
-        # A resume only repairs: containers that are all up are left alone.
-        if (Test-FixturesUp) { Write-Host '[e2e] fixtures are up; not rebuilding them for a resume'; return $false }
-    }
+    # A resume sets them up too: it is a new run, and containers still up from the run it resumes
+    # belong to that run, which tman reaps under this one. setup.sh replaces them (or waits, while
+    # their run is still live) and reuses only containers this run already owns.
     Invoke-FixtureSetup
     # Setup restarted the containers under any connection the backend was holding.
     return $true
@@ -603,18 +608,14 @@ function Repair-FixturesIfDown {
 }
 
 function Invoke-FixtureSetup {
-    $ssh = Join-Path $playwrightDir 'fixtures\ssh'
-    $docker = Join-Path $playwrightDir 'fixtures\docker'
-    foreach ($fixture in @(@{ Name = 'SSH Docker'; Dir = $ssh }, @{ Name = 'Docker PTY'; Dir = $docker })) {
+    foreach ($fixture in @(@{ Name = 'SSH Docker'; Dir = 'ssh' }, @{ Name = 'Docker PTY'; Dir = 'docker' })) {
         Write-Host "[e2e] setting up the $($fixture.Name) fixture (once for this run)" -ForegroundColor Cyan
-        $wslDir = ((& wsl.exe wslpath -a ($fixture.Dir -replace '\\', '/')) -join '').Trim()
-        # To the console, not the pipeline: Repair-FixturesIfDown's result is read by its caller.
-        & wsl.exe bash -lc "cd '$wslDir' && bash setup.sh" | Out-Host
-        if ($LASTEXITCODE -ne 0) {
+        $code = Invoke-FixtureScript $fixture.Dir 'setup.sh'
+        if ($code -ne 0) {
             if ($env:BEAGLE_E2E_ALLOW_FIXTURE_FAILURE -eq '1') {
-                Write-Host "[e2e] $($fixture.Name) fixture setup failed (exit $LASTEXITCODE); continuing because BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1" -ForegroundColor Yellow
+                Write-Host "[e2e] $($fixture.Name) fixture setup failed (exit $code); continuing because BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1" -ForegroundColor Yellow
             } else {
-                Stop-Run "$($fixture.Name) fixture setup failed (exit $LASTEXITCODE). Its specs would have skipped or failed for a reason that is not theirs. BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1 runs without it."
+                Stop-Run "$($fixture.Name) fixture setup failed (exit $code). Its specs would have skipped or failed for a reason that is not theirs. BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1 runs without it."
             }
         }
     }
@@ -673,7 +674,10 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
     Stop-Run "playwright is not installed in $playwrightDir - install it once with: cd tests/playwright; pnpm install --frozen-lockfile"
 }
 
-[void](Initialize-Fixtures (-not $modes.Contains('resume')))
+# From here to the end the run owns its fixtures, and `finally` removes them on every way out:
+# done, failed, Stop-Run's exit 2, an exception, Ctrl+C. (The body is left at this indentation.)
+try {
+[void](Initialize-Fixtures)
 
 Set-Location $playwrightDir
 $firstBatch = $true
@@ -802,3 +806,6 @@ if ($failedBatches) {
     exit 1
 }
 exit 0
+} finally {
+    if ($script:fixturesManaged) { Remove-RunFixtures }
+}

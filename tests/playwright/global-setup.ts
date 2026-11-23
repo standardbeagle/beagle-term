@@ -1,9 +1,14 @@
 /**
  * Playwright global setup — runs once before all test suites.
  *
- * Attempts to start SSH Docker and Docker PTY fixtures if they aren't already
- * running. Failures are non-blocking: tests that need these fixtures will
- * skip gracefully via their own beforeAll/beforeEach guards.
+ * Creates the SSH Docker and Docker PTY fixtures for this run, and returns the teardown that
+ * removes them when the run ends. Failures are non-blocking: tests that need these fixtures
+ * will skip gracefully via their own beforeAll/beforeEach guards.
+ *
+ * The fixtures belong to the run (tests/playwright/fixtures/lifecycle.sh): labelled
+ * tman.run=$TMAN_RUN_ID, removed by the teardown below, and reaped by tman if this process is
+ * killed before it gets there. scripts/run-e2e.ps1's full run owns them itself and sets
+ * BEAGLE_SKIP_FIXTURE_SETUP, so per-batch playwright processes neither create nor remove them.
  */
 
 import { execFileSync, execSync } from 'child_process';
@@ -40,7 +45,18 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function runFixtureSetup(name: string, dir: string, timeout: number): void {
+/**
+ * The environment a fixture script runs in. On Windows docker lives in WSL, and a Windows
+ * variable reaches a WSL process only when WSLENV names it: without this the containers are
+ * labelled with an empty run id, which nothing reaps.
+ */
+function fixtureEnv(): NodeJS.ProcessEnv {
+  const rest = (process.env.WSLENV ?? '').split(':').filter((v) => v && v.split('/')[0] !== 'TMAN_RUN_ID');
+  return { ...process.env, WSLENV: ['TMAN_RUN_ID/u', ...rest].join(':') };
+}
+
+function runFixtureScript(dir: string, script: string, timeout: number): void {
+  const env = fixtureEnv();
   if (process.platform === 'win32') {
     const wslDir = execSync(`wsl wslpath -a ${quote(dir)}`, {
       encoding: 'utf8',
@@ -48,19 +64,19 @@ function runFixtureSetup(name: string, dir: string, timeout: number): void {
       timeout: 10_000,
     }).trim();
 
-    execSync(`wsl bash -lc ${quote(`cd ${shellQuote(wslDir)} && bash setup.sh`)}`, {
+    execSync(`wsl bash -lc ${quote(`cd ${shellQuote(wslDir)} && bash ${script}`)}`, {
       stdio: 'pipe',
       timeout,
+      env,
     });
   } else {
-    execSync('bash setup.sh', {
+    execSync(`bash ${script}`, {
       cwd: dir,
       stdio: 'pipe',
       timeout,
+      env,
     });
   }
-
-  console.log(`[global-setup] ${name} fixture started`);
 }
 
 function buildSessionServer(repoRoot: string): void {
@@ -153,14 +169,25 @@ function buildSessionServer(repoRoot: string): void {
 
 function tryStartFixture(name: string, dir: string): void {
   try {
-    runFixtureSetup(name, dir, name === 'SSH Docker' ? 900_000 : 120_000);
+    runFixtureScript(dir, 'setup.sh', name === 'SSH Docker' ? 900_000 : 120_000);
+    console.log(`[global-setup] ${name} fixture started for tman run '${process.env.TMAN_RUN_ID ?? ''}'`);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.log(`[global-setup] ${name} fixture not available (non-blocking): ${msg.split('\n')[0]}`);
   }
 }
 
-export default function globalSetup(): void {
+function removeFixture(name: string, dir: string): void {
+  try {
+    runFixtureScript(dir, 'teardown.sh', 120_000);
+    console.log(`[global-teardown] ${name} fixture removed`);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.log(`[global-teardown] ${name} fixture teardown failed: ${msg.split('\n')[0]}`);
+  }
+}
+
+export default function globalSetup(): (() => void) | void {
   const fixturesDir = resolve(__dirname, 'fixtures');
   const repoRoot = resolve(__dirname, '..', '..');
 
@@ -182,10 +209,22 @@ export default function globalSetup(): void {
     }
   })();
 
-  if (hasDocker) {
-    tryStartFixture('SSH Docker', resolve(fixturesDir, 'ssh'));
-    tryStartFixture('Docker PTY', resolve(fixturesDir, 'docker'));
-  } else {
+  if (!hasDocker) {
     console.log('[global-setup] Docker not available — skipping fixture setup');
+    return;
   }
+
+  if (!process.env.TMAN_RUN_ID) {
+    console.log('[global-setup] WARNING: TMAN_RUN_ID is not set, so nothing reaps the Docker fixtures if this ' +
+      'run is killed. Run playwright through tman (tman e2e1 / tman e2e).');
+  }
+  const fixtures: Array<[string, string]> = [
+    ['SSH Docker', resolve(fixturesDir, 'ssh')],
+    ['Docker PTY', resolve(fixturesDir, 'docker')],
+  ];
+  // The teardown covers a setup that failed too: one that fails halfway leaves containers behind.
+  for (const [name, dir] of fixtures) tryStartFixture(name, dir);
+  return () => {
+    for (const [name, dir] of fixtures) removeFixture(name, dir);
+  };
 }
