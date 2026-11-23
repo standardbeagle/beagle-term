@@ -81,9 +81,19 @@ protocolVersion。`session.create`／`session.send` 應之。事件以 `session.
 戒：stdout 唯容框架 — 一行雜出即 `BadRpcHeaderException` 斷連。
 `MockCopilotCliTests` 以真 SDK 證此仿之線協議 — SDK 升版而握手敗。先跑此。
 
-## 治具自啟
+## 治具之命：一跑一屬，跑終即除
 
-`global-setup.ts` 自啟 SSH Docker 及 Docker PTY 治具。敗不阻 — 試則優雅跳。然若需 workspace 試。確治具已啟。
+Docker 治具不常駐。不跨跑復用。每容器跑一 SessionServer 守護。昔常駐者積九。存十三分至二時。幾竭記憶。
+
+- **跑建之。** 每容器標 `tman.run=<TMAN_RUN_ID>`（兩 `docker-compose.yml` 諸服皆有）。
+- **跑終自除。** 全跑：`scripts/run-e2e.ps1` 之 `finally`。`e2e1` 及直跑 playwright：`global-setup.ts` 所返之 teardown。`tman integration`／`tman fixtures`：`scripts/with-fixtures.ps1` 之 `finally`。
+- **跑死則 tman 收。** 標之跑不復活，tman `docker rm -f -v`。此為後盾，非常道。
+- **TMAN_RUN_ID 必入 WSL。** Docker 居 WSL。Windows 之變數唯 `WSLENV` 列之乃過。呼 `wsl` 者皆須帶之（`Enable-TmanRunIdInWsl`、`global-setup.ts` 之 `fixtureEnv`、`lifecycle.sh`）。無之則標空。無人收。
+- **一時唯一跑可持。** 名與埠皆定。`setup.sh` 唯復用己跑所屬且皆運行者。他跑尚活則候（`BEAGLE_FIXTURE_WAIT_MIN`，默三十分），逾則敗。餘者（死跑之、無標、半停）皆除而重建。
+- **必經 tman 跑。** `tman e2e`、`tman e2e1 <spec>`、`tman integration`（`Category=SshIntegration`）、`tman fixtures`（持之以手試，`tman kill fixtures` 終之）。勿裸跑 `setup.sh`／`docker compose up` 而棄之。
+- 新治具容器：加 `tman.run` 標、入其 teardown 之名單、setup 呼 `claim_fixtures`。詳見 `docker-fixtures` 技。
+
+`global-setup.ts` 為其 playwright 進程建治具（`BEAGLE_SKIP_FIXTURE_SETUP` 則否）。敗不阻 — 試則優雅跳。
 
 ## Docker SSH 治具拓撲
 
