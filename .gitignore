@@ -88,3 +88,6 @@ artifacts/
 src/BeagleTerm.Frontend/package-lock.json
 tests/playwright/package-lock.json
 releases/
+
+# tman run logs, locks and failure digests (per-clone)
+/.tman/
