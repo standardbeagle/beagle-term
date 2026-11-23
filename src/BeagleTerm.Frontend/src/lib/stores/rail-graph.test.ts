@@ -250,6 +250,25 @@ describe('rail graph: acceptance (§2.5)', () => {
     expect(graph!.nodesOf('d1')[0]).toBe(shell);
   });
 
+  it('lists the remote hosts a desktop runs on, once each, the same list until they change (host notes)', () => {
+    const f = fakeSources();
+    f.sources.hostOf = (p) => (p.id.startsWith('ssh') ? { key: 'u@h:22', label: 'h' } : p.id.startsWith('wsl') ? { key: 'Ubuntu', label: null } : { key: 'local', label: null });
+    f.box.set('desktops', [desktop('d1', ['sh', 'ssh1', 'wsl1', 'ssh2'])]);
+    graph = createRailGraph(f.sources);
+    graph.sync(['d1']);
+    flushSync();
+    const hosts = graph.hostsOf('d1');
+    expect(hosts).toEqual([{ key: 'u@h:22', label: 'h' }, { key: 'Ubuntu', label: null }]);
+    // A change that leaves the hosts alone keeps the list.
+    f.box.set('desktops', [desktop('d1', ['sh', 'ssh1', 'wsl1', 'ssh2'], 'renamed')]);
+    flushSync();
+    expect(graph.hostsOf('d1')).toBe(hosts);
+    f.box.set('desktops', [desktop('d1', ['sh'])]);
+    flushSync();
+    expect(graph.hostsOf('d1')).toEqual([]);
+    expect(graph.hostsOf('nope')).toEqual([]);
+  });
+
   it('summarises what is running for a close (B6a)', () => {
     const f = setup([desktop('d1')]);
     f.slots.set('d1', [slot('a', { isProcessing: true }), slot('b', { blockedOnUser: true })]);

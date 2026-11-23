@@ -13,11 +13,12 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
-vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
 
-import { hostDesktopsStore, connectedHostUris, toHostDesktop } from './host-desktops.svelte';
+import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
+const KEY = 'me@box:22';
+const AT = { uri: HOST, label: 'box' };
 const rec = (id: string, detachedAt?: string) => ({ id, name: id, detachedAt, processes: [{ id: 'p' }] });
 
 beforeEach(() => {
@@ -51,6 +52,21 @@ describe('connectedHostUris (one daemon, two spellings)', () => {
   });
 });
 
+describe('connectedHosts', () => {
+  it('keys each daemon by its connection key and keeps its URI and label', () => {
+    expect(
+      connectedHosts([
+        { connectionKind: 'ssh', connectionUri: 'workspace://u@h:2232', connectionKey: 'u@h:2232', hostLabel: 'h', state: 'connected' },
+        { connectionKind: 'ssh', connectionUri: 'workspace://u@h', connectionKey: 'u@h:2232', state: 'connected' },
+        { connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', state: 'connected' }
+      ])
+    ).toEqual([
+      { key: 'u@h:2232', uri: 'workspace://u@h', label: 'h' },
+      { key: 'Ubuntu', uri: 'wsl://Ubuntu', label: null }
+    ]);
+  });
+});
+
 describe('toHostDesktop', () => {
   it('counts processes', () => {
     expect(toHostDesktop(rec('a')).processCount).toBe(1);
@@ -60,43 +76,43 @@ describe('toHostDesktop', () => {
 describe('hostDesktopsStore', () => {
   it('stores a listing', async () => {
     tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
-    await hostDesktopsStore.refresh(HOST);
-    expect(hostDesktopsStore.listings[HOST].status).toBe('ok');
-    expect(hostDesktopsStore.listings[HOST].desktops.map((d) => d.id)).toEqual(['a']);
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(hostDesktopsStore.listings[KEY].status).toBe('ok');
+    expect(hostDesktopsStore.listings[KEY].desktops.map((d) => d.id)).toEqual(['a']);
   });
 
   it('asks a host once while its listing is still pending', async () => {
     let release!: (v: unknown) => void;
     tryRequest.mockImplementationOnce(() => new Promise((r) => { release = r; }));
     tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [] } });
-    const first = hostDesktopsStore.refresh(HOST);
-    const second = hostDesktopsStore.refresh(HOST);
+    const first = hostDesktopsStore.refresh(KEY, AT);
+    const second = hostDesktopsStore.refresh(KEY, AT);
     expect(tryRequest).toHaveBeenCalledTimes(1);
     release({ ok: true, value: { status: 'ok', desktops: [] } });
     await Promise.all([first, second]);
-    await hostDesktopsStore.refresh(HOST);
+    await hostDesktopsStore.refresh(KEY, AT);
     expect(tryRequest).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the last listing when the host cannot be asked', async () => {
     tryRequest.mockResolvedValueOnce({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
-    await hostDesktopsStore.refresh(HOST);
+    await hostDesktopsStore.refresh(KEY, AT);
     tryRequest.mockResolvedValueOnce({ ok: true, value: { status: 'unreachable', desktops: [] } });
-    await hostDesktopsStore.refresh(HOST);
-    expect(hostDesktopsStore.listings[HOST].status).toBe('unreachable');
-    expect(hostDesktopsStore.listings[HOST].desktops).toHaveLength(1);
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(hostDesktopsStore.listings[KEY].status).toBe('unreachable');
+    expect(hostDesktopsStore.listings[KEY].desktops).toHaveLength(1);
   });
 
   it('treats a failed request as unreachable, not empty', async () => {
     tryRequest.mockResolvedValue({ ok: false, error: { message: 'x' } });
-    await hostDesktopsStore.refresh(HOST);
-    expect(hostDesktopsStore.listings[HOST].status).toBe('unreachable');
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(hostDesktopsStore.listings[KEY].status).toBe('unreachable');
   });
 
   it('attaches an attached desktop without a reattach round trip', async () => {
     tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
-    await hostDesktopsStore.refresh(HOST);
-    expect(await hostDesktopsStore.attach(HOST, 'a')).toBe(true);
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(await hostDesktopsStore.attach(KEY, 'a')).toBe(true);
     expect(attachOwnedDesktop).toHaveBeenCalledWith('a', [expect.objectContaining({ id: 'a' })]);
     expect(tryRequest.mock.calls.some((c) => c[0] === 'desktop:reattach')).toBe(false);
   });
@@ -107,10 +123,35 @@ describe('hostDesktopsStore', () => {
         ? { ok: true, value: { desktops: [rec('d')] } }
         : { ok: true, value: { status: 'ok', desktops: [rec('d', '2026-10-23')] } }
     );
-    await hostDesktopsStore.refresh(HOST);
-    expect(await hostDesktopsStore.attach(HOST, 'd')).toBe(true);
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(await hostDesktopsStore.attach(KEY, 'd')).toBe(true);
     expect(tryRequest.mock.calls.some((c) => c[0] === 'desktop:reattach')).toBe(true);
     expect(attachOwnedDesktop).toHaveBeenCalledWith('d', [expect.objectContaining({ id: 'd' })]);
+  });
+
+  it('lists by URI and keeps it beside the key', async () => {
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [] } });
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(tryRequest).toHaveBeenCalledWith('desktop:list', { host: HOST }, expect.anything());
+    expect(hostDesktopsStore.listingFor(KEY)).toMatchObject({ key: KEY, uri: HOST, label: 'box' });
+  });
+
+  it('keeps a failed attach on its row, with why, until the next try', async () => {
+    tryRequest.mockImplementation(async (type: string) =>
+      type === 'desktop:reattach'
+        ? { ok: false, error: { message: 'held by another window' } }
+        : { ok: true, value: { status: 'ok', desktops: [rec('d', '2026-10-23')] } }
+    );
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(await hostDesktopsStore.attach(KEY, 'd')).toBe(false);
+    expect(hostDesktopsStore.listings[KEY].attachError).toEqual({ id: 'd', message: 'held by another window' });
+    tryRequest.mockImplementation(async (type: string) =>
+      type === 'desktop:reattach'
+        ? { ok: true, value: { desktops: [rec('d')] } }
+        : { ok: true, value: { status: 'ok', desktops: [rec('d', '2026-10-23')] } }
+    );
+    expect(await hostDesktopsStore.attach(KEY, 'd')).toBe(true);
+    expect(hostDesktopsStore.listings[KEY].attachError).toBeNull();
   });
 
   it('creates on the chosen host', () => {

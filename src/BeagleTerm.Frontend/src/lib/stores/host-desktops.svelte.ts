@@ -6,13 +6,17 @@
  * remembers the LAST LISTING of each host and whether the host could be asked. A host that could
  * not be asked keeps its previous listing, marked `unreachable` — its desktops are greyed out,
  * never dropped, because "could not ask" is not "has none".
+ *
+ * Listings are keyed by the CONNECTION KEY the backend reports (spec v11 §4.2), not by URI: two
+ * URIs can name one daemon, and the rail's host rows, notes and popover all speak in keys. The
+ * URI a listing was asked by is kept beside it, because `desktop:list` and a new desktop take one.
  */
 
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
-import { notificationStore } from './notifications.svelte';
+import { connectionKeyFromUri } from '$lib/utils/connection';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
 
@@ -26,10 +30,24 @@ export interface HostDesktop {
 }
 
 export interface HostListing {
-  host: string;
+  /** The connection key: what the listing is keyed by. */
+  key: string;
+  /** The URI the host is asked by. */
+  uri: string;
+  /** The backend's label for the host, when a session manager has reported one. */
+  label: string | null;
   status: HostStatus;
   desktops: HostDesktop[];
   attaching: string | null;
+  /** The last attach that failed, and why (§4.4: the row says so and offers Try again). */
+  attachError: { id: string; message: string } | null;
+}
+
+/** A host this window is connected to, as a listing names it. */
+export interface ConnectedHost {
+  key: string;
+  uri: string;
+  label: string | null;
 }
 
 interface ListedPayload {
@@ -38,23 +56,38 @@ interface ListedPayload {
   desktops?: any[];
 }
 
+type ManagerLike = {
+  connectionKind?: string;
+  connectionUri?: string | null;
+  connectionKey?: string;
+  hostLabel?: string;
+  state?: string;
+};
+
 /**
  * Hosts this window is connected to: one per DAEMON. Two session managers can name the same host
  * with different URI spellings (`workspace://u@h` and `workspace://u@h:2232`); the connection key
  * the backend reports is what says they are one daemon, so it decides, and the first URI (sorted)
- * stands for it.
+ * stands for it. Sorted by key.
  */
-export function connectedHostUris(
-  managers: Iterable<{ connectionKind?: string; connectionUri?: string | null; connectionKey?: string; state?: string }>
-): string[] {
-  const byDaemon = new Map<string, string>();
+export function connectedHosts(managers: Iterable<ManagerLike>): ConnectedHost[] {
+  const byDaemon = new Map<string, ConnectedHost>();
   for (const sm of managers) {
     if (!sm.connectionKind || sm.connectionKind === 'local' || !sm.connectionUri || sm.state !== 'connected') continue;
-    const key = sm.connectionKey ?? sm.connectionUri;
+    const key = sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri) ?? sm.connectionUri;
     const known = byDaemon.get(key);
-    if (known === undefined || sm.connectionUri < known) byDaemon.set(key, sm.connectionUri);
+    if (known === undefined || sm.connectionUri < known.uri) {
+      byDaemon.set(key, { key, uri: sm.connectionUri, label: sm.hostLabel ?? known?.label ?? null });
+    } else if (!known.label && sm.hostLabel) {
+      known.label = sm.hostLabel;
+    }
   }
-  return [...byDaemon.values()].sort();
+  return [...byDaemon.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** The URIs of `connectedHosts`, sorted. */
+export function connectedHostUris(managers: Iterable<ManagerLike>): string[] {
+  return connectedHosts(managers).map((h) => h.uri).sort();
 }
 
 export function toHostDesktop(record: any): HostDesktop {
@@ -70,50 +103,57 @@ export function toHostDesktop(record: any): HostDesktop {
 function createHostDesktopsStore() {
   let listings = $state<Record<string, HostListing>>({});
 
-  function patch(host: string, change: Partial<HostListing>) {
-    const prev = listings[host] ?? { host, status: 'loading' as HostStatus, desktops: [], attaching: null };
-    listings = { ...listings, [host]: { ...prev, ...change } };
+  function patch(key: string, change: Partial<HostListing>) {
+    const prev: HostListing = listings[key] ?? {
+      key, uri: change.uri ?? key, label: null, status: 'loading', desktops: [], attaching: null, attachError: null
+    };
+    listings = { ...listings, [key]: { ...prev, ...change } };
     flushSync();
   }
 
   // One listing per host at a time: a slow host must not collect a queue of identical questions.
   const inFlight = new Map<string, Promise<void>>();
 
-  function refresh(host: string): Promise<void> {
-    const running = inFlight.get(host);
+  /** Lists one host. `host` names it when it has no listing yet; else the listing's own URI is used. */
+  function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }): Promise<void> {
+    const running = inFlight.get(key);
     if (running) return running;
-    const p = doRefresh(host).finally(() => inFlight.delete(host));
-    inFlight.set(host, p);
+    const p = doRefresh(key, host).finally(() => inFlight.delete(key));
+    inFlight.set(key, p);
     return p;
   }
 
-  async function doRefresh(host: string): Promise<void> {
-    if (!listings[host]) patch(host, {});
-    const outcome = await tryRequest<ListedPayload>('desktop:list', { host }, {
+  async function doRefresh(key: string, host?: { uri: string; label?: string | null }): Promise<void> {
+    const known = listings[key];
+    const uri = host?.uri ?? known?.uri;
+    if (!uri) return;
+    const label = host?.label ?? known?.label ?? null;
+    if (!known || known.uri !== uri || known.label !== label) patch(key, { uri, label });
+    const outcome = await tryRequest<ListedPayload>('desktop:list', { host: uri }, {
       resultTypes: ['desktop:listed'],
       errorTypes: ['desktop:list:error']
     });
     if (!outcome.ok) {
       // The backend could not even answer: same as an unreachable host. Keep what was listed.
-      patch(host, { status: 'unreachable' });
+      patch(key, { status: 'unreachable' });
       return;
     }
     const { status, desktops } = outcome.value;
     if (status !== 'ok') {
-      patch(host, { status });
+      patch(key, { status });
       return;
     }
-    patch(host, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop) });
+    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop) });
   }
 
   /** Lists every host this window is connected to; hosts it is no longer connected to are dropped from view. */
   async function refreshConnected(): Promise<void> {
-    const hosts = connectedHostUris(sessionManagerStore.sessionManagers.values());
+    const hosts = connectedHosts(sessionManagerStore.sessionManagers.values());
     const next: Record<string, HostListing> = {};
-    for (const h of hosts) if (listings[h]) next[h] = listings[h];
+    for (const h of hosts) if (listings[h.key]) next[h.key] = listings[h.key];
     listings = next;
     flushSync();
-    await Promise.all(hosts.map((h) => refresh(h)));
+    await Promise.all(hosts.map((h) => refresh(h.key, h)));
   }
 
   /**
@@ -121,10 +161,11 @@ function createHostDesktopsStore() {
    * a tab again); one that is already attached elsewhere is simply opened — two windows on one
    * daemon is the normal case, and live sessions follow the ordinary takeover rules.
    */
-  async function attach(host: string, id: string): Promise<boolean> {
-    const entry = listings[host]?.desktops.find((d) => d.id === id);
-    if (!entry || listings[host]?.attaching) return false;
-    patch(host, { attaching: id });
+  async function attach(key: string, id: string): Promise<boolean> {
+    const entry = listings[key]?.desktops.find((d) => d.id === id);
+    if (!entry || listings[key]?.attaching) return false;
+    patch(key, { attaching: id, attachError: null });
+    let failure: string | null = null;
     try {
       let records: unknown[] = [entry.record];
       if (entry.detachedAt) {
@@ -133,7 +174,8 @@ function createHostDesktopsStore() {
           errorTypes: ['desktop:reattach:error']
         });
         if (!outcome.ok) {
-          notificationStore.showToast('Could not attach desktop', `${entry.name}: ${outcome.error.message}`, 'error');
+          // The row stays and says why (§4.4, as Reattach failed); its button becomes Try again.
+          failure = outcome.error.message || 'the host did not answer';
           return false;
         }
         records = outcome.value.desktops ?? [];
@@ -141,22 +183,27 @@ function createHostDesktopsStore() {
       desktopStore.attachOwnedDesktop(id, records);
       return true;
     } finally {
-      patch(host, { attaching: null });
-      void refresh(host);
+      patch(key, { attaching: null, attachError: failure ? { id, message: failure } : null });
+      void refresh(key);
     }
   }
 
-  /** Makes a new desktop on `host` and opens it here. */
-  function createOn(host: string, name?: string): string {
-    const id = desktopStore.createDesktop(name, host);
+  /** Makes a new desktop on the host at `uri` and opens it here. */
+  function createOn(uri: string, name?: string): string {
+    const id = desktopStore.createDesktop(name, uri);
     // The daemon learns of it asynchronously; list again once the create has had time to land.
-    setTimeout(() => void refresh(host), 500);
+    const listing = Object.values(listings).find((l) => l.uri === uri);
+    const key = listing?.key ?? connectionKeyFromUri(uri);
+    if (key) setTimeout(() => void refresh(key, { uri, label: listing?.label ?? null }), 500);
     return id;
   }
 
   return {
     get listings() {
       return listings;
+    },
+    listingFor(key: string): HostListing | undefined {
+      return listings[key];
     },
     refresh,
     refreshConnected,

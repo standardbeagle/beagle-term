@@ -1,19 +1,20 @@
 <script lang="ts">
   /**
-   * Desktops that exist but are not open as tabs in this window: those on the hosts this window
-   * is connected to, and the ones closed here (detached). Extracted from DesktopSidebar.svelte
-   * unchanged — same DOM, classes and test ids — so the rail can grow its "Not open here" section
-   * (spec §4.3) around one component instead of inside the sidebar.
+   * "Not open here" (spec v11 §4.3): desktops that exist but are not open as tabs in this window,
+   * in two kinds of sub-group — **On <host>**, a connected host's own desktops not open here, and
+   * **Closed here**, the ones closed in this window (detached; the `.detached-*` classes are kept).
+   * Hosts themselves are not listed here any more: the footer strip's popover lists every host,
+   * with its counts and "New desktop on <host>" (§4.2).
    *
    * Always mounted: the host listings are refreshed whenever the set of connected hosts changes,
-   * collapsed or not, and the Detached list's expansion survives a collapse, exactly as when this
-   * lived in the sidebar. `collapsed` only decides whether anything renders.
+   * collapsed or not, and Closed here's expansion survives a collapse. `collapsed` only decides
+   * whether anything renders.
    */
   import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { hostDesktopsStore, connectedHostUris } from '$lib/stores/host-desktops.svelte';
-  import { uriHost } from '$lib/utils/source';
+  import { hostDesktopsStore, connectedHosts, type HostListing } from '$lib/stores/host-desktops.svelte';
+  import { hostLabelOf } from '$lib/utils/connection-summary';
   import { closedSummaryPhrases } from '$lib/utils/rail-nodes';
   import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
 
@@ -28,25 +29,36 @@
   // to; attaching opens one here without copying it. A host that cannot be asked stays listed,
   // greyed out — "could not ask" is never rendered as "has none".
 
-  const hostUris = $derived(connectedHostUris(sessionManagerStore.sessionManagers.values()));
-  const hostListings = $derived(hostUris.map((h) => hostDesktopsStore.listings[h]).filter(Boolean));
+  const hosts = $derived(connectedHosts(sessionManagerStore.sessionManagers.values()));
 
   // Re-list when the SET of connected hosts changes — keyed on a string, so a session-manager
   // change that leaves the set alone does not ask every host again. The refresh itself reads and
   // writes the store's own state, so it runs untracked: tracked, it re-triggers this effect forever.
-  const hostKey = $derived(hostUris.join('|'));
+  const hostSetKey = $derived(hosts.map((h) => `${h.key}=${h.uri}`).join('|'));
   $effect(() => {
-    void hostKey;
+    void hostSetKey;
     untrack(() => void hostDesktopsStore.refreshConnected());
   });
 
   const openDesktopIds = $derived(new Set(desktopStore.desktops.map((d) => d.id)));
 
-  function hostStatusText(status: string): string {
-    if (status === 'unreachable') return 'unreachable';
-    if (status === 'unsupported') return 'cannot own desktops yet';
-    if (status === 'loading') return 'loading…';
-    return '';
+  /**
+   * One sub-group per listed host, with its desktops not open here. A host that cannot own
+   * desktops has nothing to offer; one that answered with nothing new is not shown either. While
+   * a host is first being asked its header alone says so ("On devbox · checking…", §4.4).
+   */
+  const hostGroups = $derived(
+    Object.values(hostDesktopsStore.listings)
+      .filter((l) => l.status !== 'unsupported')
+      .map((l) => ({ listing: l, label: hostLabelOf(l.key, l.label), unopened: l.desktops.filter((d) => !openDesktopIds.has(d.id)) }))
+      .filter((g) => g.listing.status === 'loading' || g.unopened.length > 0)
+      .sort((a, b) => a.label.localeCompare(b.label))
+  );
+
+  function groupNote(l: HostListing): string | null {
+    if (l.status === 'loading') return 'checking…';
+    if (l.status === 'unreachable') return 'unreachable';
+    return null;
   }
 
   // --- Detached desktops (the reconnect list) ------------------------------
@@ -104,41 +116,50 @@
   -->
   {#if !collapsed}
     <!--
-      A host's own desktops, minus the ones already open here as tabs (attaching those again
-      does nothing new). A host that cannot own desktops has nothing to offer and is not shown.
+      On <host>: a host's own desktops, minus the ones already open here as tabs (attaching those
+      again does nothing new).
     -->
-    {#each hostListings.filter((l) => l.status !== 'unsupported') as listing (listing.host)}
-      {@const unopened = listing.desktops.filter((d) => !openDesktopIds.has(d.id))}
-      <div class="host-section" data-testid="host-desktops" data-host={listing.host}>
-        <div class="host-header" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
-          <span>{uriHost(listing.host)}</span>
-          {#if hostStatusText(listing.status)}
-            <span class="host-count" data-testid="host-status">{hostStatusText(listing.status)}</span>
-          {/if}
-          <button
-            type="button"
-            class="host-action"
-            title={`New desktop on ${uriHost(listing.host)}`}
-            aria-label={`New desktop on ${uriHost(listing.host)}`}
-            disabled={listing.status !== 'ok'}
-            onclick={() => hostDesktopsStore.createOn(listing.host)}
-          >＋</button>
+    {#each hostGroups as g (g.listing.key)}
+      {@const listing = g.listing}
+      {@const note = groupNote(listing)}
+      {@const down = listing.status === 'unreachable'}
+      <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key}>
+        <div class="host-header" class:host-down={down}>
+          <span class="host-header-name">On {g.label}</span>
+          {#if note}<span class="host-count">· {note}</span>{/if}
         </div>
-        <ul class="host-list" class:host-down={listing.status === 'unreachable' || listing.status === 'unsupported'}>
-          {#each unopened as d (d.id)}
-            <li class="host-item" data-desktop-id={d.id}>
+        <ul class="host-list" class:host-down={down}>
+          {#each g.unopened as d (d.id)}
+            {@const failed = listing.attaching === null && listing.attachError?.id === d.id ? listing.attachError.message : null}
+            <li class="host-item" class:failed={!!failed} data-desktop-id={d.id}>
               <button
                 type="button"
                 class="host-name"
                 title={`Attach ${d.name}`}
                 disabled={listing.status !== 'ok' || listing.attaching !== null}
-                onclick={() => hostDesktopsStore.attach(listing.host, d.id)}
+                onclick={() => hostDesktopsStore.attach(listing.key, d.id)}
               >
                 <span class="host-title">{d.name}</span>
                 <span class="host-meta">
-                  {listing.attaching === d.id ? 'attaching…' : `${d.processCount} ${d.processCount === 1 ? 'process' : 'processes'}`}{d.detachedAt ? ' · detached' : ''}
+                  {#if listing.attaching === d.id}
+                    attaching…
+                  {:else if failed}
+                    <span class="detached-failed" title={failed}>Couldn't attach · {failed}</span>
+                  {:else}
+                    {d.processCount} {d.processCount === 1 ? 'process' : 'processes'}{d.detachedAt ? ' · detached' : ''}
+                  {/if}
                 </span>
               </button>
+              {#if failed}
+                <button
+                  type="button"
+                  class="host-action"
+                  aria-label={`Try again to attach ${d.name}`}
+                  title={`Try again to attach ${d.name}`}
+                  disabled={listing.status !== 'ok' || listing.attaching !== null}
+                  onclick={() => hostDesktopsStore.attach(listing.key, d.id)}
+                >⟳</button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -155,7 +176,7 @@
         onclick={() => (detachedExpanded = !detachedExpanded)}
       >
         <span class="detached-caret">{detachedExpanded ? '▾' : '▸'}</span>
-        <span>Detached</span>
+        <span>Closed here</span>
         <span class="detached-count">{detached.length}</span>
       </button>
 
@@ -343,13 +364,24 @@
     letter-spacing: 0.04em;
   }
 
-  .host-header:hover {
-    color: var(--text-primary, #eee);
+  .host-header {
+    cursor: default;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: var(--fs-meta);
+    gap: 0;
+  }
+
+  .host-header-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .host-count {
-    margin-left: auto;
-    opacity: 0.8;
+    flex: none;
+    margin-left: 5px;
   }
 
   .host-list {

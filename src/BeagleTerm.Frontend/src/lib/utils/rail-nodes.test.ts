@@ -195,7 +195,7 @@ describe('buildDesktopNodes', () => {
 
   it('marks a host that is down on every node on it, and labels hosts only when the desktop spans more than one', () => {
     const one = buildDesktopNodes(input({ structure: structure(proc('a', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) },
-      { a: 'working' }, { 'wsl:U': { state: 'reconnecting', attempt: 1, maxAttempts: 5, olderServer: false } }));
+      { a: 'working' }, { 'wsl:U': { state: 'reconnecting', attempt: 1, maxAttempts: 5, olderServer: false, failureReason: null, error: null, stageMessage: null } }));
     expect(one.nodes[0]).toMatchObject({ status: 'disconnected', hostLabel: null });
 
     const two = buildDesktopNodes(input({ structure: structure(proc('a'), proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) }));

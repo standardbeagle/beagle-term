@@ -136,10 +136,20 @@ export interface RailGraphCounters {
 interface Entry {
   nodes(): RailNode[];
   aggregate(): NodeAggregate;
+  hosts(): readonly DesktopHost[];
   dispose(): void;
 }
 
+/** A remote host a desktop's processes run on: what a host note (1d) is about. */
+export interface DesktopHost {
+  key: string;
+  /** The backend's label; null before the host has connected once. */
+  label: string | null;
+}
+
 const NO_NODES: RailNode[] = [];
+const NO_HOSTS: readonly DesktopHost[] = Object.freeze([]);
+const LOCAL_HOST = 'local';
 const NO_TURNS: readonly TurnFacts[] = Object.freeze([]);
 const NO_SLOTS: readonly ChatSlotLike[] = Object.freeze([]);
 
@@ -352,6 +362,8 @@ export function createRailGraph(src: RailGraphSources) {
     let lastAgg: NodeAggregate = EMPTY_AGGREGATE;
     let readNodes: () => RailNode[] = () => NO_NODES;
     let readAgg: () => NodeAggregate = () => EMPTY_AGGREGATE;
+    let lastHosts: readonly DesktopHost[] = NO_HOSTS;
+    let readHosts: () => readonly DesktopHost[] = () => NO_HOSTS;
 
     const dispose = $effect.root(() => {
       const list = $derived.by(() => {
@@ -381,13 +393,30 @@ export function createRailGraph(src: RailGraphSources) {
         if (!sameAggregate(a, lastAgg)) lastAgg = a;
         return lastAgg;
       });
+      // The remote hosts this desktop's processes run on, first-seen order: one host note each
+      // while that host is not connected. Read from the structure cell alone, and the same list
+      // while the same hosts are there, so a note row does not re-render on unrelated changes.
+      const hostList = $derived.by(() => {
+        const cell = structure.get(desktopId);
+        const next: DesktopHost[] = [];
+        for (const p of cell?.processes ?? []) {
+          if (p.hostKey === LOCAL_HOST || next.some((h) => h.key === p.hostKey)) continue;
+          next.push({ key: p.hostKey, label: p.hostLabel });
+        }
+        const same = next.length === lastHosts.length
+          && next.every((h, i) => h.key === lastHosts[i].key && h.label === lastHosts[i].label);
+        if (!same) lastHosts = next.length === 0 ? NO_HOSTS : next;
+        return lastHosts;
+      });
       readNodes = () => list;
       readAgg = () => agg;
+      readHosts = () => hostList;
     });
 
     return {
       nodes: () => readNodes(),
       aggregate: () => readAgg(),
+      hosts: () => readHosts(),
       dispose
     };
   }
@@ -455,6 +484,10 @@ export function createRailGraph(src: RailGraphSources) {
     },
     aggregateOf(desktopId: string): NodeAggregate {
       return entries.get(desktopId)?.aggregate() ?? EMPTY_AGGREGATE;
+    },
+    /** The remote hosts a desktop runs on, first-seen order; empty for an unknown desktop. */
+    hostsOf(desktopId: string): readonly DesktopHost[] {
+      return entries.get(desktopId)?.hosts() ?? NO_HOSTS;
     },
     /** What was live and blocked on a desktop right now, for `desktop:close` (B6a). */
     closeSummary(desktopId: string) {

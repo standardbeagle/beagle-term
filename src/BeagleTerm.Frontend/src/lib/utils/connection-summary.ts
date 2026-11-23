@@ -13,6 +13,7 @@ import type { SessionManagerState } from '$lib/types/session-models';
 import { request, tryRequest } from '$lib/stores/rpc';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
 import {
   connectionStore,
   formatFailureReason,
@@ -44,7 +45,8 @@ export interface HostFacts {
   state: ConnectionStateName;
   attempt?: number | null;
   maxAttempts?: number | null;
-  failureReason?: ConnectionFailureReason | null;
+  /** A `ConnectionFailureReason`; typed loosely because the rail's host cell carries it as text. */
+  failureReason?: ConnectionFailureReason | string | null;
   error?: string | null;
   stageMessage?: string | null;
 }
@@ -75,7 +77,7 @@ export function hostPhrases(label: string, f: HostFacts): string[] {
       if (f.failureReason === 'cancelled') return [`Connecting to ${label} was cancelled`, 'sessions kept'];
       const reason = formatFailureReason({
         state: 'failed',
-        failureReason: f.failureReason ?? undefined,
+        failureReason: (f.failureReason ?? undefined) as ConnectionFailureReason | undefined,
         error: f.error ?? undefined
       });
       return GENERIC_FAILURES.has(reason) ? [`${label} unreachable`, 'sessions kept'] : [`${label}: ${reason}`, 'sessions kept'];
@@ -450,6 +452,58 @@ export function preferredManagerFor(desktopId: string, key: string): string | un
   const fg = d.processes.find((p) => p.id === d.foregroundProcessId);
   if (fg?.sessionManagerId && processConnectionKey(fg) === key) return fg.sessionManagerId;
   return d.processes.find((p) => p.sessionManagerId && processConnectionKey(p) === key)?.sessionManagerId;
+}
+
+/**
+ * The URI a host was connected by: a session manager's on the key, else a process recorded
+ * against it, else the one its listing was asked by. What `New desktop on <host>` and Diagnose need; the key alone cannot say the scheme.
+ */
+export function hostUriOf(key: string): string | undefined {
+  for (const sm of sessionManagerStore.managersOn(key)) if (sm.connectionUri) return sm.connectionUri;
+  for (const d of desktopStore.desktops) {
+    for (const p of d.processes) {
+      if (p.source?.uri && processConnectionKey(p) === key) return p.source.uri;
+    }
+  }
+  return hostDesktopsStore.listingFor(key)?.uri;
+}
+
+export interface HostActContext {
+  /** The desktop whose row the act came from: its manager on the host goes first (§4.2). */
+  desktopId?: string;
+  /** The banner's own manager, when the act came from it. */
+  preferSessionManagerId?: string;
+  /** Opens the connection doctor for a host URI. */
+  diagnose?: (uri: string) => void;
+  /** Makes a desktop on a host URI and opens it. */
+  newDesktop?: (uri: string) => void;
+}
+
+/** Performs one of a host note's acts. The one place the rail, the popover and a menu press them. */
+export function performHostAct(act: HostActName, key: string, ctx: HostActContext = {}): void {
+  const acts = hostReconnect();
+  const prefer = ctx.preferSessionManagerId ?? (ctx.desktopId ? preferredManagerFor(ctx.desktopId, key) : undefined);
+  switch (act) {
+    case 'reconnect':
+    case 'reconnect-now':
+      void acts.reconnectHost(key, prefer);
+      return;
+    case 'cancel':
+      acts.cancelHost(key, prefer);
+      return;
+    case 'diagnose': {
+      const uri = hostUriOf(key);
+      if (uri) ctx.diagnose?.(uri);
+      return;
+    }
+    case 'new-desktop': {
+      const uri = hostUriOf(key);
+      if (!uri) return;
+      acts.clearOutcome(key);
+      ctx.newDesktop?.(uri);
+      return;
+    }
+  }
 }
 
 let app: HostReconnect | null = null;

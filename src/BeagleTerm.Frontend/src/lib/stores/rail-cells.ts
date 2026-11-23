@@ -89,6 +89,10 @@ export interface HostCell {
   attempt: number | null;
   maxAttempts: number | null;
   olderServer: boolean;
+  /** What a host note says about a failed or connecting host (1d). */
+  failureReason: string | null;
+  error: string | null;
+  stageMessage: string | null;
 }
 
 // --- Projections -------------------------------------------------------------------------------
@@ -242,6 +246,9 @@ export interface ConnectionStateLike {
   state: HostCell['state'];
   attempt?: number;
   maxAttempts?: number | null;
+  failureReason?: string;
+  error?: string;
+  stageMessage?: string;
 }
 
 export function projectHosts(
@@ -254,7 +261,10 @@ export function projectHosts(
       state: s.state,
       attempt: s.attempt ?? null,
       maxAttempts: s.maxAttempts ?? null,
-      olderServer: olderServer(key)
+      olderServer: olderServer(key),
+      failureReason: s.failureReason ?? null,
+      error: s.error ?? null,
+      stageMessage: s.stageMessage ?? null
     });
   }
   return out;

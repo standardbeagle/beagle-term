@@ -11,6 +11,12 @@
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
+  import ConnectionStrip from './rail/ConnectionStrip.svelte';
+  import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
+  import ConnectionDoctor from './ConnectionDoctor.svelte';
+  import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
+  import { hostReconnect, hostUriOf, performHostAct } from '$lib/utils/connection-summary';
+  import { appHostFacts, buildHostRows, type HostRow } from '$lib/utils/host-rows';
   import ContextMenu from './ContextMenu.svelte';
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
@@ -59,6 +65,38 @@
   let lens = $state('sessions');
 
   const hasProfiles = $derived(sessionStore.profiles.length > 0);
+
+  // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
+  const hostActs = hostReconnect();
+  const hostRows = $derived(buildHostRows(appHostFacts((key) => hostActs.view(key))));
+  let connectionsOpen = $state(false);
+  let stripEl: HTMLButtonElement | undefined = $state();
+  let doctorUri = $state<string | null>(null);
+
+  function closeConnections(returnFocus: boolean) {
+    connectionsOpen = false;
+    if (returnFocus) stripEl?.focus();
+  }
+
+  function newDesktopOn(row: HostRow) {
+    closeConnections(false);
+    if (row.key === 'local') {
+      desktopStore.createDesktop();
+      return;
+    }
+    const uri = hostUriOf(row.key);
+    if (uri) {
+      hostActs.clearOutcome(row.key);
+      hostDesktopsStore.createOn(uri);
+    }
+  }
+
+  function popoverAct(row: HostRow, act: Parameters<typeof performHostAct>[0]) {
+    performHostAct(act, row.key, {
+      diagnose: (uri) => { doctorUri = uri; },
+      newDesktop: (uri) => { closeConnections(false); hostDesktopsStore.createOn(uri); }
+    });
+  }
 
   function handleNewClick() {
     if (hasProfiles) {
@@ -259,6 +297,8 @@
         onDesktopMenu={handleDesktopContextMenu}
         {onFocusWork}
         onLeave={onLeaveRail}
+        onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+        onDiagnose={(uri) => { doctorUri = uri; }}
       />
 
       <NotOpenSection {collapsed} />
@@ -282,6 +322,13 @@
     <!-- The rail's one live region (§5.3): toasts and notices, announced once. -->
     <div class="sr-only" role="status" aria-live="polite" data-testid="rail-live">{railStore.announcement}</div>
     <div class="sidebar-footer">
+      <ConnectionStrip
+        rows={hostRows}
+        open={connectionsOpen}
+        {collapsed}
+        bind:el={stripEl}
+        onToggle={() => { connectionsOpen = !connectionsOpen; }}
+      />
       <button
         type="button"
         class="sidebar-btn collapse-btn"
@@ -308,6 +355,24 @@
     y={contextMenu.y}
     onClose={() => { contextMenu = null; }}
   />
+{/if}
+
+{#if connectionsOpen && stripEl}
+  <ConnectionsPopover
+    rows={hostRows}
+    anchorRect={stripEl.getBoundingClientRect()}
+    {collapsed}
+    onClose={closeConnections}
+    onNewDesktop={newDesktopOn}
+    onAct={popoverAct}
+    onManage={() => { closeConnections(false); editorOpen = true; }}
+  />
+{/if}
+
+{#if doctorUri}
+  <div class="doctor-float" role="dialog" aria-label="Connection diagnostics" data-testid="rail-doctor">
+    <ConnectionDoctor host={doctorUri} onClose={() => { doctorUri = null; }} />
+  </div>
 {/if}
 
 {#if pickerOpen && newBtnEl}
@@ -381,8 +446,27 @@
   }
 
   .sidebar.collapsed .sidebar-footer {
+    flex-direction: column;
     justify-content: center;
     padding: 4px 0;
+  }
+
+  /* The doctor a host note's Diagnose… opens: over the work, not inside the narrow rail. */
+  .doctor-float {
+    position: fixed;
+    left: 50%;
+    top: 12vh;
+    transform: translateX(-50%);
+    z-index: 9000;
+    width: min(600px, calc(100vw - 32px));
+    max-height: 76vh;
+    overflow-y: auto;
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
+    border-radius: 6px;
+  }
+
+  .doctor-float :global(.doctor-panel) {
+    margin: 0;
   }
 
   .sidebar-btn {

@@ -74,6 +74,8 @@ export type RailRowKey = string;
 
 export const desktopRowKey = (desktopId: string): RailRowKey => `desktop:${desktopId}`;
 export const moreRowKey = (desktopId: string): RailRowKey => `more:${desktopId}`;
+/** A host note under a desktop (1d): one per desktop and host. */
+export const hostNoteRowKey = (desktopId: string, connectionKey: string): RailRowKey => `host:${desktopId}:${connectionKey}`;
 
 export interface RailToast {
   id: number;

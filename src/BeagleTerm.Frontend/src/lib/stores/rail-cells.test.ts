@@ -161,7 +161,11 @@ describe('projectHosts', () => {
       new Map([['wsl:U', { state: 'reconnecting' as const, attempt: 2, maxAttempts: 5 }], ['local', { state: 'connected' as const }]]),
       (k) => k === 'wsl:U'
     );
-    expect(cells.get('wsl:U')).toEqual({ state: 'reconnecting', attempt: 2, maxAttempts: 5, olderServer: true });
-    expect(cells.get('local')).toEqual({ state: 'connected', attempt: null, maxAttempts: null, olderServer: false });
+    expect(cells.get('wsl:U')).toEqual({
+      state: 'reconnecting', attempt: 2, maxAttempts: 5, olderServer: true, failureReason: null, error: null, stageMessage: null
+    });
+    expect(cells.get('local')).toEqual({
+      state: 'connected', attempt: null, maxAttempts: null, olderServer: false, failureReason: null, error: null, stageMessage: null
+    });
   });
 });

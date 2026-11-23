@@ -21,7 +21,7 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
-  import { desktopRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
+  import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
   import { uriHost } from '$lib/utils/source';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
@@ -30,6 +30,17 @@
   import type { Desktop } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
   import NodeRow from './NodeRow.svelte';
+  import HostNoteRow from './HostNoteRow.svelte';
+  import {
+    hostLabelOf,
+    hostNote,
+    hostReconnect,
+    performHostAct,
+    type HostActName,
+    type HostNote
+  } from '$lib/utils/connection-summary';
+  import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
+  import type { ContextMenuItem } from '../ContextMenu.svelte';
 
   interface Props {
     collapsed: boolean;
@@ -40,9 +51,14 @@
     onFocusWork?: () => void;
     /** Esc: back to where the user came from. */
     onLeave?: () => void;
+    /** Opens a menu of plain items at a point (a host note's acts). */
+    onMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
+    /** Opens the connection doctor for a host URI (a host note's Diagnose…). */
+    onDiagnose?: (uri: string) => void;
   }
 
-  let { collapsed, renamingDesktopId, onRenameRequest, onDesktopMenu, onFocusWork, onLeave }: Props = $props();
+  let { collapsed, renamingDesktopId, onRenameRequest, onDesktopMenu, onFocusWork, onLeave, onMenu, onDiagnose }: Props = $props();
+  const hostActs = hostReconnect();
 
   const graph = railGraph();
   // Absent only where the tree is mounted without the app (component tests): chats then cannot be opened.
@@ -55,19 +71,37 @@
 
   let treeEl: HTMLDivElement | undefined = $state();
 
+  type NoteRow = { key: string; hostKey: string; note: HostNote };
+
   type Row =
     | { kind: 'desktop'; key: string; desktopId: string }
+    | { kind: 'host'; key: string; desktopId: string; hostKey: string; note: HostNote }
     | { kind: 'node'; key: string; desktopId: string; node: RailNode }
     | { kind: 'more'; key: string; desktopId: string; hidden: number };
 
+  /**
+   * A desktop's host notes (§4.2): one per remote host it runs on that is not connected, or whose
+   * reconnect is in flight or just concluded. First among its children: the host being down is
+   * what every row under it is about.
+   */
+  function notesOf(desktopId: string): NoteRow[] {
+    const out: NoteRow[] = [];
+    for (const h of graph.hostsOf(desktopId)) {
+      const note = hostNote(hostLabelOf(h.key, h.label), graph.hostCell(h.key), hostActs.view(h.key));
+      if (note) out.push({ key: hostNoteRowKey(desktopId, h.key), hostKey: h.key, note });
+    }
+    return out;
+  }
+
   /** What each desktop shows under it right now: nothing unless expanded on a wide rail. */
   const children = $derived.by(() => {
-    const out = new Map<string, { shown: RailNode[]; hidden: number }>();
+    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; hidden: number }>();
     if (collapsed) return out;
     for (const d of desktopStore.desktops) {
       if (!railStore.isExpanded(d.id)) continue;
       const nodes = graph.nodesOf(d.id);
-      out.set(d.id, railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0 } : visibleChildren(nodes));
+      const page = railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0 } : visibleChildren(nodes);
+      out.set(d.id, { notes: notesOf(d.id), ...page });
     }
     return out;
   });
@@ -79,6 +113,7 @@
       out.push({ kind: 'desktop', key: desktopRowKey(d.id), desktopId: d.id });
       const c = children.get(d.id);
       if (!c) continue;
+      for (const n of c.notes) out.push({ kind: 'host', key: n.key, desktopId: d.id, hostKey: n.hostKey, note: n.note });
       for (const node of c.shown) out.push({ kind: 'node', key: node.key, desktopId: d.id, node });
       if (c.hidden > 0) out.push({ kind: 'more', key: moreRowKey(d.id), desktopId: d.id, hidden: c.hidden });
     }
@@ -215,6 +250,36 @@
     onDesktopMenu(e, desktopId);
   }
 
+  function hostAct(desktopId: string, hostKey: string, act: HostActName) {
+    performHostAct(act, hostKey, {
+      desktopId,
+      diagnose: (uri) => onDiagnose?.(uri),
+      newDesktop: (uri) => hostDesktopsStore.createOn(uri)
+    });
+  }
+
+  /** A host note's acts as a menu: the pointer's way to the ones Enter does not perform. */
+  function hostMenuItems(desktopId: string, hostKey: string, note: HostNote): ContextMenuItem[] {
+    return note.acts.map((a) => ({
+      label: a.label,
+      disabled: a.disabled,
+      action: () => hostAct(desktopId, hostKey, a.act)
+    }));
+  }
+
+  function openHostMenu(row: Extract<Row, { kind: 'host' }>, at?: { x: number; y: number }) {
+    const r = rowEl(row.key)?.getBoundingClientRect();
+    const x = at?.x ?? (r?.left ?? 0) + 24;
+    const y = at?.y ?? r?.bottom ?? 0;
+    onMenu?.(x, y, hostMenuItems(row.desktopId, row.hostKey, row.note));
+  }
+
+  /** Enter on a host note: its first act, unless that act is already running. */
+  function runPrimary(row: Extract<Row, { kind: 'host' }>) {
+    const primary = row.note.acts[0];
+    if (primary && !primary.disabled) hostAct(row.desktopId, row.hostKey, primary.act);
+  }
+
   /** The first-press notice for a destructive key on a row it does not apply to (§5.1). */
   function consumed(keyName: string, does: string) {
     railStore.noteConsumedKey(keyName, `${keyName} ${does}. Focus a desktop row to do that.`);
@@ -243,12 +308,14 @@
       case 'rail:open-stay': {
         const go = action === 'rail:open';
         if (row.kind === 'desktop') activateDesktop(row.desktopId, go);
+        else if (row.kind === 'host') runPrimary(row);
         else if (row.kind === 'node') activateNode(row.node, go);
         else showMore(row.desktopId);
         break;
       }
       case 'rail:toggle':
         if (row.kind === 'desktop') { if (!collapsed && hasKids) railStore.toggleExpanded(row.desktopId); }
+        else if (row.kind === 'host') runPrimary(row);
         else if (row.kind === 'node') activateNode(row.node, true);
         else showMore(row.desktopId);
         break;
@@ -271,7 +338,10 @@
         break;
       }
       case 'rail:undo': railStore.undoLast(); break;
-      case 'rail:menu': if (isDesktop) openMenu(row.desktopId); break;
+      case 'rail:menu':
+        if (isDesktop) openMenu(row.desktopId);
+        else if (row.kind === 'host') openHostMenu(row);
+        break;
       case 'rail:leave': onLeave?.(); break;
       case 'rail:consume': break;
     }
@@ -429,14 +499,26 @@
       onDragEnd={handleDragEnd}
     />
     {#if kids}
-      {@const setsize = kids.shown.length + (kids.hidden > 0 ? 1 : 0)}
+      {@const setsize = kids.notes.length + kids.shown.length + (kids.hidden > 0 ? 1 : 0)}
       <div class="children" role="group" id={groupId} data-desktop-id={desktop.id}>
+        {#each kids.notes as n, i (n.key)}
+          <HostNoteRow
+            note={n.note}
+            rowKey={n.key}
+            connectionKey={n.hostKey}
+            tabStop={tabStop === n.key}
+            posinset={i + 1}
+            {setsize}
+            onAct={(act) => hostAct(desktop.id, n.hostKey, act)}
+            onMenu={(e) => openHostMenu({ kind: 'host', key: n.key, desktopId: desktop.id, hostKey: n.hostKey, note: n.note }, { x: e.clientX, y: e.clientY })}
+          />
+        {/each}
         {#each kids.shown as node, i (node.key)}
           <NodeRow
             {node}
             now={railClock.now}
             tabStop={tabStop === node.key}
-            posinset={i + 1}
+            posinset={kids.notes.length + i + 1}
             {setsize}
             onActivate={(n) => activateNode(n, true)}
           />
