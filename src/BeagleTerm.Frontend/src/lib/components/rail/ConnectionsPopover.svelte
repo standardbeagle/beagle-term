@@ -49,6 +49,28 @@
     }
   }
 
+  /**
+   * An act changes its own row: Disconnect becomes Reconnect, Reconnect becomes Cancel. The button
+   * that had focus is then gone, focus falls to the document, and Escape (handled here) stops
+   * closing the popover. Focus stays on the row the person acted on, else the popover.
+   */
+  let actedKey: string | null = null;
+  function act(row: HostRow, name: HostActName) {
+    actedKey = row.key;
+    onAct(row, name);
+  }
+  $effect(() => {
+    void rows;
+    void tick().then(() => {
+      if (!popEl || popEl.contains(document.activeElement)) return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const row = actedKey
+        ? [...popEl.querySelectorAll<HTMLElement>('[data-testid="host-row"]')].find((r) => r.dataset.connectionKey === actedKey)
+        : undefined;
+      (row?.querySelector<HTMLElement>('button:not([disabled])') ?? popEl).focus();
+    });
+  });
+
   onMount(() => {
     void tick().then(() => popEl?.querySelector<HTMLElement>('button:not([disabled])')?.focus());
     const outside = (e: PointerEvent) => {
@@ -92,7 +114,7 @@
           disabled={a.disabled}
           data-act={a.act}
           aria-label={`${a.label.replace(/…$/, '')} ${row.label}`}
-          onclick={() => onAct(row, a.act)}
+          onclick={() => act(row, a.act)}
         >{a.label}</button>
       {/each}
       <button

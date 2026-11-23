@@ -5,6 +5,12 @@
  *
  * Hosts: the dedicated WSL distro and the `beagle-test-ssh` Docker container. Both skip visibly
  * when their fixture is missing.
+ *
+ * The rail's selectors (spec v11 §9.2): a host is a `host-row` in the connections popover, opened
+ * from the footer's `connection-strip`, where its counts, its `host-status` and "New desktop on
+ * <host>" live; a host's desktops not open here are `.host-item` rows under
+ * `not-open-host[data-connection-key]`. Both are keyed by connection key, which for these hosts
+ * contains the host name (`testuser@beagle-test-ssh:2232`, the distro's name).
  */
 
 import { test, expect } from '@playwright/test';
@@ -26,8 +32,25 @@ const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
 const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
-const hostSection =(page: Page, hostFragment: string) =>
-  page.locator(`[data-testid="host-desktops"][data-host*="${hostFragment}"]`);
+/** A host's desktops not open here ("On <host>"). */
+const hostSection = (page: Page, hostFragment: string) =>
+  page.locator(`[data-testid="not-open-host"][data-connection-key*="${hostFragment}"]`);
+const popover = (page: Page) => page.locator('[data-testid="connections-popover"]');
+const hostRow = (page: Page, hostFragment: string) =>
+  popover(page).locator(`[data-testid="host-row"][data-connection-key*="${hostFragment}"]`);
+
+/** Opens the connections popover from the footer strip (a no-op if it is open). */
+async function openConnections(page: Page): Promise<void> {
+  if (await popover(page).isVisible().catch(() => false)) return;
+  await page.locator('[data-testid="connection-strip"]').click();
+  await expect(popover(page)).toBeVisible({ timeout: 5_000 });
+}
+
+async function closeConnections(page: Page): Promise<void> {
+  if (!(await popover(page).isVisible().catch(() => false))) return;
+  await page.keyboard.press('Escape');
+  await expect(popover(page)).toHaveCount(0, { timeout: 5_000 });
+}
 
 /** Ends the desktop a test made on the host: the daemon owns it, so closing the page does not. */
 async function shutdownActiveDesktop(page: Page): Promise<void> {
@@ -39,11 +62,16 @@ async function shutdownActiveDesktop(page: Page): Promise<void> {
   }).catch(() => undefined);
 }
 
+/** "New desktop on <host>" from the host's popover row, once its listing has answered. */
 async function createOnHost(page: Page, hostFragment: string): Promise<void> {
-  const section = hostSection(page, hostFragment);
-  await expect(section).toBeVisible({ timeout: 60_000 });
-  await expect(section.locator('[data-testid="host-status"]')).toHaveCount(0, { timeout: 60_000 });
-  await section.getByRole('button', { name: /New desktop on/ }).click();
+  await openConnections(page);
+  const row = hostRow(page, hostFragment);
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await expect(row).toHaveAttribute('data-state', 'connected', { timeout: 60_000 });
+  // `host-status` names a listing that is not simply ok ("checking…", "unreachable").
+  await expect(row.locator('[data-testid="host-status"]')).toHaveCount(0, { timeout: 60_000 });
+  await row.getByRole('button', { name: /New desktop on/ }).click();
+  await expect(popover(page)).toHaveCount(0, { timeout: 5_000 });
 }
 
 test.describe('Desktops owned by a host daemon', () => {
@@ -90,6 +118,10 @@ test.describe('Desktops owned by a host daemon', () => {
       await waitForSession(b, `/?auto-session=${encodeURIComponent(uri)}`);
       const listed = hostSection(b, fragment).locator('.host-item');
       await expect(listed).toHaveCount(before + 1, { timeout: 60_000 });
+      // The popover counts them: what is not open here on that host.
+      await openConnections(b);
+      await expect(hostRow(b, fragment)).toContainText(`${before + 1} not open here`, { timeout: 30_000 });
+      await closeConnections(b);
 
       const tabsBefore = await tabs(b).count();
       await listed.first().getByRole('button').click();

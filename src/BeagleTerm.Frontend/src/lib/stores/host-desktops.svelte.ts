@@ -21,6 +21,7 @@ import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
+import { connectionStore } from './connection.svelte';
 import { connectionKeyFromUri } from '$lib/utils/connection';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
@@ -78,12 +79,23 @@ type ManagerLike = {
  * with different URI spellings (`workspace://u@h` and `workspace://u@h:2232`); the connection key
  * the backend reports is what says they are one daemon, so it decides, and the first URI (sorted)
  * stands for it. Sorted by key.
+ *
+ * `hostState` is the host's own connection state, by key, when known. It outranks the managers: a
+ * manager adopted from `sm:active-list` is not always told when its host drops, so it can still
+ * read `connected` on a host that is down. A host it called connected was listed, and the backend
+ * answers `desktop:list` by connecting the host: a Disconnect was undone 27ms later, because the
+ * disconnected manager's URI left the set and the adopted one's took its place.
  */
-export function connectedHosts(managers: Iterable<ManagerLike>): ConnectedHost[] {
+export function connectedHosts(
+  managers: Iterable<ManagerLike>,
+  hostState?: (key: string) => string | undefined
+): ConnectedHost[] {
   const byDaemon = new Map<string, ConnectedHost>();
   for (const sm of managers) {
     if (!sm.connectionKind || sm.connectionKind === 'local' || !sm.connectionUri || sm.state !== 'connected') continue;
     const key = sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri) ?? sm.connectionUri;
+    const state = hostState?.(key);
+    if (state !== undefined && state !== 'connected') continue;
     const known = byDaemon.get(key);
     if (known === undefined || sm.connectionUri < known.uri) {
       byDaemon.set(key, { key, uri: sm.connectionUri, label: sm.hostLabel ?? known?.label ?? null });
@@ -113,6 +125,14 @@ export function toHostDesktop(record: any): HostDesktop {
     processCount: Array.isArray(record.processes) ? record.processes.length : 0,
     record
   };
+}
+
+/** The hosts this window is connected to now, by its managers AND by each host's own state. */
+function liveHosts(): ConnectedHost[] {
+  return connectedHosts(
+    sessionManagerStore.sessionManagers.values(),
+    (key) => connectionStore.getConnectionState(key)?.state
+  );
 }
 
 function createHostDesktopsStore() {
@@ -169,7 +189,7 @@ function createHostDesktopsStore() {
    * last good listing as `stale`; one that never gave a good listing is dropped.
    */
   async function refreshConnected(): Promise<void> {
-    const hosts = connectedHosts(sessionManagerStore.sessionManagers.values());
+    const hosts = liveHosts();
     const connected = new Set(hosts.map((h) => h.key));
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
@@ -232,6 +252,7 @@ function createHostDesktopsStore() {
     },
     refresh,
     refreshConnected,
+    liveHosts,
     attach,
     createOn,
     reset() {

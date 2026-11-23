@@ -12,8 +12,7 @@
    */
   import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { hostDesktopsStore, connectedHosts, lastSeenText, type HostListing } from '$lib/stores/host-desktops.svelte';
+  import { hostDesktopsStore, lastSeenText, type HostListing } from '$lib/stores/host-desktops.svelte';
   import { hostLabelOf, hostReconnect, performHostAct } from '$lib/utils/connection-summary';
   import { closedSummaryPhrases } from '$lib/utils/rail-nodes';
   import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
@@ -29,7 +28,7 @@
   // to; attaching opens one here without copying it. A host that cannot be asked stays listed,
   // greyed out — "could not ask" is never rendered as "has none".
 
-  const hosts = $derived(connectedHosts(sessionManagerStore.sessionManagers.values()));
+  const hosts = $derived(hostDesktopsStore.liveHosts());
 
   // Re-list when the SET of connected hosts changes — keyed on a string, so a session-manager
   // change that leaves the set alone does not ask every host again. The refresh itself reads and

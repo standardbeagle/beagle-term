@@ -13,6 +13,8 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
+const hostStates = vi.hoisted(() => new Map<string, { state: string }>());
+vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (k: string) => hostStates.get(k) } }));
 
 import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
@@ -25,6 +27,7 @@ beforeEach(() => {
   tryRequest.mockReset();
   attachOwnedDesktop.mockReset();
   sessionManagers.clear();
+  hostStates.clear();
   hostDesktopsStore.reset();
 });
 
@@ -64,6 +67,33 @@ describe('connectedHosts', () => {
       { key: 'u@h:2232', uri: 'workspace://u@h', label: 'h' },
       { key: 'Ubuntu', uri: 'wsl://Ubuntu', label: null }
     ]);
+  });
+});
+
+describe('connectedHosts (a host that is down)', () => {
+  // A manager adopted from sm:active-list can still read `connected` after its host dropped. A
+  // host the window called connected was listed, and listing connects it: a Disconnect was undone.
+  it('leaves out a host whose own state is not connected, whatever its managers say', () => {
+    const managers = [
+      { connectionKind: 'ssh', connectionUri: 'workspace://u@h', connectionKey: 'u@h:2232', state: 'disconnected' },
+      { connectionKind: 'ssh', connectionUri: 'workspace://u@h:2232', connectionKey: 'u@h:2232', state: 'connected' }
+    ];
+    expect(connectedHosts(managers, () => 'disconnected')).toEqual([]);
+    expect(connectedHosts(managers, () => 'connecting')).toEqual([]);
+    expect(connectedHosts(managers, () => 'connected').map((h) => h.key)).toEqual(['u@h:2232']);
+    // No state known for the key: the managers decide, as before.
+    expect(connectedHosts(managers, () => undefined).map((h) => h.key)).toEqual(['u@h:2232']);
+  });
+
+  it('refreshConnected asks no host that is down, and keeps its listing stale', async () => {
+    sessionManagers.set('a', { connectionKind: 'ssh', connectionUri: HOST, connectionKey: KEY, state: 'connected' });
+    tryRequest.mockResolvedValue({ ok: true, value: { host: HOST, status: 'ok', desktops: [rec('d1')] } });
+    await hostDesktopsStore.refreshConnected();
+    expect(tryRequest).toHaveBeenCalledTimes(1);
+    hostStates.set(KEY, { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    expect(tryRequest).toHaveBeenCalledTimes(1);
+    expect(hostDesktopsStore.listings[KEY]?.stale).toBe(true);
   });
 });
 
