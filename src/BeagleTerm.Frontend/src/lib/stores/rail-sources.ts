@@ -7,10 +7,14 @@
  *
  * - `syncDesktops(ids)` is called from `setDesktops` and the two resets. The ids are remembered, so
  *   a graph registered after the desktops loaded starts from them.
- * - Chat slots are registered per desktop by the overlay manager, with a disposer. Membership is a
- *   `SvelteMap`, so a reader of one desktop's slots wakes when THAT desktop's registration comes or
- *   goes, and not for any other (`slotsOf(desktopId)`); the slot list itself is the overlay
- *   state's own per-desktop `$state.raw`.
+ * - Chat slots are registered per desktop by the overlay manager, with a disposer. The getters
+ *   are a plain Map, read synchronously; membership is MARKED in a `SvelteMap`, so a reader of one
+ *   desktop's slots wakes when THAT desktop's registration comes or goes, and not for any other
+ *   (`slotsOf(desktopId)`); the slot list itself is the overlay state's own per-desktop
+ *   `$state.raw`. The mark is published in a microtask, never in the registering call: the
+ *   overlay manager creates an overlay lazily from wherever it is first asked for one — App.svelte
+ *   does it in a template `{@const}` — and a state write there throws `state_unsafe_mutation`,
+ *   which took down every page load.
  * - `closeSummaryOf(id)` and `noteClosed(...)` let `desktopStore.closeDesktop` carry what was
  *   running into `desktop:close` (B6a) and tell the rail to show its Undo toast, whichever path
  *   closed the desktop (the row, a key, the menu, the window command).
@@ -34,7 +38,21 @@ function createRailSources() {
   let syncHandler: ((ids: readonly string[]) => void) | null = null;
   let summaryHandler: ((desktopId: string) => DesktopCloseSummary | null) | null = null;
   const closedListeners = new Set<(note: ClosedDesktopNote) => void>();
-  const chatSlots = new SvelteMap<string, SlotsGetter>();
+  const chatGetters = new Map<string, SlotsGetter>();
+  /** Reactive membership marks; written only from `publish`, outside any derived or template. */
+  const chatMarks = new SvelteMap<string, number>();
+  let markSeq = 0;
+  const pending = new Set<string>();
+
+  function publish(desktopId: string): void {
+    if (pending.has(desktopId)) return;
+    pending.add(desktopId);
+    queueMicrotask(() => {
+      if (!pending.delete(desktopId)) return; // reset() dropped it
+      if (chatGetters.has(desktopId)) chatMarks.set(desktopId, ++markSeq);
+      else chatMarks.delete(desktopId);
+    });
+  }
 
   return {
     /** Desktop membership changed. Remembered for a graph registered later. */
@@ -58,20 +76,25 @@ function createRailSources() {
 
     /** The overlay manager registers one desktop's chat slots. Returns the disposer. */
     registerChats(desktopId: string, getter: SlotsGetter): () => void {
-      chatSlots.set(desktopId, getter);
+      chatGetters.set(desktopId, getter);
+      publish(desktopId);
       return () => {
-        if (chatSlots.get(desktopId) === getter) chatSlots.delete(desktopId);
+        if (chatGetters.get(desktopId) !== getter) return;
+        chatGetters.delete(desktopId);
+        publish(desktopId);
       };
     },
 
     /** Every registered desktop's open chats, for the rail's chat relay. */
     *allSlots(): Iterable<readonly [string, readonly AgentChatSlot[]]> {
-      for (const [desktopId, getter] of chatSlots) yield [desktopId, getter()];
+      for (const _ of chatMarks.keys()) void _; // depend on membership
+      for (const [desktopId, getter] of chatGetters) yield [desktopId, getter()];
     },
 
     /** One desktop's open chats. Reactive per desktop: registration and the slot list itself. */
     slotsOf(desktopId: string): readonly AgentChatSlot[] {
-      return chatSlots.get(desktopId)?.() ?? NO_SLOTS;
+      chatMarks.get(desktopId); // depend on this desktop's registration
+      return chatGetters.get(desktopId)?.() ?? NO_SLOTS;
     },
 
     provideCloseSummary(handler: (desktopId: string) => DesktopCloseSummary | null): () => void {
@@ -101,7 +124,9 @@ function createRailSources() {
       syncHandler = null;
       summaryHandler = null;
       closedListeners.clear();
-      chatSlots.clear();
+      chatGetters.clear();
+      pending.clear();
+      chatMarks.clear();
     }
   };
 }
