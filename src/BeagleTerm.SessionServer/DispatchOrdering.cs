@@ -230,6 +230,13 @@ internal static class DispatchOrdering
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
             "desktop.recordAttachment", "desktop.forgetAttachment");
+        // Process messaging (MessageRpcHandler). A sender's messages stay in the order it sent them, one
+        // chain per sender; different senders never wait on each other. A typed delivery writes the target's
+        // terminal directly — never through the target's own process chain, which belongs to the client
+        // holding it. Everything else is a read, a store operation that is already thread-safe, or a wait that
+        // must never block another request.
+        Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
+        Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

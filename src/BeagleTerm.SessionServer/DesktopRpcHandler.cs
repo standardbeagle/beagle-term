@@ -103,6 +103,32 @@ internal sealed class DesktopRpcHandler : RpcHandlerBase
 
     // -- Reads ----------------------------------------------------------------
 
+    /// <summary>
+    /// Which desktop each daemon process sits on, as this daemon's own store records it: a desktop
+    /// process by its <c>DaemonProcessId</c>, an inline terminal or chat by its attachment id (a
+    /// <c>process.*</c> id). For <c>msg.directory</c>; a store that cannot be read answers empty,
+    /// because "on which desktop" is a label there, never a reason to fail the listing.
+    /// </summary>
+    internal IReadOnlyDictionary<string, (string Id, string Name)> DesktopsByDaemonProcess()
+    {
+        var map = new Dictionary<string, (string Id, string Name)>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var d in _layout.ListDesktops().Desktops)
+            {
+                foreach (var p in d.Processes)
+                    if (p.DaemonProcessId is { Length: > 0 } pid) map[pid] = (d.Id, d.Name);
+                foreach (var a in d.Attachments ?? [])
+                    if (a.Kind is "pty" or "claude") map.TryAdd(a.Id, (d.Id, d.Name));
+            }
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for msg.directory failed: {ex.GetType().Name}");
+        }
+        return map;
+    }
+
     private Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return Task.CompletedTask;

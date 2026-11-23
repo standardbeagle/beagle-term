@@ -66,6 +66,8 @@ func main() {
 		cmdMCP(args)
 	case "tmux":
 		os.Exit(tmuxMain(args))
+	case "msg":
+		cmdMsg(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":

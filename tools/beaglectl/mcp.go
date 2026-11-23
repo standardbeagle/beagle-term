@@ -117,7 +117,9 @@ func (s *mcpServer) handleLine(line []byte) {
 				"To run something and wait: run_command, then operation_wait. " +
 				"To drive an interactive program: terminal_send / terminal_key, then terminal_wait with " +
 				"after_change=true, then terminal_read. If a call is refused because another client holds the " +
-				"terminal, tell the user before retrying with force.",
+				"terminal, tell the user before retrying with force. " +
+				"To coordinate with another agent: process_list, then message_send (mailbox by default; typed only for a " +
+				"program that reads just its screen), and message_read with wait_seconds to wait for an answer.",
 		})
 	case "ping":
 		s.writeResult(req.ID, map[string]any{})
@@ -266,7 +268,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(terminalMCPTools(), guiMCPTools()...), browserMCPTools()...)
+	return append(append(append(terminalMCPTools(), guiMCPTools()...), browserMCPTools()...), messagingMCPTools()...)
 }
 
 func terminalMCPTools() []mcpTool {

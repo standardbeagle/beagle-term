@@ -4,6 +4,8 @@
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  // Self-starting: records process:message (beaglectl msg send) for the window's processes.
+  import '$lib/stores/process-messages.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
   import { createBrowserOpen, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';

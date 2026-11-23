@@ -90,7 +90,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _desktopHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _processHandler, _operationHandler, _desktopHandler, _messageHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste,
         ];
@@ -120,6 +120,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly OperationStore _operations = new();
     private readonly OperationRpcHandler _operationHandler;
     private readonly DesktopRpcHandler _desktopHandler;
+    private readonly MessageRpcHandler _messageHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -192,6 +193,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(BeagleTermPaths.DataDirectory, "desktops.db"))));
+        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -252,6 +254,7 @@ public sealed class SessionServer : IAsyncDisposable
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"))));
+        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -1267,6 +1270,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("desktop."):
                     await _desktopHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("msg."):
+                    await _messageHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);

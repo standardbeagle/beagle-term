@@ -61,6 +61,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["process.paneRespawned"] = "process:paneRespawned",
             ["process.paneClosed"] = "process:paneClosed",
             ["process.paneTitled"] = "process:paneTitled",
+            // Process messaging (msg.send): a message reached a process this window holds — queued in its
+            // mailbox or typed into its terminal. The frontend records it for the tile; nothing to answer.
+            ["process.message"] = "process:message",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),

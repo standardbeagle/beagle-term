@@ -196,6 +196,9 @@ func parseTmuxOpts(args []string, valued string) tmuxOpts {
 }
 
 func (r *tmuxRun) command(name string, args []string) int {
+	if code, handled := r.messageCommand(name, args); handled { // tmux_msg.go
+		return code
+	}
 	switch name {
 	case "split-window", "new-window":
 		return r.splitWindow(parseTmuxOpts(args, "tlpcFe"))

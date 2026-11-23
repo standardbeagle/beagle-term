@@ -1,0 +1,503 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Messaging;
+
+/// <summary>
+/// <c>msg.*</c> — processes listing and messaging each other through the daemon. The rig is a lead
+/// pane and a teammate pane in one window, held by a window client, plus a pipes process (a /claude
+/// chat) with no pane; <c>Cli</c> and <c>Other</c> are beaglectl connections.
+/// </summary>
+public class MessageRpcTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    /// <summary>A terminal that stays quiet until killed; what is typed into it lands in <see cref="Typed"/>.</summary>
+    private sealed class QuietPty : IPtyConnection
+    {
+        private readonly TaskCompletionSource _killed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MemoryStream _writes = new();
+        public QuietPty() => ReaderStream = new Reader(_killed.Task);
+        public Stream ReaderStream { get; }
+        public Stream WriterStream => _writes;
+        public string Typed => Encoding.UTF8.GetString(_writes.ToArray());
+        public int Pid => 0;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => _killed.Task.IsCompleted;
+        public void Kill() => _killed.TrySetResult();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _killed.TrySetResult();
+
+        private sealed class Reader(Task killed) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await killed.WaitAsync(ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink);
+
+    private sealed class Rig
+    {
+        public required ProcessRpcHandler Processes { get; init; }
+        public required MessageRpcHandler Handler { get; init; }
+        public required Peer Window { get; init; }
+        public required Peer Cli { get; init; }
+        public required Peer Other { get; init; }
+        public required ManagedProcess Lead { get; init; }
+        public required ManagedProcess Mate { get; init; }
+        public required ManagedProcess Chat { get; init; }
+        public required QuietPty MatePty { get; init; }
+        public required string LeadPane { get; init; }
+        public required string MatePane { get; init; }
+        public required string WindowId { get; init; }
+    }
+
+    private static Peer NewPeer(ConcurrentDictionary<string, ServerClient> clients)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        clients[client.Id] = client;
+        return new Peer(client, sink);
+    }
+
+    private static ManagedProcess NewProcess(string id, string command, QuietPty pty, bool hasScreen = true) =>
+        new(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-7", Kind = ProcessKind.Pty, Command = command, Name = command,
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, pty, onExited: null, hasScreen: hasScreen);
+
+    /// <param name="mateHeldByWindow">The window has the teammate's terminal attached (the usual case).</param>
+    private static Rig NewRig(bool mateHeldByWindow = false)
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var processes = new ProcessRpcHandler(new(), clients);
+        var window = NewPeer(clients);
+
+        var lead = NewProcess("p-lead", "bash", new QuietPty());
+        var matePty = new QuietPty();
+        var mate = NewProcess("p-mate", "claude", matePty);
+        var chat = NewProcess("p-chat", "claude", new QuietPty(), hasScreen: false);
+        lead.AttachAndStartReading(null);
+        mate.AttachAndStartReading(mateHeldByWindow ? window.Client : null);
+        chat.AttachAndStartReading(null);
+        foreach (var p in new[] { lead, mate, chat })
+        {
+            processes.SeedProcessForTest(p);
+            processes.SeedOwnerForTest(p.Model.Id, window.Client.Id);
+        }
+        var leadNumber = processes.Panes.Allocate();
+        processes.Panes.Bind("p-lead", leadNumber, leadNumber, title: "lead", cwd: "/work");
+        var mateNumber = processes.Panes.Allocate();
+        processes.Panes.Bind("p-mate", mateNumber, leadNumber, title: "reviewer", cwd: "/work");
+
+        var desktops = new Dictionary<string, (string Id, string Name)> { ["p-lead"] = ("d1", "Main") };
+        return new Rig
+        {
+            Processes = processes,
+            Handler = new MessageRpcHandler(processes, () => desktops),
+            Window = window, Cli = NewPeer(clients), Other = NewPeer(clients),
+            Lead = lead, Mate = mate, Chat = chat, MatePty = matePty,
+            LeadPane = PaneRegistry.PaneId(leadNumber), MatePane = PaneRegistry.PaneId(mateNumber),
+            WindowId = PaneRegistry.WindowId(leadNumber),
+        };
+    }
+
+    private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
+    {
+        peer.Sink.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        return JsonDocument.Parse(Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n')[0]).RootElement.Clone();
+    }
+
+    private static Task<JsonElement> CallAsync(Rig rig, string method, object args) => CallAsync(rig, rig.Cli, method, args);
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    private static string Reason(JsonElement reply) =>
+        reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
+
+    private static JsonElement[] Frames(Peer p) =>
+        Encoding.UTF8.GetString(p.Sink.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone())
+            .ToArray();
+
+    private static async Task<JsonElement> NotificationAsync(Peer p, string method)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (true)
+        {
+            var hit = Frames(p).FirstOrDefault(f => f.TryGetProperty("method", out var m) && m.GetString() == method);
+            if (hit.ValueKind != JsonValueKind.Undefined) return hit.GetProperty("params");
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException($"no {method} notification");
+            await Task.Delay(10);
+        }
+    }
+
+    private static JsonElement Delivery(JsonElement sendReply, string address) =>
+        Result(sendReply).GetProperty("results").EnumerateArray().Single(d => d.GetProperty("address").GetString() == address);
+
+    // ---- directory ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Directory_ListsEveryLiveProcess_WithItsPaneWindowKindAndDesktop()
+    {
+        var rig = NewRig();
+        var rows = Result(await CallAsync(rig, "msg.directory", new { })).GetProperty("processes").EnumerateArray().ToList();
+
+        Assert.Equal(3, rows.Count);
+        var lead = rows.Single(r => r.GetProperty("processId").GetString() == "p-lead");
+        Assert.Equal(rig.LeadPane, lead.GetProperty("address").GetString());
+        Assert.Equal(rig.WindowId, lead.GetProperty("windowId").GetString());
+        Assert.Equal("pty", lead.GetProperty("kind").GetString());
+        Assert.Equal("lead", lead.GetProperty("title").GetString());
+        Assert.Equal("/work", lead.GetProperty("cwd").GetString());
+        Assert.Equal("Main", lead.GetProperty("desktop").GetProperty("name").GetString());
+        Assert.True(lead.GetProperty("accepts").GetProperty("mailbox").GetBoolean());
+
+        var chat = rows.Single(r => r.GetProperty("processId").GetString() == "p-chat");
+        Assert.Equal("p-chat", chat.GetProperty("address").GetString());
+        Assert.Equal("pipes", chat.GetProperty("kind").GetString());
+        Assert.False(chat.GetProperty("accepts").GetProperty("typed").GetBoolean());
+        // The protocol drops null members, so a process with no pane has no paneId at all.
+        Assert.True(!chat.TryGetProperty("paneId", out var pane) || pane.ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Directory_SaysTypedIsAcceptedOnlyWhileATerminalWaitsOnInput()
+    {
+        var rig = NewRig();
+        bool Typed(JsonElement d) => d.GetProperty("processes").EnumerateArray()
+            .Single(r => r.GetProperty("processId").GetString() == "p-mate").GetProperty("accepts").GetProperty("typed").GetBoolean();
+
+        rig.Mate.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        Assert.False(Typed(Result(await CallAsync(rig, "msg.directory", new { }))));
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        Assert.True(Typed(Result(await CallAsync(rig, "msg.directory", new { }))));
+    }
+
+    [Fact]
+    public async Task Directory_CountsUnreadMessages()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "one", from = rig.LeadPane }));
+        var mate = Result(await CallAsync(rig, "msg.directory", new { })).GetProperty("processes").EnumerateArray()
+            .Single(r => r.GetProperty("processId").GetString() == "p-mate");
+        Assert.Equal(1, mate.GetProperty("unread").GetInt32());
+    }
+
+    // ---- mailbox ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Mailbox_IsReadOnceByTheRecipient_AndNamesItsSender()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "review PR 12", from = "p-lead" }));
+        var id = sent.GetProperty("messageId").GetString();
+        Assert.True(Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "and 13", from = "p-lead" }), rig.MatePane)
+            .GetProperty("delivered").GetBoolean());
+
+        var got = Result(await CallAsync(rig, rig.Other, "msg.recv", new { @as = "p-mate" }));
+        var messages = got.GetProperty("messages").EnumerateArray().ToList();
+        Assert.Equal(["review PR 12", "and 13"], messages.Select(m => m.GetProperty("text").GetString()));
+        Assert.Equal(id, messages[0].GetProperty("messageId").GetString());
+        Assert.Equal(rig.LeadPane, messages[0].GetProperty("from").GetProperty("address").GetString());
+        Assert.Equal("lead", messages[0].GetProperty("from").GetProperty("name").GetString());
+        Assert.Equal(rig.MatePane, got.GetProperty("address").GetString());
+
+        var again = Result(await CallAsync(rig, rig.Other, "msg.recv", new { @as = rig.MatePane }));
+        Assert.Empty(again.GetProperty("messages").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Mailbox_PeekKeepsMessages_AndAckRemovesOnlyTheNamedOnes()
+    {
+        var rig = NewRig();
+        var first = Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "a" })).GetProperty("messageId").GetString();
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "b" }));
+
+        var peeked = Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane, peek = true }));
+        Assert.Equal(2, peeked.GetProperty("messages").GetArrayLength());
+        Assert.Equal(2, peeked.GetProperty("remaining").GetInt32());
+
+        var acked = Result(await CallAsync(rig, "msg.ack", new { @as = rig.MatePane, ids = new[] { first } }));
+        Assert.Equal(1, acked.GetProperty("acked").GetInt32());
+        Assert.Equal(1, acked.GetProperty("remaining").GetInt32());
+        var left = Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane }));
+        Assert.Equal("b", left.GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Mailbox_WaitingRecv_WakesWhenAMessageArrives()
+    {
+        var rig = NewRig();
+        var waiting = CallAsync(rig, rig.Other, "msg.recv", new { @as = rig.MatePane, waitMs = 60_000 });
+        Assert.False(waiting.IsCompleted);
+
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "wake up" }));
+        var got = Result(await waiting.WaitAsync(Bound));
+        Assert.Equal("wake up", got.GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Mailbox_WaitingRecv_ReturnsEmptyOnTimeout()
+    {
+        var rig = NewRig();
+        var got = Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane, waitMs = 50 }).WaitAsync(Bound));
+        Assert.Empty(got.GetProperty("messages").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Mailbox_TellsTheWindowHoldingTheRecipient()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", from = rig.LeadPane }));
+        var note = await NotificationAsync(rig.Window, "process.message");
+        Assert.Equal("p-mate", note.GetProperty("toProcessId").GetString());
+        Assert.Equal("hi", note.GetProperty("text").GetString());
+        Assert.Equal("mailbox", note.GetProperty("mode").GetString());
+    }
+
+    [Fact]
+    public async Task Mailbox_RefusesWhenFull_RatherThanDroppingWhatWasSent()
+    {
+        var rig = NewRig();
+        for (var i = 0; i < ProcessMailboxes.MaxMessagesPerMailbox; i++)
+            Result(await CallAsync(rig, "msg.send", new { to = "p-chat", text = "x" }));
+        var refused = Delivery(await CallAsync(rig, "msg.send", new { to = "p-chat", text = "one too many" }), "p-chat");
+        Assert.False(refused.GetProperty("delivered").GetBoolean());
+        Assert.Equal("mailbox-full", refused.GetProperty("reason").GetString());
+
+        var first = Result(await CallAsync(rig, "msg.recv", new { @as = "p-chat", max = 1 }));
+        Assert.Equal("x", first.GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Mailbox_OfAnExitedProcess_IsDropped()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { to = "p-chat", text = "lost" }));
+        rig.Chat.Model.State = ProcessModelState.Exited;
+        Result(await CallAsync(rig, "msg.directory", new { }));
+        Assert.Equal(0, rig.Handler.Mailboxes.Count("p-chat"));
+        Assert.Equal(0, rig.Handler.Mailboxes.TotalChars);
+        Assert.Equal("no-mailbox", Reason(await CallAsync(rig, "msg.recv", new { @as = "p-chat" })));
+    }
+
+    // ---- addressing ---------------------------------------------------------------------------
+
+    [Fact]
+    public async Task WindowBroadcast_ReachesTheTeam_ButNotTheSender()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { to = rig.WindowId, text = "standup", from = rig.LeadPane }));
+        var addresses = sent.GetProperty("results").EnumerateArray().Select(d => d.GetProperty("address").GetString()).ToList();
+        Assert.Equal([rig.MatePane], addresses);
+    }
+
+    [Fact]
+    public async Task Everyone_ReachesPipesProcessesToo()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { to = "*", text = "all hands", from = rig.LeadPane }));
+        var addresses = sent.GetProperty("results").EnumerateArray().Select(d => d.GetProperty("address").GetString()).Order().ToList();
+        Assert.Equal(new[] { rig.MatePane, "p-chat" }.Order(), addresses);
+    }
+
+    [Fact]
+    public async Task ANameAddressesTheOneProcessWithIt_AndAnAmbiguousNameIsRefused()
+    {
+        var rig = NewRig();
+        Assert.True(Delivery(await CallAsync(rig, "msg.send", new { to = "Reviewer", text = "hi" }), rig.MatePane)
+            .GetProperty("delivered").GetBoolean());
+
+        // Both the teammate pane and the chat run `claude`.
+        var refused = await CallAsync(rig, "msg.send", new { to = "claude", text = "hi" });
+        Assert.Equal("ambiguous", Reason(refused));
+        Assert.Equal(2, refused.GetProperty("error").GetProperty("data").GetProperty("candidates").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("nobody", "no-recipient")]
+    [InlineData("devbox/%4", "remote-address")]
+    [InlineData("@99", "no-recipient")]
+    public async Task AnAddressThatNamesNothingHereIsRefused(string to, string reason)
+    {
+        var rig = NewRig();
+        Assert.Equal(reason, Reason(await CallAsync(rig, "msg.send", new { to, text = "hi" })));
+    }
+
+    [Fact]
+    public async Task ASenderThatIsNotALiveProcessIsRefused()
+    {
+        var rig = NewRig();
+        Assert.Equal("no-sender", Reason(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", from = "%999" })));
+    }
+
+    [Fact]
+    public async Task AnAnonymousSenderIsTheConnection()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi" }));
+        Assert.Equal("client:" + rig.Cli.Client.Id, sent.GetProperty("from").GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public async Task AMessageOverTheLimitIsRefusedBeforeItIsStored()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = new string('x', ProcessMailboxes.MaxTextChars + 1) });
+        Assert.Equal("too-large", Reason(reply));
+        Assert.Equal(0, rig.Handler.Mailboxes.TotalChars);
+    }
+
+    [Fact]
+    public async Task AReplyWithNoRecipientGoesBackToTheSender_InTheSameThread()
+    {
+        var rig = NewRig();
+        var question = Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "ready?", from = rig.LeadPane }));
+        var id = question.GetProperty("messageId").GetString();
+
+        var answer = Result(await CallAsync(rig, rig.Other, "msg.send", new { replyTo = id, text = "yes", from = rig.MatePane }));
+        Assert.Equal(id, answer.GetProperty("thread").GetString());
+        Assert.Equal(rig.LeadPane, answer.GetProperty("results")[0].GetProperty("address").GetString());
+
+        var got = Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane })).GetProperty("messages")[0];
+        Assert.Equal(id, got.GetProperty("replyTo").GetString());
+        Assert.Equal(id, got.GetProperty("thread").GetString());
+    }
+
+    // ---- typed --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Typed_IntoAnIdleTerminal_TypesOneSanitisedLineWithAHeader_AndPressesEnter()
+    {
+        var rig = NewRig();
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var reply = await CallAsync(rig, "msg.send",
+            new { to = rig.MatePane, text = "please\nreview\u001b[31m now\u0003", mode = "typed", from = rig.LeadPane });
+
+        var d = Delivery(reply, rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        var id = Result(reply).GetProperty("messageId").GetString();
+        Assert.Equal($"[from {rig.LeadPane} lead | {id}] please review[31m now\r", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_WithoutSubmit_DoesNotPressEnter()
+    {
+        var rig = NewRig();
+        rig.Mate.ReportActivity(ActivityClassifier.NeedsInput, null, DateTime.UtcNow);
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "draft", mode = "typed", submit = false }));
+        Assert.EndsWith("draft", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_IsRefusedWhileTheTerminalIsBusy_UnlessInterrupting()
+    {
+        var rig = NewRig();
+        rig.Mate.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        var busy = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed" }), rig.MatePane);
+        Assert.False(busy.GetProperty("delivered").GetBoolean());
+        Assert.Equal("busy", busy.GetProperty("reason").GetString());
+        Assert.Equal("working", busy.GetProperty("state").GetString());
+        Assert.Equal("", rig.MatePty.Typed);
+
+        var forced = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", interrupt = true }), rig.MatePane);
+        Assert.True(forced.GetProperty("delivered").GetBoolean());
+        Assert.Contains("hi\r", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_IntoAPipesProcess_IsRefused()
+    {
+        var rig = NewRig();
+        var d = Delivery(await CallAsync(rig, "msg.send", new { to = "p-chat", text = "hi", mode = "typed", interrupt = true }), "p-chat");
+        Assert.Equal("no-terminal", d.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Typed_RespectsTheHolder_AndARetryNamingItKeepsTheMessageId()
+    {
+        var rig = NewRig(mateHeldByWindow: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var first = await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane });
+        var refused = Delivery(first, rig.MatePane);
+        Assert.Equal("held", refused.GetProperty("reason").GetString());
+        var holder = refused.GetProperty("holderClientId").GetString();
+        Assert.Equal(rig.Window.Client.Id, holder);
+        Assert.Equal("", rig.MatePty.Typed);
+
+        // A boolean force is not consent (OwnershipGuard's rule).
+        var boolForce = Delivery(await CallAsync(rig, "msg.send",
+            new { to = rig.MatePane, text = "hi", mode = "typed", force = true }), rig.MatePane);
+        Assert.Equal("held", boolForce.GetProperty("reason").GetString());
+
+        var id = Result(first).GetProperty("messageId").GetString();
+        var retry = await CallAsync(rig, "msg.send",
+            new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane, force = new[] { holder }, retryOf = id });
+        Assert.True(Delivery(retry, rig.MatePane).GetProperty("delivered").GetBoolean());
+        Assert.Equal(id, Result(retry).GetProperty("messageId").GetString());
+        Assert.StartsWith($"[from {rig.LeadPane} lead | {id}] hi", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_ARetryOfAnotherConnectionsMessage_GetsItsOwnId()
+    {
+        var rig = NewRig();
+        var original = Result(await CallAsync(rig, rig.Other, "msg.send", new { to = rig.MatePane, text = "a" })).GetProperty("messageId").GetString();
+        var mine = Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "b", retryOf = original }));
+        Assert.NotEqual(original, mine.GetProperty("messageId").GetString());
+    }
+
+    [Fact]
+    public void TypedLine_StripsControlCharactersFromTheSendersNameToo()
+    {
+        var sender = new ProcessMailboxes.Sender("%1", "p1", "%1", "evil\u001b]0;x\u0007", "c1");
+        var line = MessageRpcHandler.TypedLine(
+            new ProcessMailboxes.Message("m1", "m1", null, sender, "%2", "p2", "t", "typed", DateTime.UtcNow), "t");
+        Assert.DoesNotContain(line, char.IsControl);
+    }
+
+    // ---- wait-for channels --------------------------------------------------------------------
+
+    [Fact]
+    public async Task WaitFor_ReturnsWhenSignalled_ThroughTheRpc()
+    {
+        var rig = NewRig();
+        var waiting = CallAsync(rig, rig.Other, "msg.waitFor", new { channel = "build-done", waitMs = 60_000 });
+        Assert.False(waiting.IsCompleted);
+        Assert.True(Result(await CallAsync(rig, "msg.signal", new { channel = "build-done" })).GetProperty("ok").GetBoolean());
+        Assert.True(Result(await waiting.WaitAsync(Bound)).GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task WaitFor_RefusesAChannelNameItCannotUse()
+    {
+        var rig = NewRig();
+        Assert.Equal("bad-channel", Reason(await CallAsync(rig, "msg.signal", new { channel = "has space" })));
+        Assert.Equal("not-locked", Reason(await CallAsync(rig, "msg.unlock", new { channel = "free" })));
+    }
+}

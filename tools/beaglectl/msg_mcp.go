@@ -1,0 +1,169 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+)
+
+// The process-messaging MCP tools (docs/features/process-messaging.md). The server's own environment
+// says who the agent is (BEAGLE_PROCESS_ID / TMUX_PANE of the terminal the agent runs in), exactly as
+// for `beaglectl msg`; `as` is accepted only when it runs outside any BeagleTerm terminal or names a
+// remote host.
+
+// msgEnv is the environment the messaging tools read their identity from; a test replaces it.
+var msgEnv = os.Getenv
+
+func (s *mcpServer) msgSelf(a map[string]any) (string, error) {
+	return resolveSelf(msgEnv, strArg(a, "as"), strArg(a, "host") != "")
+}
+
+func messagingMCPTools() []mcpTool {
+	asProp := str("Your own address (%N or processId). Only when not running inside a BeagleTerm terminal; inside one you are always that terminal.")
+	return []mcpTool{
+		{
+			Name: "process_list",
+			Description: "List every process on the daemon you can message: its address (%N pane id, else processId), " +
+				"window (@N — a team's panes share one), kind (pty terminal or pipes process), state (needs-input, " +
+				"working, idle, unknown), title, cwd, desktop, unread mailbox count, and accepts.typed — whether a " +
+				"typed message would be accepted right now. Your own row is the one whose processId is BEAGLE_PROCESS_ID.",
+			InputSchema: schema(map[string]map[string]any{}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("msg.directory", map[string]any{})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "message_send",
+			Description: "Send a message to another process. mode \"mailbox\" (the default) queues it on the daemon until " +
+				"the recipient reads it with message_read: it never interrupts, waits out a busy recipient, and is the " +
+				"right choice for anything that runs beaglectl or these tools. mode \"typed\" types one line " +
+				"`[from %3 you | m12] text` into the recipient's terminal and presses Enter: use it only for a program " +
+				"that reads nothing but its own screen (another agent's prompt), or to tell an agent to check its " +
+				"mailbox. Typed is refused unless the target is idle or needs-input (interrupt=true overrides) and " +
+				"for pipes processes; a terminal another window holds is retried once naming that holder. " +
+				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +
+				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
+				"Each recipient's result says delivered or why not.",
+			InputSchema: schema(map[string]map[string]any{
+				"to":        str("%N | processId | @N | * | a unique name. Omit only with reply_to."),
+				"text":      str("The message. Typed messages are made single-line, control characters removed."),
+				"mode":      map[string]any{"type": "string", "enum": []string{"mailbox", "typed"}, "description": "mailbox (default) or typed."},
+				"reply_to":  str("The messageId you are answering; joins its thread."),
+				"thread":    str("An explicit thread id."),
+				"interrupt": flag("typed only: type even while the target is working."),
+				"submit":    flag("typed only: press Enter after the text (default true)."),
+				"as":        asProp,
+			}, "text"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				text, err := requireStr(a, "text")
+				if err != nil {
+					return "", err
+				}
+				self, err := s.msgSelf(a)
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"text": text}
+				if to := strArg(a, "to"); to != "" {
+					params["to"] = to
+				} else if strArg(a, "reply_to") == "" {
+					return "", errors.New("to is required unless reply_to names the message you are answering")
+				}
+				if self != "" {
+					params["from"] = self
+				}
+				for k, wire := range map[string]string{"reply_to": "replyTo", "thread": "thread", "mode": "mode"} {
+					if v := strArg(a, k); v != "" {
+						params[wire] = v
+					}
+				}
+				if boolArg(a, "interrupt") {
+					params["interrupt"] = true
+				}
+				if v, ok := a["submit"].(bool); ok && !v {
+					params["submit"] = false
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					reply, err := sendMessage(c, params)
+					if err != nil {
+						return "", errors.New(msgRefusalText(err))
+					}
+					b, err := json.Marshal(reply)
+					return string(b), err
+				})
+			},
+		},
+		{
+			Name: "message_read",
+			Description: "Read your mailbox, oldest first. By default the messages returned are removed (read once). " +
+				"peek=true leaves them; call message_ack after acting on them, so a crash before then leaves them for " +
+				"the next read. wait_seconds blocks until a message arrives (up to 600) — use it instead of polling.",
+			InputSchema: schema(map[string]map[string]any{
+				"wait_seconds": num("Wait this long for a message when the mailbox is empty (0-600)."),
+				"peek":         flag("Leave the messages in the mailbox."),
+				"max":          num("At most this many (1-100, default 50)."),
+				"as":           asProp,
+			}),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.msgSelf(a)
+				if err != nil {
+					return "", err
+				}
+				if self == "" {
+					return "", errors.New("not running inside a BeagleTerm terminal: pass as")
+				}
+				params := map[string]any{"as": self, "peek": boolArg(a, "peek")}
+				if w := numArg(a, "wait_seconds", 0); w > 0 {
+					params["waitMs"] = int(w * 1000)
+				}
+				if m := numArg(a, "max", 0); m > 0 {
+					params["max"] = int(m)
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("msg.recv", params)
+					if err != nil {
+						return "", errors.New(msgRefusalText(err))
+					}
+					return string(r), nil
+				})
+			},
+		},
+		{
+			Name:        "message_ack",
+			Description: "Remove messages you have handled from your mailbox (after message_read with peek=true). Pass ids, or all=true.",
+			InputSchema: schema(map[string]map[string]any{
+				"ids": {"type": "array", "items": map[string]any{"type": "string"}, "description": "messageIds to remove."},
+				"all": flag("Remove every message."),
+				"as":  asProp,
+			}),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.msgSelf(a)
+				if err != nil {
+					return "", err
+				}
+				if self == "" {
+					return "", errors.New("not running inside a BeagleTerm terminal: pass as")
+				}
+				params := map[string]any{"as": self}
+				if ids := strListArg(a, "ids"); len(ids) > 0 {
+					params["ids"] = ids
+				} else if boolArg(a, "all") {
+					params["all"] = true
+				} else {
+					return "", errors.New("pass ids or all=true")
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("msg.ack", params)
+					if err != nil {
+						return "", errors.New(msgRefusalText(err))
+					}
+					return string(r), nil
+				})
+			},
+		},
+	}
+}

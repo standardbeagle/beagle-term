@@ -1,0 +1,502 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// <c>msg.*</c> — the daemon's processes listing and messaging one another (docs/features/process-messaging.md).
+///
+/// <para>
+/// <c>msg.directory</c> is the address book: every live process with its pane, activity, desktop and
+/// whether it can take a message right now. <c>msg.send</c> delivers one of two ways, and the
+/// difference is the point: <b>mailbox</b> queues it in the daemon (<see cref="ProcessMailboxes"/>)
+/// for a reader that asks (<c>msg.recv</c>), and <b>typed</b> writes one sanitised line into the
+/// target's terminal for an agent that only reads its own screen — refused unless that terminal is
+/// idle or waiting on input, so a message never lands in the middle of a running command.
+/// <c>msg.signal</c>/<c>msg.waitFor</c>/<c>msg.lock</c>/<c>msg.unlock</c> are tmux's <c>wait-for</c>
+/// (<see cref="WaitChannels"/>).
+/// </para>
+/// <para>
+/// Processes are read through <see cref="ProcessRpcHandler"/>'s existing surface, the way
+/// <see cref="OperationRpcHandler"/> does; nothing here owns a process. The sender (<c>from</c>) is
+/// a claim the daemon checks only for liveness — any process of the user can reach this socket — so
+/// the record also carries the connection it really came from. See the design note's trust model.
+/// </para>
+/// </summary>
+internal sealed class MessageRpcHandler : RpcHandlerBase
+{
+    internal const int MaxTypedChars = 4096;
+    internal const int MaxRecipientsNamed = 64;
+    internal const int MaxAddressChars = 128;
+    internal const int MaxThreadChars = 128;
+    internal const int MaxAckIds = 256;
+    internal const int DefaultRecvMax = 50;
+    internal const int MaxRecvMax = 100;
+    internal static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(10);
+
+    private readonly ProcessRpcHandler _processes;
+    private readonly Func<IReadOnlyDictionary<string, (string Id, string Name)>>? _desktops;
+
+    internal ProcessMailboxes Mailboxes { get; } = new();
+    internal WaitChannels Channels { get; } = new();
+
+    public MessageRpcHandler(ProcessRpcHandler processes,
+        Func<IReadOnlyDictionary<string, (string Id, string Name)>>? desktops = null)
+    {
+        _processes = processes;
+        _desktops = desktops;
+        Register("msg.directory", HandleDirectory);
+        Register("msg.send", HandleSend);
+        Register("msg.recv", HandleRecv);
+        Register("msg.ack", HandleAck);
+        Register("msg.signal", HandleSignal);
+        Register("msg.waitFor", HandleWaitFor);
+        Register("msg.lock", HandleLock);
+        Register("msg.unlock", HandleUnlock);
+    }
+
+    // ---- peers --------------------------------------------------------------------------------
+
+    /// <summary>A live process as an addressee. Its address is its pane id, else its process id.</summary>
+    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane)
+    {
+        public string Id => Process.Model.Id;
+        public string? PaneId => Pane is { } p ? PaneRegistry.PaneId(p.Number) : null;
+        public string Address => PaneId ?? Id;
+        public string Name => Pane?.Title is { Length: > 0 } t ? t : Process.Model.Name;
+    }
+
+    private Peer PeerOf(ManagedProcess m) =>
+        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null);
+
+    private List<Peer> Peers() => _processes.LiveProcesses().Select(PeerOf).ToList();
+
+    /// <summary>The live process a pane id or process id names, or null.</summary>
+    internal Peer? Resolve(string? who)
+    {
+        if (string.IsNullOrEmpty(who)) return null;
+        var pid = who[0] == '%' ? _processes.Panes.ResolveProcess(who) : who;
+        return pid is not null && _processes.TryGetLiveProcess(pid, out var m) ? PeerOf(m) : null;
+    }
+
+    private bool IsLiveAddress(string address) => Resolve(address) is { } p && p.Address == address;
+
+    private sealed record Refusal(string Message, object Data);
+
+    private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, Refusal refusal, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message, refusal.Data, ct);
+
+    private static bool IsCleanToken(string s, int max) => s.Length <= max && !s.Any(char.IsControl);
+
+    /// <summary>
+    /// The processes a list of targets names: pane, process id, window broadcast (<c>@N</c>), all
+    /// (<c>*</c>), or a unique name. A broadcast leaves the sender out; naming the sender does not.
+    /// </summary>
+    private (List<Peer> Peers, Refusal? Error) ResolveRecipients(IReadOnlyList<string> targets, Peer? sender)
+    {
+        var found = new Dictionary<string, Peer>(StringComparer.Ordinal);
+        List<Peer>? all = null;
+        List<Peer> All() => all ??= Peers();
+        bool NotSender(Peer p) => sender is null || p.Id != sender.Id;
+
+        foreach (var t in targets)
+        {
+            if (t.Length == 0 || !IsCleanToken(t, MaxAddressChars))
+                return ([], new("Invalid recipient", new { reason = "no-recipient", target = t.Length > MaxAddressChars ? t[..MaxAddressChars] : t }));
+            if (t.Contains('/'))
+                return ([], new("Addresses on another host are not supported yet", new { reason = "remote-address", target = t }));
+
+            if (t is "*" or "all")
+            {
+                foreach (var p in All().Where(NotSender)) found.TryAdd(p.Id, p);
+                continue;
+            }
+            if (t[0] == '@')
+            {
+                if (_processes.Panes.ResolveWindow(t) is not { } window)
+                    return ([], new("No such window", new { reason = "no-recipient", target = t }));
+                foreach (var (pid, _) in _processes.Panes.InWindow(window))
+                    if (Resolve(pid) is { } p && NotSender(p)) found.TryAdd(p.Id, p);
+                continue;
+            }
+            if (Resolve(t) is { } direct)
+            {
+                found.TryAdd(direct.Id, direct);
+                continue;
+            }
+            var named = All().Where(p => string.Equals(p.Name, t, StringComparison.OrdinalIgnoreCase)
+                                         || string.Equals(p.Process.Model.Name, t, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (named.Count == 0)
+                return ([], new("No such recipient", new { reason = "no-recipient", target = t }));
+            if (named.Count > 1)
+                return ([], new("Recipient name is ambiguous", new
+                {
+                    reason = "ambiguous", target = t, candidates = named.Select(p => p.Address).ToArray(),
+                }));
+            found.TryAdd(named[0].Id, named[0]);
+        }
+        return (found.Values.ToList(), null);
+    }
+
+    private static List<string> Targets(JsonRpcRequest request)
+    {
+        var el = request.GetParam("to");
+        if (el is { ValueKind: JsonValueKind.String } s) return s.GetString() is { Length: > 0 } one ? [one] : [];
+        if (el is { ValueKind: JsonValueKind.Array } arr)
+            return arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!).Take(MaxRecipientsNamed + 1).ToList();
+        return [];
+    }
+
+    /// <summary><c>force</c>: one holder id or several. Naming the holder is what overrides OwnershipGuard.</summary>
+    private static HashSet<string> ForcedHolders(JsonRpcRequest request)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (OwnershipGuard.ParseForce(request) is { } one) set.Add(one);
+        if (request.GetParam("force") is { ValueKind: JsonValueKind.Array } arr)
+            foreach (var e in arr.EnumerateArray().Take(MaxRecipientsNamed))
+                if (e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } h) set.Add(h);
+        return set;
+    }
+
+    // ---- wire shapes --------------------------------------------------------------------------
+
+    private static object SenderWire(ProcessMailboxes.Sender s) => new
+    {
+        address = s.Address, processId = s.ProcessId, paneId = s.PaneId, name = s.Name, clientId = s.ClientId,
+    };
+
+    internal static object MessageWire(ProcessMailboxes.Message m) => new
+    {
+        messageId = m.Id,
+        thread = m.Thread,
+        replyTo = m.ReplyTo,
+        mode = m.Mode,
+        from = SenderWire(m.From),
+        to = m.To,
+        toProcessId = m.ToProcessId,
+        text = m.Text,
+        sentAt = m.SentAt.ToString("O"),
+    };
+
+    internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
+        string? Reason = null, string? State = null, string? HolderClientId = null);
+
+    // ---- msg.directory ------------------------------------------------------------------------
+
+    private async Task HandleDirectory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        Mailboxes.Prune(IsLiveAddress);
+        var desktops = _desktops?.Invoke() ?? new Dictionary<string, (string Id, string Name)>();
+        var now = DateTime.UtcNow;
+        var rows = Peers()
+            .OrderBy(p => p.Pane?.Number ?? int.MaxValue).ThenBy(p => p.Process.Model.StartedAt)
+            .Select(p =>
+            {
+                var m = p.Process.Model;
+                var verdict = p.Process.CurrentActivity(now);
+                var state = verdict?.State ?? ActivityClassifier.Unknown;
+                var surface = p.Process.CurrentSurface();
+                object? desktop = desktops.TryGetValue(m.Id, out var d) ? new { id = d.Id, name = d.Name } : null;
+                return new
+                {
+                    processId = m.Id,
+                    address = p.Address,
+                    paneId = p.PaneId,
+                    windowId = p.Pane is { } pane ? PaneRegistry.WindowId(pane.Window) : null,
+                    kind = p.Process.HasScreen ? "pty" : "pipes",
+                    command = m.Command,
+                    name = m.Name,
+                    title = p.Pane?.Title is { Length: > 0 } t ? t : surface.Title,
+                    cwd = p.Pane?.Cwd,
+                    pid = m.Pid,
+                    sessionManagerId = m.SessionManagerId,
+                    state,
+                    evidence = verdict?.Evidence,
+                    lastOutputAt = p.Process.LastOutputAt?.ToString("O"),
+                    attached = !string.IsNullOrEmpty(p.Process.AttachedClientId),
+                    desktop,
+                    accepts = new
+                    {
+                        mailbox = true,
+                        typed = p.Process.HasScreen && state is ActivityClassifier.Idle or ActivityClassifier.NeedsInput,
+                    },
+                    unread = Mailboxes.Count(p.Address),
+                };
+            })
+            .ToList();
+        await client.WriteResponseAsync(request.Id,
+            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, ct);
+    }
+
+    // ---- msg.send -----------------------------------------------------------------------------
+
+    private async Task HandleSend(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        Mailboxes.Prune(IsLiveAddress);
+
+        var text = request.GetStringParam("text");
+        if (text is null)
+        {
+            await RefuseAsync(client, request, new("Missing required 'text' parameter", new { reason = "bad-text" }), ct);
+            return;
+        }
+        if (text.Length > ProcessMailboxes.MaxTextChars)
+        {
+            await RefuseAsync(client, request, new("Message is too large",
+                new { reason = "too-large", maxChars = ProcessMailboxes.MaxTextChars }), ct);
+            return;
+        }
+        var mode = request.GetStringParam("mode") ?? "mailbox";
+        if (mode is not ("mailbox" or "typed"))
+        {
+            await RefuseAsync(client, request, new("'mode' must be mailbox or typed", new { reason = "bad-mode" }), ct);
+            return;
+        }
+        var typedText = mode == "typed" ? SanitizeTyped(text) : null;
+        if (typedText is { Length: > MaxTypedChars })
+        {
+            await RefuseAsync(client, request, new("Typed message is too large",
+                new { reason = "too-large", maxChars = MaxTypedChars }), ct);
+            return;
+        }
+
+        Peer? senderPeer = null;
+        if (request.GetStringParam("from") is { Length: > 0 } from)
+        {
+            senderPeer = IsCleanToken(from, MaxAddressChars) ? Resolve(from) : null;
+            if (senderPeer is null)
+            {
+                await RefuseAsync(client, request, new("Unknown sender", new { reason = "no-sender" }), ct);
+                return;
+            }
+        }
+        var sender = senderPeer is { } sp
+            ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id)
+            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id);
+
+        // A retry of this client's own earlier message keeps its id and thread.
+        string? id = null, thread = null;
+        if (Mailboxes.Recall(request.GetStringParam("retryOf")) is { } prior
+            && prior.From.ClientId == client.Id && prior.From.Address == sender.Address)
+        {
+            id = request.GetStringParam("retryOf");
+            thread = prior.Thread;
+        }
+
+        var replyTo = request.GetStringParam("replyTo") is { Length: > 0 } r && IsCleanToken(r, MaxThreadChars) ? r : null;
+        var recalled = Mailboxes.Recall(replyTo);
+        var explicitThread = request.GetStringParam("thread") is { Length: > 0 } th && IsCleanToken(th, MaxThreadChars) ? th : null;
+        thread ??= explicitThread ?? recalled?.Thread ?? replyTo;
+
+        var targets = Targets(request);
+        if (targets.Count == 0 && recalled is { } original) targets = [original.From.Address];
+        if (targets.Count == 0)
+        {
+            await RefuseAsync(client, request, new("Missing 'to' (or a 'replyTo' whose sender is still known)",
+                new { reason = "no-recipient" }), ct);
+            return;
+        }
+        if (targets.Count > MaxRecipientsNamed)
+        {
+            await RefuseAsync(client, request, new("Too many recipients",
+                new { reason = "too-many-recipients", max = MaxRecipientsNamed }), ct);
+            return;
+        }
+        var (peers, error) = ResolveRecipients(targets, senderPeer);
+        if (error is not null)
+        {
+            await RefuseAsync(client, request, error, ct);
+            return;
+        }
+
+        id ??= Mailboxes.NextId();
+        thread ??= id;
+        Mailboxes.Remember(id, thread, sender);
+
+        var interrupt = request.GetParam("interrupt") is { ValueKind: JsonValueKind.True };
+        var submit = request.GetParam("submit") is not { ValueKind: JsonValueKind.False };
+        var forced = ForcedHolders(request);
+        var now = DateTime.UtcNow;
+        var results = new List<Delivery>(peers.Count);
+        foreach (var peer in peers)
+        {
+            var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now);
+            var delivery = mode == "typed"
+                ? DeliverTyped(peer, message, typedText!, client, interrupt, submit, forced)
+                : DeliverMailbox(peer, message);
+            results.Add(delivery);
+            if (delivery.Delivered) Notify(peer, message, client);
+        }
+        ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
+                      $"delivered={results.Count(d => d.Delivered)}/{results.Count}");
+        await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results }, ct);
+    }
+
+    private Delivery DeliverMailbox(Peer peer, ProcessMailboxes.Message message) =>
+        Mailboxes.Enqueue(message) switch
+        {
+            ProcessMailboxes.EnqueueResult.Ok => new(peer.Address, peer.Id, true, "mailbox"),
+            ProcessMailboxes.EnqueueResult.MailboxFull => new(peer.Address, peer.Id, false, "mailbox", "mailbox-full"),
+            _ => new(peer.Address, peer.Id, false, "mailbox", "store-full"),
+        };
+
+    private static Delivery DeliverTyped(Peer peer, ProcessMailboxes.Message message, string sanitized,
+        ServerClient client, bool interrupt, bool submit, HashSet<string> forced)
+    {
+        if (!peer.Process.HasScreen) return new(peer.Address, peer.Id, false, "typed", "no-terminal");
+        if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } state)
+            return new(peer.Address, peer.Id, false, "typed", "exited");
+        if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
+            return new(peer.Address, peer.Id, false, "typed", "busy", state);
+        // OwnershipGuard's rule: nobody holds it, the caller does, or the caller named the holder.
+        var holder = peer.Process.AttachedClientId;
+        if (!string.IsNullOrEmpty(holder) && holder != client.Id && !forced.Contains(holder))
+            return new(peer.Address, peer.Id, false, "typed", "held", state, holder);
+
+        var line = TypedLine(message, sanitized) + (submit ? "\r" : "");
+        try
+        {
+            // process.input's encoding: the PTY takes bytes, the wire (and WriteInput) base64.
+            peer.Process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
+        {
+            return new(peer.Address, peer.Id, false, "typed", "exited");
+        }
+        return new(peer.Address, peer.Id, true, "typed", State: state);
+    }
+
+    /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
+    internal static string TypedLine(ProcessMailboxes.Message m, string sanitized)
+    {
+        var who = m.From.PaneId ?? m.From.ProcessId ?? "beaglectl";
+        var name = m.From.Name is { Length: > 0 } n && n != who ? " " + SanitizeTyped(n) : "";
+        var re = m.ReplyTo is { Length: > 0 } r ? " re " + r : "";
+        return $"[from {who}{name} | {m.Id}{re}] {sanitized}";
+    }
+
+    /// <summary>
+    /// One line with no control characters: CR/LF/TAB become spaces and every other C0, DEL and C1
+    /// character goes, so a message cannot press Enter early, send Ctrl-C, or inject an escape
+    /// sequence into another program's terminal.
+    /// </summary>
+    internal static string SanitizeTyped(string text)
+    {
+        var b = new StringBuilder(text.Length);
+        foreach (var c in text)
+        {
+            if (c is '\r' or '\n' or '\t') b.Append(' ');
+            else if (!char.IsControl(c)) b.Append(c);
+        }
+        return b.ToString().Trim();
+    }
+
+    /// <summary>Tells the window holding the recipient (never the sender's own connection).</summary>
+    private void Notify(Peer peer, ProcessMailboxes.Message message, ServerClient sender)
+    {
+        if (!_processes.TryGetOwnerClient(peer.Id, out var owner) || owner.Id == sender.Id) return;
+        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.message", MessageWire(message)),
+            CancellationToken.None);
+    }
+
+    // ---- msg.recv / msg.ack -------------------------------------------------------------------
+
+    private async Task<Peer?> MailboxOwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var who = request.GetStringParam("as");
+        if (who is { Length: > 0 } && IsCleanToken(who, MaxAddressChars) && Resolve(who) is { } peer) return peer;
+        await RefuseAsync(client, request, new(string.IsNullOrEmpty(who) ? "Missing required 'as' parameter" : "Unknown mailbox",
+            new { reason = "no-mailbox" }), ct);
+        return null;
+    }
+
+    private async Task HandleRecv(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (await MailboxOwnerAsync(client, request, ct) is not { } peer) return;
+        var max = Math.Clamp(GetIntParam(request, "max") ?? DefaultRecvMax, 1, MaxRecvMax);
+        var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
+        var peek = request.GetParam("peek") is { ValueKind: JsonValueKind.True };
+        Mailboxes.Prune(IsLiveAddress);
+        var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek, wait, ct);
+        await client.WriteResponseAsync(request.Id, new
+        {
+            address = peer.Address,
+            messages = messages.Select(MessageWire).ToArray(),
+            remaining = Mailboxes.Count(peer.Address),
+        }, ct);
+    }
+
+    private async Task HandleAck(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await MailboxOwnerAsync(client, request, ct) is not { } peer) return;
+        HashSet<string>? ids = null;
+        if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } arr)
+        {
+            if (arr.GetArrayLength() > MaxAckIds)
+            {
+                await RefuseAsync(client, request, new("Too many ids", new { reason = "too-many-ids", max = MaxAckIds }), ct);
+                return;
+            }
+            ids = arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .ToHashSet(StringComparer.Ordinal);
+        }
+        else if (request.GetParam("all") is not { ValueKind: JsonValueKind.True })
+        {
+            await RefuseAsync(client, request, new("Pass 'ids' or 'all'", new { reason = "bad-ack" }), ct);
+            return;
+        }
+        var acked = Mailboxes.Ack(peer.Address, ids);
+        await client.ReplyAsync(request, new { address = peer.Address, acked, remaining = Mailboxes.Count(peer.Address) }, ct);
+    }
+
+    // ---- wait-for channels --------------------------------------------------------------------
+
+    private async Task<string?> ChannelAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var name = request.GetStringParam("channel");
+        if (WaitChannels.IsValidName(name)) return name;
+        await RefuseAsync(client, request, new("Invalid channel name", new { reason = "bad-channel", maxChars = WaitChannels.MaxNameChars }), ct);
+        return null;
+    }
+
+    private TimeSpan ChannelWait(JsonRpcRequest request) =>
+        TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? (int)MaxWait.TotalMilliseconds,
+            0, (int)MaxWait.TotalMilliseconds));
+
+    private Task ReplyOutcomeAsync(ServerClient client, JsonRpcRequest request, string channel,
+        WaitChannels.Outcome outcome, CancellationToken ct) => outcome switch
+    {
+        WaitChannels.Outcome.Ok => client.ReplyAsync(request, new { channel, ok = true }, ct),
+        WaitChannels.Outcome.TimedOut => client.ReplyAsync(request, new { channel, ok = false, timedOut = true }, ct),
+        WaitChannels.Outcome.NotLocked => RefuseAsync(client, request, new("Channel is not locked", new { reason = "not-locked", channel }), ct),
+        _ => RefuseAsync(client, request, new("Too many channels", new { reason = "too-many-channels", max = WaitChannels.MaxChannels }), ct),
+    };
+
+    private async Task HandleSignal(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ChannelAsync(client, request, ct) is not { } channel) return;
+        await ReplyOutcomeAsync(client, request, channel, Channels.Signal(channel), ct);
+    }
+
+    private async Task HandleWaitFor(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ChannelAsync(client, request, ct) is not { } channel) return;
+        await ReplyOutcomeAsync(client, request, channel, await Channels.WaitAsync(channel, ChannelWait(request), ct), ct);
+    }
+
+    private async Task HandleLock(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ChannelAsync(client, request, ct) is not { } channel) return;
+        await ReplyOutcomeAsync(client, request, channel, await Channels.LockAsync(channel, ChannelWait(request), ct), ct);
+    }
+
+    private async Task HandleUnlock(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ChannelAsync(client, request, ct) is not { } channel) return;
+        await ReplyOutcomeAsync(client, request, channel, Channels.Unlock(channel), ct);
+    }
+}

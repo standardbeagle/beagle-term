@@ -1,0 +1,147 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// withMsgEnv runs the messaging tools as if inside the terminal the environment names.
+func withMsgEnv(t *testing.T, kv ...string) {
+	t.Helper()
+	old := msgEnv
+	msgEnv = envOf(kv...)
+	t.Cleanup(func() { msgEnv = old })
+}
+
+// msgDaemon is a socket daemon answering msg.* and recording each request's params.
+func msgDaemon(t *testing.T) (string, func(method string) map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]map[string]any{}
+	sock := serveMany(t, func(req map[string]any) []string {
+		method, _ := req["method"].(string)
+		params, _ := req["params"].(map[string]any)
+		mu.Lock()
+		seen[method] = params
+		mu.Unlock()
+		id, _ := json.Marshal(req["id"])
+		var result string
+		switch method {
+		case "msg.directory":
+			result = `{"processes":[{"processId":"p2","address":"%2","kind":"pty","state":"idle","accepts":{"mailbox":true,"typed":true},"unread":0}]}`
+		case "msg.send":
+			result = `{"messageId":"m1","thread":"m1","from":{"address":"%1"},"results":[{"address":"%2","processId":"p2","delivered":true,"mode":"typed"}]}`
+		case "msg.recv":
+			result = `{"address":"%1","messages":[{"messageId":"m9","text":"hi","from":{"address":"%2"}}],"remaining":0}`
+		case "msg.ack":
+			result = `{"acked":1,"remaining":0}`
+		default:
+			return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32601,"message":"Method not found"}}`}
+		}
+		return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"result":` + result + `}`}
+	})
+	return sock, func(method string) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[method]
+	}
+}
+
+func TestMessagingToolsAreListed(t *testing.T) {
+	names := map[string]bool{}
+	for _, tool := range mcpTools() {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{"process_list", "message_send", "message_read", "message_ack"} {
+		if !names[want] {
+			t.Errorf("missing tool %s", want)
+		}
+	}
+}
+
+func TestMessageSendTellsTypedFromMailboxInItsDescription(t *testing.T) {
+	for _, tool := range messagingMCPTools() {
+		if tool.Name == "message_send" {
+			for _, want := range []string{"mailbox", "typed", "idle", "needs-input", "interrupt"} {
+				if !strings.Contains(tool.Description, want) {
+					t.Errorf("description does not mention %q", want)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("no message_send")
+}
+
+func TestProcessListToolReturnsTheDirectory(t *testing.T) {
+	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
+	sock, _ := msgDaemon(t)
+	r := runMCP(t, sock, call(1, "process_list", `{}`))
+	text, isErr := toolText(t, r["1"])
+	if isErr || !strings.Contains(text, `"address":"%2"`) {
+		t.Fatalf("%q err=%v", text, isErr)
+	}
+}
+
+func TestMessageSendToolSendsAsTheTerminal(t *testing.T) {
+	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
+	sock, seen := msgDaemon(t)
+	r := runMCP(t, sock, call(1, "message_send", `{"to":"%2","text":"check your mailbox","mode":"typed","submit":false,"reply_to":"m0"}`))
+	text, isErr := toolText(t, r["1"])
+	if isErr || !strings.Contains(text, `"delivered":true`) {
+		t.Fatalf("%q err=%v", text, isErr)
+	}
+	p := seen("msg.send")
+	if p["from"] != "p1" || p["to"] != "%2" || p["mode"] != "typed" || p["submit"] != false || p["replyTo"] != "m0" {
+		t.Fatalf("params %v", p)
+	}
+}
+
+func TestMessageSendToolRefusesImpersonation(t *testing.T) {
+	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
+	sock, seen := msgDaemon(t)
+	r := runMCP(t, sock, call(1, "message_send", `{"to":"%3","text":"x","as":"%2"}`))
+	if text, isErr := toolText(t, r["1"]); !isErr || !strings.Contains(text, "you are p1") {
+		t.Fatalf("%q err=%v", text, isErr)
+	}
+	if seen("msg.send") != nil {
+		t.Fatal("the daemon must not be asked")
+	}
+}
+
+func TestMessageReadAndAckTools(t *testing.T) {
+	withMsgEnv(t, "TMUX_PANE", "%1")
+	sock, seen := msgDaemon(t)
+	r := runMCP(t, sock,
+		call(1, "message_read", `{"wait_seconds":30,"peek":true,"max":5}`),
+		call(2, "message_ack", `{"ids":["m9"]}`),
+		call(3, "message_ack", `{}`),
+	)
+	if text, isErr := toolText(t, r["1"]); isErr || !strings.Contains(text, `"m9"`) {
+		t.Fatalf("%q err=%v", text, isErr)
+	}
+	p := seen("msg.recv")
+	if p["as"] != "%1" || p["peek"] != true || p["waitMs"] != float64(30000) || p["max"] != float64(5) {
+		t.Fatalf("recv params %v", p)
+	}
+	if text, isErr := toolText(t, r["2"]); isErr || !strings.Contains(text, `"acked":1`) {
+		t.Fatalf("%q err=%v", text, isErr)
+	}
+	if _, isErr := toolText(t, r["3"]); !isErr {
+		t.Fatal("ack naming nothing must be an error")
+	}
+}
+
+func TestMessageReadOutsideATerminalNeedsAs(t *testing.T) {
+	withMsgEnv(t)
+	sock, seen := msgDaemon(t)
+	r := runMCP(t, sock, call(1, "message_read", `{}`), call(2, "message_read", `{"as":"%4"}`))
+	if _, isErr := toolText(t, r["1"]); !isErr {
+		t.Fatal("no identity and no as must be an error")
+	}
+	if _, isErr := toolText(t, r["2"]); isErr || seen("msg.recv")["as"] != "%4" {
+		t.Fatalf("as: %v", seen("msg.recv"))
+	}
+}
