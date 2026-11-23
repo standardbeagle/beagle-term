@@ -3,6 +3,7 @@
   import type { Desktop } from '$lib/types/desktop';
   import type { ConnectionKind, SessionManagerState } from '$lib/types/session-models';
   import type { ActivityState } from '$lib/utils/activity-state';
+  import { desktopActivityState, desktopStateIndicator } from '$lib/utils/desktop-aggregate';
   import StateRing from './StateRing.svelte';
 
   interface Props {
@@ -132,19 +133,13 @@
   });
 
   /**
-   * The same ring a docked card wears, for the desktop as a whole. A desktop is an aggregate, so the
-   * order differs from a single surface's on one point: a question anywhere on it outranks a dropped
-   * connection, because answering it is the user's next act and the tab is how they get there.
+   * The same ring a docked card wears, for the desktop as a whole. The ranking is the desktop
+   * aggregate's (`desktop-aggregate.ts`), not decided here.
    */
   const ringState = $derived<ActivityState>(
-    needsInput
-      ? 'needs-input'
-      : connectionIndicator === 'disconnected' || connectionIndicator === 'failed'
-        ? 'disconnected'
-        : executing
-          ? 'working'
-          : 'ready'
+    desktopActivityState({ needsInput, connection: connectionIndicator, executing })
   );
+  const indicator = $derived(desktopStateIndicator(processCount, executing, hasError));
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -197,10 +192,10 @@
       {:else}
         <span
           class="state-indicator"
-          class:state-idle={processCount > 0 && !executing && !hasError}
-          class:state-executing={executing}
-          class:state-error={hasError && !executing}
-          class:state-none={processCount === 0}
+          class:state-idle={indicator.idle}
+          class:state-executing={indicator.executing}
+          class:state-error={indicator.error}
+          class:state-none={indicator.none}
         ></span>
       {/if}
       {initials()}
@@ -265,10 +260,10 @@
     <div class="card-detail">
       <span
         class="state-indicator"
-        class:state-idle={processCount > 0 && !executing && !hasError}
-        class:state-executing={executing}
-        class:state-error={hasError && !executing}
-        class:state-none={processCount === 0}
+        class:state-idle={indicator.idle}
+        class:state-executing={indicator.executing}
+        class:state-error={indicator.error}
+        class:state-none={indicator.none}
       ></span>
       <!-- One label for where the desktop runs: kind and host together, where they used to be a
            row of their own plus a second "ssh" tag beside the process count. -->
