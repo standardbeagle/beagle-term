@@ -476,6 +476,8 @@ function createWidgetPanelStore() {
   }
 
   return {
+    /** Every desktop's panels, replaced whole on each write. The rail's panels splitter reads it (§2.5). */
+    get byDesktop(): ReadonlyMap<string, readonly WidgetPanel[]> { return byDesktop; },
     panelsFor,
     spawnOrRefresh,
     restore,

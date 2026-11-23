@@ -640,6 +640,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   }
 
   return {
+    /** Every desktop's tasks, replaced whole on each write. The rail's tasks splitter reads it (§2.5). */
+    get byDesktop(): Readonly<Record<string, readonly Task[]>> { return byDesktop; },
     tasksFor, start, startFromCwd, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
     reset, forgetDesktop,
     isBound,

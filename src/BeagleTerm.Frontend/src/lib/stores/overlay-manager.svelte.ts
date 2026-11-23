@@ -14,6 +14,7 @@ import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
 import { sendLayoutCommand } from './layout-commands';
+import { railSources } from './rail-sources';
 import type { AiChatSession } from './ai-chat.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
@@ -252,13 +253,30 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   // fields are runes already; the proxy added nothing but the second identity.
   let _activeOverlay = $state.raw<DesktopOverlayState | null>(null);
 
-  function getOrCreateOverlay(desktopId: string): DesktopOverlayState {
-    let overlay = overlayStates.get(desktopId);
-    if (!overlay) {
-      overlay = createDesktopOverlayState(onBackground);
-      overlayStates.set(desktopId, overlay);
-    }
+  /** Per desktop: the disposer of its chat-slot registration with the rail (spec §2.5). */
+  const railChatRegistrations = new Map<string, () => void>();
+
+  /**
+   * Creates a desktop's overlay state and registers its chat slots with the rail. The slot list
+   * is the overlay state's own per-desktop `$state.raw`, so a rail reader of one desktop's chats
+   * wakes for that desktop's slots only.
+   */
+  function addOverlay(desktopId: string): DesktopOverlayState {
+    const overlay = createDesktopOverlayState(onBackground);
+    overlayStates.set(desktopId, overlay);
+    railChatRegistrations.get(desktopId)?.();
+    railChatRegistrations.set(desktopId, railSources.registerChats(desktopId, () => overlay.allChats()));
     return overlay;
+  }
+
+  function removeOverlay(desktopId: string): void {
+    overlayStates.delete(desktopId);
+    railChatRegistrations.get(desktopId)?.();
+    railChatRegistrations.delete(desktopId);
+  }
+
+  function getOrCreateOverlay(desktopId: string): DesktopOverlayState {
+    return overlayStates.get(desktopId) ?? addOverlay(desktopId);
   }
 
   /**
@@ -335,7 +353,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
     for (const desktop of currentDesktops) {
       if (!overlayStates.has(desktop.id)) {
-        overlayStates.set(desktop.id, createDesktopOverlayState(onBackground));
+        addOverlay(desktop.id);
       }
 
       // Reopen agent chats that outlived the GUI. The store publishes these during restore
@@ -383,7 +401,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     )) {
       const overlay = overlayStates.get(id)!;
       overlay.closeAllChats();
-      overlayStates.delete(id);
+      removeOverlay(id);
       // A pending draft debounce (updateEditorBuffer) outlives the overlay it was scheduled
       // against: nothing else clears it, so it fires after the desktop is gone and sends
       // desktop:recordAttachment for an id the layout no longer has.

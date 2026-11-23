@@ -268,6 +268,9 @@ export function createTurnIndex() {
     byExecutionId: (executionId: string): Turn | undefined => lookup(executionId)?.turn,
     /** The process's last failed ending, until the next turn starts on it. A success leaves nothing. */
     lastOutcome: (processId: string): LastOutcome | undefined => outcomes.get(processId),
+    /** Every desktop's turns and every process's last failure, for the rail's relays (spec §2.5). */
+    allByDesktop: (): Iterable<readonly [string, readonly Turn[]]> => byDesktop.entries(),
+    allOutcomes: (): Iterable<readonly [string, LastOutcome]> => outcomes.entries(),
     all: (): Turn[] => [...turns.values()],
 
     retireExecution,

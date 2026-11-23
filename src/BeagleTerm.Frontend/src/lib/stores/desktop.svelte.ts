@@ -54,6 +54,7 @@ import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { effectiveSplit, paneOf, renderableExecutions } from './desktop-executions';
+import { railSources } from './rail-sources';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -609,7 +610,8 @@ function createDesktopStore() {
     // `restore` is created below from this context; the arrow defers the lookup to call time.
     rebindProcess: (processId) => restore.rebindProcess(processId),
     getDesktops: () => desktops,
-    setDesktops: (v) => { desktops = v; },
+    // The one place desktop membership changes, so the rail's graph is synced here (spec §2.5).
+    setDesktops: (v) => { desktops = v; railSources.syncDesktops(v.map((d) => d.id)); },
     getActiveDesktopId: () => activeDesktopId,
     setActiveDesktopId: (v) => { activeDesktopId = v; },
     // Computed from the state directly rather than through the `$derived`s above. Same answer in
@@ -765,6 +767,9 @@ function createDesktopStore() {
    */
   function closeDesktop(id: string, closeSummary?: DesktopCloseSummary) {
     const desktop = desktops.find((d) => d.id === id);
+    // What was running there, from the rail's children (B6a), whichever path closed it: the row,
+    // a key, the menu or a window command. Computed before the desktop leaves the graph.
+    const summary = closeSummary ?? (desktop ? railSources.closeSummaryOf(id) ?? undefined : undefined);
     if (desktop) {
       restore.rememberDetached(desktop);
       membership.rememberDetached(desktop);
@@ -774,7 +779,8 @@ function createDesktopStore() {
     // appendOutputToExecution). The dock and the split stay: they are how the desktop is shown,
     // and a reattach brings back the same processes under the same ids.
     clearDesktopUnread(id);
-    core.closeDesktop(id, closeSummary);
+    core.closeDesktop(id, summary);
+    if (desktop) railSources.noteClosed({ id, name: desktop.name, summary: summary ?? null });
   }
 
   function clearDesktopUnread(id: string) {
@@ -1370,6 +1376,7 @@ function createDesktopStore() {
     // No flushSync: this runs synchronously from initialize() in App.svelte's onMount, not a
     // WS on() handler — Svelte flushes lifecycle-driven state itself.
     desktops = [];
+    railSources.syncDesktops([]);
     activeDesktopId = null;
 
     // The sequence itself — adopt session managers, then request the layout as a CORRELATED
@@ -1729,6 +1736,7 @@ function createDesktopStore() {
     desktopUnreadCounts = new Map();
     splitRatios = {};
     desktops = [];
+    railSources.syncDesktops([]);
     activeDesktopId = null;
     // Everything else this store remembers goes too. Leaving these behind meant a re-initialize
     // showed the OLD Detached entries beside an empty tab set, and any queued agent or overlay

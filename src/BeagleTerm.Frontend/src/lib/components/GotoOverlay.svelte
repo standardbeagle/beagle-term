@@ -80,8 +80,8 @@
         onClose();
         break;
       default:
-        // Alt+1..5 toggles the state filters, so the search box keeps the keyboard.
-        if (event.altKey && /^[1-5]$/.test(event.key)) {
+        // Alt+1..6 toggles the state filters, so the search box keeps the keyboard.
+        if (event.altKey && /^[1-6]$/.test(event.key)) {
           event.preventDefault();
           toggle(GOTO_STATE_ORDER[Number(event.key) - 1]);
         }
@@ -142,7 +142,7 @@
         <div class="empty">{entries.length === 0 ? 'No terminals yet.' : 'Nothing matches.'}</div>
       {/each}
     </div>
-    <div class="footer">Up/Down move · Enter go · Alt+1-5 filter by state · Esc close</div>
+    <div class="footer">Up/Down move · Enter go · Alt+1-6 filter by state · Esc close</div>
   </div>
 </div>
 
@@ -223,6 +223,7 @@
   .dot.needs-input { background: var(--intent-warning, #d4a017); }
   .dot.working { background: var(--intent-success, #2e9e5b); }
   .dot.disconnected { background: var(--intent-error, #d14343); }
+  .dot.unverified { background: transparent; box-shadow: inset 0 0 0 1px var(--text-secondary, #888); }
   .dot.exited { opacity: 0.4; }
   .empty { padding: 16px; text-align: center; color: var(--text-tertiary); }
   .footer {

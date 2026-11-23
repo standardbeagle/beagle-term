@@ -167,6 +167,10 @@ function createProcessActivityStore() {
     statusCell(processId: string | undefined): StatusCell | undefined {
       return processId ? statusCells.get(processId) : undefined;
     },
+    /** Every state cell, for the rail's activity relay (spec §2.5); a read wakes on any change. */
+    allStatusCells(): Iterable<readonly [string, StatusCell]> {
+      return statusCells.entries();
+    },
     /** The telemetry cell, invalidated only when one of this process's telemetry fields changes. */
     telemetryCell(processId: string | undefined): TelemetryCell | undefined {
       return processId ? telemetryCells.get(processId) : undefined;

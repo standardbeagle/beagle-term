@@ -1,0 +1,281 @@
+import { describe, it, expect } from 'vitest';
+import {
+  aggregateNodes,
+  buildDesktopNodes,
+  closedSummaryPhrases,
+  closeSummaryOf,
+  closeToastText,
+  countPhrase,
+  isBlockedBy,
+  isBlockedNode,
+  leafStatus,
+  visibleChildren,
+  type ChatFacts,
+  type DesktopNodeInput,
+  type RailNode,
+  type TurnFacts
+} from './rail-nodes';
+import type { HostCell, ProcessCell, StructureCell, TaskCellEntry } from '$lib/stores/rail-cells';
+import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+
+function proc(id: string, over: Partial<ProcessCell> = {}): ProcessCell {
+  return {
+    id,
+    type: 'powershell',
+    name: id,
+    command: 'pwsh',
+    state: 'running',
+    tile: false,
+    hostKey: 'local',
+    hostLabel: null,
+    connectionStatus: null,
+    activityId: over.daemonProcessId ?? id,
+    daemonProcessId: null,
+    ...over
+  };
+}
+
+function tile(id: string, daemonId: string, over: Partial<ProcessCell> = {}): ProcessCell {
+  return proc(id, { type: 'pty', tile: true, name: 'htop', command: 'htop', daemonProcessId: daemonId, activityId: daemonId, ...over });
+}
+
+function structure(...processes: ProcessCell[]): StructureCell {
+  return { name: 'web', foregroundProcessId: processes[0]?.id ?? null, splitProcessId: null, processes };
+}
+
+function chat(slotId: string, over: Partial<ChatFacts> = {}): ChatFacts {
+  return {
+    slotId,
+    provider: 'claude',
+    title: 'fix the build',
+    ownerProcessId: null,
+    sessionId: `s-${slotId}`,
+    connected: true,
+    processing: false,
+    blockedOnUser: false,
+    ...over
+  };
+}
+
+function task(id: string, over: Partial<TaskCellEntry> = {}): TaskCellEntry {
+  return {
+    id, title: id, branch: `task/${id}`, ownerProcessId: 'sh', hostKey: 'local',
+    workerKey: null, workerSeen: false, changed: 0, ...over
+  };
+}
+
+function input(over: Partial<DesktopNodeInput> = {}, activity: Record<string, DaemonActivity> = {}, hosts: Record<string, HostCell> = {}): DesktopNodeInput {
+  return {
+    desktopId: 'd1',
+    structure: structure(proc('sh')),
+    tasks: undefined,
+    interruptions: undefined,
+    turns: [],
+    chats: [],
+    hostOf: (k) => hosts[k],
+    activityOf: (id) => (activity[id] ? { state: activity[id], since: 100 } : undefined),
+    lastFailureOf: () => undefined,
+    ...over
+  };
+}
+
+const keys = (nodes: RailNode[]) => nodes.map((n) => n.key);
+
+describe('isBlockedBy', () => {
+  it('is a chat question, a terminal asking, or a session held elsewhere — and nothing else', () => {
+    expect(isBlockedBy({ chatBlockedOnUser: true })).toBe(true);
+    expect(isBlockedBy({ activity: 'needs-input' })).toBe(true);
+    expect(isBlockedBy({ interruption: 'held-elsewhere' })).toBe(true);
+    expect(isBlockedBy({ interruption: 'unverified' })).toBe(false);
+    expect(isBlockedBy({ interruption: 'daemon-restarted' })).toBe(false);
+    expect(isBlockedBy({ activity: 'working' })).toBe(false);
+    expect(isBlockedBy({})).toBe(false);
+  });
+});
+
+describe('leafStatus', () => {
+  it('ranks disconnected over blocked over busy', () => {
+    expect(leafStatus({ disconnected: true, facts: { activity: 'needs-input' }, busy: true })).toBe('disconnected');
+    expect(leafStatus({ facts: { activity: 'needs-input' }, busy: true })).toBe('needs');
+    expect(leafStatus({ facts: {}, busy: true })).toBe('working');
+    expect(leafStatus({ facts: {} })).toBe('quiet');
+  });
+
+  it('lets an interruption replace the activity it would otherwise read', () => {
+    expect(leafStatus({ interruption: 'daemon-restarted', facts: { activity: 'working' } })).toBe('lost');
+    expect(leafStatus({ interruption: 'unverified', facts: { activity: 'needs-input' } })).toBe('unverified');
+    expect(leafStatus({ interruption: 'held-elsewhere', facts: { interruption: 'held-elsewhere' } })).toBe('needs');
+    expect(leafStatus({ exited: true, interruption: 'daemon-restarted', facts: {} })).toBe('exited');
+  });
+});
+
+describe('buildDesktopNodes', () => {
+  it('lists each process followed by what it owns, then unowned chats and tasks, in position order', () => {
+    const turns: TurnFacts[] = [{ workKey: 'cmd:sh:e1', executionId: 'e1', processId: 'sh', command: 'npm test', startedAt: 5, pty: false }];
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh'), tile('top', 'dp1')),
+      turns,
+      chats: [chat('c1', { ownerProcessId: 'sh' }), chat('c2'), chat('c3', { ownerProcessId: 'not-here' })],
+      tasks: { tasks: [task('t1', { ownerProcessId: 'top' }), task('t2', { ownerProcessId: 'elsewhere' })] }
+    }));
+    expect(keys(nodes)).toEqual([
+      'process:sh', 'terminal:cmd:sh:e1', 'agent:c1',
+      'process:top', 'task:t1',
+      'agent:c2', 'agent:c3', 'task:t2'
+    ]);
+    expect(nodes.find((n) => n.key === 'terminal:cmd:sh:e1')!.status).toBe('working');
+  });
+
+  it("folds a PTY tile's own turn into the tile's row", () => {
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(tile('top', 'dp1')),
+      turns: [{ workKey: 'pty:dp1', processId: 'top', command: 'htop', startedAt: 7, pty: true }]
+    }, { dp1: 'needs-input' }));
+    expect(keys(nodes)).toEqual(['process:top']);
+    expect(nodes[0]).toMatchObject({ status: 'needs', startedAt: 7, blockedSince: 100 });
+  });
+
+  it("shows a task's live worker on the task's row, not again as a terminal", () => {
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh')),
+      turns: [{ workKey: 'pty:w1', executionId: 'x', processId: 'sh', command: 'claude', startedAt: 1, pty: true }],
+      tasks: { tasks: [task('t', { workerKey: 'pty:w1', workerSeen: true })] }
+    }, { w1: 'working' }));
+    expect(keys(nodes)).toEqual(['process:sh', 'task:t']);
+    expect(nodes[1]).toMatchObject({ kind: 'task', worker: 'live', status: 'working', startedAt: 1 });
+  });
+
+  it('tells a task whose worker ended from one whose worker was never seen', () => {
+    const { nodes } = buildDesktopNodes(input({
+      tasks: { tasks: [task('a', { workerKey: 'pty:gone', workerSeen: true }), task('b', { workerKey: 'pty:x' }), task('c', { changed: 4 })] }
+    }));
+    expect(nodes.filter((n) => n.kind === 'task').map((n) => n.kind === 'task' && [n.worker, n.changed])).toEqual([
+      ['ended', undefined], ['unknown', undefined], ['none', 4]
+    ]);
+  });
+
+  it('reads an agent chat: disconnected, then its question, then its turn', () => {
+    const { nodes } = buildDesktopNodes(input({
+      chats: [
+        chat('a', { connected: false, blockedOnUser: true }),
+        chat('b', { blockedOnUser: true, processing: true }),
+        chat('c', { processing: true }),
+        chat('d', { provider: 'acp', sessionId: null })
+      ]
+    }));
+    expect(nodes.slice(1).map((n) => n.status)).toEqual(['disconnected', 'needs', 'working', 'quiet']);
+    const d = nodes[4];
+    expect(d.kind === 'agent' && d.threadKey).toBe('acp:d');
+    expect(isBlockedNode(nodes[2])).toBe(true);
+  });
+
+  it('applies an interruption to the node whose session it is about, and an unclaimed one to its owner', () => {
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh'), tile('top', 'dp1')),
+      chats: [chat('c', { sessionId: 'sess-c' })],
+      interruptions: {
+        items: [
+          { id: 'i1', reason: 'daemon-restarted', ownerProcessId: 'top', sessionIds: ['dp1'] },
+          { id: 'i2', reason: 'unverified', ownerProcessId: 'sh', sessionIds: ['sess-c'] },
+          { id: 'i3', reason: 'held-elsewhere', ownerProcessId: 'sh', sessionIds: ['inline-pty'] }
+        ]
+      }
+    }));
+    const by = Object.fromEntries(nodes.map((n) => [n.key, n.status]));
+    expect(by['process:top']).toBe('lost');
+    expect(by['agent:c']).toBe('unverified');
+    // The inline PTY behind i3 has no row of its own: its shell carries it.
+    expect(by['process:sh']).toBe('needs');
+  });
+
+  it('marks a host that is down on every node on it, and labels hosts only when the desktop spans more than one', () => {
+    const one = buildDesktopNodes(input({ structure: structure(proc('a', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) },
+      { a: 'working' }, { 'wsl:U': { state: 'reconnecting', attempt: 1, maxAttempts: 5, olderServer: false } }));
+    expect(one.nodes[0]).toMatchObject({ status: 'disconnected', hostLabel: null });
+
+    const two = buildDesktopNodes(input({ structure: structure(proc('a'), proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) }));
+    expect(two.nodes.map((n) => n.hostLabel)).toEqual(['local', 'Ubuntu']);
+  });
+
+  it("carries a shell's last failed command until the next one starts", () => {
+    const { nodes } = buildDesktopNodes(input({ lastFailureOf: (p) => (p === 'sh' ? { exit: 2, reason: 'complete' } : undefined) }));
+    expect(nodes[0].kind === 'process' && nodes[0].lastFailure).toEqual({ exit: 2, reason: 'complete' });
+  });
+
+  it('marks an exited process exited whatever else is true', () => {
+    const { nodes } = buildDesktopNodes(input({ structure: structure(proc('sh', { state: 'exited' })) }, { sh: 'needs-input' }));
+    expect(nodes[0].status).toBe('exited');
+  });
+
+  it('returns the previous object for a node that did not change', () => {
+    const turns: TurnFacts[] = [{ workKey: 'cmd:sh:e1', executionId: 'e1', processId: 'sh', command: 'ls', startedAt: 1, pty: false }];
+    const first = buildDesktopNodes(input({ turns, chats: [chat('c')] }));
+    const second = buildDesktopNodes(input({ turns, chats: [chat('c', { processing: true })] }), first.cache);
+    expect(second.nodes[0]).toBe(first.nodes[0]);
+    expect(second.nodes[1]).toBe(first.nodes[1]);
+    expect(second.nodes[2]).not.toBe(first.nodes[2]);
+    expect(second.nodes[2].status).toBe('working');
+  });
+
+  it('builds nothing for a desktop with no structure cell', () => {
+    expect(buildDesktopNodes(input({ structure: undefined })).nodes).toEqual([]);
+  });
+});
+
+describe('visibleChildren', () => {
+  const many = (n: number, blockedAt: number[] = []) =>
+    buildDesktopNodes(input({
+      structure: structure(...Array.from({ length: n }, (_, i) => proc(`p${i}`)))
+    }, Object.fromEntries(blockedAt.map((i) => [`p${i}`, 'needs-input' as DaemonActivity])))).nodes;
+
+  it('shows everything up to the limit', () => {
+    expect(visibleChildren(many(10))).toMatchObject({ hidden: 0 });
+  });
+
+  it('shows the first ten in position order plus blocked children beyond them, never re-sorted', () => {
+    const { shown, hidden } = visibleChildren(many(14, [12, 3]));
+    expect(shown.map((n) => n.key)).toEqual([...Array.from({ length: 10 }, (_, i) => `process:p${i}`), 'process:p12']);
+    expect(hidden).toBe(3);
+  });
+});
+
+describe('aggregate and close summary', () => {
+  const nodes = buildDesktopNodes(input({
+    structure: structure(proc('sh'), tile('t', 'dp')),
+    chats: [chat('a', { processing: true }), chat('b', { processing: true }), chat('c', { blockedOnUser: true })],
+    turns: [{ workKey: 'cmd:sh:1', executionId: '1', processId: 'sh', command: 'make', startedAt: 1, pty: false }]
+  }, { dp: 'needs-input' })).nodes;
+
+  it('counts children by state', () => {
+    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, failed: 0, disconnected: 0, unverified: 0 });
+  });
+
+  it('summarises what is live and what is blocked by node kind; a quiet shell is neither', () => {
+    expect(closeSummaryOf(nodes)).toEqual({ live: { agent: 2, terminal: 1 }, blocked: { agent: 1, process: 1 } });
+  });
+});
+
+describe('close copy', () => {
+  it('names the desktop alone when nothing was running', () => {
+    expect(closeToastText('scratch', null)).toBe('Closed "scratch"');
+    expect(closeToastText('scratch', { live: {}, blocked: {} })).toBe('Closed "scratch"');
+  });
+
+  it('says what keeps working and what waits on the user', () => {
+    expect(closeToastText('web', { live: { agent: 2 }, blocked: { agent: 1 } }))
+      .toBe('Closed "web". 2 agents keep working; 1 is waiting on you and you won\'t be told here.');
+    expect(closeToastText('web', { live: { terminal: 1 }, blocked: {} })).toBe('Closed "web". 1 terminal keeps working.');
+    expect(closeToastText('web', { live: {}, blocked: { agent: 2 } }))
+      .toBe('Closed "web". 2 agents are waiting on you and you won\'t be told here.');
+  });
+
+  it('joins kinds in a fixed order', () => {
+    expect(countPhrase({ task: 1, agent: 2, process: 3 })).toBe('2 agents, 3 processes and 1 task');
+  });
+
+  it('puts the Closed-here phrases in the past tense', () => {
+    expect(closedSummaryPhrases({ live: { agent: 1 }, blocked: {} })).toEqual(['1 agent was working']);
+    expect(closedSummaryPhrases({ live: { agent: 1 }, blocked: { terminal: 2 } })).toEqual(['1 agent was working', '2 were waiting on you']);
+    expect(closedSummaryPhrases(null)).toEqual([]);
+  });
+});

@@ -1,0 +1,557 @@
+/**
+ * The rail's node model (spec v11 §2.3, §2.4). Pure: a desktop's children are built here from its
+ * cells and per-id facts, and every predicate the rail, the Go-to list and the dock cards share is
+ * defined here once, over primitive facts, so callers with no node can ask the same question.
+ *
+ * What a desktop's children are, in position order (rows are never re-sorted by state, §4.1):
+ *   each process in the desktop's order, followed by what it owns — its live command turns and
+ *   inline terminals, its agent chats, its tasks — then the chats and tasks whose owner is not
+ *   on the desktop (a chat with no owner is a child of the desktop itself).
+ *
+ * One fact, one row:
+ *   - a PTY tile IS its terminal: its turn is folded into the tile's row, never listed beside it;
+ *   - a task with a live worker shows the worker's state; the worker's terminal is not listed twice;
+ *   - an interruption overrides the status of the node it is about (by session id, else by owner
+ *     process) — there is no casualty node.
+ */
+import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
+import type {
+  HostCell,
+  InterruptionCellEntry,
+  InterruptionsCell,
+  StructureCell,
+  TasksCell
+} from '$lib/stores/rail-cells';
+import type { DesktopCloseSummary } from '$lib/stores/desktop-shared';
+
+// --- State -------------------------------------------------------------------------------------
+
+export type LeafStatus =
+  | 'disconnected'
+  | 'needs'
+  | 'working'
+  | 'quiet'
+  | 'done'
+  | 'failed'
+  | 'exited'
+  | 'lost'
+  | 'unverified';
+
+/** Primary facts only: the predicate is defined over these so a caller with no node can use it. */
+export interface BlockFacts {
+  chatBlockedOnUser?: boolean;
+  activity?: DaemonActivity;
+  interruption?: InterruptionReason;
+}
+
+/** Blocked on the user: a chat's question, a terminal asking, or a session held in another window. */
+export function isBlockedBy(f: BlockFacts): boolean {
+  return !!f.chatBlockedOnUser || f.activity === 'needs-input' || f.interruption === 'held-elsewhere';
+}
+
+export function isBlockedNode(n: RailNode): boolean {
+  return isBlockedBy(n.facts);
+}
+
+// --- Nodes -------------------------------------------------------------------------------------
+
+/** Section 6: filled in by the Projects phase. */
+export interface ProjectRef {
+  repoPath: string | null;
+}
+
+/** Where opening a node goes. Data only: the rail performs it. */
+export type ActivateRef =
+  | { to: 'process'; desktopId: string; processId: string }
+  | { to: 'chat'; desktopId: string; provider: AgentProvider; slotId: string; ownerProcessId: string | null }
+  | { to: 'task'; desktopId: string; taskId: string; ownerProcessId: string };
+
+export type AgentProvider = 'claude' | 'acp' | 'copilot';
+
+export interface RailNodeBase {
+  key: string;
+  desktopId: string;
+  hostKey: string | null;
+  /** The host's label when it differs from the desktop's own host (§4.1); null otherwise. */
+  hostLabel: string | null;
+  title: string;
+  detail?: string;
+  status: LeafStatus;
+  /** The facts `status` was decided from, so `isBlockedNode` asks the same question as its callers. */
+  facts: BlockFacts;
+  /** The interruption that overrides this node, if any. */
+  interruption?: InterruptionReason;
+  blockedSince?: number;
+  startedAt?: number;
+  project: ProjectRef;
+  activate: ActivateRef;
+}
+
+export type RailNode =
+  | (RailNodeBase & {
+      kind: 'process';
+      processId: string;
+      tile: boolean;
+      /** "last command failed · exit 1" until the next command starts (`turnIndex.lastOutcome`). */
+      lastFailure?: { exit?: number; reason: string };
+      /** The process's activity id, for the leaf's own telemetry read. */
+      activityId: string;
+    })
+  | (RailNodeBase & { kind: 'terminal'; executionId: string; ownerProcessId: string; pty: boolean; activityId: string | null })
+  | (RailNodeBase & { kind: 'agent'; threadKey: string; slotId: string; provider: AgentProvider; ownerProcessId: string | null })
+  | (RailNodeBase & { kind: 'task'; taskId: string; worker: 'none' | 'live' | 'ended' | 'unknown'; changed?: number })
+  | (RailNodeBase & { kind: 'panel'; panelId: string; repoPath: string });
+
+export type RailNodeKind = RailNode['kind'];
+
+// --- Builder input -----------------------------------------------------------------------------
+
+/** A live turn, as `turnIndex.forDesktop` holds it. */
+export interface TurnFacts {
+  workKey?: string;
+  executionId?: string;
+  processId: string;
+  command: string;
+  startedAt: number;
+  pty: boolean;
+  backgrounded?: boolean;
+}
+
+/** An open agent chat, as its slot and session report it. */
+export interface ChatFacts {
+  slotId: string;
+  provider: AgentProvider;
+  title: string;
+  ownerProcessId: string | null;
+  sessionId: string | null;
+  connected: boolean;
+  processing: boolean;
+  blockedOnUser: boolean;
+  blockedSince?: number;
+}
+
+export interface DesktopNodeInput {
+  desktopId: string;
+  structure: StructureCell | undefined;
+  tasks: TasksCell | undefined;
+  interruptions: InterruptionsCell | undefined;
+  turns: readonly TurnFacts[];
+  chats: readonly ChatFacts[];
+  hostOf(key: string): HostCell | undefined;
+  activityOf(activityId: string): { state: DaemonActivity; since: number } | undefined;
+  lastFailureOf(processId: string): { exit?: number; reason: string } | undefined;
+}
+
+const PTY_KEY = 'pty:';
+
+function daemonIdOfWorkKey(workKey: string | undefined): string | null {
+  return workKey?.startsWith(PTY_KEY) ? workKey.slice(PTY_KEY.length) : null;
+}
+
+function hostDown(host: HostCell | undefined): boolean {
+  return host?.state === 'disconnected' || host?.state === 'failed' || host?.state === 'reconnecting';
+}
+
+/** The most actionable reason among several: held-elsewhere and unverified offer an act, a restart does not. */
+function pickReason(found: InterruptionReason | undefined, next: InterruptionReason): InterruptionReason {
+  return found === undefined || found === 'daemon-restarted' ? next : found;
+}
+
+/** The interruption about any of these sessions. */
+function bySession(items: readonly InterruptionCellEntry[], sessionIds: readonly (string | null | undefined)[]): InterruptionReason | undefined {
+  const ids = sessionIds.filter((s): s is string => !!s);
+  if (ids.length === 0) return undefined;
+  let found: InterruptionReason | undefined;
+  for (const i of items) if (i.sessionIds.some((s) => ids.includes(s))) found = pickReason(found, i.reason);
+  return found;
+}
+
+/** The interruption filed against an owner process (used only for records no node claimed by session). */
+function byOwner(items: readonly InterruptionCellEntry[], ownerProcessId: string): InterruptionReason | undefined {
+  let found: InterruptionReason | undefined;
+  for (const i of items) if (i.ownerProcessId === ownerProcessId) found = pickReason(found, i.reason);
+  return found;
+}
+
+/**
+ * Leaf priority is `resolveActivityState`'s: disconnected > blocked > busy. An interruption
+ * replaces the activity it would otherwise read: a session lost to a restart is not "working".
+ */
+export function leafStatus(f: {
+  exited?: boolean;
+  disconnected?: boolean;
+  interruption?: InterruptionReason;
+  facts: BlockFacts;
+  busy?: boolean;
+}): LeafStatus {
+  if (f.exited) return 'exited';
+  if (f.disconnected) return 'disconnected';
+  if (f.interruption === 'daemon-restarted') return 'lost';
+  if (f.interruption === 'daemon-stopped') return 'disconnected';
+  if (f.interruption === 'unverified') return 'unverified';
+  if (isBlockedBy(f.facts)) return 'needs';
+  if (f.busy || f.facts.activity === 'working') return 'working';
+  return 'quiet';
+}
+
+/**
+ * Builds one desktop's children. Identity-preserving: a node equal to the one `prev` holds under
+ * its key is returned as THAT object, so a keyed `{#each}` does not re-render it for a sibling's
+ * change. `prev` is replaced by the caller with the returned cache.
+ */
+export function buildDesktopNodes(
+  input: DesktopNodeInput,
+  prev: ReadonlyMap<string, RailNode> = new Map()
+): { nodes: RailNode[]; cache: Map<string, RailNode> } {
+  const { desktopId, structure } = input;
+  const out: RailNode[] = [];
+  const cache = new Map<string, RailNode>();
+  if (!structure) return { nodes: out, cache };
+
+  const interruptions = input.interruptions?.items ?? [];
+  const processes = structure.processes;
+  const processIds = new Set(processes.map((p) => p.id));
+  const hostKeys = new Set(processes.map((p) => p.hostKey));
+  // §4.1: each child carries its host only when the desktop spans more than one.
+  const multiHost = hostKeys.size > 1;
+  const labelOf = (key: string, label: string | null): string | null =>
+    multiHost ? (label ?? (key === 'local' ? 'local' : key)) : null;
+  const hostLabelByKey = new Map(processes.map((p) => [p.hostKey, p.hostLabel]));
+
+  const turnsByWorkKey = new Map<string, TurnFacts>();
+  for (const t of input.turns) if (t.workKey) turnsByWorkKey.set(t.workKey, t);
+  const tiles = new Set(processes.filter((p) => p.tile).map((p) => p.id));
+  const tasks = input.tasks?.tasks ?? [];
+  // The worker of a task with a live turn is shown on the task's row, not again as a terminal.
+  const liveWorkerKeys = new Set(tasks.map((t) => t.workerKey).filter((k): k is string => !!k && turnsByWorkKey.has(k)));
+
+  const push = (node: RailNode) => {
+    const held = prev.get(node.key);
+    const kept = held && sameNode(held, node) ? held : node;
+    cache.set(kept.key, kept);
+    out.push(kept);
+  };
+
+  const terminalOf = (t: TurnFacts, ownerHostKey: string): RailNode => {
+    const daemonId = daemonIdOfWorkKey(t.workKey);
+    const activity = daemonId ? input.activityOf(daemonId) : undefined;
+    const interruption = bySession(interruptions, [daemonId]);
+    const facts: BlockFacts = { activity: activity?.state, interruption };
+    const status = leafStatus({
+      disconnected: hostDown(input.hostOf(ownerHostKey)),
+      interruption,
+      facts,
+      // A command turn is working until it ends; an inline PTY is as busy as its program says.
+      busy: !t.pty
+    });
+    return {
+      kind: 'terminal',
+      key: `terminal:${t.workKey ?? t.executionId ?? t.processId + ':' + t.startedAt}`,
+      desktopId,
+      hostKey: ownerHostKey,
+      hostLabel: labelOf(ownerHostKey, hostLabelByKey.get(ownerHostKey) ?? null),
+      title: t.command,
+      status,
+      facts,
+      ...(interruption ? { interruption } : {}),
+      ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+      startedAt: t.startedAt,
+      project: { repoPath: null },
+      activate: { to: 'process', desktopId, processId: t.processId },
+      executionId: t.executionId ?? '',
+      ownerProcessId: t.processId,
+      pty: t.pty,
+      activityId: daemonId
+    };
+  };
+
+  const chatOf = (c: ChatFacts, hostKey: string | null): RailNode => {
+    const interruption = bySession(interruptions, [c.sessionId]);
+    const facts: BlockFacts = { chatBlockedOnUser: c.blockedOnUser, interruption };
+    const status = leafStatus({ disconnected: !c.connected, interruption, facts, busy: c.processing });
+    return {
+      kind: 'agent',
+      key: `agent:${c.slotId}`,
+      desktopId,
+      hostKey,
+      hostLabel: hostKey ? labelOf(hostKey, hostLabelByKey.get(hostKey) ?? null) : null,
+      title: c.title,
+      detail: PROVIDER_NAME[c.provider],
+      status,
+      facts,
+      ...(interruption ? { interruption } : {}),
+      ...(status === 'needs' && c.blockedSince ? { blockedSince: c.blockedSince } : {}),
+      project: { repoPath: null },
+      activate: { to: 'chat', desktopId, provider: c.provider, slotId: c.slotId, ownerProcessId: c.ownerProcessId },
+      threadKey: `${c.provider}:${c.sessionId ?? c.slotId}`,
+      slotId: c.slotId,
+      provider: c.provider,
+      ownerProcessId: c.ownerProcessId
+    };
+  };
+
+  const taskOf = (t: TasksCell['tasks'][number]): RailNode => {
+    const live = t.workerKey ? turnsByWorkKey.get(t.workerKey) : undefined;
+    const worker = !t.workerKey ? 'none' : live ? 'live' : t.workerSeen ? 'ended' : 'unknown';
+    const workerNode = live ? terminalOf(live, t.hostKey) : undefined;
+    const facts = workerNode?.facts ?? {};
+    const status = workerNode?.status ?? leafStatus({ disconnected: hostDown(input.hostOf(t.hostKey)), facts });
+    return {
+      kind: 'task',
+      key: `task:${t.id}`,
+      desktopId,
+      hostKey: t.hostKey,
+      hostLabel: labelOf(t.hostKey, hostLabelByKey.get(t.hostKey) ?? null),
+      title: t.title,
+      detail: t.branch,
+      status,
+      facts,
+      ...(workerNode?.interruption ? { interruption: workerNode.interruption } : {}),
+      ...(workerNode?.blockedSince ? { blockedSince: workerNode.blockedSince } : {}),
+      ...(live ? { startedAt: live.startedAt } : {}),
+      project: { repoPath: null },
+      activate: { to: 'task', desktopId, taskId: t.id, ownerProcessId: t.ownerProcessId },
+      taskId: t.id,
+      worker,
+      ...(t.changed > 0 ? { changed: t.changed } : {})
+    };
+  };
+
+  // An interruption about a session some node shows is that node's; only the rest fall back to
+  // their owner process (a lost inline terminal has no live turn, so its shell carries it).
+  const shownSessions = new Set<string>();
+  for (const t of input.turns) {
+    const d = daemonIdOfWorkKey(t.workKey);
+    if (d) shownSessions.add(d);
+  }
+  for (const c of input.chats) if (c.sessionId) shownSessions.add(c.sessionId);
+  for (const p of processes) if (p.tile && p.daemonProcessId) shownSessions.add(p.daemonProcessId);
+  const unclaimed = interruptions.filter((i) => !i.sessionIds.some((s) => shownSessions.has(s)));
+
+  const chatsByOwner = new Map<string | null, ChatFacts[]>();
+  for (const c of input.chats) {
+    const owner = c.ownerProcessId && processIds.has(c.ownerProcessId) ? c.ownerProcessId : null;
+    chatsByOwner.set(owner, [...(chatsByOwner.get(owner) ?? []), c]);
+  }
+  const tasksByOwner = new Map<string | null, TasksCell['tasks']>();
+  for (const t of tasks) {
+    const owner = processIds.has(t.ownerProcessId) ? t.ownerProcessId : null;
+    tasksByOwner.set(owner, [...(tasksByOwner.get(owner) ?? []), t]);
+  }
+
+  for (const p of processes) {
+    const tileTurn = p.tile && p.daemonProcessId ? turnsByWorkKey.get(PTY_KEY + p.daemonProcessId) : undefined;
+    const tileIsWorker = !!tileTurn?.workKey && liveWorkerKeys.has(tileTurn.workKey);
+    if (!tileIsWorker) {
+      const activity = input.activityOf(p.activityId);
+      const interruption = (p.tile ? bySession(interruptions, [p.daemonProcessId]) : undefined)
+        ?? byOwner(unclaimed, p.id);
+      const facts: BlockFacts = { activity: activity?.state, interruption };
+      const status = leafStatus({
+        exited: p.state === 'exited',
+        disconnected: hostDown(input.hostOf(p.hostKey)),
+        interruption,
+        facts
+      });
+      const lastFailure = p.tile ? undefined : input.lastFailureOf(p.id);
+      push({
+        kind: 'process',
+        key: `process:${p.id}`,
+        desktopId,
+        hostKey: p.hostKey,
+        hostLabel: labelOf(p.hostKey, p.hostLabel),
+        title: p.name,
+        ...(p.command && p.command !== p.name ? { detail: p.command } : {}),
+        status,
+        facts,
+        ...(interruption ? { interruption } : {}),
+        ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+        ...(tileTurn ? { startedAt: tileTurn.startedAt } : {}),
+        project: { repoPath: null },
+        activate: { to: 'process', desktopId, processId: p.id },
+        processId: p.id,
+        tile: p.tile,
+        activityId: p.activityId,
+        ...(lastFailure ? { lastFailure } : {})
+      });
+    }
+    for (const t of input.turns) {
+      if (t.processId !== p.id || tiles.has(t.processId)) continue;
+      if (t.workKey && liveWorkerKeys.has(t.workKey)) continue;
+      push(terminalOf(t, p.hostKey));
+    }
+    for (const c of chatsByOwner.get(p.id) ?? []) push(chatOf(c, p.hostKey));
+    for (const t of tasksByOwner.get(p.id) ?? []) push(taskOf(t));
+  }
+  // A turn whose process is not (or no longer) on this desktop is still live work here.
+  for (const t of input.turns) {
+    if (processIds.has(t.processId)) continue;
+    if (t.workKey && liveWorkerKeys.has(t.workKey)) continue;
+    push(terminalOf(t, processes[0]?.hostKey ?? 'local'));
+  }
+  for (const c of chatsByOwner.get(null) ?? []) push(chatOf(c, null));
+  for (const t of tasksByOwner.get(null) ?? []) push(taskOf(t));
+
+  return { nodes: out, cache };
+}
+
+const PROVIDER_NAME: Record<AgentProvider, string> = { claude: 'Claude', acp: 'ACP', copilot: 'Copilot' };
+
+/** Field-by-field equality, one level into nested plain objects (`facts`, `activate`, ...). */
+export function sameNode(a: RailNode, b: RailNode): boolean {
+  if (a === b) return true;
+  const ak = Object.keys(a) as (keyof RailNode)[];
+  if (ak.length !== Object.keys(b).length) return false;
+  for (const k of ak) {
+    const x = a[k] as unknown;
+    const y = (b as unknown as Record<string, unknown>)[k];
+    if (x === y) continue;
+    if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return false;
+    const xk = Object.keys(x);
+    if (xk.length !== Object.keys(y).length) return false;
+    for (const f of xk) {
+      if ((x as Record<string, unknown>)[f] !== (y as Record<string, unknown>)[f]) return false;
+    }
+  }
+  return true;
+}
+
+// --- What a row shows --------------------------------------------------------------------------
+
+export const CHILD_LIMIT = 10;
+
+/**
+ * §4.1: more than ten children shows the first ten in position order, plus any blocked or failed
+ * child beyond them (appended in position order), then "+ n more". Never re-sorted by state.
+ */
+export function visibleChildren(nodes: readonly RailNode[], limit = CHILD_LIMIT): { shown: RailNode[]; hidden: number } {
+  if (nodes.length <= limit) return { shown: [...nodes], hidden: 0 };
+  const shown = nodes.slice(0, limit);
+  for (const n of nodes.slice(limit)) {
+    if (isBlockedNode(n) || n.status === 'needs' || n.status === 'failed' || n.status === 'lost') shown.push(n);
+  }
+  return { shown, hidden: nodes.length - shown.length };
+}
+
+/** A desktop's children, counted for its badge and its accessible name. */
+export interface NodeAggregate {
+  total: number;
+  needs: number;
+  working: number;
+  failed: number;
+  disconnected: number;
+  unverified: number;
+}
+
+export const EMPTY_AGGREGATE: NodeAggregate = Object.freeze({
+  total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0
+});
+
+export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
+  if (nodes.length === 0) return EMPTY_AGGREGATE;
+  const a = { total: nodes.length, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0 };
+  for (const n of nodes) {
+    if (n.status === 'needs') a.needs++;
+    else if (n.status === 'working') a.working++;
+    else if (n.status === 'failed' || n.status === 'lost') a.failed++;
+    else if (n.status === 'disconnected') a.disconnected++;
+    else if (n.status === 'unverified') a.unverified++;
+  }
+  return a;
+}
+
+export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
+  return a.total === b.total && a.needs === b.needs && a.working === b.working
+    && a.failed === b.failed && a.disconnected === b.disconnected && a.unverified === b.unverified;
+}
+
+/** The state word a not-quiet child leads its meta line with (§7.4). */
+export const STATUS_WORD: Record<LeafStatus, string> = {
+  disconnected: 'disconnected',
+  needs: 'needs you',
+  working: 'working',
+  quiet: '',
+  done: 'finished',
+  failed: 'failed',
+  exited: 'exited',
+  lost: 'lost',
+  unverified: "can't verify"
+};
+
+// --- Close summary (B6a) -----------------------------------------------------------------------
+
+/**
+ * What was running on a desktop as it closes, counted by node kind: `blocked` is what waits on
+ * the user, `live` is what keeps working. A quiet shell is neither — closing it loses nothing
+ * the user is waiting for.
+ */
+export function closeSummaryOf(nodes: readonly RailNode[]): DesktopCloseSummary {
+  const live: Record<string, number> = {};
+  const blocked: Record<string, number> = {};
+  for (const n of nodes) {
+    if (n.status === 'needs') blocked[n.kind] = (blocked[n.kind] ?? 0) + 1;
+    else if (n.status === 'working') live[n.kind] = (live[n.kind] ?? 0) + 1;
+  }
+  return { live, blocked };
+}
+
+const NOUN: Record<string, [string, string]> = {
+  agent: ['agent', 'agents'],
+  terminal: ['terminal', 'terminals'],
+  process: ['process', 'processes'],
+  task: ['task', 'tasks'],
+  panel: ['panel', 'panels']
+};
+
+function total(counts: Record<string, number> | undefined): number {
+  let n = 0;
+  for (const v of Object.values(counts ?? {})) n += v;
+  return n;
+}
+
+/** "2 agents and 1 terminal"; kinds in a fixed order, unknown kinds by their own name. */
+export function countPhrase(counts: Record<string, number>): string {
+  const order = ['agent', 'terminal', 'process', 'task'];
+  const kinds = Object.keys(counts).filter((k) => counts[k] > 0)
+    .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  const parts = kinds.map((k) => {
+    const n = counts[k];
+    const [one, many] = NOUN[k] ?? [k, k + 's'];
+    return `${n} ${n === 1 ? one : many}`;
+  });
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+}
+
+/**
+ * The close toast (§4.3). Always names the desktop. With nothing live: `Closed "scratch"`. With
+ * work: `Closed "web". 2 agents keep working; 1 is waiting on you and you won't be told here.`
+ */
+export function closeToastText(name: string, summary: DesktopCloseSummary | null | undefined): string {
+  const head = `Closed "${name}"`;
+  const liveN = total(summary?.live);
+  const blockedN = total(summary?.blocked);
+  if (!summary || (liveN === 0 && blockedN === 0)) return head;
+  const sentences: string[] = [];
+  if (liveN > 0) sentences.push(`${countPhrase(summary.live)} ${liveN === 1 ? 'keeps' : 'keep'} working`);
+  if (blockedN > 0) {
+    const who = liveN > 0 ? `${blockedN}` : countPhrase(summary.blocked);
+    sentences.push(`${who} ${blockedN === 1 ? 'is' : 'are'} waiting on you and you won't be told here`);
+  }
+  return `${head}. ${sentences.join('; ')}.`;
+}
+
+/** The Closed-here row's past-tense phrases: "1 agent was working", "1 was waiting on you". */
+export function closedSummaryPhrases(summary: DesktopCloseSummary | null | undefined): string[] {
+  if (!summary) return [];
+  const liveN = total(summary.live);
+  const blockedN = total(summary.blocked);
+  const out: string[] = [];
+  if (liveN > 0) out.push(`${countPhrase(summary.live)} ${liveN === 1 ? 'was' : 'were'} working`);
+  if (blockedN > 0) {
+    const who = liveN > 0 ? `${blockedN}` : countPhrase(summary.blocked);
+    out.push(`${who} ${blockedN === 1 ? 'was' : 'were'} waiting on you`);
+  }
+  return out;
+}

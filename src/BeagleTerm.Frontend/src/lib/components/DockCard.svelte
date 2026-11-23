@@ -12,6 +12,7 @@
    */
   import type { DesktopProcess } from '$lib/types/desktop';
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { isBlockedBy } from '$lib/utils/rail-nodes';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
@@ -134,13 +135,13 @@
       // The pane's session is gone; the only act is to dismiss it. Disconnected, like a dead
       // transport, because that is what it is from the user's side.
       ? 'disconnected'
-      : interrupted
-        // held-elsewhere / unverified: the pane offers Take over / Retry — a decision is waiting.
-        ? 'needs-input'
-        : resolveActivityState({
+      // The rail's predicate (spec v11 §2.3): a session held in another window waits on a decision
+      // (Take over); an UNVERIFIED one is not blocked — it is very likely still running, and its
+      // act is Retry, which the detail line names. It no longer reads as needs-input.
+      : resolveActivityState({
             connected: process.state !== 'exited',
-            busy: !suspended && (executing || daemonActivity?.state === 'working'),
-            blockedOnUser: waitingOnUser,
+            busy: !suspended && interrupted !== 'unverified' && (executing || daemonActivity?.state === 'working'),
+            blockedOnUser: isBlockedBy({ activity: daemonActivity?.state, interruption: interrupted }),
             lastActivityAt: Date.now(),
             now: Date.now()
           })
@@ -149,7 +150,7 @@
   const INTERRUPTION_LABEL: Record<string, string> = {
     'daemon-restarted': 'session lost',
     'held-elsewhere': 'held elsewhere',
-    unverified: 'unverified'
+    unverified: "can't verify — may still be running"
   };
 
   const sourceKind = $derived(process.source?.kind ?? 'local');

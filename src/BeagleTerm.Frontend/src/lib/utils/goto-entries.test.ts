@@ -23,10 +23,11 @@ describe('gotoStateOf', () => {
     expect(gotoStateOf(proc('a', { state: 'exited' }), { state: 'working' }, 'daemon-restarted')).toBe('exited');
   });
 
-  it('reads a restarted daemon as disconnected and a held or unverified session as needing input', () => {
+  it('reads a restarted daemon as disconnected, a held session as needing input, and an unverified one as unverifiable', () => {
     expect(gotoStateOf(proc('a'), undefined, 'daemon-restarted')).toBe('disconnected');
     expect(gotoStateOf(proc('a'), undefined, 'held-elsewhere')).toBe('needs-input');
-    expect(gotoStateOf(proc('a'), undefined, 'unverified')).toBe('needs-input');
+    // Spec v11 §2.3: unverified is not blocked; it may still be running and the act is Retry.
+    expect(gotoStateOf(proc('a'), undefined, 'unverified')).toBe('unverified');
   });
 
   it('takes working and needs-input from the daemon, and calls silence idle, never unknown', () => {
@@ -89,7 +90,7 @@ describe('filterGotoEntries and countByState', () => {
   );
 
   it('counts every state, zeros included', () => {
-    expect(countByState(rows)).toEqual({ 'needs-input': 1, working: 0, idle: 2, disconnected: 0, exited: 0 });
+    expect(countByState(rows)).toEqual({ 'needs-input': 1, working: 0, idle: 2, disconnected: 0, unverified: 0, exited: 0 });
   });
 
   it('filters by state, and an empty set means all', () => {

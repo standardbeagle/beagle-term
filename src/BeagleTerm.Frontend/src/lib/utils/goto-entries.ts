@@ -8,8 +8,14 @@
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { ProcessActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
+import { isBlockedBy } from './rail-nodes';
 
-export type GotoState = 'needs-input' | 'working' | 'idle' | 'disconnected' | 'exited';
+/**
+ * `unverified` is its own state (spec v11 §2.3): the session is very likely still running and the
+ * act is Retry, so it is neither "needs you" nor "disconnected". Placed after `disconnected` so the
+ * overlay's number keys for the first four states are unchanged.
+ */
+export type GotoState = 'needs-input' | 'working' | 'idle' | 'disconnected' | 'unverified' | 'exited';
 
 /** Display and sort order: what needs you first, what is finished last. */
 export const GOTO_STATE_ORDER: readonly GotoState[] = [
@@ -17,6 +23,7 @@ export const GOTO_STATE_ORDER: readonly GotoState[] = [
   'working',
   'idle',
   'disconnected',
+  'unverified',
   'exited'
 ];
 
@@ -25,6 +32,7 @@ export const GOTO_STATE_LABEL: Record<GotoState, string> = {
   working: 'Working',
   idle: 'Idle',
   disconnected: 'Disconnected',
+  unverified: "Can't verify",
   exited: 'Exited'
 };
 
@@ -88,8 +96,9 @@ export function gotoStateOf(
 ): GotoState {
   if (process.state === 'exited') return 'exited';
   if (interruption === 'daemon-restarted') return 'disconnected';
-  if (interruption === 'held-elsewhere' || interruption === 'unverified') return 'needs-input';
-  if (activity?.state === 'needs-input') return 'needs-input';
+  if (interruption === 'unverified') return 'unverified';
+  // The rail's predicate, over the same primary facts, so the two lists cannot disagree (§2.3).
+  if (isBlockedBy({ activity: activity?.state, interruption })) return 'needs-input';
   if (activity?.state === 'working') return 'working';
   return 'idle';
 }
@@ -154,6 +163,7 @@ export function countByState(entries: readonly GotoEntry[]): Record<GotoState, n
     working: 0,
     idle: 0,
     disconnected: 0,
+    unverified: 0,
     exited: 0
   };
   for (const e of entries) counts[e.state]++;
