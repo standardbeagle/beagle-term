@@ -108,7 +108,8 @@ vi.mock('../terminal/xterm', async () => {
     Unicode11Addon: FakeTerminal.Addon,
     UnicodeGraphemesAddon: FakeTerminal.Addon,
     SerializeAddon: FakeTerminal.SerializeAddon,
-    WebglAddon: FakeTerminal.WebglAddon
+    WebglAddon: FakeTerminal.WebglAddon,
+    ImageAddon: FakeTerminal.Addon
   };
 });
 

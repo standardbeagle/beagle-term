@@ -1,4 +1,4 @@
-// Heavy (the xterm emulator, four addons and its stylesheet): never import this statically from
+// Heavy (the xterm emulator, its addons and its stylesheet): never import this statically from
 // startup code. Terminals reach it through `xterm-loader.ts`, which loads it when the first one
 // is created. `import type` from `@xterm/*` is free and fine anywhere.
 //
@@ -12,3 +12,4 @@ export { Unicode11Addon } from '@xterm/addon-unicode11';
 export { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 export { SerializeAddon } from '@xterm/addon-serialize';
 export { WebglAddon } from '@xterm/addon-webgl';
+export { ImageAddon } from '@xterm/addon-image';

@@ -96,7 +96,7 @@ export function createPtyInstance(
    */
   gpu = true
 ): PtyInstance {
-  const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon } = xterm;
+  const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon, ImageAddon } = xterm;
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
@@ -126,6 +126,12 @@ export function createPtyInstance(
 
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
+
+  // Images a program draws (sixel, the iTerm2 inline-image protocol: `img2sixel`, `chafa`,
+  // `imgcat`, matplotlib's sixel backend) render in place. Kept per terminal, so the store is
+  // bounded well below the addon's 128 MB default: a desktop holds many terminals. They are a live
+  // view only — a reattach repaints the daemon's text screen, which holds no pixels.
+  if (ImageAddon) terminal.loadAddon(new ImageAddon({ storageLimit: 32 }));
 
   // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
   // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.
