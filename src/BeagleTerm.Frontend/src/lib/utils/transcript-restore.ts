@@ -13,6 +13,7 @@
  */
 import type { Execution, TerminalOutput } from '$lib/types';
 import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
+import { endExecution } from '$lib/stores/desktop-shared';
 
 /** One entry of the daemon's `sm:history` reply. */
 export interface HistoryEntryWire {
@@ -86,8 +87,13 @@ export function rebuildExecutionsFromHistory(
         exec.outputs.push({ type: 'error', message: String(entry.data ?? '') });
         break;
       case 'complete':
-        exec.endTime = new Date(entry.timestamp);
-        exec.exitCode = typeof entry.data === 'number' ? entry.data : Number(entry.data ?? 0);
+        // A replay, not a transition: the block takes its recorded end, the turn index is untouched.
+        endExecution(exec, {
+          exit: typeof entry.data === 'number' ? entry.data : Number(entry.data ?? 0),
+          endTime: new Date(entry.timestamp),
+          reason: 'complete',
+          hydrating: true
+        });
         break;
     }
   }

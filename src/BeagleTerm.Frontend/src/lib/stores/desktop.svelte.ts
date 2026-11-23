@@ -20,7 +20,9 @@ import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackground
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
   type PendingOverlayRestore, type DetachedDesktop, type TabState,
-  fallbackForegroundProcessId, successorForegroundProcessId } from './desktop-shared';
+  fallbackForegroundProcessId, successorForegroundProcessId, endExecution } from './desktop-shared';
+import { turnIndex, ptyWorkKey } from './turn-index.svelte';
+import { restoreResults } from './restore-results.svelte';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
@@ -123,6 +125,9 @@ function createDesktopStore() {
    * holds per execution (process-runtime.ts).
    */
   const runtime = createProcessRuntime();
+  // The turn index forgets a turn whose block or process the page retires (turn-index.svelte.ts).
+  turnIndex.register(runtime);
+  runtime.onRetireProcess((processId) => restoreResults.forget(processId));
 
   let processStates = $state<Map<string, TabState>>(new Map());
   let desktopUnreadCounts = $state<Map<string, number>>(new Map());
@@ -893,6 +898,12 @@ function createDesktopStore() {
     if (!ownership) return;
     const desktopId = ownership.desktopId;
     const owner = ownership.process;
+    // The turn moves under `pty:<id>`; a terminal that was never a pending command gets one here.
+    const turnBlock = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId);
+    turnIndex.bound(executionId, sessionId, launch, {
+      processId, desktopId, command: turnBlock?.command ?? launch?.command ?? '',
+      startedAt: turnBlock?.startTime.getTime()
+    });
 
     // A terminal rendered inside a desktop-level PTY tile IS that tile's PTY (restore reattaches
     // it there; a restart respawns it there). Its linkage belongs on the desktop process record,
@@ -1060,8 +1071,7 @@ function createDesktopStore() {
         const e = s.executions.find((x) => x.id === executionId);
         if (!e || e.endTime) return;
         e.outputs = [...e.outputs, { type: 'error', message }];
-        e.endTime = new Date();
-        e.exitCode = -1;
+        endExecution(e, { exit: -1, reason: 'failed-start' });
       });
     }
     for (const listener of [...(inlineSpawnFailureListeners.get(executionId) ?? [])]) listener(message);
@@ -1215,6 +1225,9 @@ function createDesktopStore() {
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
       on<{ processId?: string; exitCode?: number | null }>('process:exited', (payload) => {
         if (!payload.processId) return;
+        // The turn ends by its work key: an inline block's and an adopted tile's by one line.
+        turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
+          { exit: payload.exitCode ?? undefined, reason: 'pty-exit' });
         if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
@@ -1293,7 +1306,8 @@ function createDesktopStore() {
   const inlinePtyInterruption = createInlinePtyInterruption({
     processStates: () => processStates,
     liveSession: (executionId) => runtime.liveSession(executionId),
-    completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode),
+    // A daemon restart is a loss, not an exit.
+    completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode, 'lost'),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
@@ -1705,6 +1719,8 @@ function createDesktopStore() {
     unsubscribes.forEach((unsub) => unsub());
     unsubscribes = [];
     runtime.reset();
+    turnIndex.reset();
+    restoreResults.reset();
     exec.reset();
     sessions.reset();
     for (const executionId of [...pendingInlineSpawns.keys()]) clearInlineSpawn(executionId);

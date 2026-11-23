@@ -19,6 +19,7 @@ import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
 import { successorForegroundProcessId } from './desktop-shared';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import { turnIndex, ptyWorkKey } from './turn-index.svelte';
 
 export interface InlinePtyDockDeps {
   ctx: DesktopContext;
@@ -86,6 +87,28 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       ...(owner.process.source ? { source: { ...owner.process.source } } : {})
     };
 
+    // The tile first, then the block goes — in this order so a failure loses nothing. Nothing may
+    // flush between `addProcess` and the retire below: for that moment the block and the tile's
+    // terminal both name one daemon process, and a mounted tile block sends `process:attach` and
+    // takes the stream, so a flush in between would attach twice. `addProcess` and the terminal's
+    // creation only mutate state and send layout commands; `dock` (which flushes) comes last.
+    const foregroundBefore = ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId ?? null;
+    ctx.addProcess(desktopId, tile);
+    const tileBlock = deps.createDesktopPtyTerminal(tileId, { command: tile.command, args: tile.args }, {
+      sessionManagerId,
+      attachSessionId: daemonProcessId,
+      ...(pty.cwd ? { cwd: pty.cwd } : {})
+    });
+    if (!tileBlock) {
+      // Nothing is retired: the terminal stays in its block, and its turn still points there.
+      ctx.removeProcess(desktopId, tileId);
+      if (foregroundBefore) ctx.setForeground(desktopId, foregroundBefore);
+      return { ok: false, reason: 'The terminal could not be moved to a tile.' };
+    }
+    // The same work, now the tile's: same work key and start, no block pointing at it, so the
+    // retire below leaves the turn alone.
+    turnIndex.adopt(ptyWorkKey(daemonProcessId), { processId: tileId });
+
     // Out of the transcript without ending the process: the binding is taken, not killed, and
     // the block's own unmount is a detach.
     ctx.takeLiveInlinePtySession(executionId);
@@ -100,7 +123,6 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     // that block's attach took the stream from the tile — frozen, while its dock card updated.
     deps.retireInlineRecord(daemonProcessId);
 
-    ctx.addProcess(desktopId, tile);
     // addProcess put the new tile in front; docking is "not taking room", so the prompt the
     // user typed into stays where it was. Put it back BEFORE docking: `dock` flushes (dock.svelte
     // `setDocked`), and a flush with the tile in front paints the owner's transcript out and back
@@ -109,11 +131,6 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     // before `process.exited`) re-attached to a dead process: "Cannot attach process in state
     // 'Exited'" where its output had been.
     ctx.setForeground(desktopId, ownerId);
-    deps.createDesktopPtyTerminal(tileId, { command: tile.command, args: tile.args }, {
-      sessionManagerId,
-      attachSessionId: daemonProcessId,
-      ...(pty.cwd ? { cwd: pty.cwd } : {})
-    });
     deps.dock(desktopId, tileId);
     return { ok: true, processId: tileId };
   }

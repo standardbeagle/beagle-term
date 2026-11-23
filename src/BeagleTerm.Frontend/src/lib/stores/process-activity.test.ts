@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { processActivity } from './process-activity.svelte';
 
 describe('processActivity', () => {
@@ -84,5 +84,50 @@ describe('processActivity', () => {
 
     expect(seen).toEqual([['p1', 'working'], ['p1', 'needs-input'], ['p1', undefined]]);
     expect(notes).toEqual(['p1:done']);
+  });
+});
+
+describe('processActivity cells', () => {
+  beforeEach(() => {
+    processActivity.reset();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('the status cell keeps its since while the state holds, and restarts it on a change', () => {
+    vi.setSystemTime(1000);
+    processActivity.apply({ processId: 'p1', state: 'working', status: 'a' });
+    const first = processActivity.statusCell('p1');
+    expect(first).toEqual({ state: 'working', since: 1000 });
+
+    vi.setSystemTime(2000);
+    processActivity.apply({ processId: 'p1', state: 'working', status: 'b' });
+    // Same state: the very same cell, so nothing reading the status wakes for a telemetry tick.
+    expect(processActivity.statusCell('p1')).toBe(first);
+
+    vi.setSystemTime(3000);
+    processActivity.apply({ processId: 'p1', state: 'needs-input' });
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: 3000 });
+  });
+
+  it('the telemetry cell is replaced only when what it holds changes', () => {
+    processActivity.apply({ processId: 'p1', state: 'working', status: 'compiling', progress: 10 });
+    const first = processActivity.telemetryCell('p1');
+    expect(first).toMatchObject({ status: 'compiling', progress: 10 });
+
+    processActivity.apply({ processId: 'p1', state: 'needs-input', status: 'compiling', progress: 10 });
+    expect(processActivity.telemetryCell('p1')).toBe(first);
+
+    processActivity.apply({ processId: 'p1', state: 'needs-input', status: 'compiling', progress: 20 });
+    expect(processActivity.telemetryCell('p1')).not.toBe(first);
+    expect(processActivity.telemetryCell('p1')?.progress).toBe(20);
+  });
+
+  it('both cells go when the process exits', () => {
+    processActivity.apply({ processId: 'p1', state: 'working', status: 'x' });
+    processActivity.exited('p1');
+    expect(processActivity.statusCell('p1')).toBeUndefined();
+    expect(processActivity.telemetryCell('p1')).toBeUndefined();
+    expect(processActivity.statusCell(undefined)).toBeUndefined();
   });
 });

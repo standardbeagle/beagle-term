@@ -32,16 +32,19 @@ import { ptyReattach } from '$lib/stores/pty-reattach';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
+import { restoreResults } from '$lib/stores/restore-results.svelte';
+import { turnIndex, commandWorkKey, ptyWorkKey } from '$lib/stores/turn-index.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { identityFromPayload } from '$lib/utils/editor-file';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { Execution } from '$lib/types';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
-import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
+import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { mergeRules, planTileRestart, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
 import {
@@ -194,7 +197,7 @@ export interface RestoreDeps {
       message: string,
       lostSessionId?: string
     ): string | null;
-    completePtyExecution(executionId: string, exitCode: number | null | undefined): void;
+    completePtyExecution(executionId: string, exitCode: number | null | undefined, reason?: EndReason): void;
     /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
     releaseEarlyEvents(executionId: string): void;
   };
@@ -1559,18 +1562,36 @@ export function createDesktopRestore(deps: RestoreDeps) {
       unsubComplete();
       if (!outcome.ok) {
         console.warn('[desktop] could not restore console history:', outcome.message);
+        // What restore could not learn is said, never guessed (restore-results.svelte.ts).
+        restoreResults.settle(processId, { kind: 'unresolved', reason: 'history-failed' });
         return;
       }
       /** Still-running executions the fill bound to this process. */
       const bound: string[] = [];
       const payload = outcome.value;
-      if (!Array.isArray(payload.entries) || payload.entries.length === 0) return;
+      const settleHistory = (executions: readonly Execution[]) => {
+        const ended = new Map<string, { exit?: number }>();
+        const running: string[] = [];
+        for (const e of executions) {
+          const key = commandWorkKey(processId, e.id);
+          if (isStillRunning(e)) running.push(key);
+          else ended.set(key, { exit: e.exitCode });
+        }
+        restoreResults.settle(processId, { kind: 'history-hydrated', ended, running });
+      };
+      if (!Array.isArray(payload.entries) || payload.entries.length === 0) {
+        settleHistory([]);
+        return;
+      }
 
       // `recovered` names the entries a previous daemon persisted; the executions rebuilt from
       // those are marked so the transcript shows where the restart fell.
       const rebuilt = rebuildExecutionsFromHistory(
         payload.entries, sessionManagerId, sessionManagerId, payload.recovered);
-      if (rebuilt.length === 0) return;
+      if (rebuilt.length === 0) {
+        settleHistory([]);
+        return;
+      }
 
       ctx.updateProcessState(processId, (state) => {
         // "Empty" means nothing the USER put here. A tombstone for a session the daemon restart
@@ -1590,8 +1611,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           if (!isStillRunning(e)) continue;
           const exitCode = completedMeanwhile.get(e.id);
           if (exitCode !== undefined) {
-            e.endTime = new Date();
-            e.exitCode = exitCode;
+            // Ended while the page was reloading: a hydration, not a live transition.
+            endExecution(e, { exit: exitCode, reason: 'complete', hydrating: true });
             continue;
           }
           ctx.setExecutionProcess(e.id, processId);
@@ -1600,6 +1621,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
         }
         state.executions = [...rebuilt, ...state.executions];
       });
+      // The commands still running are live turns again — entered, not started: nothing ends or
+      // begins on a restore. Settled after `completedMeanwhile` was applied above.
+      const desktopId = ctx.ownerOf(processId)?.desktopId;
+      if (desktopId && bound.length > 0) {
+        turnIndex.hydrate(rebuilt.filter((e) => bound.includes(e.id)).map((e) => ({
+          workKey: commandWorkKey(processId, e.id), executionId: e.id, processId, desktopId,
+          command: e.command, startedAt: e.startTime.getTime(), pty: false
+        })));
+      }
+      settleHistory(rebuilt);
       // Output it produced while this reply was in flight had no route and was held; the start
       // that normally releases held frames (`sm:exec:started`) never comes for a restored
       // command, so they aged out and were lost. Released after the block exists, in order.
@@ -1664,6 +1695,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       sessionManagerId,
     (outcome) => {
     if (!outcome.ok) {
+      restoreResults.settle(ownerProcessId, { kind: 'unresolved', reason: 'unverified' });
       // A failure means we could not VERIFY, which is not the same as "dead". Keep every record
       // — a slow reconnect must not delete the user's terminals from the layout permanently —
       // and say so, with a retry. Giving up silently is what made this indistinguishable from a
@@ -1752,7 +1784,29 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Where it started, recorded with it: the block's header shows it (an attach spawns nothing).
           ...(rec.cwd ? { cwd: rec.cwd } : {})
         });
-      if (executionId) restoredPtyExecutionIds.add(executionId);
+      if (executionId) {
+        restoredPtyExecutionIds.add(executionId);
+        // A terminal found alive is a live turn again, under the key that survived the reload.
+        const turnDesktopId = desktopId ?? ctx.ownerOf(ownerProcessId)?.desktopId;
+        if (turnDesktopId) {
+          turnIndex.hydrate([{
+            workKey: ptyWorkKey(rec.sessionId), executionId, processId: ownerProcessId,
+            desktopId: turnDesktopId, command: rec.command || '', startedAt: Date.now(), pty: true
+          }]);
+        }
+      }
+    }
+
+    // What this pass learned, for the Inbox's reconcile (restore-results.svelte.ts): a restart
+    // casualty or an unverified record proves neither alive nor exited.
+    if (lost.length > 0 || unverified.length > 0) {
+      restoreResults.settle(ownerProcessId, { kind: 'unresolved', reason: 'unverified' });
+    } else {
+      restoreResults.settle(ownerProcessId, {
+        kind: 'live-verified',
+        alive: mine.filter((r) => alive.has(r.sessionId)).map((r) => ptyWorkKey(r.sessionId)),
+        exited: mine.filter((r) => settled.has(r.sessionId)).map((r) => ptyWorkKey(r.sessionId))
+      });
     }
 
     // A record this pass settled — reported lost, or forgotten as exited — leaves the set a
@@ -1842,7 +1896,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       && (ctx.getLiveInlinePtySession(e.id) === sessionId
         || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)));
     if (!block) return false;
-    exec.completePtyExecution(block.id, null);
+    exec.completePtyExecution(block.id, null, 'lost');
     return true;
   }
 
@@ -2024,6 +2078,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionManagerId,
       (outcome) => {
         if (!outcome.ok) {
+          restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
           // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
           restoreStatus.reportVerifyFailure({
             desktopId,
@@ -2064,6 +2119,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
             ...(current.startCwd ? { cwd: current.startCwd } : {})
           });
           if (executionId) restoredPtyExecutionIds.add(executionId);
+          // The tile's turn, live again under the key that survived the reload; the tile is its
+          // process and no inline block points at it.
+          turnIndex.hydrate([{
+            workKey: ptyWorkKey(daemonProcessId), processId, desktopId, command,
+            startedAt: Date.now(), pty: true
+          }]);
+          restoreResults.settle(processId, { kind: 'live-verified', alive: [ptyWorkKey(daemonProcessId)], exited: [] });
           flushSync();
           return;
         }
@@ -2076,12 +2138,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Proven exited on the daemon that owned it: forget the row, or a dead tile comes back
           // on every reload. The session this verify just connected holds a runspace for nothing,
           // so it is released with it.
+          restoreResults.settle(processId, { kind: 'live-verified', alive: [], exited: [ptyWorkKey(daemonProcessId)] });
           ctx.removeProcess(desktopId, processId);
           releaseIfLastUser(sessionManagerId, processId);
           flushSync();
           return;
         }
 
+        restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
         if (verdict.verdict !== 'daemon-restarted') {
           // Unverified (or a list that disagreed with itself): nothing proves the tile gone, so it
           // stays — never removed on an unproven answer — and the user is told, with a retry and

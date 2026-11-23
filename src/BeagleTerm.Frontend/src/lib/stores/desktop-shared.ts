@@ -8,6 +8,9 @@
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { Execution, HistoryEntry } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
+import { turnIndex, type EndReason } from './turn-index.svelte';
+
+export type { EndReason } from './turn-index.svelte';
 
 export interface TabState {
   executions: Execution[];
@@ -64,6 +67,50 @@ export function appendExecution(
     overflow--;
     return false;
   });
+}
+
+/**
+ * The ONE way a block ends (phase 1c-i, SPEC 2.5). Nothing else assigns `endTime`; the hygiene test
+ * `execution-end-writer.test.ts` fails on any other writer.
+ *
+ * `endTime` is presentation — it stops the block's spinner and timer. The lifecycle fact is the
+ * turn leaving the turn index, so this always calls `turnIndex.finished` (idempotent on the turn)
+ * and writes `endTime` only if the block has none: a block that backgrounding already stamped
+ * still finishes, and keeps the time it left the foreground. A real outcome clears `backgrounded`,
+ * which the header tests before the exit code — that is what turns "(backgrounded)" into ✓ / ✗ N.
+ *
+ * `hydrating` (history replay, a turn that completed while the page reloaded) sets the fields and
+ * does not touch the index: a restore never produces an end transition.
+ */
+export function endExecution(
+  e: Execution,
+  end: { exit?: number; endTime?: Date; reason: EndReason; hydrating?: boolean }
+): void {
+  if (!end.hydrating) turnIndex.finished(e.id, { exit: end.exit, reason: end.reason });
+  if (!e.endTime) e.endTime = end.endTime ?? new Date();
+  if (end.exit !== undefined) e.exitCode = end.exit;
+  if (e.backgrounded && end.exit !== undefined) e.backgrounded = false;
+}
+
+/** A block created already ended — a system message, a lost-session tombstone. Never a turn. */
+export function endedExecution(
+  fields: Omit<Execution, 'endTime' | 'exitCode'>,
+  end: { exit?: number; endTime: Date; reason: EndReason }
+): Execution {
+  const e: Execution = { ...fields };
+  e.endTime = end.endTime;
+  if (end.exit !== undefined) e.exitCode = end.exit;
+  return e;
+}
+
+/**
+ * The one `endTime` write that is not an ending: the block leaves the foreground and stops its
+ * spinner while the command keeps running. Its turn stays live; `sm:complete` ends it.
+ */
+export function backgroundExecution(e: Execution): void {
+  turnIndex.backgrounded(e.id);
+  if (!e.endTime) e.endTime = new Date();
+  e.backgrounded = true;
 }
 
 /**

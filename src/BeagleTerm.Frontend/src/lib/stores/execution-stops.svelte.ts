@@ -24,6 +24,7 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { stopControlFor } from '$lib/utils/execution-stop';
 import type { Execution } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
+import { endExecution } from './desktop-shared';
 
 /**
  * How long a Stop waits for the server to settle a block before the block offers Dismiss. A
@@ -210,10 +211,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
       s.activeExecutionIds = s.activeExecutionIds.filter((x) => x !== executionId);
       s.pendingCommandQueue = s.pendingCommandQueue.filter((x) => x !== executionId);
       const e = s.executions.find((x) => x.id === executionId);
-      if (e && !e.endTime) {
-        e.endTime = new Date();
-        if (exitCode !== undefined) e.exitCode = exitCode;
-      }
+      if (e && !e.endTime) endExecution(e, { exit: exitCode, reason: 'complete' });
     });
     // A reply callback: paint now (flush-sync rule).
     flushSync();
@@ -309,7 +307,8 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
         s.pendingCommandQueue = s.pendingCommandQueue.filter((x) => x !== id);
         const e = s.executions.find((x) => x.id === id);
         if (e && !e.endTime) {
-          e.endTime = new Date();
+          // The user ended it: an ending (the turn leaves the index) that files no return.
+          endExecution(e, { reason: 'stopped' });
           e.dismissed = reason;
           e.stopRequested = true;
         }

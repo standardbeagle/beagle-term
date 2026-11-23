@@ -7,6 +7,7 @@
  * classifier does not recognise is not reported at all.
  */
 import { flushSync } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
@@ -52,6 +53,24 @@ interface NotifyPayload {
 
 const KNOWN = new Set<string>(['needs-input', 'working', 'idle']);
 
+/**
+ * Per-process cells (SPEC 2.5). `apply` replaces the whole `byProcess` record, so a reader of it
+ * wakes on every process's update; a reader of a cell wakes only when that cell changes.
+ */
+export interface StatusCell {
+  state: DaemonActivity;
+  /** When this state began — carried across updates that do not change the state. */
+  since: number;
+}
+
+/** The leaf telemetry: what one row shows and nothing derives from. */
+export type TelemetryCell = Omit<ProcessActivity, 'state'>;
+
+function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
+  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
+    && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title;
+}
+
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
 export interface ProcessActivityListener {
   /** `next` is undefined when the process's activity was forgotten (exited, or no longer classified). */
@@ -61,6 +80,22 @@ export interface ProcessActivityListener {
 
 function createProcessActivityStore() {
   let byProcess = $state<Record<string, ProcessActivity>>({});
+  const statusCells = new SvelteMap<string, StatusCell>();
+  const telemetryCells = new SvelteMap<string, TelemetryCell>();
+
+  /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
+  function writeCells(id: string, next: ProcessActivity, now: number) {
+    const status = statusCells.get(id);
+    if (!status || status.state !== next.state) statusCells.set(id, { state: next.state, since: now });
+    const { state: _state, ...telemetry } = next;
+    const held = telemetryCells.get(id);
+    if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
+  }
+
+  function dropCells(id: string) {
+    statusCells.delete(id);
+    telemetryCells.delete(id);
+  }
   let unsubs: Array<() => void> = [];
   const listeners = new Set<ProcessActivityListener>();
 
@@ -77,18 +112,17 @@ function createProcessActivityStore() {
       forget(id);
       return;
     }
-    byProcess = {
-      ...byProcess,
-      [id]: {
-        state: known ? (payload.state as DaemonActivity) : 'unknown',
-        evidence: payload.evidence ?? undefined,
-        lastOutputAt: payload.lastOutputAt ?? undefined,
-        status: payload.status ?? undefined,
-        progress: typeof payload.progress === 'number' ? payload.progress : undefined,
-        progressState: payload.progressState ?? undefined,
-        title: payload.title ?? undefined
-      }
+    const next: ProcessActivity = {
+      state: known ? (payload.state as DaemonActivity) : 'unknown',
+      evidence: payload.evidence ?? undefined,
+      lastOutputAt: payload.lastOutputAt ?? undefined,
+      status: payload.status ?? undefined,
+      progress: typeof payload.progress === 'number' ? payload.progress : undefined,
+      progressState: payload.progressState ?? undefined,
+      title: payload.title ?? undefined
     };
+    byProcess = { ...byProcess, [id]: next };
+    writeCells(id, next, Date.now());
     flushSync();
     for (const l of listeners) l.activity?.(id, byProcess[id]);
   }
@@ -110,6 +144,7 @@ function createProcessActivityStore() {
     if (!(id in byProcess)) return;
     const { [id]: _gone, ...rest } = byProcess;
     byProcess = rest;
+    dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, undefined);
   }
@@ -128,6 +163,14 @@ function createProcessActivityStore() {
   }
 
   return {
+    /** The state cell: `{ state, since }`, invalidated only when this process's state changes. */
+    statusCell(processId: string | undefined): StatusCell | undefined {
+      return processId ? statusCells.get(processId) : undefined;
+    },
+    /** The telemetry cell, invalidated only when one of this process's telemetry fields changes. */
+    telemetryCell(processId: string | undefined): TelemetryCell | undefined {
+      return processId ? telemetryCells.get(processId) : undefined;
+    },
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
       return processId ? byProcess[processId] : undefined;
@@ -162,6 +205,8 @@ function createProcessActivityStore() {
     reset() {
       byProcess = {};
       notifications = {};
+      statusCells.clear();
+      telemetryCells.clear();
     }
   };
 }

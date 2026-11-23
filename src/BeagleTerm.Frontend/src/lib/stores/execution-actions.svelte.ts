@@ -24,7 +24,8 @@ import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/typ
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
-import { appendExecution } from './desktop-shared';
+import { appendExecution, backgroundExecution, endExecution, endedExecution, type EndReason } from './desktop-shared';
+import { turnIndex } from './turn-index.svelte';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
 interface SmOutputPayload {
@@ -337,9 +338,18 @@ export function createExecutionActions(ctx: DesktopContext) {
     };
 
     ctx.setExecutionProcess(pendingId, foregroundProcessId);
+    const desktopId = ctx.ownerOf(foregroundProcessId)?.desktopId;
     ctx.updateProcessState(foregroundProcessId, (s) => {
       appendExecution(s, pendingExecution, holdsLiveInlinePty);
       s.pendingCommandQueue.push(pendingId);
+      // A new turn — `appendExecution` is not an index writer (system rows, tombstones and PTY
+      // blocks are appended through it too, and none of those is a turn).
+      if (desktopId) {
+        turnIndex.pending({
+          executionId: pendingId, processId: foregroundProcessId, desktopId, command: trimmed,
+          startedAt: pendingExecution.startTime.getTime(), pty: false
+        });
+      }
       // ArrowUp recalls what was just typed, now, from memory. This used to wait for the command
       // to COMPLETE and then re-fetch the history, which the daemon answered by reading the whole
       // PSReadLine file — megabytes, after every command. The file is read when a session binds
@@ -490,10 +500,9 @@ export function createExecutionActions(ctx: DesktopContext) {
     if (!processId) return;
     ctx.updateProcessState(processId, (state) => {
       const exec = state.executions.find((e) => e.id === executionId);
-      if (exec) {
-        exec.endTime = new Date();
-        exec.backgrounded = true;
-      }
+      // Not an ending: the command keeps running, and `sm:complete` still reaches this block
+      // through its turn (the route goes below) to show how it ended.
+      if (exec) backgroundExecution(exec);
       state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
     });
     ctx.deleteExecutionProcess(executionId);
@@ -509,14 +518,13 @@ export function createExecutionActions(ctx: DesktopContext) {
     const proc = target
       ? resolveTarget(target)
       : ctx.getActiveDesktop()?.processes.find((p) => p.id === foregroundProcessId);
-    const execution: Execution = {
+    const execution = endedExecution({
       id: `system-${now.getTime()}`,
       command,
       sessionId: proc?.sessionId ?? '',
       startTime: now,
-      endTime: now,
       outputs: [{ type: kind, message }]
-    };
+    }, { endTime: now, reason: 'complete' });
     ctx.updateProcessState(foregroundProcessId, (state) => {
       appendExecution(state, execution, holdsLiveInlinePty);
     });
@@ -565,9 +573,7 @@ export function createExecutionActions(ctx: DesktopContext) {
             aiOutput.content = content;
             aiOutput.done = done;
           }
-          if (done) {
-            e.endTime = new Date();
-          }
+          if (done) endExecution(e, { reason: 'complete' });
         });
         return;
       }
@@ -756,15 +762,14 @@ export function createExecutionActions(ctx: DesktopContext) {
     const now = new Date();
     const executionId = `lost-${crypto.randomUUID()}`;
 
-    const execution: Execution = {
+    const execution = endedExecution({
       id: executionId,
       command,
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
-      endTime: now,
       outputs: [{ type: 'error', message }],
       lostSessionId
-    };
+    }, { endTime: now, reason: 'lost' });
 
     ctx.updateProcessState(processId, (state) => {
       appendExecution(state, execution, holdsLiveInlinePty);
@@ -794,7 +799,13 @@ export function createExecutionActions(ctx: DesktopContext) {
     interruptions.dismissSession(lostSessionId);
   }
 
-  function completePtyExecution(executionId: string, exitCode: number | null | undefined) {
+  /**
+   * A terminal block ended: its process exited (`pty-exit`), or the daemon that owned it is gone
+   * (`lost` — a restart reported by the reconnect or the interruption path).
+   */
+  function completePtyExecution(
+    executionId: string, exitCode: number | null | undefined, reason: EndReason = 'pty-exit'
+  ) {
     for (const [processId] of ctx.processStateEntries()) {
       const state = ctx.getProcessState(processId);
       if (!state) continue;
@@ -802,10 +813,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       if (exec) {
         ctx.updateProcessState(processId, (s) => {
           const e = s.executions.find(e => e.id === executionId);
-          if (e) {
-            e.endTime = new Date();
-            e.exitCode = exitCode ?? undefined;
-          }
+          if (e) endExecution(e, { exit: exitCode ?? undefined, reason });
         });
         return;
       }
@@ -1054,9 +1062,12 @@ export function createExecutionActions(ctx: DesktopContext) {
               const collision = state.executions.find((e) => e !== pendingExec && e.id === executionId);
               if (collision) {
                 state.executions = state.executions.filter((e) => e !== pendingExec);
+                turnIndex.dropped(pendingId);
               } else {
                 pendingExec.id = executionId;
                 pendingExec.startTime = new Date();
+                // The same turn, renamed: it takes the server's id and its work key here.
+                turnIndex.started(pendingId, executionId, pendingExec.startTime.getTime());
                 state.activeExecutionIds.push(executionId);
                 renamedFrom = pendingId;
               }
@@ -1073,6 +1084,10 @@ export function createExecutionActions(ctx: DesktopContext) {
           };
           appendExecution(state, execution, holdsLiveInlinePty);
           state.activeExecutionIds.push(executionId);
+          // A cleared pending row's turn is renamed; a start nobody queued here creates one.
+          const desktopId = ctx.ownerOf(processId!)?.desktopId;
+          turnIndex.started(clientExecutionId, executionId, execution.startTime.getTime(),
+            desktopId ? { processId: processId!, desktopId, command: execution.command } : undefined);
         });
         flushSync();
 
@@ -1115,7 +1130,7 @@ export function createExecutionActions(ctx: DesktopContext) {
           if (pending?.stopRequested) {
             // Stopped before it was ever started: it ends here, as stopped, with nothing spawned.
             stopped = true;
-            pending.endTime = new Date();
+            endExecution(pending, { reason: 'stopped' });
             return;
           }
           if (index >= 0) state.executions.splice(index, 1);
@@ -1123,6 +1138,9 @@ export function createExecutionActions(ctx: DesktopContext) {
         if (!stopped) ctx.deleteExecutionProcess(pendingId);
 
         const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null, payload.argv ?? null);
+        // The same turn, now shown by the PTY block; a route with nothing spawned leaves no turn.
+        if (ptyId) turnIndex.replaced(pendingId, ptyId);
+        else if (!stopped) turnIndex.dropped(pendingId);
         if (ptyId && index >= 0) {
           // Where the pending block stood, not after commands typed while the route was decided.
           ctx.updateProcessState(processId, (state) => {
@@ -1173,6 +1191,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<{ sessionId?: string; executionId?: string; exitCode?: number }>('sm:exec:complete', (payload) => {
         const executionId = payload.executionId;
         if (!executionId) return;
+        // The turn ends here or was never tracked (a `cls` the GUI answered itself).
+        turnIndex.finished(executionId, { exit: payload.exitCode ?? 0, reason: 'complete' });
         clearedPending.delete(executionId);
         pendingExecRequests.delete(executionId);
         ptyRouteHandlers.delete(executionId);
@@ -1183,10 +1203,7 @@ export function createExecutionActions(ctx: DesktopContext) {
           state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
           state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
           const exec = state.executions.find((e) => e.id === executionId);
-          if (exec && !exec.endTime) {
-            exec.endTime = new Date();
-            exec.exitCode = payload.exitCode ?? 0;
-          }
+          if (exec && !exec.endTime) endExecution(exec, { exit: payload.exitCode ?? 0, reason: 'complete' });
         });
         ctx.deleteExecutionProcess(executionId);
         flushSync();
@@ -1226,10 +1243,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       ctx.updateProcessState(processId, (state) => {
         state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
         const exec = state.executions.find((e) => e.id === executionId);
-        if (exec && !exec.endTime) {
-          exec.endTime = new Date();
-          exec.exitCode = 1;
-        }
+        if (exec && !exec.endTime) endExecution(exec, { exit: 1, reason: 'failed-start' });
       });
       ctx.deleteExecutionProcess(executionId);
       flushSync();
@@ -1237,6 +1251,11 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmCompletePayload>('sm:complete', function onSmComplete(payload) {
+        // The turn ends first, whatever becomes of the block. Idempotent: a completion that
+        // arrives before its `sm:exec:started` finds the turn still under its pending id, ends
+        // nothing, and is held below; the replay after the rename ends it once.
+        const reason: EndReason = payload.cancelled ? 'stopped' : 'complete';
+        const turn = turnIndex.finished(payload.executionId, { exit: payload.exitCode, reason });
         // A dismissed block stays as the user left it: a late completion neither revives nor
         // re-ends it.
         if (stops.isDismissed(payload.executionId)) return;
@@ -1246,26 +1265,29 @@ export function createExecutionActions(ctx: DesktopContext) {
         // otherwise leak the retry entry for good; completion settles the request
         // whatever id it was filed under.
         pendingExecRequests.delete(payload.executionId);
-        const processId = ctx.getExecutionProcess(payload.executionId);
+        // A backgrounded block has no route (backgrounding unbinds it), and nothing would ever
+        // replay a held event for it: the turn knows its process, so the block still learns how
+        // the command ended instead of saying "(backgrounded)" for good.
+        const processId = ctx.getExecutionProcess(payload.executionId) ?? turn?.processId;
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmComplete(payload));
 
         // Drain any buffered streamed output before applying completion so the
         // finished block renders all of its output.
         flushExecution(payload.executionId);
 
-        flushSync(() => {
-          ctx.updateProcessState(processId, (state) => {
-            const exec = state.executions.find((e) => e.id === payload.executionId);
-            if (exec) {
-              exec.endTime = new Date();
-              exec.exitCode = payload.exitCode;
-              // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
-              if (payload.cancelled) exec.cancelled = true;
-              if (payload.abandoned) exec.abandoned = true;
-            }
-            state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
-          });
+        // Mutated, then flushed (flush-sync rule: `flushSync(fn)` never runs fn under vitest).
+        ctx.updateProcessState(processId, (state) => {
+          const exec = state.executions.find((e) => e.id === payload.executionId);
+          if (exec) {
+            // Keeps an `endTime` backgrounding wrote; sets the exit and clears `backgrounded`.
+            endExecution(exec, { exit: payload.exitCode, reason });
+            // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
+            if (payload.cancelled) exec.cancelled = true;
+            if (payload.abandoned) exec.abandoned = true;
+          }
+          state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
         });
+        flushSync();
 
         ctx.deleteExecutionProcess(payload.executionId);
 
