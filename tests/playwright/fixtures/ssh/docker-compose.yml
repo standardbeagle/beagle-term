@@ -6,6 +6,8 @@ services:
       args:
         AUTH_MODE: keyauth
     container_name: beagleterm-ssh-fixture
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     # Fixture containers share the WSL VM (.wslconfig memory=8GB) with the E2E distro and
     # the Docker daemon; a runaway workspace server must not starve the rest of the run.
     mem_limit: 768m
@@ -29,6 +31,8 @@ services:
       args:
         AUTH_MODE: password
     container_name: beagleterm-ssh-password
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2223:22"
@@ -46,6 +50,8 @@ services:
       args:
         AUTH_MODE: multiauth
     container_name: beagleterm-ssh-multiauth
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2224:22"
@@ -63,6 +69,8 @@ services:
       args:
         AUTH_MODE: keyauth
     container_name: beagleterm-ssh-noserver
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2225:22"
@@ -80,6 +88,8 @@ services:
       args:
         AUTH_MODE: ed25519
     container_name: beagleterm-ssh-ed25519
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2226:22"
@@ -97,6 +107,8 @@ services:
       args:
         AUTH_MODE: ecdsa
     container_name: beagleterm-ssh-ecdsa
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2227:22"
@@ -114,6 +126,8 @@ services:
       args:
         AUTH_MODE: passphrase
     container_name: beagleterm-ssh-passphrase
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2228:22"
@@ -132,6 +146,8 @@ services:
         AUTH_MODE: keyauth
         INSTALL_DOTNET: "false"
     container_name: beagleterm-ssh-nodotnet
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
       - "2229:22"

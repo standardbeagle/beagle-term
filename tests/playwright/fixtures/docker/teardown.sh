@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
-# Docker fixture teardown — stops and removes the container.
+# Docker fixture teardown: removes the PTY fixture container if this run owns it (label
+# tman.run=$TMAN_RUN_ID; see ../lifecycle.sh). `teardown.sh --any` removes it whoever owns it.
 # On Windows (Git Bash / MSYS), delegates to WSL since Docker runs there.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lifecycle.sh
+source "$SCRIPT_DIR/../lifecycle.sh"
 
-compose() {
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-        local wsl_dir="/mnt${SCRIPT_DIR}"
-        wsl -e bash -c "cd $wsl_dir && docker compose $*"
-    else
-        docker compose -f "$SCRIPT_DIR/docker-compose.yml" "$@"
-    fi
-}
+echo "==> Removing Docker fixture container (tman run '${RUN_ID:-<none>}'${1:+, $1})..."
+if [ "${1:-}" = "--any" ] || [ "${1:-}" = "--purge" ]; then
+    release_fixtures --any beagleterm-docker-fixture
+else
+    release_fixtures beagleterm-docker-fixture
+fi
+docker_cmd network rm docker_default >/dev/null 2>&1 || true
 
-echo "==> Stopping Docker fixture container..."
-compose down
-compose rm -f 2>/dev/null || true
-
-echo "==> Docker fixture cleaned up."
+echo "==> Docker fixture teardown done."

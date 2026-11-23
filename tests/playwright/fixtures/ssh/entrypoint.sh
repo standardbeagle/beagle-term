@@ -29,10 +29,24 @@ start_daemon() {
     fi
 }
 
+# setup.sh copies the payload into the container before its first start (docker cp into a
+# created container, so no restart is needed to pick it up). docker cp leaves it owned by
+# whoever owned it on the host, and a Windows checkout loses the exec bit; put both right here,
+# as root, before anything runs it.
+prepare_payload() {
+    local dir="$1"
+    if [ -f "$dir/BeagleTerm.SessionServer" ]; then
+        chmod +x "$dir/BeagleTerm.SessionServer"
+        [ -e "$dir/workspace-server" ] || ln -s BeagleTerm.SessionServer "$dir/workspace-server"
+    fi
+    chown -R testuser:testuser "$dir"
+}
+
 started=0
 for dir in /home/testuser/.beagle-term /home/testuser/.beagle-term-*; do
     [ -d "$dir" ] || continue
     case "$dir" in *.deploy.lock*) continue ;; esac
+    prepare_payload "$dir"
     name="${dir##*/.beagle-term}"
     instance="${name#-}"
     [ -n "$instance" ] || instance=default

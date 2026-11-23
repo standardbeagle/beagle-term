@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SSH fixture setup script - builds and starts ALL Docker SSH fixture containers.
-# Generates test keys if missing, deploys workspace server where needed,
+# SSH fixture setup script - creates ALL Docker SSH fixture containers for THIS test run.
+# Generates test keys if missing, deploys the workspace server where needed,
 # and writes isolated SSH client state under tests/playwright/.ssh-test-state.
 #
 # Containers:
@@ -13,6 +13,10 @@
 #   beagleterm-ssh-passphrase (port 2228) — passphrase RSA key, workspace server (FD)
 #   beagleterm-ssh-nodotnet   (port 2229) — RSA key auth, NO .NET, workspace server (SC)
 #
+# Lifecycle (../lifecycle.sh): the containers belong to the run in TMAN_RUN_ID, carry the label
+# tman.run=<id>, and are removed by teardown.sh when that run ends (tman removes them if the run
+# dies first). Containers another live run owns are waited for; any others are replaced.
+#
 # On Windows (Git Bash / MSYS), delegates Docker commands to WSL.
 
 set -euo pipefail
@@ -20,27 +24,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 
-IS_WINDOWS=false
-if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-    IS_WINDOWS=true
-fi
+# shellcheck source=../lifecycle.sh
+source "$SCRIPT_DIR/../lifecycle.sh"
 
-compose() {
-    if $IS_WINDOWS; then
-        local wsl_dir="/mnt${SCRIPT_DIR}"
-        wsl -e bash -c "cd $wsl_dir && docker compose $*"
-    else
-        docker compose -f "$SCRIPT_DIR/docker-compose.yml" "$@"
-    fi
-}
-
-docker_cmd() {
-    if $IS_WINDOWS; then
-        wsl docker "$@"
-    else
-        docker "$@"
-    fi
-}
+compose() { compose_in "$SCRIPT_DIR" "$@"; }
 
 # ── Artifact selection ───────────────────────────────────────────────────
 # Pick the NEWEST candidate, not the first one that exists. The old first-hit-wins
@@ -140,13 +127,7 @@ generate_key test_key_ecdsa ecdsa 384 "" "beagle-test-ecdsa"
 generate_key test_key_passphrase rsa 4096 "testphrase" "beagle-test-passphrase"
 echo "==> All test keys present."
 
-# ── Build and start all containers ───────────────────────────────────────
-# Skipped when nothing that defines the images changed since the last successful build AND every
-# container is running. Every playwright process runs this setup (global-setup, so each
-# `tman e2e1`), and `compose build` costs ~27s with every layer cached — most of it buildkit
-# loading its bake definitions — before a single test runs. The stamp covers every file in this
-# directory (Dockerfile, compose file, entrypoint, keys, this script), so any edit rebuilds; it is
-# written only after `up` succeeds. BEAGLE_FIXTURE_REBUILD=1 forces the build.
+# ── Claim, build, create, deploy, start ──────────────────────────────────
 CONTAINERS=(
     "beagleterm-ssh-fixture:2232"
     "beagleterm-ssh-password:2223"
@@ -157,59 +138,8 @@ CONTAINERS=(
     "beagleterm-ssh-passphrase:2228"
     "beagleterm-ssh-nodotnet:2229"
 )
-
-COMPOSE_STAMP_FILE="$SCRIPT_DIR/../../.ssh-test-state/compose-build.stamp"
-compose_stamp=$(cd "$SCRIPT_DIR" && find . -maxdepth 1 -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
-all_running=true
-running_names=$(docker_cmd ps --filter status=running --format '{{.Names}}' 2>/dev/null || true)
-for entry in "${CONTAINERS[@]}"; do
-    grep -qx "${entry%%:*}" <<<"$running_names" || { all_running=false; break; }
-done
-if [ "${BEAGLE_FIXTURE_REBUILD:-0}" != "1" ] && $all_running \
-    && [ "$(cat "$COMPOSE_STAMP_FILE" 2>/dev/null)" = "$compose_stamp" ]; then
-    echo "==> SSH fixture containers are up and their definitions are unchanged; not rebuilding."
-else
-    echo "==> Building SSH fixture containers..."
-    compose build
-
-    echo "==> Starting SSH fixture containers..."
-    compose up -d
-    mkdir -p "$(dirname "$COMPOSE_STAMP_FILE")"
-    echo "$compose_stamp" > "$COMPOSE_STAMP_FILE"
-fi
-
-echo "==> Waiting for SSH servers to be ready..."
-for entry in "${CONTAINERS[@]}"; do
-    name="${entry%%:*}"
-    port="${entry##*:}"
-    for i in {1..30}; do
-        if $IS_WINDOWS; then
-            if wsl -e bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port'" 2>/dev/null; then
-                echo "    $name (port $port) ready"
-                break
-            fi
-        else
-            if timeout 2 bash -c "echo > /dev/tcp/localhost/$port" 2>/dev/null; then
-                echo "    $name (port $port) ready"
-                break
-            fi
-        fi
-        if [ "$i" -eq 30 ]; then
-            echo "    WARNING: $name (port $port) not ready after 30s"
-        fi
-        sleep 1
-    done
-done
-
-# ── Deploy workspace server to all containers except ssh-noserver ────────
-SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer.dll" \
-    "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64-fd" \
-    "$REPO_ROOT/publish/session-server/linux-x64-fd" \
-    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64-fd")"
-if [ -n "$SERVER_DIR" ]; then
-    echo "==> FD server: $SERVER_DIR"
-    assert_fresh "FD (framework-dependent)" "$SERVER_DIR" "BeagleTerm.SessionServer.dll"
-fi
+CONTAINER_NAMES=()
+for entry in "${CONTAINERS[@]}"; do CONTAINER_NAMES+=("${entry%%:*}"); done
 
 # Where the payload goes in each container: the E2E backend's install directory. Remote session
 # servers are scoped by instance (RemoteHostLayout) and every E2E backend runs as `e2e`, so it
@@ -218,7 +148,8 @@ fi
 # tests/playwright/fixtures/remote-layout.ts and entrypoint.sh.
 E2E_SERVER_DIR=/home/testuser/.beagle-term-e2e
 
-# Containers that get the workspace server
+# Containers that get the framework-dependent workspace server (nodotnet gets the SC one,
+# noserver gets none).
 WORKSPACE_CONTAINERS=(
     "beagleterm-ssh-fixture"
     "beagleterm-ssh-password"
@@ -228,93 +159,94 @@ WORKSPACE_CONTAINERS=(
     "beagleterm-ssh-passphrase"
 )
 
-# One command line where docker lives (WSL, from Git Bash). A string rather than argv: MSYS
-# rewrites a /mnt/... argument to a native wsl.exe into a Windows path.
-on_docker_host() {
-    if $IS_WINDOWS; then wsl -e bash -c "$1"; else bash -c "$1"; fi
-}
-
-# A payload directory as one hash: relative path, size and mtime of every file. Memoized: six
-# containers share the FD payload, and each walk is a full listing of it over /mnt/c. Sets
-# PAYLOAD_STAMP rather than echoing it: a $(...) caller would memoize into a subshell.
-declare -A PAYLOAD_STAMPS=()
-payload_stamp() {
-    if [ -z "${PAYLOAD_STAMPS[$1]:-}" ]; then
-        PAYLOAD_STAMPS[$1]=$(cd "$1" && find . -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
-    fi
-    PAYLOAD_STAMP=${PAYLOAD_STAMPS[$1]}
-}
-
-# deploy_payload <container> <payload dir> <fixup run in the install dir>
-# Returns 1 when the container already holds this exact payload. Every playwright process runs
-# this setup (global-setup, so each `tman e2e1`), and an unconditional redeploy restarted all
-# seven containers each time — ~10s apiece, and under whatever connections the backend held,
-# which is why a targeted run needed a backend restart before it. The stamp is written last, so
-# an interrupted deploy has none and is redone; a recreated container starts without one.
-# BEAGLE_FIXTURE_REDEPLOY=1 forces the deploy. Each step checks itself: `set -e` does not
-# apply inside a function called as an `if` condition.
+# deploy_payload <payload dir> <container>...
+# Copies the payload into containers that are CREATED but not started: the entrypoint fixes
+# ownership and the exec bit and starts the daemon on first start, so no container is restarted
+# to pick it up (the old per-run redeploy restarted seven containers at ~10s apiece). The payload
+# is read off the Windows mount once, into a tar on the docker host, and streamed from there.
 deploy_payload() {
-    local container="$1" dir="$2" fixup="$3" src="$2" stamp current
+    local dir="$1"; shift
+    local src="$dir"
     if $IS_WINDOWS; then src="/mnt${dir}"; fi
-    payload_stamp "$dir"; stamp=$PAYLOAD_STAMP
-    current=$(on_docker_host "docker exec $container cat $E2E_SERVER_DIR/.fixture-stamp 2>/dev/null" || true)
-    if [ "${BEAGLE_FIXTURE_REDEPLOY:-0}" != "1" ] && [ "$current" = "$stamp" ]; then
-        echo "    $container already runs this payload; not redeploying"
-        return 1
-    fi
-    echo "    Deploying to $container..."
-    on_docker_host "docker exec $container pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
-    on_docker_host "docker exec $container rm -rf $E2E_SERVER_DIR" \
-        && on_docker_host "docker cp '$src' $container:$E2E_SERVER_DIR" \
-        && on_docker_host "docker exec $container bash -c 'cd $E2E_SERVER_DIR && $fixup && echo $stamp > .fixture-stamp'" \
-        && on_docker_host "docker exec $container chown -R testuser:testuser $E2E_SERVER_DIR" \
-        && on_docker_host "docker restart $container" \
-        || { echo "    ERROR: deploying to $container failed" >&2; exit 1; }
-    return 0
+    echo "    Deploying $(basename "$dir") to: $*"
+    on_docker_host "set -e; t=\$(mktemp); trap 'rm -f \$t' EXIT; tar -C '$src' -cf \$t .; for c in $*; do docker cp - \$c:$E2E_SERVER_DIR < \$t; done" \
+        || { echo "    ERROR: deploying $(basename "$dir") failed" >&2; exit 1; }
 }
 
-if [ -n "$SERVER_DIR" ]; then
-    echo "==> Deploying workspace server (framework-dependent) to fixture containers..."
-    deployed=0
-    for container in "${WORKSPACE_CONTAINERS[@]}"; do
-        if deploy_payload "$container" "$SERVER_DIR" \
-            'if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'; then
-            deployed=$((deployed + 1))
+warn_if_unowned
+echo "==> Claiming SSH fixture containers for tman run '${RUN_ID:-<none>}'..."
+claim_fixtures "${CONTAINER_NAMES[@]}"
+
+if $FIXTURES_REUSABLE; then
+    echo "==> SSH fixture containers are already up for this run; nothing to create."
+else
+    SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer.dll" \
+        "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64-fd" \
+        "$REPO_ROOT/publish/session-server/linux-x64-fd" \
+        "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64-fd")"
+    if [ -n "$SERVER_DIR" ]; then
+        echo "==> FD server: $SERVER_DIR"
+        assert_fresh "FD (framework-dependent)" "$SERVER_DIR" "BeagleTerm.SessionServer.dll"
+    else
+        echo "==> No workspace server directory found (need linux-x64-fd build)."
+        echo "==> Run './scripts/dev-build.ps1' or './scripts/build.sh' first."
+        echo "==> workspace:// session tests will be skipped."
+    fi
+    SC_SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer" \
+        "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64" \
+        "$REPO_ROOT/publish/session-server/linux-x64" \
+        "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64")"
+    if [ -n "$SC_SERVER_DIR" ]; then
+        echo "==> SC server: $SC_SERVER_DIR"
+        assert_fresh "SC (self-contained)" "$SC_SERVER_DIR" "BeagleTerm.SessionServer"
+    else
+        echo "==> No SC server binary found (need linux-x64 self-contained build)."
+        echo "==> Run 'dotnet publish -r linux-x64 --self-contained true' first."
+        echo "==> No-dotnet workspace:// session tests will be skipped."
+    fi
+
+    # The image build is skipped when nothing that defines the images changed since the last
+    # successful build: `compose build` costs ~27s with every layer cached, most of it buildkit
+    # loading its bake definitions. The stamp covers every file in this directory (Dockerfile,
+    # compose file, entrypoint, keys, this script), so any edit rebuilds; it is written only after
+    # the containers start. BEAGLE_FIXTURE_REBUILD=1 forces the build. A missing image is built by
+    # `compose create` regardless.
+    COMPOSE_STAMP_FILE="$SCRIPT_DIR/../../.ssh-test-state/compose-build.stamp"
+    compose_stamp=$(cd "$SCRIPT_DIR" && find . -maxdepth 1 -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+    if [ "${BEAGLE_FIXTURE_REBUILD:-0}" = "1" ] || [ "$(cat "$COMPOSE_STAMP_FILE" 2>/dev/null)" != "$compose_stamp" ]; then
+        echo "==> Building SSH fixture images..."
+        compose build
+    else
+        echo "==> SSH fixture images are current; not rebuilding."
+    fi
+
+    echo "==> Creating SSH fixture containers..."
+    compose create
+
+    if [ -n "$SERVER_DIR" ]; then deploy_payload "$SERVER_DIR" "${WORKSPACE_CONTAINERS[@]}"; fi
+    if [ -n "$SC_SERVER_DIR" ]; then deploy_payload "$SC_SERVER_DIR" beagleterm-ssh-nodotnet; fi
+
+    echo "==> Starting SSH fixture containers..."
+    compose start
+    mkdir -p "$(dirname "$COMPOSE_STAMP_FILE")"
+    echo "$compose_stamp" > "$COMPOSE_STAMP_FILE"
+fi
+
+echo "==> Waiting for SSH servers to be ready..."
+for entry in "${CONTAINERS[@]}"; do
+    name="${entry%%:*}"
+    port="${entry##*:}"
+    for i in {1..30}; do
+        if on_docker_host "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port'" 2>/dev/null; then
+            echo "    $name (port $port) ready"
+            break
         fi
+        if [ "$i" -eq 30 ]; then
+            echo "    WARNING: $name (port $port) not ready after 30s"
+        fi
+        sleep 1
     done
-    if [ "$deployed" -gt 0 ]; then
-        echo "==> Waiting for containers to restart..."
-        sleep 5
-    fi
-    echo "==> Workspace server deployed to $deployed of ${#WORKSPACE_CONTAINERS[@]} containers."
-else
-    echo "==> No workspace server directory found (need linux-x64-fd build)."
-    echo "==> Run './scripts/dev-build.ps1' or './scripts/build.sh' first."
-    echo "==> workspace:// session tests will be skipped."
-fi
-
-# ── Deploy SC (self-contained) binary to no-dotnet container ─────────────
-SC_SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer" \
-    "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64" \
-    "$REPO_ROOT/publish/session-server/linux-x64" \
-    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64")"
-if [ -n "$SC_SERVER_DIR" ]; then
-    echo "==> SC server: $SC_SERVER_DIR"
-    assert_fresh "SC (self-contained)" "$SC_SERVER_DIR" "BeagleTerm.SessionServer"
-fi
-
-if [ -n "$SC_SERVER_DIR" ]; then
-    echo "==> Deploying workspace server (self-contained) to beagleterm-ssh-nodotnet..."
-    if deploy_payload beagleterm-ssh-nodotnet "$SC_SERVER_DIR" \
-        'chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'; then
-        sleep 3
-        echo "==> SC workspace server deployed to beagleterm-ssh-nodotnet."
-    fi
-else
-    echo "==> No SC server binary found (need linux-x64 self-contained build)."
-    echo "==> Run 'dotnet publish -r linux-x64 --self-contained true' first."
-    echo "==> No-dotnet workspace:// session tests will be skipped."
-fi
+done
 
 # ── Install SSH config entries ───────────────────────────────────────────
 SSH_STATE_DIR="$SCRIPT_DIR/../../.ssh-test-state"
