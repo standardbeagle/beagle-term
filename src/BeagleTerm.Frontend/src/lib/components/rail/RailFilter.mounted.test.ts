@@ -257,6 +257,27 @@ describe('the filter button and field (§5.2)', () => {
   });
 });
 
+describe('the live region (§5.3)', () => {
+  it('says the count once the query settles, the latest count replacing one still waiting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await render();
+      await openWithButton();
+      const live = () => $('[data-testid="rail-live"]')!.textContent;
+      await type('bet');
+      expect(live()).toBe('1 match for "bet".');
+      await type('be');
+      await type('zzz');
+      expect(live()).toBe('1 match for "bet".');
+      vi.advanceTimersByTime(2000);
+      await settle();
+      expect(live()).toBe('Nothing matches "zzz".');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('no match (§4.4)', () => {
   it('says what was searched and offers Go to with the query', async () => {
     await render();

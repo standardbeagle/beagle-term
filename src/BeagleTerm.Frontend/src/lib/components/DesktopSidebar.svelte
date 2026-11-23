@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -13,7 +13,7 @@
   import NotOpenSection from './rail/NotOpenSection.svelte';
   import RailFilter from './rail/RailFilter.svelte';
   import FilterResults from './rail/FilterResults.svelte';
-  import { filterResults } from '$lib/utils/rail-filter';
+  import { filterResults, matchCountText } from '$lib/utils/rail-filter';
   import { appFilterSources } from '$lib/stores/rail-filter-sources';
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
   import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
@@ -67,6 +67,15 @@
   // --- The filter (§5.2): the field under the header, the results in place of the lens ---------
   const FILTER_LIST_ID = 'rail-filter-results';
   const results = $derived(railStore.filtering ? (filterResults(appFilterSources(), railStore.filterQuery) ?? []) : null);
+
+  // The count is said as the query settles (§5.3): each keystroke replaces the last count still
+  // waiting for its turn, so a fast typist hears the result of what they typed, not every step.
+  $effect(() => {
+    const list = results;
+    const query = railStore.filterQuery;
+    if (list === null) return;
+    untrack(() => railStore.say(matchCountText(list.length, query), 'filter'));
+  });
 
   /** `/` on a row, or the pinned button: the field opens (the rail first, if it was collapsed). */
   async function openFilter() {
@@ -412,7 +421,8 @@
         </button>
       </div>
     {/if}
-    <!-- The rail's one live region (§5.3): toasts and notices, announced once. -->
+    <!-- The rail's one live region (§5.3): toasts, notices and the filter's count, at most one
+         message per 2s (`rail-announcer`). -->
     <div class="sr-only" role="status" aria-live="polite" data-testid="rail-live">{railStore.announcement}</div>
     <div class="sidebar-footer">
       <ConnectionStrip

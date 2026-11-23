@@ -22,6 +22,7 @@ import type { DesktopProcess } from '$lib/types/desktop';
 import type { ChatSlotLike } from './rail-graph.svelte';
 import { closeToastText } from '$lib/utils/rail-nodes';
 import { createActivityClock } from './activity-clock.svelte';
+import { createAnnouncer } from '$lib/utils/rail-announcer';
 
 /**
  * The clock child-row ages are read against. Ages are minutes at their finest, so it ticks every
@@ -105,12 +106,26 @@ function createRailStore() {
   /** The filter (§5.2): its field is open, and what is typed in it. Survives a lens switch. */
   let filterOpen = $state(false);
   let filterQuery = $state('');
+  // The one live region's voice (§5.3): at most one message per 2s, merged, never dropped. A
+  // merged message lands from a timer, outside any Svelte event, so it is flushed there.
+  const announcer = createAnnouncer(
+    (text) => {
+      announcement = text;
+    },
+    {
+      setTimer: (fn, ms) =>
+        setTimeout(() => {
+          fn();
+          flushSync();
+        }, ms)
+    }
+  );
 
   function showToast(next: Omit<RailToast, 'id'>) {
     if (toastTimer) clearTimeout(toastTimer);
     const id = ++toastSeq;
     toast = { ...next, id };
-    announcement = next.text;
+    announcer.say(next.text);
     toastTimer = setTimeout(() => {
       toastTimer = null;
       if (toast?.id === id) {
@@ -166,6 +181,13 @@ function createRailStore() {
     dismissToast,
     get announcement() {
       return announcement;
+    },
+    /**
+     * Say something in the rail's live region. A `topic` replaces a still-queued message of the
+     * same topic (the filter's count); everything else waits its turn and is merged, never lost.
+     */
+    say(text: string, topic?: string) {
+      announcer.say(text, topic);
     },
 
     /**
@@ -224,6 +246,7 @@ function createRailStore() {
       showAll.clear();
       focusedKey = null;
       dismissToast();
+      announcer.reset();
       announcement = '';
       lastUndo = null;
       announcedKeys.clear();
