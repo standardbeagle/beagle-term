@@ -118,6 +118,33 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
     // screen holds through its own repaints instead of flickering to working and back.
     private ActivityClassifier.Verdict? _lastClassified;
+    // 1 while the last verdict handed out was needs-input: the next output may be the answer, and the
+    // read loop nudges the publisher (once — it is cleared by the nudge and re-armed only by a verdict
+    // that still says needs-input), so the light goes out with the answer instead of up to a poll later.
+    private int _awaitingAnswer;
+
+    /// <summary>
+    /// Asks the activity publisher for an early tick (<see cref="ActivityPublisher.Nudge"/>). Set when
+    /// the process is indexed; invoked from the read loop on the first output after a needs-input verdict.
+    /// </summary>
+    internal Action? ActivityNudge { get; set; }
+
+    /// <summary>Test seam: whether the next output will nudge.</summary>
+    internal bool AwaitingAnswerForTest => Volatile.Read(ref _awaitingAnswer) == 1;
+
+    private ActivityClassifier.Verdict Handed(ActivityClassifier.Verdict verdict)
+    {
+        Volatile.Write(ref _awaitingAnswer, verdict.State == ActivityClassifier.NeedsInput ? 1 : 0);
+        return verdict;
+    }
+
+    /// <summary>Read loop: output arrived; if it may be an answer, ask for a tick now.</summary>
+    private void NudgeIfAwaitingAnswer()
+    {
+        if (Volatile.Read(ref _awaitingAnswer) == 0 || Interlocked.Exchange(ref _awaitingAnswer, 0) == 0) return;
+        try { ActivityNudge?.Invoke(); }
+        catch (Exception ex) { ServerLog.Log($"Process {Model.Id} activity nudge failed: {ex.GetType().Name}"); }
+    }
 
     // The agent running under this pane's shell, found by walking its process tree. Re-checked every
     // AgentLookupInterval, because a snapshot of the process table is the one costly step and a user
@@ -177,11 +204,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;
-                else return new ActivityClassifier.Verdict(r.State, r.Evidence);
+                else return Handed(new ActivityClassifier.Verdict(r.State, r.Evidence));
             }
         }
 
-        if (!_pump.HasScreen) return ActivityClassifier.Verdict.UnknownVerdict;
+        if (!_pump.HasScreen) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
 
         // Lock order: the pump's lock is held while it feeds the emulator, and the emulator's OSC
         // callback (OnOsc) takes _activityLock. Reading the screen tail UNDER _activityLock here
@@ -218,7 +245,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             var verdict = ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value, _lastClassified);
             _lastClassified = verdict;
-            return verdict;
+            return Handed(verdict);
         }
     }
 
@@ -904,6 +931,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
                 var seq = _pump.Append(buffer, bytesRead);
+                // After the append, so the tick it asks for sees this chunk's LastOutputAt.
+                NudgeIfAwaitingAnswer();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
                 // loop's own buffer and outside the ring's lock.
                 FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);

@@ -56,8 +56,28 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>Test seam: name the client that owns an indexed process.</summary>
     internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
 
+    /// <summary>
+    /// Set by the <see cref="ActivityPublisher"/>: asks it for an early tick. Every indexed process is
+    /// wired to it (<see cref="ManagedProcess.ActivityNudge"/>) through a forwarder, so a process
+    /// indexed before the publisher exists is still heard.
+    /// </summary>
+    internal Action? ActivityNudge { get; set; }
+
+    private void NudgeActivity() => ActivityNudge?.Invoke();
+
+    /// <summary>The per-process callbacks every indexed process carries.</summary>
+    private void WireIndexed(ManagedProcess managed)
+    {
+        managed.SuspensionChanged = PublishSuspension;
+        managed.ActivityNudge = NudgeActivity;
+    }
+
     /// <summary>Test seam: index a process without spawning one.</summary>
-    internal void SeedProcessForTest(ManagedProcess process) => _processIndex[process.Model.Id] = process;
+    internal void SeedProcessForTest(ManagedProcess process)
+    {
+        _processIndex[process.Model.Id] = process;
+        process.ActivityNudge = NudgeActivity;
+    }
 
     // processId -> currently-owning clientId. process.exited must reach only the owner and never
     // fan out, so this is re-pointed on every attach and dropped when that client disconnects.
@@ -195,7 +215,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
-            managed.SuspensionChanged = PublishSuspension;
+            WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");

@@ -14,12 +14,32 @@ namespace BeagleTerm.SessionServer;
 /// first verdict of a process is reported only if it is not <c>unknown</c>, so a plain shell
 /// produces no traffic at all.
 /// </para>
+///
+/// <para>
+/// The one change that cannot wait for the poll is a prompt being answered: the answer's output
+/// reaches the page at once, and a lit "needs input" that outlives it by up to a second is long
+/// enough for the GUI to relight a desktop the user just left — a flash, a chime and a taskbar
+/// flash for a question already answered. So a process that was last classified as waiting on the
+/// user <see cref="Nudge"/>s the publisher on its next output, and a tick runs within
+/// <see cref="NudgeDelay"/> instead of at the next second.
+/// </para>
 /// </summary>
 internal sealed class ActivityPublisher : IDisposable
 {
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+    /// <summary>How soon after a nudge the early tick runs: long enough to take a burst as one tick.</summary>
+    internal static readonly TimeSpan NudgeDelay = TimeSpan.FromMilliseconds(30);
+    /// <summary>
+    /// The closest an early tick may follow the previous one. A prompt that repaints in place (a
+    /// spinner beside a question) re-arms its nudge on every tick that still finds it waiting; this
+    /// bounds that to a few ticks a second rather than one per frame.
+    /// </summary>
+    internal static readonly TimeSpan MinNudgeSpacing = TimeSpan.FromMilliseconds(100);
 
     private readonly ProcessRpcHandler _processes;
+    private readonly TimeSpan _interval;
+    private int _nudgePending;
+    private long _lastPollStartedMs = long.MinValue / 2;
     // processId -> the state last sent and to whom (or last seen, for a first-time unknown). Per owner:
     // a GUI that reconnects is a new owner and has heard nothing, so it is told the current state
     // again — a prompt that went unanswered while the GUI was closed must still be there on reopen.
@@ -28,15 +48,47 @@ internal sealed class ActivityPublisher : IDisposable
     private Timer? _timer;
     private int _polling;
 
-    public ActivityPublisher(ProcessRpcHandler processes) => _processes = processes;
+    /// <param name="pollInterval">Test seam: the regular tick (default <see cref="PollInterval"/>).</param>
+    public ActivityPublisher(ProcessRpcHandler processes, TimeSpan? pollInterval = null)
+    {
+        _processes = processes;
+        _interval = pollInterval ?? PollInterval;
+        processes.ActivityNudge = Nudge;
+    }
 
-    public void Start() => _timer ??= new Timer(_ => Poll(DateTime.UtcNow), null, PollInterval, PollInterval);
+    public void Start() => _timer ??= new Timer(_ => Poll(DateTime.UtcNow), null, _interval, _interval);
+
+    /// <summary>
+    /// Asks for a tick soon (see the class remarks). Called from a process's read loop, so it costs a
+    /// flag exchange: a nudge already pending absorbs the rest of the burst, and rescheduling only
+    /// once is also what keeps a stream of output from pushing the tick out forever.
+    /// </summary>
+    internal void Nudge()
+    {
+        if (Interlocked.Exchange(ref _nudgePending, 1) == 1) return;
+        var sinceLast = Environment.TickCount64 - Volatile.Read(ref _lastPollStartedMs);
+        var dueMs = Math.Max(NudgeDelay.TotalMilliseconds, MinNudgeSpacing.TotalMilliseconds - sinceLast);
+        Reschedule(TimeSpan.FromMilliseconds(dueMs));
+    }
+
+    private void Reschedule(TimeSpan due)
+    {
+        try { _timer?.Change(due, _interval); }
+        catch (ObjectDisposedException) { }
+    }
 
     /// <summary>One tick. Public to tests so they control the clock instead of waiting on a timer.</summary>
     internal void Poll(DateTime now)
     {
-        // A slow tick must not stack a second one on top of it.
-        if (Interlocked.Exchange(ref _polling, 1) == 1) return;
+        // A slow tick must not stack a second one on top of it. A nudged tick that lands on a running
+        // one may come after the output it was for, so it is tried again rather than dropped.
+        if (Interlocked.Exchange(ref _polling, 1) == 1)
+        {
+            if (Volatile.Read(ref _nudgePending) == 1) Reschedule(NudgeDelay);
+            return;
+        }
+        Volatile.Write(ref _nudgePending, 0);
+        Volatile.Write(ref _lastPollStartedMs, Environment.TickCount64);
         try
         {
             var seen = new HashSet<string>();

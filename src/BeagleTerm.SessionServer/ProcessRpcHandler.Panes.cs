@@ -138,7 +138,7 @@ internal sealed partial class ProcessRpcHandler
             source.Model.Cols > 0 ? source.Model.Cols : 80, source.Model.Rows > 0 ? source.Model.Rows : 24,
             PaneRegistry.PaneId(number)), ct);
         _processIndex.TryAdd(managed.Id, managed);
-        managed.SuspensionChanged = PublishSuspension;
+        WireIndexed(managed);
         _operations?.Begin("process", managed.Id, source.Model.SessionManagerId, command);
         return managed;
     }

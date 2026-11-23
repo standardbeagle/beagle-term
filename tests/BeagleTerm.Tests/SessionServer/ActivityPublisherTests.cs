@@ -48,7 +48,7 @@ public class ActivityPublisherTests
         }
     }
 
-    private static (ActivityPublisher Pub, FeedablePty Pty, MemoryStream Sink, ManagedProcess Proc, ProcessRpcHandler Handler, ConcurrentDictionary<string, ServerClient> Clients) Rig(string command)
+    private static (ActivityPublisher Pub, FeedablePty Pty, MemoryStream Sink, ManagedProcess Proc, ProcessRpcHandler Handler, ConcurrentDictionary<string, ServerClient> Clients) Rig(string command, TimeSpan? pollInterval = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var handler = new ProcessRpcHandler(new(), clients);
@@ -70,7 +70,115 @@ public class ActivityPublisherTests
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest("p1", client.Id);
-        return (new ActivityPublisher(handler), pty, sink, proc, handler, clients);
+        return (new ActivityPublisher(handler, pollInterval), pty, sink, proc, handler, clients);
+    }
+
+    // ── The nudge: an answer is published at once, not on the next poll ─────────────────────────
+    //
+    // These start the real timer with an HOUR-long interval, so the regular tick never runs inside
+    // the test: any tick that does run was asked for by the nudge.
+
+    private static readonly TimeSpan NeverTicks = TimeSpan.FromHours(1);
+    private const string StdinPrompt = "Do you want to continue? [Y/n] ";
+
+    private static async Task<bool> EventuallyAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 500; i++)
+        {
+            if (condition()) return true;
+            await Task.Delay(10);
+        }
+        return condition();
+    }
+
+    /// <summary>Counts the nudges the process sends, still passing each one on to the publisher.</summary>
+    private static Func<int> CountNudges(ProcessRpcHandler handler)
+    {
+        var count = 0;
+        var publisher = handler.ActivityNudge!;
+        handler.ActivityNudge = () => { Interlocked.Increment(ref count); publisher(); };
+        return () => Volatile.Read(ref count);
+    }
+
+    [Fact]
+    public async Task AnAnswer_AfterNeedsInput_IsPublishedByANudgedTick_NotTheNextPoll()
+    {
+        // The relight bug: the answered output reached the page at once, the "unknown" waited up to a
+        // poll, and leaving the desktop in that window relit it — flash, chime, taskbar — for nothing.
+        var (pub, pty, sink, proc, handler, _) = Rig("bash", NeverTicks);
+        using var disposePub = pub;
+        var nudges = CountNudges(handler);
+        pty.Feed(StdinPrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        await SentEventually(sink, 1);
+        Assert.Equal(new string?[] { "needs-input" }, States(sink));
+
+        pub.Start();
+        pty.Feed("y\r\nanswered:y\r\n");
+
+        Assert.True(await EventuallyAsync(() => States(sink).Count >= 2), "the answer was never published");
+        Assert.Equal(new string?[] { "needs-input", "unknown" }, States(sink));
+        Assert.Equal(1, nudges());
+    }
+
+    [Fact]
+    public async Task AnUnansweredRepaint_KeepsNeedsInput_ThroughTheNudgedTicks()
+    {
+        // The nudge must not turn a prompt's own repaint into a flicker: the early tick finds the same
+        // question still waiting and holds it — and re-arms, so the next output nudges again.
+        var (pub, pty, sink, proc, handler, _) = Rig("bash", NeverTicks);
+        using var disposePub = pub;
+        var nudges = CountNudges(handler);
+        pty.Feed(StdinPrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        await SentEventually(sink, 1);
+        pub.Start();
+
+        for (var frame = 1; frame <= 3; frame++)
+        {
+            pty.Feed("\r\u001b[K" + StdinPrompt); // the same prompt, redrawn in place
+            var expected = frame;
+            // A second nudge can only come after a tick re-armed it, so this also proves a tick ran.
+            Assert.True(await EventuallyAsync(() => nudges() >= expected), $"repaint {frame} did not nudge");
+            // Wait for the tick it asked for to have re-armed the process before the next frame.
+            Assert.True(await EventuallyAsync(() => proc.AwaitingAnswerForTest), $"repaint {frame}: the tick did not hold needs-input");
+        }
+
+        Assert.Equal(new string?[] { "needs-input" }, States(sink));
+    }
+
+    [Fact]
+    public async Task NoNudge_WhenNothingIsAwaitingAnAnswer_AndOnlyOnePerBurstWhenSomethingIs()
+    {
+        var (pub, pty, _, proc, handler, _) = Rig("bash");
+        var nudges = CountNudges(handler);
+
+        // A shell printing: never classified as waiting, so its output never asks for a tick.
+        pty.Feed("building...\r\n");
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        pty.Feed("still building...\r\n");
+        at = await WaitForOutputAfterAsync(proc, at);
+        // The read loop is sequential: once this chunk is in, the previous one's nudge check is done.
+        pty.Feed("done\r\n");
+        at = await WaitForOutputAfterAsync(proc, at);
+        Assert.Equal(0, nudges());
+
+        // Now a prompt, classified as waiting; then a burst of output with no tick in between.
+        pty.Feed(StdinPrompt);
+        at = await WaitForOutputAfterAsync(proc, at);
+        pub.Poll(at + TimeSpan.FromSeconds(2));
+        Assert.True(proc.AwaitingAnswerForTest);
+        for (var i = 0; i < 3; i++)
+        {
+            pty.Feed($"y{i}\r\n");
+            at = await WaitForOutputAfterAsync(proc, at);
+        }
+        pty.Feed("tail\r\n");
+        await WaitForOutputAfterAsync(proc, at);
+        Assert.Equal(1, nudges());
     }
 
     private static List<JsonElement> Sent(MemoryStream sink) =>
