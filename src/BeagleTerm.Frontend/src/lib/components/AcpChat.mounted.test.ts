@@ -34,6 +34,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 }));
 
 import AcpChat from './AcpChat.svelte';
+import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
 let host: HTMLElement | null = null;
@@ -540,5 +541,35 @@ describe('AcpChat remounted while its agent streams', () => {
     await settle();
     await destroy();
     expect(handlers.get('acp:delta')?.size ?? 0).toBe(0);
+  });
+});
+
+/** B11: the daemon's turn state reaches the page store; an attach's baseline is its `acp:attached`. */
+describe('AcpChat turn state', () => {
+  const turn = (stateVersion: number, turnOrdinal: number, completedOrdinal: number) =>
+    ({ stateVersion, turnOrdinal, completedOrdinal, uncertain: false, errorReported: false });
+
+  it('a created session starts at zero and follows turnBegan and idle', async () => {
+    agentTurns.reset();
+    await liveChat('acp-t1');
+    expect(agentTurns.stateOf('acp-t1')).toMatchObject({ turnOrdinal: 0, running: false });
+    deliver('acp:turnBegan', { sessionId: 'acp-t1', turnState: turn(1, 1, 0) });
+    expect(agentTurns.stateOf('acp-t1')?.running).toBe(true);
+    deliver('acp:idle', { sessionId: 'acp-t1', turnState: turn(2, 1, 1) });
+    expect(agentTurns.stateOf('acp-t1')).toMatchObject({ completedOrdinal: 1, running: false });
+  });
+
+  it('an attach replays history before its snapshot: the replay waits and drops as older', async () => {
+    agentTurns.reset();
+    const session = openSession();
+    mountChat(session, { attachSessionId: 'acp-t2' });
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-t2', correlationId: sent('acp:attach')[0].correlationId });
+    await settle();
+    expect(agentTurns.stateOf('acp-t2')).toBeUndefined(); // the synthesized created is no baseline
+    deliver('acp:turnBegan', { sessionId: 'acp-t2', turnState: turn(1, 1, 0) });
+    expect(agentTurns.stateOf('acp-t2')).toBeUndefined();
+    deliver('acp:attached', { sessionId: 'acp-t2', busy: false, turnState: turn(5, 3, 3) });
+    expect(agentTurns.stateOf('acp-t2')).toMatchObject({ turnOrdinal: 3, completedOrdinal: 3, running: false });
   });
 });

@@ -1,4 +1,4 @@
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { silenceDeadline } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -17,6 +17,12 @@ interface ProcessCreatedPayload {
 interface ProcessOutputPayload {
   processId: string;
   data: string;
+  /**
+   * A pipes process's ring sequence of the newest chunk in this frame (B11). A PTY frame and the
+   * drop marker carry none. A `/claude` completion names the seq that held its result line
+   * (`process:turn`'s `outputSeq`), and {@link processStore.whenRendered} waits for it.
+   */
+  seq?: number;
 }
 
 interface ProcessExitedPayload {
@@ -51,7 +57,20 @@ interface PendingSpawn {
   rows: number;
 }
 
-type OutputCallback = (data: Uint8Array) => void;
+/** `seq`: the frame's ring sequence, when the process is a pipes process (see ProcessOutputPayload). */
+type OutputCallback = (data: Uint8Array, seq?: number) => void;
+
+/** One frame buffered before its consumer subscribed: the bytes, and the seq it arrived with. */
+interface EarlyChunk { bytes: Uint8Array; seq?: number }
+
+/** How long {@link processStore.whenRendered} waits for output to be consumed and laid out. */
+export const WHEN_RENDERED_BOUND_MS = 2_000;
+
+/** Options for {@link processStore.sendInput}. */
+export interface SendInputOptions {
+  /** This write starts a `/claude` turn (B11): the daemon counts it. Never set for an answer or an interrupt. */
+  turnStart?: boolean;
+}
 
 /** How a {@link processStore.killProcess} ended. Never a silent no-op. */
 export type KillOutcome =
@@ -129,6 +148,7 @@ function createProcessStore() {
       exitedOrder.delete(oldest);
       if (next.get(oldest)?.state === 'exited') next.delete(oldest);
       earlyOutput.delete(oldest);
+      consumedSeqs.delete(oldest);
     }
   }
 
@@ -140,7 +160,34 @@ function createProcessStore() {
   // listener simply returned. A CLI that announces itself immediately (Claude's stream-json
   // `system/init` line, which is what flips the chat from "Starting..." to connected) lost
   // exactly the message the consumer was waiting for, and the panel hung forever.
-  const earlyOutput = new Map<string, Uint8Array[]>();
+  const earlyOutput = new Map<string, EarlyChunk[]>();
+
+  /**
+   * The seq of the last frame each process's listeners consumed (pipes processes only). It is the
+   * LAST one, not the highest: an attach replays a pipes ring from the top with its own numbers,
+   * so during a replay this goes back down, and a completion that arrives meanwhile waits for the
+   * replay to reach it. Recorded after the listeners return — the chat parses synchronously, so by
+   * then the frame's lines are in its state. Dropped when the last listener goes.
+   */
+  const consumedSeqs = new Map<string, number>();
+
+  /** Waiters for {@link whenRendered}, per process: each is re-checked on every consumed frame. */
+  const seqWaiters = new Map<string, Set<{ seq: number; settle: (consumed: boolean) => void }>>();
+
+  function noteConsumed(processId: string, seq: number | undefined): void {
+    if (seq === undefined) return;
+    consumedSeqs.set(processId, seq);
+    const waiters = seqWaiters.get(processId);
+    if (!waiters) return;
+    for (const w of [...waiters]) if (seq >= w.seq) w.settle(true);
+  }
+
+  /** Nothing is listening any more: every waiter for the process gives up at once. */
+  function abandonSeqWaiters(processId: string): void {
+    const waiters = seqWaiters.get(processId);
+    if (!waiters) return;
+    for (const w of [...waiters]) w.settle(false);
+  }
 
   /**
    * Cap on buffered pre-subscription bytes per process. Generous next to a greeting banner,
@@ -159,17 +206,17 @@ function createProcessStore() {
    */
   const MAX_BUFFERED_PROCESSES = 32;
 
-  function bufferEarlyOutput(processId: string, bytes: Uint8Array): void {
+  function bufferEarlyOutput(processId: string, bytes: Uint8Array, seq?: number): void {
     if (!earlyOutput.has(processId) && earlyOutput.size >= MAX_BUFFERED_PROCESSES) {
       const oldest = earlyOutput.keys().next().value;
       if (oldest !== undefined) earlyOutput.delete(oldest);
     }
     const chunks = earlyOutput.get(processId) ?? [];
-    chunks.push(bytes);
+    chunks.push({ bytes, seq });
 
-    let total = chunks.reduce((sum, c) => sum + c.length, 0);
+    let total = chunks.reduce((sum, c) => sum + c.bytes.length, 0);
     while (total > MAX_EARLY_OUTPUT_BYTES && chunks.length > 1) {
-      total -= chunks.shift()!.length;
+      total -= chunks.shift()!.bytes.length;
     }
 
     earlyOutput.set(processId, chunks);
@@ -479,15 +526,69 @@ function createProcessStore() {
     });
   }
 
-  function sendInput(processId: string, data: string, sessionManagerId?: string): void {
+  /**
+   * Writes `data` to the process's stdin. Returns the correlation id the write was sent with: the
+   * backend echoes it on a refusal (`process:error`), which is how a chat tells ITS refused input
+   * from anyone else's — and how a restored chat's attach handler tells an input refusal from a
+   * refused attach. Nothing answers an accepted write.
+   */
+  function sendInput(processId: string, data: string, sessionManagerId?: string, opts?: SendInputOptions): string {
     // Session server expects base64-encoded bytes in process.input
     const base64 = bytesToBase64(new TextEncoder().encode(data));
-    const payload: Record<string, string> = { processId, data: base64 };
+    const correlationId = crypto.randomUUID();
+    const payload: Record<string, string | boolean> = { processId, data: base64, correlationId };
     // An explicit id wins; otherwise the process's own manager. Omitting both makes the backend
     // route to the DEFAULT session manager, i.e. a remote process's input lands on the wrong host.
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
+    if (opts?.turnStart) payload.turnStart = true;
     send('process:input', payload);
+    return correlationId;
+  }
+
+  /**
+   * Resolves true once this page has consumed the process's output through `outputSeq` and laid
+   * it out (a `tick()` and one animation frame after the frame's listeners returned). Resolves
+   * false — the output was not watched — at once when the document is hidden or nothing is
+   * subscribed to the process, and otherwise when {@link WHEN_RENDERED_BOUND_MS} passes first.
+   * Never delays anything authoritative: it only says whether a measurement can be taken.
+   */
+  function whenRendered(processId: string, outputSeq: number): Promise<boolean> {
+    if (typeof document !== 'undefined' && document.hidden) return Promise.resolve(false);
+    if (!outputListeners.get(processId)?.size) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => finish(false), WHEN_RENDERED_BOUND_MS);
+      const waiter = {
+        seq: outputSeq,
+        settle: (consumed: boolean) => {
+          unregister();
+          if (!consumed) { finish(false); return; }
+          // Consumed: the chat's state is set; let the DOM catch up, then one frame paints it.
+          void tick().then(() => {
+            if (done) return;
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => finish(true));
+            else finish(true);
+          });
+        }
+      };
+      function unregister() {
+        const set = seqWaiters.get(processId);
+        set?.delete(waiter);
+        if (set && set.size === 0) seqWaiters.delete(processId);
+      }
+      function finish(ok: boolean) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        unregister();
+        resolve(ok);
+      }
+      if ((consumedSeqs.get(processId) ?? -1) >= outputSeq) { waiter.settle(true); return; }
+      const set = seqWaiters.get(processId) ?? new Set();
+      set.add(waiter);
+      seqWaiters.set(processId, set);
+    });
   }
 
   /**
@@ -545,7 +646,10 @@ function createProcessStore() {
     const buffered = earlyOutput.get(processId);
     if (buffered) {
       earlyOutput.delete(processId);
-      for (const chunk of buffered) callback(chunk);
+      for (const chunk of buffered) {
+        callback(chunk.bytes, chunk.seq);
+        noteConsumed(processId, chunk.seq);
+      }
     }
 
     return () => {
@@ -553,7 +657,12 @@ function createProcessStore() {
       if (!listeners) return;
       listeners.delete(callback);
       // An empty set per id used to stay for every process ever subscribed to.
-      if (listeners.size === 0) outputListeners.delete(processId);
+      if (listeners.size === 0) {
+        outputListeners.delete(processId);
+        // Nobody is consuming: what was consumed says nothing about the next subscriber.
+        consumedSeqs.delete(processId);
+        abandonSeqWaiters(processId);
+      }
     };
   }
 
@@ -637,10 +746,12 @@ function createProcessStore() {
         const bytes = base64ToBytes(payload.data);
 
         const listeners = outputListeners.get(payload.processId);
+        const seq = typeof payload.seq === 'number' ? payload.seq : undefined;
         if (listeners && listeners.size > 0) {
-          listeners.forEach((cb) => cb(bytes));
+          listeners.forEach((cb) => cb(bytes, seq));
+          noteConsumed(payload.processId, seq);
         } else {
-          bufferEarlyOutput(payload.processId, bytes);
+          bufferEarlyOutput(payload.processId, bytes, seq);
         }
       })
     );
@@ -774,6 +885,8 @@ function createProcessStore() {
     pendingSpawns.clear();
     outputListeners.clear();
     earlyOutput.clear();
+    for (const id of [...seqWaiters.keys()]) abandonSeqWaiters(id);
+    consumedSeqs.clear();
     exitedOrder.clear();
   }
 
@@ -797,13 +910,16 @@ function createProcessStore() {
     resizeProcess,
     ackOutput,
     onOutput,
+    whenRendered,
     /** Sizes of the per-process bookkeeping. Test/diagnostic use — growth with no live work is a leak. */
     retainedCounts: () => ({
       processes: processes.size,
       pendingSpawns: pendingSpawns.size,
       pendingSpawnDeadlines: pendingSpawnDeadlines.size,
       outputListeners: outputListeners.size,
-      earlyOutput: earlyOutput.size
+      earlyOutput: earlyOutput.size,
+      consumedSeqs: consumedSeqs.size,
+      seqWaiters: seqWaiters.size
     }),
     initialize,
     cleanup

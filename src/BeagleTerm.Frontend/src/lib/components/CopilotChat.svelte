@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, flushSync, untrack } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { send, on, onConnectionChange } from '$lib/stores/messages';
+  import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
@@ -308,6 +309,8 @@
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     if (sess.sessionId) lifecycle.adopt(sess.sessionId);
+    // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
+    let boundTurnKey: string | null = sess.sessionId ?? null;
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
     // while this chat is still to be created: once bound, the replaced one is already closed.
     const restartOf = sess.init?.restartOf;
@@ -333,6 +336,10 @@
       if (desktopId) {
         recordAgentAttachment(desktopId, sessionId, 'copilot', selectedModel || model || '', ownerProcessId, sessionManagerId);
       }
+      // A session this page created has begun no turns (B11). Never on an attach: its baseline is
+      // `copilot:attached`, after the replay — see AcpChat.
+      if (!attachSessionId) agentTurns.created(sessionId);
+      boundTurnKey = sessionId;
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
@@ -384,8 +391,18 @@
       });
     });
 
+    // B11: the daemon announces every turn's beginning, and its end on the idle; both carry the
+    // whole turn state. Replayed ones (before `copilot:attached`) wait for that baseline.
+    const unsubTurnBegan = lifecycle.on<{ sessionId: string; turnState?: unknown }>('copilot:turnBegan', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const state = readTurnState(payload);
+      if (state) agentTurns.apply(payload.sessionId, 'began', state);
+    });
+
     const unsubIdle = lifecycle.on<CopilotIdlePayload>('copilot:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      const turn = readTurnState(payload);
+      if (turn) agentTurns.apply(payload.sessionId, 'ended', turn);
       // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
       sess.endAbandonedTurn();
 
@@ -436,9 +453,12 @@
       sessionId: string; exited?: boolean; recovered?: boolean;
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
       pendingPermissions?: CopilotPermissionRequestPayload[];
+      turnState?: unknown;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The attach's snapshot (B11), after the replay. None (recovered, or an older daemon): unresolved.
+      agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
       if (!payload.recovered && !payload.exited) {
         // Live after all. A replayed `exited` (an earlier turn's agent, say) may have marked the
         // chat disconnected on its way past; the snapshot is the authority — for the turn as
@@ -523,6 +543,11 @@
     });
 
     const unsubError = lifecycle.on<CopilotErrorPayload & { correlationId?: string; requestId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
+      // An error the session reported sets errorReported (B11); a failed send ends its turn.
+      if (payload.sessionId && payload.sessionId === sess.sessionId) {
+        const turn = readTurnState(payload);
+        if (turn) agentTurns.apply(payload.sessionId, 'ended', turn);
+      }
       // A permission answer that did not land: the agent is still blocked on that tool call, so
       // its card comes back with the failure — the turn is not over and nothing else changes.
       if (payload.requestId && kept.answeredPermission?.requestId === payload.requestId
@@ -727,9 +752,16 @@
     lifecycle.deliverHeld();
     send('copilot:listModels', listModelsRequest);
 
+    // The link dropped: nothing held is the daemon's answer any more.
+    const unsubTurnLink = onConnectionChange((change) => {
+      if (change.status === 'disconnected' && sess.sessionId) agentTurns.invalidate(sess.sessionId);
+    });
+
     return () => {
+      unsubTurnLink();
       unsubCreated();
       unsubDelta();
+      unsubTurnBegan();
       unsubIdle();
       unsubExited();
       unsubAttached();
@@ -750,6 +782,7 @@
       // (a re-render, a page teardown), which is what made a running chat disappear on reload.
       // `sess.closing`, not `!sess.active`: teardown sees pre-batch signal values — see
       // AiChatSession.closing. What a close ends is the lifecycle's to decide (see AcpChat).
+      if (sess.closing && boundTurnKey) agentTurns.forget(boundTurnKey);
       lifecycle.teardown(sess.closing);
     };
   }

@@ -4,7 +4,8 @@
   import AcpActivity from './AcpActivity.svelte';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
-  import { send, on } from '$lib/stores/messages';
+  import { send, on, onConnectionChange } from '$lib/stores/messages';
+  import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
@@ -320,6 +321,8 @@
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
+    // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
+    let boundTurnKey: string | null = sess.sessionId ?? null;
     const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
@@ -349,6 +352,10 @@
       if (desktopId) {
         recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
       }
+      // A session this page created has begun no turns (B11). Never on an attach: the `acp:created`
+      // an attach synthesizes is not a snapshot — its baseline is `acp:attached`, after the replay.
+      if (!attachSessionId) agentTurns.created(sessionId);
+      boundTurnKey = sessionId;
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
@@ -408,8 +415,18 @@
       });
     });
 
-    const unsubIdle = lifecycle.on<{ sessionId: string }>('acp:idle', (payload) => {
+    // B11: the daemon announces every turn's beginning, and its end on the idle; both carry the
+    // whole turn state. Replayed ones (before `acp:attached`) wait for that baseline and drop as older.
+    const unsubTurnBegan = lifecycle.on<{ sessionId: string; turnState?: unknown }>('acp:turnBegan', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      const state = readTurnState(payload);
+      if (state) agentTurns.apply(payload.sessionId, 'began', state);
+    });
+
+    const unsubIdle = lifecycle.on<{ sessionId: string; turnState?: unknown }>('acp:idle', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const turn = readTurnState(payload);
+      if (turn) agentTurns.apply(payload.sessionId, 'ended', turn);
       // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
       sess.endAbandonedTurn();
       // The turn is over: an answer from it can no longer fail in a way worth re-asking.
@@ -479,9 +496,13 @@
       pendingPermissionIds?: string[]; recovered?: boolean;
       recoveredFromDaemonInstanceId?: string | null;
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
+      turnState?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
+      // daemon): the turn is unresolved.
+      agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
       const live = kept.lastReplayedPermission;
       kept.lastReplayedPermission = null;
       flushSync(() => {
@@ -751,7 +772,14 @@
     // through the handlers above — once. The agent ran on; its output must not leave a hole.
     lifecycle.deliverHeld();
 
+    // The link dropped: nothing held is the daemon's answer any more.
+    const unsubTurnLink = onConnectionChange((change) => {
+      if (change.status === 'disconnected' && sess.sessionId) agentTurns.invalidate(sess.sessionId);
+    });
+
     return () => {
+      unsubTurnLink();
+      unsubTurnBegan();
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
@@ -772,6 +800,7 @@
       // pre-batch value — see AiChatSession.closing. What a close ends — the bound agent (unless it
       // was closed to be restarted), an attach in flight, the agent an unanswered create turns
       // into, the recovered chat a restart replaced — is the lifecycle's to decide.
+      if (sess.closing && boundTurnKey) agentTurns.forget(boundTurnKey);
       lifecycle.teardown(sess.closing);
     };
   }

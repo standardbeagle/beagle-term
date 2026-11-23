@@ -4,6 +4,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { processStore } from '$lib/stores/process.svelte';
+  import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import {
     shouldAutoApprove,
@@ -260,12 +261,28 @@
   let replayQuietTimer: ReturnType<typeof setTimeout> | null = null;
   const REPLAY_QUIET_MS = 1_500;
 
-  function endReplay() {
+  /**
+   * @param fromQuiet The burst went quiet (not: the user spoke). Only then is the spinner set from
+   * the daemon's turn state (B11): a replayed transcript cannot say whether its last turn is still
+   * open, and the attach reply's snapshot can. When the user spoke, their new prompt is the newer
+   * fact and the snapshot predates it.
+   */
+  function endReplay(fromQuiet = false) {
     const wasReplaying = replaying;
     replaying = false;
     if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
     replayQuietTimer = null;
-    if (wasReplaying) raiseUnsettledReplayedPrompt();
+    if (!wasReplaying) return;
+    const turn = fromQuiet && processId ? agentTurns.stateOf(processId) : undefined;
+    if (turn && !session.turnAbandoned) {
+      session.isProcessing = turn.running;
+      if (!turn.running) {
+        session.messages = session.messages.map((m) => m.isStreaming ? { ...m, isStreaming: false } : m);
+        session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+      }
+      flushSync();
+    }
+    raiseUnsettledReplayedPrompt();
   }
 
   /**
@@ -302,7 +319,7 @@
   function noteReplayActivity() {
     if (!replaying) return;
     if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
-    replayQuietTimer = setTimeout(endReplay, REPLAY_QUIET_MS);
+    replayQuietTimer = setTimeout(() => endReplay(true), REPLAY_QUIET_MS);
   }
 
   /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
@@ -469,12 +486,79 @@
     });
   }
 
-  function sendResponse(content: string): boolean {
-    if (!processId) return false;
+  /**
+   * Writes to the CLI's stdin. Returns the write's correlation id (null with no process): a
+   * refusal of it comes back as a `process:error` carrying that id ({@link handleInputRefused}).
+   * Every write that is not a prompt is remembered among the last few, so its refusal is this
+   * chat's; a prompt is remembered by {@link sendPrompt}.
+   */
+  function sendResponse(content: string, opts?: { turnStart?: boolean }): string | null {
+    if (!processId) return null;
     // Name the owning session manager: without it the backend routes to the DEFAULT one, which
     // sends a remote/non-default chat's prompts and permission answers to the wrong daemon.
-    processStore.sendInput(processId, content, sessionManagerId);
-    return true;
+    const id = processStore.sendInput(processId, content, sessionManagerId, opts);
+    if (!opts?.turnStart) {
+      otherInputIds.push(id);
+      if (otherInputIds.length > MAX_OTHER_INPUT_IDS) otherInputIds.shift();
+    }
+    return id;
+  }
+
+  /**
+   * The last prompt this chat sent (a turn start, B11): its write's id, its text, and the id of
+   * the user message it shows — what a refusal takes back. Plain: nothing renders it.
+   */
+  let lastPrompt: { correlationId: string; text: string; messageId: string | null } | null = null;
+  /** Ids of the last few non-prompt writes (answers, interrupts): their refusal is this chat's too. */
+  const otherInputIds: string[] = [];
+  const MAX_OTHER_INPUT_IDS = 8;
+
+  /** Sends a prompt: the write that starts a turn, which the daemon counts. */
+  function sendPrompt(text: string, messageId: string | null): boolean {
+    const id = sendResponse(buildClaudeUserMessage(text), { turnStart: true });
+    if (id) lastPrompt = { correlationId: id, text, messageId };
+    return !!id;
+  }
+
+  /**
+   * One of this chat's writes was refused (or may not have landed). Says why — worded from the
+   * code, never from the daemon's text — gives a refused prompt back, and lets the spinner say
+   * what the daemon says about the turn.
+   */
+  function handleInputRefused(payload: { correlationId?: string; code?: string | null }) {
+    const id = payload.correlationId;
+    if (!id) return;
+    const isPrompt = lastPrompt?.correlationId === id;
+    const otherAt = otherInputIds.indexOf(id);
+    if (!isPrompt && otherAt < 0) return;
+    if (otherAt >= 0) otherInputIds.splice(otherAt, 1);
+
+    const uncertain = payload.code === 'delivery-uncertain';
+    const reason = payload.code === 'held-elsewhere' ? 'This chat is attached in another window.'
+      : payload.code === 'process-exited' || payload.code === 'not-found' ? 'Claude is no longer running in this chat.'
+      : !session.isConnected ? 'Not connected to the host.'
+      : 'Claude did not take the message.';
+    const line = uncertain
+      ? 'May not have been sent. Open the transcript to check before sending it again.'
+      : isPrompt ? `Not sent. ${reason}` : `Your answer was not sent. ${reason}`;
+
+    let messages = session.messages;
+    if (isPrompt && lastPrompt) {
+      const prompt = lastPrompt;
+      lastPrompt = null;
+      // The prompt goes back where it was typed — unless something new is being typed there,
+      // which is never overwritten; then the unsent message stays above the line.
+      if (!session.inputValue.trim()) {
+        if (prompt.messageId) messages = messages.filter((m) => m.id !== prompt.messageId);
+        session.inputValue = prompt.text;
+      }
+    }
+    session.messages = [...messages, { id: crypto.randomUUID(), role: 'system', content: line, timestamp: new Date() }];
+    // What the daemon says, not what the optimistic send assumed: a prompt refused while an
+    // earlier turn still runs leaves the chat working.
+    session.isProcessing = processId ? agentTurns.stateOf(processId)?.running ?? false : false;
+    if (!session.isProcessing) session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+    flushSync();
   }
 
   /** Says, in the transcript, that an answer to a prompt could not be sent. */
@@ -490,7 +574,7 @@
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
   function answerPermission(request: ClaudePermissionRequest, allowed: boolean): boolean {
-    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL);
+    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL) !== null;
   }
 
   function sendPermissionResponse(allowed: boolean) {
@@ -534,8 +618,9 @@
             session.initialPromptSent = true;
             session.isProcessing = true;
             session.updateStatus('Thinking...', session.lastResponse);
+            const promptMessageId = crypto.randomUUID();
             session.messages = [...session.messages, {
-              id: crypto.randomUUID(),
+              id: promptMessageId,
               role: 'user',
               content: initialPrompt,
               timestamp: new Date()
@@ -543,7 +628,7 @@
             // Echoing the prompt into the transcript is not sending it. Without this write
             // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
             // forever, because the CLI was never given the prompt.
-            sendResponse(buildClaudeUserMessage(initialPrompt));
+            sendPrompt(initialPrompt, promptMessageId);
           }
         }
         break;
@@ -737,6 +822,8 @@
       // beat this answer, or arrived while the chat was unmounted), and an init in there must
       // settle the wait rather than be followed by a budget that then fails a ready CLI.
       awaitingReady = true;
+      // This page made the process: it has begun no turns (B11). A no-op when a state is held.
+      agentTurns.created(pid);
       // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
       // processId is a plain local (not $state); assign it outside flushSync.
       bindProcess(pid);
@@ -880,10 +967,31 @@
     // The daemon's answer to process:attach. Its payload is the raw daemon result, so it is
     // matched on the process id — and accepted without one, since only this panel's own attach
     // can be outstanding while it is waiting.
-    const unsubAttached = on<{ processId?: string }>('process:attached', (payload) => {
+    const unsubAttached = on<{ processId?: string; turnState?: unknown }>('process:attached', (payload) => {
       if (!attachProcessId) return;
       if (payload.processId && payload.processId !== attachProcessId) return;
+      // The reply is the attach's snapshot (B11), sent BEFORE the replay; the spinner is corrected
+      // from it when the replay ends. No state (an older daemon): the turn is unresolved.
+      agentTurns.apply(attachProcessId, 'snapshot', readTurnState(payload) ?? null);
       confirmAttached();
+    });
+
+    // The daemon's /claude turn state (B11): a turn began, ended, or became uncertain. Applied when
+    // it arrives — it may lead the output frame that carries the result line (`outputSeq` says
+    // which; processStore.whenRendered orders a measurement by it).
+    const unsubTurn = on<{ processId?: string; kind?: string }>('process:turn', (payload) => {
+      if (!processId || payload.processId !== processId) return;
+      const state = readTurnState(payload);
+      if (!state) return;
+      agentTurns.apply(processId, payload.kind === 'began' ? 'began' : 'ended', state);
+    });
+
+    // A refused write of this chat's own (matched on the ids it sent with): see handleInputRefused.
+    const unsubInputRefused = on<{ correlationId?: string; code?: string | null }>('process:error', handleInputRefused);
+
+    // The link dropped: nothing held is the daemon's answer any more.
+    const unsubTurnLink = onConnectionChange((change) => {
+      if (change.status === 'disconnected' && processId) agentTurns.invalidate(processId);
     });
 
     const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
@@ -1046,6 +1154,9 @@
       if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
       replayQuietTimer = null;
       unsubAttached();
+      unsubTurn();
+      unsubInputRefused();
+      unsubTurnLink();
       unsubSpawned();
       unsubExited();
       unsubInterrupted();
@@ -1065,6 +1176,7 @@
       // The user closed this chat (not: it was unmounted) before its CLI ever came up. The
       // recovered chat it replaced goes with it — closing is the act that discards a transcript.
       if (sess.closing) forgetSuperseded();
+      if (sess.closing && processId) agentTurns.forget(processId);
     };
   }
 
@@ -1072,8 +1184,11 @@
     // The user spoke in this window: whatever the CLI says next answers it, so it is live.
     // (Not for a recovered transcript — there is no CLI to answer; the composer is disabled.)
     if (!recovered) endReplay();
+    // The optimistic user message AiChat just appended: what a refusal of this prompt takes back.
+    const last = _sess.messages[_sess.messages.length - 1];
+    const messageId = last && last.role === 'user' && last.content === content ? last.id : null;
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
-    sendResponse(buildClaudeUserMessage(content));
+    sendPrompt(content, messageId);
   }
 </script>
 

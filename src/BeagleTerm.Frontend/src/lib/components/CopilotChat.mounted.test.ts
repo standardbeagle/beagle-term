@@ -38,6 +38,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 }));
 
 import CopilotChat from './CopilotChat.svelte';
+import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
 let host: HTMLElement | null = null;
@@ -483,5 +484,36 @@ describe('CopilotChat remounted while its session streams', () => {
     expect(session.isProcessing).toBe(false);
     expect(session.messages.filter((m) => m.isStreaming)).toEqual([]);
     expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('ready');
+  });
+});
+
+/** B11: the daemon's turn state reaches the page store; an error sets errorReported. */
+describe('CopilotChat turn state', () => {
+  const turn = (stateVersion: number, turnOrdinal: number, completedOrdinal: number, errorReported = false) =>
+    ({ stateVersion, turnOrdinal, completedOrdinal, uncertain: false, errorReported });
+
+  it('follows turnBegan, error and idle for a created session', async () => {
+    agentTurns.reset();
+    await liveChat('cp-t1');
+    expect(agentTurns.stateOf('cp-t1')).toMatchObject({ turnOrdinal: 0, running: false });
+    deliver('copilot:turnBegan', { sessionId: 'cp-t1', turnState: turn(1, 1, 0) });
+    expect(agentTurns.stateOf('cp-t1')?.running).toBe(true);
+    deliver('copilot:error', { sessionId: 'cp-t1', error: 'boom', turnState: turn(2, 1, 0, true) });
+    expect(agentTurns.stateOf('cp-t1')).toMatchObject({ running: true, errorReported: true });
+    deliver('copilot:idle', { sessionId: 'cp-t1', turnState: turn(3, 1, 1, true) });
+    expect(agentTurns.stateOf('cp-t1')).toMatchObject({ running: false, completedOrdinal: 1 });
+  });
+
+  it('a recovered attach reports no state: the turn is unresolved', async () => {
+    agentTurns.reset();
+    const session = createAiChatSession();
+    session.open({});
+    mountChat(session, { attachSessionId: 'cp-t2' });
+    await settle();
+    deliver('copilot:created', { sessionId: 'cp-t2', correlationId: sent('copilot:attach')[0].correlationId });
+    deliver('copilot:attached', { sessionId: 'cp-t2', recovered: true, exited: true, pendingPermissions: [], turnState: null });
+    await settle();
+    expect(agentTurns.stateOf('cp-t2')).toBeUndefined();
+    expect(agentTurns.retainedCounts().held).toBe(1);
   });
 });

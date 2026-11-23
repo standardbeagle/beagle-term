@@ -53,7 +53,7 @@ function fromBytes(data: Uint8Array): string {
 
 import {
   processStore, bytesToBase64,
-  PENDING_SPAWN_SILENCE_MS, MAX_PENDING_SPAWNS, MAX_RETAINED_EXITED_PROCESSES
+  PENDING_SPAWN_SILENCE_MS, MAX_PENDING_SPAWNS, MAX_RETAINED_EXITED_PROCESSES, WHEN_RENDERED_BOUND_MS
 } from './process.svelte';
 import { interruptions } from './interruptions.svelte';
 
@@ -318,6 +318,85 @@ describe('processStore', () => {
       emit('process:output', { processId: 'proc-1', data: b64('second') });
 
       expect(out).toEqual(['first']);
+    });
+  });
+
+  /**
+   * B11: a pipes frame carries the ring seq of its newest chunk. Listeners get it, buffered early
+   * output keeps it, and whenRendered waits until a frame at or past a completion's outputSeq has
+   * been consumed (and laid out).
+   */
+  describe('output seq and whenRendered', () => {
+    it('passes each frame\'s seq to the listeners, buffered frames included', () => {
+      emit('process:output', { processId: 'p-seq', data: b64('a'), seq: 3 });
+      const seen: Array<[string, number | undefined]> = [];
+      processStore.onOutput('p-seq', (d, seq) => seen.push([fromBytes(d), seq]));
+      emit('process:output', { processId: 'p-seq', data: b64('b'), seq: 5 });
+      emit('process:output', { processId: 'p-seq', data: b64('c') }); // a PTY-shaped frame
+      expect(seen).toEqual([['a', 3], ['b', 5], ['c', undefined]]);
+    });
+
+    it('resolves once a frame at or past the seq is consumed', async () => {
+      processStore.onOutput('p-r', () => {});
+      emit('process:output', { processId: 'p-r', data: b64('x'), seq: 1 });
+      let rendered: boolean | undefined;
+      void processStore.whenRendered('p-r', 4).then((r) => { rendered = r; });
+      emit('process:output', { processId: 'p-r', data: b64('y'), seq: 3 });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(rendered).toBeUndefined();
+      emit('process:output', { processId: 'p-r', data: b64('z'), seq: 6 });
+      await vi.waitFor(() => expect(rendered).toBe(true));
+    });
+
+    it('resolves at once when the seq was already consumed', async () => {
+      processStore.onOutput('p-done', () => {});
+      emit('process:output', { processId: 'p-done', data: b64('x'), seq: 9 });
+      await expect(processStore.whenRendered('p-done', 9)).resolves.toBe(true);
+    });
+
+    it('a replay from the top makes a completion wait for the replay to reach it', async () => {
+      processStore.onOutput('p-rep', () => {});
+      emit('process:output', { processId: 'p-rep', data: b64('live'), seq: 10 });
+      // Reattach: the ring replays from its first chunk with its own numbers.
+      emit('process:output', { processId: 'p-rep', data: b64('old'), seq: 2 });
+      let rendered: boolean | undefined;
+      void processStore.whenRendered('p-rep', 8).then((r) => { rendered = r; });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(rendered).toBeUndefined();
+      emit('process:output', { processId: 'p-rep', data: b64('more'), seq: 8 });
+      await vi.waitFor(() => expect(rendered).toBe(true));
+    });
+
+    it('is not watched when nothing is subscribed, or when the subscriber goes', async () => {
+      await expect(processStore.whenRendered('p-none', 1)).resolves.toBe(false);
+      const unsub = processStore.onOutput('p-gone', () => {});
+      const pending = processStore.whenRendered('p-gone', 5);
+      unsub();
+      await expect(pending).resolves.toBe(false);
+      expect(processStore.retainedCounts()).toMatchObject({ consumedSeqs: 0, seqWaiters: 0 });
+    });
+
+    it('is not watched when the document is hidden', async () => {
+      processStore.onOutput('p-hidden', () => {});
+      vi.stubGlobal('document', { hidden: true });
+      try {
+        await expect(processStore.whenRendered('p-hidden', 1)).resolves.toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('gives up at its bound', async () => {
+      vi.useFakeTimers();
+      try {
+        processStore.onOutput('p-slow', () => {});
+        const pending = processStore.whenRendered('p-slow', 100);
+        vi.advanceTimersByTime(WHEN_RENDERED_BOUND_MS);
+        await expect(pending).resolves.toBe(false);
+        expect(processStore.retainedCounts().seqWaiters).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -617,7 +696,8 @@ describe('processStore', () => {
       expect(mockSend).toHaveBeenCalledWith('process:input', {
         processId: 'proc-1',
         data: b64('ls -la\n'),
-        sessionManagerId: 'sm-1'
+        sessionManagerId: 'sm-1',
+        correlationId: expect.any(String)
       });
     });
 
@@ -632,7 +712,28 @@ describe('processStore', () => {
 
     it('omits the id only for a process it has never heard of and was not told about', () => {
       processStore.sendInput('ghost', 'x');
-      expect(mockSend.mock.calls[0][1]).toEqual({ processId: 'ghost', data: b64('x') });
+      expect(mockSend.mock.calls[0][1]).toEqual({ processId: 'ghost', data: b64('x'), correlationId: expect.any(String) });
+    });
+
+    /**
+     * B11: a refusal of this write is told from anyone else's by the id it was sent with, so the
+     * store mints one per write and hands it back.
+     */
+    it('mints a fresh correlation id per write and returns the one it sent', () => {
+      const a = processStore.sendInput('proc-1', 'x', 'sm-1');
+      const b = processStore.sendInput('proc-1', 'y', 'sm-1');
+      expect(a).not.toBe(b);
+      expect(mockSend.mock.calls[0][1].correlationId).toBe(a);
+      expect(mockSend.mock.calls[1][1].correlationId).toBe(b);
+    });
+
+    it('marks a turn-starting write, and only that one', () => {
+      processStore.sendInput('proc-1', 'prompt', 'sm-1', { turnStart: true });
+      processStore.sendInput('proc-1', 'answer', 'sm-1');
+      processStore.sendInput('proc-1', 'answer', 'sm-1', { turnStart: false });
+      expect(mockSend.mock.calls[0][1].turnStart).toBe(true);
+      expect('turnStart' in mockSend.mock.calls[1][1]).toBe(false);
+      expect('turnStart' in mockSend.mock.calls[2][1]).toBe(false);
     });
 
     /**
@@ -701,7 +802,8 @@ describe('processStore', () => {
       expect(mockSend).toHaveBeenCalledWith('process:input', {
         processId: procId,
         data: b64('ls\r'),
-        sessionManagerId: 'sm-1'
+        sessionManagerId: 'sm-1',
+        correlationId: expect.any(String)
       });
     });
 

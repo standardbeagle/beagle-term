@@ -42,6 +42,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 import ClaudeChat from './ClaudeChat.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 import { processStore } from '$lib/stores/process.svelte';
+import { agentTurns } from '$lib/stores/agent-turns.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -727,5 +728,162 @@ describe('ClaudeChat start lifecycle', () => {
     deliver('process:error', { processId: 'proc-1', code: 'held-elsewhere', correlationId, error: 'held' });
     await settle();
     expect(session.status).toBe('Held by another window');
+  });
+});
+
+/**
+ * B11: the daemon counts /claude turns. A prompt is marked as a turn start; the chat applies the
+ * daemon's state; a refused write is told apart by its own correlation id, says why, and gives the
+ * prompt back; the spinner after a replay says what the daemon says.
+ */
+describe('ClaudeChat turn state', () => {
+  beforeEach(() => agentTurns.reset());
+
+  function type(text: string, session: AiChatSession) {
+    session.inputValue = text;
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  const turn = (stateVersion: number, turnOrdinal: number, completedOrdinal: number) =>
+    ({ stateVersion, turnOrdinal, completedOrdinal, uncertain: false, errorReported: false });
+
+  it('marks a prompt as a turn start, and an answer not', async () => {
+    const session = await liveChat('proc-1');
+    mockSend.mockClear();
+    type('hello', session);
+    await settle();
+    output('proc-1', writePrompt('r1'));
+    await settle();
+    [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+    await settle();
+    const writes = sent('process:input');
+    expect(writes).toHaveLength(2);
+    expect(writes[0].turnStart).toBe(true);
+    expect(writes[0].correlationId).toEqual(expect.any(String));
+    expect(writes[1].turnStart).toBeUndefined();
+    expect(writes[1].correlationId).not.toBe(writes[0].correlationId);
+  });
+
+  it('a spawned chat starts from a zero baseline and follows process:turn', async () => {
+    await liveChat('proc-1');
+    expect(agentTurns.stateOf('proc-1')).toMatchObject({ turnOrdinal: 0, running: false });
+    deliver('process:turn', { processId: 'proc-1', kind: 'began', ...turn(1, 1, 0) });
+    expect(agentTurns.stateOf('proc-1')?.running).toBe(true);
+    deliver('process:turn', { processId: 'proc-2', kind: 'ended', ...turn(9, 1, 1) });
+    expect(agentTurns.stateOf('proc-1')?.running).toBe(true); // another process's turn
+    deliver('process:turn', { processId: 'proc-1', kind: 'ended', outputSeq: 4, ...turn(2, 1, 1) });
+    expect(agentTurns.stateOf('proc-1')).toMatchObject({ completedOrdinal: 1, running: false });
+  });
+
+  it('a refused prompt says why, goes back into the composer, and the spinner follows the daemon', async () => {
+    const session = await liveChat('proc-1');
+    type('do the thing', session);
+    await settle();
+    expect(session.isProcessing).toBe(true);
+    expect(session.inputValue).toBe('');
+    const { correlationId } = sent('process:input').at(-1)!;
+
+    deliver('process:error', { processId: 'proc-1', correlationId, code: 'process-exited', error: 'Process has exited' });
+    await settle();
+
+    expect(session.inputValue).toBe('do the thing');
+    expect(session.messages.some((m) => m.role === 'user' && m.content === 'do the thing')).toBe(false);
+    expect(session.messages.at(-1)).toMatchObject({ role: 'system', content: 'Not sent. Claude is no longer running in this chat.' });
+    expect(session.isProcessing).toBe(false);
+  });
+
+  it('a prompt refused while an earlier turn runs leaves the chat working, and never overwrites a new draft', async () => {
+    const session = await liveChat('proc-1');
+    deliver('process:turn', { processId: 'proc-1', kind: 'began', ...turn(1, 1, 0) });
+    type('second', session);
+    await settle();
+    const { correlationId } = sent('process:input').at(-1)!;
+    session.inputValue = 'typing something new';
+
+    deliver('process:error', { processId: 'proc-1', correlationId, code: 'held-elsewhere', holderClientId: 'c-2', error: 'held' });
+    await settle();
+
+    expect(session.inputValue).toBe('typing something new');
+    expect(session.messages.some((m) => m.role === 'user' && m.content === 'second')).toBe(true);
+    expect(session.messages.at(-1)?.content).toBe('Not sent. This chat is attached in another window.');
+    expect(session.isProcessing).toBe(true);
+  });
+
+  it('a write that may have landed says so instead of "not sent"', async () => {
+    const session = await liveChat('proc-1');
+    type('maybe', session);
+    await settle();
+    const { correlationId } = sent('process:input').at(-1)!;
+    deliver('process:error', { processId: 'proc-1', correlationId, code: 'delivery-uncertain', error: 'x' });
+    await settle();
+    expect(session.messages.at(-1)?.content)
+      .toBe('May not have been sent. Open the transcript to check before sending it again.');
+    expect(session.inputValue).toBe('maybe');
+  });
+
+  it('a refusal of someone else\'s write is not this chat\'s', async () => {
+    const session = await liveChat('proc-1');
+    type('mine', session);
+    await settle();
+    const before = session.messages.length;
+    deliver('process:error', { processId: 'proc-1', correlationId: 'not-ours', code: 'process-exited', error: 'x' });
+    await settle();
+    expect(session.messages.length).toBe(before);
+    expect(session.isProcessing).toBe(true);
+  });
+
+  it('a restored chat takes its input refusal as one, not as a failed reattach', async () => {
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-a' });
+    await settle();
+    deliver('process:attached', { processId: 'proc-a', turnState: turn(4, 2, 2) });
+    output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' });
+    await settle();
+    type('again', session);
+    await settle();
+    const { correlationId } = sent('process:input').at(-1)!;
+
+    deliver('process:error', { processId: 'proc-a', correlationId, code: 'not-found', error: 'gone' });
+    await settle();
+
+    expect(session.status).not.toBe('Reattach failed');
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(session.messages.at(-1)?.content).toBe('Not sent. Claude is no longer running in this chat.');
+  });
+
+  it('after a replay goes quiet the spinner says what the attach snapshot said', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      mountChat(session, { attachProcessId: 'proc-a' });
+      await settle();
+      deliver('process:attached', { processId: 'proc-a', turnState: turn(6, 3, 2) });
+      // The replayed transcript ends with a result: on its own the chat would read idle.
+      output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' }, { type: 'result', subtype: 'success' });
+      await settle();
+      expect(session.isProcessing).toBe(false);
+
+      vi.advanceTimersByTime(2_000);
+      await settle();
+      expect(session.isProcessing).toBe(true); // the daemon says turn 3 is still open
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an attach reply with no state leaves the turn unresolved', async () => {
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-a' });
+    await settle();
+    deliver('process:attached', { processId: 'proc-a' });
+    expect(agentTurns.stateOf('proc-a')).toBeUndefined();
+    expect(agentTurns.retainedCounts().held).toBe(1);
+  });
+
+  it('a dropped link invalidates the held state', async () => {
+    await liveChat('proc-1');
+    expect(agentTurns.stateOf('proc-1')).toBeDefined();
+    for (const l of [...linkListeners]) l({ status: 'disconnected' });
+    expect(agentTurns.stateOf('proc-1')).toBeUndefined();
   });
 });
