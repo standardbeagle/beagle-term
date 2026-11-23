@@ -65,6 +65,27 @@ export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar
 /** The desktop switcher — `<nav class="sidebar">`, the thing Ctrl+B collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
 
+/**
+ * The rail's lens tab for Sessions (`role=tablist aria-label="Sidebar view"`). Absent on a
+ * collapsed rail, which shows the Sessions list alone.
+ */
+export const sessionsLens = (page: Page): Locator =>
+  desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="sessions"]');
+
+/**
+ * The desktops list — the Sessions lens's panel. Every desktop-row query goes through here, so
+ * when other lenses exist (Inbox, Projects) a row is never matched in a panel that is not showing.
+ */
+export const sessionsList = (page: Page): Locator =>
+  desktopSidebar(page).locator("#rail-panel-sessions .tab-bar");
+
+/** Shows the Sessions lens if the rail is expanded on another one. A no-op today: it is the only lens. */
+export async function selectSessionsLens(page: Page): Promise<void> {
+  const lens = sessionsLens(page);
+  if ((await lens.count()) === 0) return;
+  if ((await lens.getAttribute("aria-selected")) !== "true") await lens.click();
+}
+
 export const envPanel = (page: Page): Locator => page.locator(".env-panel");
 
 export const modulesPanel = (page: Page): Locator =>
@@ -77,10 +98,10 @@ export const pluginsPanel = (page: Page): Locator =>
  * Tab-related locators.
  */
 
-export const tabs = (page: Page): Locator => page.locator(".tab-bar .tab");
+export const tabs = (page: Page): Locator => sessionsList(page).locator(".tab");
 
 export const activeTab = (page: Page): Locator =>
-  page.locator(".tab-bar .tab.active");
+  sessionsList(page).locator(".tab.active");
 
 export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
@@ -165,7 +186,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   // the proof; neither half is matched, because the kind label is the session manager's
   // (`workspace://` connects as `ssh`) and an SSH alias may render resolved.
   await expect(
-    page.locator(".tab-bar .tab.active .connection-badge"),
+    activeTab(page).locator(".connection-badge"),
     `active tab never bound to ${remoteUri}`
   ).toHaveText(/\S/, { timeout: timeoutMs });
 
@@ -898,11 +919,12 @@ export async function resetAppState(page: Page): Promise<void> {
   // (first) desktop. If Desktop 2+ is active and we try to click buttons on
   // Desktop 1's UI (e.g. sidebar toggle), those buttons may be covered and
   // hang for the full 30s action timeout.
-  let tabCount = await page.locator(".tab-bar .tab").count();
+  await selectSessionsLens(page).catch(() => {});
+  let tabCount = await tabs(page).count();
   while (tabCount > 1) {
     // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
     // when a new desktop tab is still initializing its session.
-    const lastTab = page.locator(".tab-bar .tab").nth(tabCount - 1);
+    const lastTab = tabs(page).nth(tabCount - 1);
     // Bounded, not the 30s default action timeout. `.tab-close` only renders while
     // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
     // left mid-rename (or a card still initializing) can leave it unresolvable. At the
@@ -917,13 +939,13 @@ export async function resetAppState(page: Page): Promise<void> {
     if (!closed) break;
     tabCount--;
     if (tabCount > 1) {
-      await expect(page.locator(".tab-bar .tab")).toHaveCount(tabCount, {
+      await expect(tabs(page)).toHaveCount(tabCount, {
         timeout: 3_000,
       });
     }
   }
   // Always click the first tab to ensure it's the active desktop.
-  await page.locator(".tab-bar .tab").first().click();
+  await tabs(page).first().click();
 
   // ── Step 1b: shut down desktops earlier tests DETACHED ──────────────────────
   // Closing a tab above is a detach, not a shutdown: the desktop keeps its processes and moves

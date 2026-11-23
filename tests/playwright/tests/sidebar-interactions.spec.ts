@@ -151,9 +151,12 @@ test('collapse: Ctrl+B, the footer button, icons-only view, resize reset, and pe
   // Resize by dragging the handle, then double-click resets the width. `.sidebar` carries
   // `transition: width 0.15s`, so a snapshot right after the click reads MID-animation: poll.
   const handle = page.locator('.sidebar .resize-handle');
-  // The sidebar just finished expanding: let its width settle, or the handle's box is read
+  // The default width is 264 (RAIL_DEFAULT_WIDTH, spec v11 §7.7; it was 200). A stored width is
+  // kept, so the e2e instance — which persisted 200 under the old default — starts wherever an
+  // earlier run left it: reset first, then let the width settle, or the handle's box is read
   // mid-animation and the drag starts in the wrong place.
-  await expect.poll(() => sb.evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 3_000 }).toBe(200);
+  await handle.dblclick();
+  await expect.poll(() => sb.evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 3_000 }).toBe(264);
   const box = await handle.boundingBox();
   if (!box) throw new Error('resize handle not found');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -162,9 +165,9 @@ test('collapse: Ctrl+B, the footer button, icons-only view, resize reset, and pe
   await page.mouse.up();
   const width = () => sb.evaluate((el) => Math.round(el.getBoundingClientRect().width));
   const soft = expect.configure({ soft: true });
-  await soft.poll(width, { timeout: 5_000, message: 'dragging the handle widened the sidebar' }).toBeGreaterThan(200);
+  await soft.poll(width, { timeout: 5_000, message: 'dragging the handle widened the sidebar' }).toBeGreaterThan(264);
   await handle.dblclick();
-  await soft.poll(width, { timeout: 5_000, message: 'double-click resets width' }).toBe(200);
+  await soft.poll(width, { timeout: 5_000, message: 'double-click resets width' }).toBe(264);
 
   // The collapse state round-trips through the server, in both directions.
   await page.keyboard.press('Control+b');
