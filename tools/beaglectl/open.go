@@ -36,13 +36,26 @@ func validOpenURL(raw string) error {
 	return nil
 }
 
-// parseOpenArgs reads `open [--panel] <url>`.
+// The targets an open can name. openDefault leaves the choice to the window, which owns the user's
+// "Open web pages in" setting (browser.openPagesIn); the other two are an explicit request that the
+// setting never overrides. The daemon carries the target through unchanged and decides nothing.
+const (
+	openDefault = "default"
+	openSystem  = "system"
+	openPanel   = "panel"
+)
+
+// parseOpenArgs reads `open [--panel | --system] <url>`.
 func parseOpenArgs(args []string) (target, address string, err error) {
-	target = "system"
+	target = openDefault
 	for _, a := range args {
 		switch {
-		case a == "--panel":
-			target = "panel"
+		case a == "--panel" || a == "--system":
+			want := strings.TrimPrefix(a, "--")
+			if target != openDefault && target != want {
+				return "", "", errors.New("open takes --panel or --system, not both")
+			}
+			target = want
 		case strings.HasPrefix(a, "--"):
 			return "", "", fmt.Errorf("open does not take %s", a)
 		case address == "":
@@ -68,7 +81,9 @@ func daemonOpenURL(address, target string) (json.RawMessage, error) {
 	return c.Call("process.openUrl", params)
 }
 
-// cmdOpen implements `beaglectl open [--panel] <url>` and the bare `beaglectl <url>`. It exits nonzero
+// cmdOpen implements `beaglectl open [--panel | --system] <url>` and the bare `beaglectl <url>`. Without
+// a flag the page opens where the window's setting says (the system browser unless the user chose the
+// BeagleTerm browser); --panel and --system always open there. It exits nonzero
 // when no window took the address, printing it, so a $BROWSER list falls through to its next entry and
 // a person can still open it by hand.
 func cmdOpen(args []string) {

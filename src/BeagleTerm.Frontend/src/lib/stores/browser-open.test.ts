@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage,
-  type BrowserOpenDeps, type EnsuredPort, type UrlRequestedPayload
+  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget,
+  type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
 function deps(ports: Record<number, EnsuredPort | Error> = {}) {
@@ -169,6 +169,90 @@ describe('in-app links (openPage)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('where a page opens (the setting and explicit targets)', () => {
+  it('resolves an explicit target over the setting, and the setting over the system default', () => {
+    const panelSetting = { defaultTarget: (): OpenTarget => 'panel' };
+    const systemSetting = { defaultTarget: (): OpenTarget => 'system' };
+    expect(resolveOpenTarget(undefined, {})).toBe('system');
+    expect(resolveOpenTarget('default', {})).toBe('system');
+    expect(resolveOpenTarget(undefined, panelSetting)).toBe('panel');
+    expect(resolveOpenTarget('default', panelSetting)).toBe('panel');
+    expect(resolveOpenTarget('nonsense', panelSetting)).toBe('panel');
+    expect(resolveOpenTarget('system', panelSetting)).toBe('system');
+    expect(resolveOpenTarget('panel', systemSetting)).toBe('panel');
+  });
+
+  // setting × the request's target × a remote host (forwarded to another local port) or this machine.
+  const hosts = {
+    remote: { payload: { sessionManagerId: 'sm-ssh', processId: 'p-on-d2' }, opened: 'http://localhost:15173/' },
+    local: { payload: {}, opened: 'http://localhost:5173/' }
+  } as const;
+  const cases: Array<{ setting: OpenTarget; target?: string; lands: OpenTarget }> = [
+    { setting: 'system', target: undefined, lands: 'system' },
+    { setting: 'system', target: 'default', lands: 'system' },
+    { setting: 'system', target: 'panel', lands: 'panel' },
+    { setting: 'system', target: 'system', lands: 'system' },
+    { setting: 'panel', target: undefined, lands: 'panel' },
+    { setting: 'panel', target: 'default', lands: 'panel' },
+    { setting: 'panel', target: 'panel', lands: 'panel' },
+    { setting: 'panel', target: 'system', lands: 'system' }
+  ];
+  for (const [hostName, host] of Object.entries(hosts)) {
+    for (const c of cases) {
+      it(`${hostName}: setting ${c.setting}, target ${c.target ?? '(none)'} -> ${c.lands}`, async () => {
+        const { d, calls } = deps({ 5173: { localPort: 15173, forwarded: true } });
+        d.defaultTarget = () => c.setting;
+        await handleUrlRequested({ url: 'http://localhost:5173/', target: c.target, ...host.payload }, d);
+        // Forwarding and the rewrite are the same whichever way the page goes.
+        expect(calls.ensured).toEqual(hostName === 'remote' ? [['sm-ssh', 5173]] : []);
+        if (c.lands === 'panel') {
+          expect(calls.panels).toEqual([[hostName === 'remote' ? 'd2' : 'd1', host.opened]]);
+          expect(calls.external).toEqual([]);
+        } else {
+          expect(calls.external).toEqual([host.opened]);
+          expect(calls.panels).toEqual([]);
+        }
+      });
+    }
+  }
+
+  it('the setting is read at open time, so a change applies to the next page', async () => {
+    const { d, calls } = deps();
+    let setting: OpenTarget = 'system';
+    d.defaultTarget = () => setting;
+    await handleUrlRequested({ url: 'https://example.com/a' }, d);
+    setting = 'panel';
+    await handleUrlRequested({ url: 'https://example.com/b' }, d);
+    expect(calls.external).toEqual(['https://example.com/a']);
+    expect(calls.panels).toEqual([['d1', 'https://example.com/b']]);
+  });
+
+  it('in-app links follow the setting; a panel\'s explicit system-browser request does not', async () => {
+    const { d, calls } = deps();
+    d.defaultTarget = () => 'panel';
+    const opener = createBrowserOpen(d);
+    opener.start();
+    try {
+      await openPage({ url: 'http://localhost:3000/' });
+      await openPage({ url: 'http://localhost:3000/after-navigation', target: 'system' });
+      expect(calls.panels).toEqual([['d1', 'http://localhost:3000/']]);
+      expect(calls.external).toEqual(['http://localhost:3000/after-navigation']);
+    } finally {
+      opener.stop();
+    }
+  });
+
+  it('a sign-in redirect is forwarded but never rewritten when it opens in a panel either', async () => {
+    const auth = 'https://accounts.example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F';
+    const { d, calls } = deps({ 8085: { localPort: 8085, forwarded: true } });
+    d.defaultTarget = () => 'panel';
+    await handleUrlRequested({ url: auth, sessionManagerId: 'sm-ssh' }, d);
+    expect(calls.ensured).toEqual([['sm-ssh', 8085]]);
+    expect(calls.panels).toEqual([['d1', auth]]);
+    expect(calls.notes[0].title).toBe('Opened in a browser panel');
   });
 });
 

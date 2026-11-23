@@ -3,7 +3,14 @@
  * `xdg-open`, a dev server's `--open` and a CLI's sign-in flow on a WSL or SSH host all arrive here
  * as `process:urlRequested` (the daemon's `process.openUrl`, routed to the window holding the
  * terminal). The page opens on the machine the user is sitting at — in their own browser (logins,
- * passkeys) or, for `beaglectl open --panel` / `beaglectl browser open`, in a browser panel.
+ * passkeys) or in a BeagleTerm browser panel.
+ *
+ * WHERE is decided here and only here (`resolveOpenTarget`): a request that names a target —
+ * `beaglectl open --panel|--system`, `beaglectl browser open` (always a panel), a panel's own "Open
+ * in system browser" — keeps it; one that does not (`$BROWSER`, bare `beaglectl open`, every in-app
+ * link) goes where the user's "Open web pages in" setting says (`defaultTarget`, the system browser
+ * unless changed). The daemon carries a target through and never chooses one; call sites never
+ * choose one either. Forwarding and rewriting below apply to both targets alike.
  *
  * An address on the host's loopback means nothing here until it is reachable here, so each loopback
  * port is first asked of the backend (`forward:ensure`): an SSH host gets a forward, a host that
@@ -16,8 +23,15 @@
  * only be forwarded to a different local port is reported, since that sign-in cannot complete.
  */
 
+/** Where a page can open: the user's own browser, or a BeagleTerm browser panel. */
+export type OpenTarget = 'system' | 'panel';
+
 export interface UrlRequestedPayload {
   url?: string;
+  /**
+   * An explicit place to open the page (`'system'` / `'panel'`). Anything else — absent, or the
+   * daemon's `'default'` for a request that named none — leaves it to `defaultTarget`.
+   */
   target?: string;
   processId?: string | null;
   sessionManagerId?: string | null;
@@ -42,6 +56,11 @@ export interface BrowserOpenDeps {
   /** The user's own browser (`browser:openExternal`). */
   openExternal(url: string): Promise<void>;
   openPanel(desktopId: string, url: string): Promise<void>;
+  /**
+   * Where a request that names no target opens: the user's setting (`browser.openPagesIn`).
+   * Absent means the system browser, the behaviour before the setting existed.
+   */
+  defaultTarget?(): OpenTarget;
   /** The desktop showing a daemon process, else the active one. */
   desktopFor(processId: string | null | undefined): string | undefined;
   /** The session manager behind a source id (PTY session, desktop or daemon process), if on screen. */
@@ -95,10 +114,19 @@ export function withPort(url: string, port: number): string {
   return u.toString();
 }
 
+/**
+ * The one place a page's destination is decided: the request's own target when it names one, else
+ * the user's setting, else the system browser.
+ */
+export function resolveOpenTarget(requested: string | undefined | null, deps: Pick<BrowserOpenDeps, 'defaultTarget'>): OpenTarget {
+  if (requested === 'panel' || requested === 'system') return requested;
+  return deps.defaultTarget?.() === 'panel' ? 'panel' : 'system';
+}
+
 export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
   const original = typeof payload.url === 'string' ? payload.url : '';
   if (!isWebUrl(parse(original))) return;
-  const panel = payload.target === 'panel';
+  const panel = resolveOpenTarget(payload.target, deps) === 'panel';
   const source = payload.sourceId || payload.processId || null;
   const sessionManagerId = payload.sessionManagerId || payload.sessionId
     || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
@@ -178,7 +206,8 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
 /**
  * Open a page from inside the app — a server-ready toast, the ports drawer, a link clicked in a
  * terminal — the same way a program's `$BROWSER` request is: the host's localhost port forwarded
- * first, then the user's own browser. Pass whatever the link knows of where it came from
+ * first, then wherever the user's setting says (leave `target` unset so it can), or the `target` an
+ * explicit control names (a panel's "Open in system browser"). Pass whatever the link knows of where it came from
  * (`sessionManagerId`, a daemon `processId`, a notification `sourceId`); without any, the address
  * is taken as one on this machine. `window.open` is only the fallback before the app has started
  * the opener: in the desktop window it opens a bare WebView with none of the user's sign-ins.

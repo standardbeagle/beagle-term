@@ -41,7 +41,7 @@ var browserFields = map[string]map[string]any{
 }
 
 var browserVerbs = []browserVerb{
-	{name: "open", desc: "Open a web page in a browser panel on the active desktop. Returns the panel id. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url"}, require: []string{"url"}},
+	{name: "open", desc: "Open a web page in a browser panel on the active desktop, whatever the window's open-pages setting says. Returns the panel id. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url"}, require: []string{"url"}},
 	{name: "list", desc: "List the open browser panels with their address and title.", ro: true},
 	{name: "navigate", desc: "Load another address in a panel.", primary: "url", fields: []string{"url"}, require: []string{"url"}, panel: true},
 	{name: "close", desc: "Close a browser panel.", panel: true},
@@ -82,7 +82,7 @@ func browserCall(verb string, panelID string, args map[string]any) (json.RawMess
 		// holding this terminal (and the window forwards a localhost port first). The other verbs drive
 		// a panel's page and need the socket.
 		if address, ok := args["url"].(string); ok && verb == "open" {
-			if reply, derr := daemonOpenURL(address, "panel"); derr == nil {
+			if reply, derr := daemonOpenURL(address, openPanel); derr == nil {
 				return reply, nil
 			}
 		}

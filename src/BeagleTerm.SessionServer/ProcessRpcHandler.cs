@@ -473,7 +473,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, invalid, cancellationToken);
             return;
         }
-        var target = request.GetStringParam("target") is "panel" ? "panel" : "system";
+        // Carried, never decided: "panel" and "system" are a caller's explicit choice; anything else
+        // ("default", absent, unknown) leaves it to the window, which owns the user's preference
+        // (browser.openPagesIn). The daemon has no view of that setting and must not guess one.
+        var target = request.GetStringParam("target") switch
+        {
+            "panel" => "panel",
+            "system" => "system",
+            _ => "default",
+        };
         var processId = request.GetStringParam("processId");
 
         string? sessionManagerId = null;

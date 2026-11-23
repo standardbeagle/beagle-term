@@ -100,7 +100,8 @@ public class ProcessOpenUrlRpcTests
         Assert.Equal("process.urlRequested", frame.GetProperty("method").GetString());
         var p = frame.GetProperty("params");
         Assert.Equal("http://localhost:5173/", p.GetProperty("url").GetString());
-        Assert.Equal("system", p.GetProperty("target").GetString());
+        // No target named: the window's setting decides, so the daemon says so rather than choosing.
+        Assert.Equal("default", p.GetProperty("target").GetString());
         Assert.Equal("p1", p.GetProperty("processId").GetString());
         Assert.Equal("sm-7", p.GetProperty("sessionManagerId").GetString());
     }
@@ -111,6 +112,18 @@ public class ProcessOpenUrlRpcTests
         var (h, window, cli, _) = Rig();
         await CallAsync(h, cli, new { url = "https://example.com", processId = "p1", target = "panel" });
         Assert.Equal("panel", Assert.Single(Frames(window)).GetProperty("params").GetProperty("target").GetString());
+    }
+
+    [Theory]
+    [InlineData("system", "system")]
+    [InlineData("default", "default")]
+    [InlineData("tab", "default")]
+    [InlineData("", "default")]
+    public async Task AnExplicitTarget_IsCarried_AndAnythingElseIsLeftToTheWindow(string sent, string carried)
+    {
+        var (h, window, cli, _) = Rig();
+        await CallAsync(h, cli, new { url = "https://example.com", processId = "p1", target = sent });
+        Assert.Equal(carried, Assert.Single(Frames(window)).GetProperty("params").GetProperty("target").GetString());
     }
 
     [Fact]

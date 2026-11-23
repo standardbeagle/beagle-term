@@ -46,6 +46,7 @@
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
   import '$lib/stores/terminal-preferences.svelte';
+  import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
@@ -479,13 +480,15 @@
     });
     terminalAttention.start();
     // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when
-    // the host needs it, then open it in the user's browser or a browser panel.
+    // the host needs it, then open it in the user's browser or a browser panel — the request's own
+    // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
     const browserOpen = createBrowserOpen({
       subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
       ensurePort: (sessionManagerId, remotePort) =>
         request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
       openExternal: async (url) => { await request('browser:openExternal', { url }); },
       openPanel: async (desktopId, url) => { await browserPanelStore.open(desktopId, url); },
+      defaultTarget: defaultOpenTarget,
       desktopFor: (processId) =>
         (processId ? desktopStore.locateDaemonProcess(processId)?.desktopId : undefined)
           ?? desktopStore.activeDesktopId ?? undefined,

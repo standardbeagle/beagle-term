@@ -7,6 +7,7 @@
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
+  import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
   import {
     MONO_FONTS, UI_FONTS, isFontAvailable,
@@ -192,6 +193,17 @@
             <div class="field-label">Command input position</div>
             <div class="field-desc">Place the input field at the top or the bottom of the terminal.</div>
             {@render segmented('Command input position', [{ value: 'top', label: 'Top' }, { value: 'bottom', label: 'Bottom' }], settingsStore.inputPosition, (v) => setInputPosition(v as InputPosition))}
+          </section>
+          <section class="field">
+            <div class="field-label">Open web pages in</div>
+            <div class="field-desc">
+              Where a page opens when a program in a terminal opens one (<code>$BROWSER</code>, a dev
+              server's <code>--open</code>, <code>beaglectl open</code>) or you click a link in the
+              window. The <strong>system browser</strong> has your sign-ins and passkeys; the
+              <strong>BeagleTerm browser</strong> opens a panel on the desktop, with a button to hand
+              the page on to the system browser.
+            </div>
+            {@render segmented('Open web pages in', [...OPEN_TARGET_CHOICES], browserOpenPagesIn.value, (v) => browserOpenPagesIn.set(v as OpenTarget))}
           </section>
           <section class="field">
             <div class="field-label">Agent diagnostics</div>

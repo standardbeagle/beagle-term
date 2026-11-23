@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { browserPanelStore, type BrowserPanel } from '$lib/stores/browser-panels.svelte';
   import { createBridgeClient, normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
+  import { openPage } from '$lib/stores/browser-open';
 
   interface Props {
     panel: BrowserPanel;
@@ -65,6 +66,18 @@
     }
   }
 
+  /**
+   * Hands the page to the user's own browser: the panel's CURRENT address (`panel.url` follows every
+   * navigation the page reports), never the one it opened with. An explicit target, so the
+   * "Open web pages in" setting does not send it back to a panel; `browser:openExternal` checks it
+   * (http/https only). An address already rewritten onto a forwarded local port is handed over as is
+   * — the forward is on this machine, so the system browser reaches it too. The panel stays open:
+   * the user may still want it, and closing is one more click away; a failure is a toast.
+   */
+  function openInSystemBrowser() {
+    void openPage({ url: panel.url, target: 'system' });
+  }
+
   async function step(cmd: 'back' | 'forward' | 'reload') {
     try {
       await browserPanelStore.execute({ panelId: panel.id, cmd });
@@ -90,6 +103,18 @@
         onblur={() => (editing = false)}
       />
     </form>
+    <button
+      type="button"
+      class="open-external"
+      title="Open in system browser"
+      aria-label="Open in system browser"
+      onclick={openInSystemBrowser}
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+        <path d="M9 2h5v5M14 2 7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"
+          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </button>
     <button type="button" title="Close panel" aria-label="Close panel" onclick={() => onClose(panel.id)}>✕</button>
   </header>
   {#if panel.error}
@@ -133,6 +158,11 @@
   }
   .bar button:hover {
     border-color: var(--border-color, #3a3a3a);
+  }
+  .open-external {
+    display: inline-flex;
+    align-items: center;
+    align-self: stretch;
   }
   form {
     flex: 1;

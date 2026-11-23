@@ -36,12 +36,23 @@ func TestValidOpenURL_OnlyHttpAndHttps(t *testing.T) {
 
 func TestParseOpenArgs(t *testing.T) {
 	target, address, err := parseOpenArgs([]string{"https://example.com"})
-	if err != nil || target != "system" || address != "https://example.com" {
+	// No flag: the window's setting decides, so the CLI names no target of its own.
+	if err != nil || target != "default" || address != "https://example.com" {
 		t.Fatalf("bare address: %q %q %v", target, address, err)
 	}
 	target, _, err = parseOpenArgs([]string{"--panel", "http://localhost:5173"})
 	if err != nil || target != "panel" {
 		t.Fatalf("--panel: %q %v", target, err)
+	}
+	target, _, err = parseOpenArgs([]string{"http://localhost:5173", "--system"})
+	if err != nil || target != "system" {
+		t.Fatalf("--system: %q %v", target, err)
+	}
+	if target, _, err = parseOpenArgs([]string{"--system", "--system", "https://a.example"}); err != nil || target != "system" {
+		t.Fatalf("a repeated flag is harmless: %q %v", target, err)
+	}
+	if _, _, err := parseOpenArgs([]string{"--panel", "--system", "https://a.example"}); err == nil {
+		t.Fatal("--panel with --system must be refused")
 	}
 	if _, _, err := parseOpenArgs([]string{"https://a.example", "https://b.example"}); err == nil {
 		t.Fatal("two addresses must be refused")
