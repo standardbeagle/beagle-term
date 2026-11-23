@@ -109,7 +109,7 @@ describe('a desktop row says where it runs', () => {
     const tag = row.querySelector('.connection-badge')!;
     expect(tag.textContent?.trim()).toBe('devbox');
     expect(tag.getAttribute('data-c')).toBe('ok');
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, on devbox, press Delete to close');
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, on devbox, Enter to open, Delete to close');
   });
 
   it('a reconnecting host is dashed, a lost one is down', async () => {
@@ -136,11 +136,58 @@ describe('a desktop row keeps the card contracts (§9.1)', () => {
     expect((await rowFor({ canClose: false })).querySelector('.tab-close')).toBeNull();
   });
 
-  it('closes on mousedown of the close mark, and on Delete', async () => {
+  it('closes on mousedown of the close mark (Delete is the tree\'s, see DesktopTree.mounted.test.ts)', async () => {
     const onClose = vi.fn();
     const row = await rowFor({ onClose });
     row.querySelector('.tab-close')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a desktop row is a tree item (spec §5.3)', () => {
+  const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
+
+  it('is level 1, selected when it is the open desktop, and holds the tab stop only when told', async () => {
+    const row = await rowFor({ isActive: true, tabStop: true });
+    expect(row.getAttribute('role')).toBe('treeitem');
+    expect(row.getAttribute('aria-level')).toBe('1');
+    expect(row.getAttribute('aria-selected')).toBe('true');
+    expect(row.getAttribute('tabindex')).toBe('0');
+    expect(row.hasAttribute('aria-expanded')).toBe(false);
+  });
+
+  it('says expanded or collapsed only when it has children, and owns its group while expanded', async () => {
+    const closed = await rowFor({ aggregate: agg({ total: 2 }), groupId: 'g1' });
+    expect(closed.getAttribute('aria-expanded')).toBe('false');
+    expect(closed.hasAttribute('aria-owns')).toBe(false);
+    expect(closed.getAttribute('tabindex')).toBe('-1');
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
+    const open = await rowFor({ aggregate: agg({ total: 2 }), groupId: 'g1', expanded: true });
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    expect(open.getAttribute('aria-owns')).toBe('g1');
+  });
+
+  it('names its children\'s counts and what Enter does', async () => {
+    const row = await rowFor({ aggregate: agg({ total: 3, needs: 1, working: 2 }), executing: true });
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, 1 needs you, 2 working, Enter to open, Delete to close');
+  });
+
+  it('raises the needs badge for a blocked child, but leaves the needs-input class to attention', async () => {
+    const row = await rowFor({ aggregate: agg({ total: 1, needs: 1 }) });
+    expect(orb(row)).toBe('needs');
+    expect(row.classList).not.toContain('needs-input');
+  });
+
+  it('toggles on mousedown of the chevron without activating', async () => {
+    const onToggle = vi.fn();
+    const onActivate = vi.fn();
+    const row = await rowFor({ aggregate: agg({ total: 1 }), onToggle, onActivate });
+    const chev = row.querySelector('.chev')!;
+    chev.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    chev.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(onActivate).not.toHaveBeenCalled();
   });
 });

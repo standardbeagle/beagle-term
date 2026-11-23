@@ -19,8 +19,10 @@
    * `needs-input` / `collapsed`; `.tab-name` (absent when collapsed); `.tab-rename-input`;
    * `.tab-close`; `.card-initials`; `.state-indicator`; `.connection-badge`; `.unread-badge`.
    *
-   * Phase 1b: no child rows, so no chevron yet — it arrives with the rows it would toggle (1c-ii).
-   * The list is still a `tablist` and this row a `tab`; tree roles come with children (§5.3).
+   * A level-1 item of the "Open desktops" tree (§5.3). Its children are a `role=group` the tree
+   * renders right after it, owned through `aria-owns` so this element can stay the `.card.tab`
+   * every spec clicks. The chevron toggles them; a click on the row activates and never toggles
+   * (§4.1). No key handling here: the tree owns the keys and the roving tab stop.
    */
   import { tick } from 'svelte';
   import type { Desktop } from '$lib/types/desktop';
@@ -30,6 +32,7 @@
     desktopStateIndicator
   } from '$lib/utils/desktop-aggregate';
   import { monogram } from '$lib/utils/monogram';
+  import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
@@ -55,6 +58,16 @@
     gitBranch?: string;
     cwd?: string;
     renameRequested?: boolean;
+    /** This row holds the tree's one tab stop. */
+    tabStop?: boolean;
+    /** The desktop's children, counted (rail graph). */
+    aggregate?: NodeAggregate;
+    expanded?: boolean;
+    /** The id of the children group this row owns while expanded. */
+    groupId?: string;
+    posinset?: number;
+    setsize?: number;
+    onToggle?: () => void;
     onActivate: () => void;
     onClose: () => void;
     onRename: (newName: string) => void;
@@ -85,6 +98,13 @@
     gitBranch,
     cwd,
     renameRequested = false,
+    tabStop = false,
+    aggregate = EMPTY_AGGREGATE,
+    expanded = false,
+    groupId,
+    posinset,
+    setsize,
+    onToggle,
     onActivate,
     onClose,
     onRename,
@@ -108,9 +128,13 @@
   const indicator = $derived(desktopStateIndicator(processCount, executing, hasError));
   // The open desktop has nothing unseen: looking at it is what clears news (attentionStore).
   const unseen = $derived(!isActive && (hasNews || unreadCount > 0));
+  // A child blocked on the user raises the badge even before attention escalates it; the
+  // `needs-input` CLASS stays attention's alone (it is what the needs-input spec reads).
   const badge = $derived(
-    desktopBadge({ needsInput, connection: connectionIndicator, executing, failed: hasError, unseen })
+    desktopBadge({ needsInput: needsInput || aggregate.needs > 0, connection: connectionIndicator, executing, failed: hasError, unseen })
   );
+  const hasChildren = $derived(aggregate.total > 0);
+  const counts = $derived(aggregatePhrases(aggregate));
   const unreadText = $derived(unseen && unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} unread` : '');
   const badgeLabel = $derived(
     badge === null ? undefined : badge === 'unseen' && unreadText ? unreadText : DESKTOP_BADGE_LABEL[badge]
@@ -123,13 +147,19 @@
     return out;
   });
 
-  /** What Enter does, and what the row would show a sighted user (§5.3). */
+  /**
+   * What the row would show a sighted user, then what Enter does (§5.3). The children's counts
+   * say "needs you" / "working" themselves, so the badge's own word is not repeated beside them.
+   * Expanded/collapsed is `aria-expanded`'s to announce, not the name's.
+   */
   const accessibleName = $derived(
     [
       desktop.name,
       host ? `on ${host.label}` : null,
-      badgeLabel ?? null,
-      canClose ? 'press Delete to close' : null
+      badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
+      ...counts,
+      'Enter to open',
+      canClose ? 'Delete to close' : null
     ].filter(Boolean).join(', ')
   );
 
@@ -172,7 +202,7 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="card tab"
   class:active={isActive}
@@ -182,9 +212,15 @@
   class:dragging
   class:drop-above={dropPosition === 'above'}
   class:drop-below={dropPosition === 'below'}
-  role="tab"
-  tabindex="0"
+  role="treeitem"
+  aria-level={1}
+  aria-posinset={posinset}
+  aria-setsize={setsize}
+  aria-expanded={hasChildren && !collapsed ? expanded : undefined}
+  aria-owns={hasChildren && !collapsed && expanded ? groupId : undefined}
   aria-selected={isActive}
+  tabindex={tabStop ? 0 : -1}
+  data-row-key={`desktop:${desktop.id}`}
   aria-live={needsInput || hasNews ? 'polite' : undefined}
   aria-label={accessibleName}
   draggable={!renaming}
@@ -193,21 +229,32 @@
   onclick={onActivate}
   ondblclick={() => void startRename()}
   oncontextmenu={(e) => onContextMenu?.(e)}
-  onkeydown={(e) => {
-    if (renaming) return;
-    if (e.key === 'Enter' || e.key === ' ') { onActivate(); return; }
-    // The keyboard equivalent of the mouse-only close affordance below.
-    if (canClose && (e.key === 'Delete' || e.key === 'Backspace')) {
-      e.preventDefault();
-      onClose();
-    }
-  }}
   ondragstart={(e) => onDragStart?.(e)}
   ondragover={(e) => onDragOver?.(e)}
   ondragleave={(e) => onDragLeave?.(e)}
   ondrop={(e) => onDrop?.(e)}
   ondragend={(e) => onDragEnd?.(e)}
 >
+  {#if !collapsed}
+    <!--
+      The chevron: the one mouse path to expanding (a click on the row activates, §4.1). A span on
+      mousedown like the other row buttons — no focusable descendant in a tree item (§5.3); the
+      keyboard has Right/Left and Space. Present but empty when there is nothing to expand, so
+      every name starts at the same x.
+    -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span
+      class="chev"
+      class:open={expanded}
+      class:none={!hasChildren}
+      aria-hidden="true"
+      title={hasChildren ? (expanded ? 'Hide what runs here' : 'Show what runs here') : undefined}
+      onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); if (hasChildren) onToggle?.(); }}
+      onclick={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+    >{#if hasChildren}<RailIcon name="chev" />{/if}</span>
+  {/if}
+
   <Monogram
     text={initials}
     tint={profileColor}
@@ -242,8 +289,8 @@
 
     <!--
       Row buttons follow the pattern the card always had: a <span aria-hidden> with onmousedown and
-      NO tabindex. A focusable descendant of role="tab" is an axe nested-interactive finding, and axe
-      counts tabindex="-1" as focusable. Keyboard users have Delete on the row and the context menu.
+      NO tabindex. A focusable descendant of a treeitem is an axe nested-interactive finding, and axe
+      counts tabindex="-1" as focusable. Keyboard users have Delete on the row and Shift+F10 for the menu (the tree's keys).
       Hidden with opacity, not display, so a forced click (resetAppState) still has a box to hit.
     -->
     <span class="acts">
@@ -333,6 +380,27 @@
   .card.drop-above::after { top: -2px; }
   .card.drop-below::after { bottom: -2px; }
 
+  .chev {
+    flex: none;
+    width: 14px;
+    height: 22px;
+    margin-right: -4px;
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+    border-radius: 3px;
+    transition: transform 0.12s;
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  .chev:not(.none):hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
   .card.collapsed {
     justify-content: center;
     min-height: 36px;
@@ -413,6 +481,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .acts { transition: none; }
+    .acts, .chev { transition: none; }
   }
 </style>

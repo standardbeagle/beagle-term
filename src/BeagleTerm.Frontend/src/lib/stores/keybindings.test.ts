@@ -143,7 +143,7 @@ describe('keybindings — KEYMAP integrity', () => {
       return `${m.c ? 'c' : ''}${m.s ? 's' : ''}${m.a ? 'a' : ''}${m.mm ? 'm' : ''}:${key}`;
     };
 
-    for (const context of ['global', 'tree'] as const) {
+    for (const context of ['global', 'tree', 'rail'] as const) {
       const seen = new Map<string, string>();
       for (const b of KEYMAP[context]) {
         const s = sig(b.keys);
@@ -153,5 +153,37 @@ describe('keybindings — KEYMAP integrity', () => {
         seen.set(s, b.keys);
       }
     }
+  });
+});
+
+describe('keybindings — the rail context (spec §5.1)', () => {
+  it('maps the tree keys and the destructive keys to rail actions', () => {
+    expect(keybindingsStore.matchRailAction(kev({ key: 'ArrowDown' }))).toBe('rail:next');
+    expect(keybindingsStore.matchRailAction(kev({ key: 'Enter' }))).toBe('rail:open');
+    expect(keybindingsStore.matchRailAction(kev({ key: 'Enter', ctrl: true }))).toBe('rail:open-stay');
+    expect(keybindingsStore.matchRailAction(kev({ key: 'w', ctrl: true }))).toBe('rail:close');
+    expect(keybindingsStore.matchRailAction(kev({ key: 'Delete' }))).toBe('rail:close');
+    expect(keybindingsStore.matchRailAction(kev({ key: 'ArrowUp', ctrl: true, shift: true }))).toBe('rail:move-up');
+  });
+
+  it('swallows Ctrl+arrows so they never switch desktops from inside the rail', () => {
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      expect(keybindingsStore.matchRailAction(kev({ key, ctrl: true }))).toBe('rail:consume');
+    }
+  });
+
+  it('leaves the global keys that stay global while the rail has focus', () => {
+    for (const e of [kev({ key: 'Tab', ctrl: true }), kev({ key: '1', ctrl: true }), kev({ key: 't', ctrl: true }), kev({ key: 'b', ctrl: true })]) {
+      expect(keybindingsStore.matchRailAction(e)).toBeNull();
+    }
+  });
+
+  it('binds Ctrl+Shift+B globally, distinct from Ctrl+B', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'B', ctrl: true, shift: true }))).toBe('rail:focus-toggle');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBe('sidebar:toggle-collapse');
+  });
+
+  it('lists no swallowed key in the help overlay', () => {
+    expect(keybindingsStore.getRailBindings().some((b) => b.action === 'rail:consume')).toBe(false);
   });
 });

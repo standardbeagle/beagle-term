@@ -59,6 +59,8 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { railStore } from '$lib/stores/rail.svelte';
+  import { routeRailKey } from '$lib/utils/rail-keys';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
@@ -316,12 +318,44 @@
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
+      case 'rail:focus-toggle': toggleRailFocus(); break;
       case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
     }
     if (action.startsWith('desktop:switch-')) {
       const n = parseInt(action.split('-')[1], 10);
       desktopStore.setActiveDesktopByIndex(n);
     }
+  }
+
+  // --- The rail and the work surface (spec v11 §5.1 Rule 3) ---
+  /** Back from the rail to where the user came from, else this desktop's command input. */
+  function leaveRail() {
+    const back = railStore.takeReturn();
+    if (back) back.focus();
+    else terminalRef?.focusInput();
+  }
+
+  /** Ctrl+Shift+B: into the rail, remembering where from; from the rail, back there. */
+  function toggleRailFocus() {
+    if (sidebarRef?.hasRailFocus()) {
+      leaveRail();
+      return;
+    }
+    railStore.rememberReturn(document.activeElement as HTMLElement | null);
+    sidebarRef?.focusRail();
+  }
+
+  /**
+   * Enter on a rail row (or a click on one): the desktop it opened is where the keyboard goes
+   * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
+   * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
+   */
+  function focusWork() {
+    railStore.rememberReturn(null);
+    void tick().then(() => {
+      terminalRef?.focusInput();
+      if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
+    });
   }
 
   // --- Insert a command from an agent chat (OverlayStack backgrounds the originating chat) ---
@@ -515,6 +549,20 @@
       }
 
       const action = keybindingsStore.processKeyEvent(event);
+      // The rail's keys first while focus is on a rail row (§5.1): Ctrl+W on a child row must
+      // never reach "close the active desktop". In the rail's rename field Ctrl+W does nothing and
+      // Ctrl+arrows keep moving by word.
+      const route = routeRailKey(
+        event.target as Element | null,
+        event,
+        keybindingsStore.matchRailAction(event),
+        action
+      );
+      if (route === 'rail' || route === 'native') return;
+      if (route === 'swallow') {
+        event.preventDefault();
+        return;
+      }
       if (action !== null) {
         event.preventDefault();
         event.stopPropagation();
@@ -616,7 +664,12 @@
 <div class="app">
   <StoreDebug />
   <div class="content">
-    <DesktopSidebar bind:this={sidebarRef} onAttachSession={() => { showAttachSessionDialog = true; }} />
+    <DesktopSidebar
+      bind:this={sidebarRef}
+      onAttachSession={() => { showAttachSessionDialog = true; }}
+      onFocusWork={focusWork}
+      onLeaveRail={leaveRail}
+    />
     <main class="main">
       <!--
         The restore surface. It renders above the tabs so the blank-window case — no layout ever

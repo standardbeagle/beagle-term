@@ -1,16 +1,13 @@
 <script lang="ts">
-  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { uriHost } from '$lib/utils/source';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
-  import { attentionStore } from '$lib/stores/attention.svelte';
+  import { railStore } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
-  import DesktopRow, { type DesktopRowHost } from './rail/DesktopRow.svelte';
+  import DesktopTree from './rail/DesktopTree.svelte';
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
@@ -18,9 +15,7 @@
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
-  import type { Desktop } from '$lib/types/desktop';
   import { buildDesktopMenu, remoteSessionManagerIdsOf } from '$lib/utils/desktop-menu';
-  import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import {
     RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH,
     RAIL_DEFAULT_WIDTH as DEFAULT_WIDTH,
@@ -41,9 +36,14 @@
 
   interface Props {
     onAttachSession?: () => void;
+    /** Put focus on the work surface (Enter on a rail row, §5.1 Rule 3). */
+    onFocusWork?: () => void;
+    /** Esc in the rail: back to where focus came from. */
+    onLeaveRail?: () => void;
   }
 
-  let { onAttachSession }: Props = $props();
+  let { onAttachSession, onFocusWork, onLeaveRail }: Props = $props();
+  let tree: DesktopTree | undefined = $state();
 
   let collapsed = $state(false);
   let sidebarWidth = $state(DEFAULT_WIDTH);
@@ -58,62 +58,6 @@
   let newBtnEl: HTMLButtonElement | undefined = $state();
   let lens = $state('sessions');
 
-  let dragFromIndex = $state<number | null>(null);
-  let dropTargetIndex = $state<number | null>(null);
-  let dropPosition = $state<'above' | 'below' | null>(null);
-
-  function handleCardDragStart(e: DragEvent, index: number) {
-    dragFromIndex = index;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(index));
-    }
-  }
-
-  function handleCardDragOver(e: DragEvent, index: number) {
-    if (dragFromIndex === null) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const midY = rect.top + rect.height / 2;
-    const pos = e.clientY < midY ? 'above' : 'below';
-
-    dropTargetIndex = index;
-    dropPosition = pos;
-  }
-
-  function handleCardDragLeave() {
-    dropTargetIndex = null;
-    dropPosition = null;
-  }
-
-  function handleCardDrop(e: DragEvent, index: number) {
-    e.preventDefault();
-    if (dragFromIndex === null) return;
-
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const midY = rect.top + rect.height / 2;
-    let toIndex = e.clientY < midY ? index : index + 1;
-
-    if (dragFromIndex < toIndex) toIndex--;
-    if (toIndex < 0) toIndex = 0;
-    if (toIndex >= desktopStore.desktops.length) toIndex = desktopStore.desktops.length - 1;
-
-    desktopStore.reorderDesktops(dragFromIndex, toIndex);
-    dragFromIndex = null;
-    dropTargetIndex = null;
-    dropPosition = null;
-  }
-
-  function handleCardDragEnd() {
-    dragFromIndex = null;
-    dropTargetIndex = null;
-    dropPosition = null;
-  }
-
   const hasProfiles = $derived(sessionStore.profiles.length > 0);
 
   function handleNewClick() {
@@ -122,24 +66,6 @@
     } else {
       desktopStore.createDesktop();
     }
-  }
-
-  /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
-  function getDesktopConnectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string } {
-    for (const proc of desktop.processes) {
-      const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
-      const kind = sm?.connectionKind ?? 'local';
-      if (kind === 'local') continue;
-      const hostName = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
-      const profile = proc.connectionProfileId
-        ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
-        : undefined;
-      return {
-        host: { label: hostName || kind, title: hostName ? `${kind} ${hostName}` : kind, color: profile?.color },
-        color: profile?.color
-      };
-    }
-    return {};
   }
 
   // Any connected session manager — local included, despite the name (today's behaviour). A plain
@@ -254,6 +180,16 @@
   export function toggleCollapse() {
     collapsed = !collapsed;
   }
+
+  /** Ctrl+Shift+B: focus the rail's last focused row (or the active desktop's). */
+  export function focusRail(): boolean {
+    return tree?.focusRail() ?? false;
+  }
+
+  /** Focus is on one of the rail's rows. */
+  export function hasRailFocus(): boolean {
+    return tree?.hasFocus() ?? false;
+  }
 </script>
 
 <!--
@@ -315,73 +251,36 @@
           {/if}
         </div>
       {/if}
-      <!--
-        role="tablist" is required: each DesktopRow is a role="tab", and a tab without a tablist
-        parent is an axe-core critical (aria-required-parent) — assistive tech cannot announce
-        "tab 2 of 4" without the owning list. Tree roles arrive with child rows (§5.3).
-        It holds tabs and nothing else (aria-required-children): the empty state and the not-open
-        list sit beside it in the panel, which is what scrolls. With no rows yet it is aria-busy.
-      -->
-      <div
-        class="sidebar-cards tab-bar"
-        role="tablist"
-        aria-label="Desktops"
-        aria-orientation="vertical"
-        aria-busy={desktopStore.desktops.length === 0}
-      >
-        {#each desktopStore.desktops as desktop, idx (desktop.id)}
-          {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
-          {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
-          {@const isActive = desktop.id === desktopStore.activeDesktopId}
-          {@const executing = desktopStore.isDesktopExecuting(desktop.id)}
-          {@const desktopHasError = desktopStore.hasDesktopError(desktop.id)}
-          {@const unreadCount = desktopStore.getDesktopUnreadCount(desktop.id)}
-          {@const urgency = attentionStore.urgencyFor(desktop.id)}
-          {@const connInfo = getDesktopConnectionInfo(desktop)}
-          {@const connection = desktopConnectionIndicator(hasRemote, worstState)}
-          {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
-          {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
-          {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
-          <DesktopRow
-            {desktop}
-            {isActive}
-            {collapsed}
-            {executing}
-            hasError={desktopHasError}
-            needsInput={urgency === 'needs-input'}
-            hasNews={urgency === 'news'}
-            {unreadCount}
-            canClose={desktopStore.desktops.length > 1}
-            connectionIndicator={connection}
-            host={hasRemote && connInfo.host ? { ...connInfo.host, state: connection } : undefined}
-            profileColor={connInfo.color}
-            gitBranch={isActive ? fgEnv?.gitBranch : undefined}
-            cwd={isActive
-              ? collapseHome(
-                  sessionManagerStore.getCwd(fgProc?.sessionManagerId),
-                  fgSm?.env?.home ?? fgEnv?.home,
-                  isCaseInsensitivePlatform(fgSm?.env?.platform ?? fgEnv?.platform),
-                ) || undefined
-              : undefined}
-            renameRequested={renamingDesktopId === desktop.id}
-            onActivate={() => { desktopStore.setActiveDesktop(desktop.id); attentionStore.clearDesktop(desktop.id); }}
-            onClose={() => desktopStore.closeDesktop(desktop.id)}
-            onRename={(newName) => desktopStore.renameDesktop(desktop.id, newName)}
-            onRenameHandled={() => { renamingDesktopId = null; }}
-            onContextMenu={(e) => handleDesktopContextMenu(e, desktop.id)}
-            dragging={dragFromIndex === idx}
-            dropPosition={dropTargetIndex === idx ? dropPosition : null}
-            onDragStart={(e) => handleCardDragStart(e, idx)}
-            onDragOver={(e) => handleCardDragOver(e, idx)}
-            onDragLeave={handleCardDragLeave}
-            onDrop={(e) => handleCardDrop(e, idx)}
-            onDragEnd={handleCardDragEnd}
-          />
-        {/each}
-      </div>
+      <DesktopTree
+        bind:this={tree}
+        {collapsed}
+        {renamingDesktopId}
+        onRenameRequest={(id) => { renamingDesktopId = id; }}
+        onDesktopMenu={handleDesktopContextMenu}
+        {onFocusWork}
+        onLeave={onLeaveRail}
+      />
 
       <NotOpenSection {collapsed} />
     </div>
+    <!--
+      Slot A (§4.1): the close toast with its Undo, or a one-time key notice. Above the footer so
+      it never covers a row; gone after 5s. Read aloud through the live region below, not here.
+    -->
+    {#if railStore.toast && !collapsed}
+      {@const t = railStore.toast}
+      <div class="rail-toast" data-testid="rail-toast" data-kind={t.kind}>
+        <span class="rail-toast-text">{t.text}</span>
+        {#if t.undo}
+          <button type="button" class="rail-toast-btn" onclick={() => t.undo?.()}>Undo</button>
+        {/if}
+        <button type="button" class="rail-toast-x" aria-label="Dismiss" onclick={() => railStore.dismissToast()}>
+          <RailIcon name="x" size={10} />
+        </button>
+      </div>
+    {/if}
+    <!-- The rail's one live region (§5.3): toasts and notices, announced once. -->
+    <div class="sr-only" role="status" aria-live="polite" data-testid="rail-live">{railStore.announcement}</div>
     <div class="sidebar-footer">
       <button
         type="button"
@@ -588,6 +487,79 @@
 
   .sidebar-retry:hover {
     background: var(--surface-hover);
+  }
+
+  .rail-toast {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 8px;
+    padding: 6px 6px 6px 10px;
+    border-radius: 6px;
+    background: var(--surface-overlay);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
+    font-size: var(--fs-meta);
+    line-height: 1.35;
+  }
+
+  .rail-toast-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .rail-toast-btn {
+    flex: none;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .rail-toast-btn:hover {
+    background: var(--surface-hover);
+  }
+
+  .rail-toast-x {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .rail-toast-x:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .rail-toast-btn:focus-visible,
+  .rail-toast-x:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .resize-handle {

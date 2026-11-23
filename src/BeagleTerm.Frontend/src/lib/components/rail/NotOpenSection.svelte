@@ -14,6 +14,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostDesktopsStore, connectedHostUris } from '$lib/stores/host-desktops.svelte';
   import { uriHost } from '$lib/utils/source';
+  import { closedSummaryPhrases } from '$lib/utils/rail-nodes';
   import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
 
   interface Props {
@@ -177,7 +178,9 @@
                   {:else if failure}
                     <span class="detached-failed" title={failure}>Couldn't attach · {failure}</span>
                   {:else}
-                    {d.processCount} {d.processCount === 1 ? 'process' : 'processes'} · {describeAge(d.detachedAt)}
+                    {@const was = closedSummaryPhrases(d.closeSummary)}
+                    <!-- What was running when it closed (§4.3), else how much it holds. -->
+                    closed {describeAge(d.detachedAt)} · {was.length > 0 ? was.join(' · ') : `${d.processCount} ${d.processCount === 1 ? 'process' : 'processes'}`}
                   {/if}
                 </span>
               </button>

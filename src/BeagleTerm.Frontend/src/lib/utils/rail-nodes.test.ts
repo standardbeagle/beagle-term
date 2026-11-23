@@ -10,6 +10,11 @@ import {
   isBlockedNode,
   leafStatus,
   visibleChildren,
+  shortAge,
+  aggregatePhrases,
+  nodeAccessibleName,
+  nodeSince,
+  EMPTY_AGGREGATE,
   type ChatFacts,
   type DesktopNodeInput,
   type RailNode,
@@ -277,5 +282,41 @@ describe('close copy', () => {
     expect(closedSummaryPhrases({ live: { agent: 1 }, blocked: {} })).toEqual(['1 agent was working']);
     expect(closedSummaryPhrases({ live: { agent: 1 }, blocked: { terminal: 2 } })).toEqual(['1 agent was working', '2 were waiting on you']);
     expect(closedSummaryPhrases(null)).toEqual([]);
+  });
+});
+
+describe('row text (§5.3, §7.4)', () => {
+  it('shortAge is never finer than a minute', () => {
+    const t = 1_000_000_000;
+    expect(shortAge(t, t + 20_000)).toBe('now');
+    expect(shortAge(t, t + 4 * 60_000)).toBe('4m');
+    expect(shortAge(t, t + 2 * 3600_000 + 5)).toBe('2h');
+    expect(shortAge(t, t + 3 * 86400_000)).toBe('3d');
+    expect(shortAge(t + 1000, t)).toBe('now');
+  });
+
+  it('aggregatePhrases counts what the desktop row says aloud', () => {
+    expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual([]);
+    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, failed: 1, disconnected: 0, unverified: 1 }))
+      .toEqual(['2 need you', '1 working', '1 failed', "1 can't be verified"]);
+    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, failed: 0, disconnected: 0, unverified: 0 }))
+      .toEqual(['1 needs you']);
+  });
+
+  it('a child names what it is, its state, its failure and what Enter does', () => {
+    const { nodes } = buildDesktopNodes(input({ structure: structure(proc('p1', { name: 'npm test' })) }));
+    const n = nodes[0];
+    expect(nodeAccessibleName(n, null)).toBe('npm test, shell. Enter to open.');
+    const failed = { ...n, lastFailure: { exit: 1, reason: 'exit' } } as RailNode;
+    expect(nodeAccessibleName(failed, '4m')).toBe('npm test, shell, last command failed, exit 1, 4m. Enter to open.');
+    const needs = { ...n, status: 'needs', hostLabel: 'devbox' } as RailNode;
+    expect(nodeAccessibleName(needs, 'now')).toBe('npm test, shell, needs you, on devbox. Enter to open.');
+  });
+
+  it('a blocked child is aged from when it started waiting', () => {
+    const { nodes } = buildDesktopNodes(input({ structure: structure(proc('p1')) }));
+    const base = nodes[0];
+    expect(nodeSince({ ...base, status: 'needs', blockedSince: 50, startedAt: 10 } as RailNode)).toBe(50);
+    expect(nodeSince({ ...base, status: 'working', blockedSince: 50, startedAt: 10 } as RailNode)).toBe(10);
   });
 });

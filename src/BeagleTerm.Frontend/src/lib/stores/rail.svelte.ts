@@ -1,0 +1,208 @@
+/**
+ * The rail's own UI state (spec v11 §8): which desktops are expanded, which row has focus, where
+ * focus came from, and the transient slot (A) — the Undo / Close toast and the one-time key
+ * notices. Also the app's one `railGraph`, wired to the app's stores.
+ *
+ * None of this is in the DOM (no-dom-state): the Sessions lens can unmount when another lens is
+ * selected and the rail can be collapsed, and expansion and the last focused row survive both.
+ */
+import { SvelteSet } from 'svelte/reactivity';
+import { flushSync } from 'svelte';
+import { connectRailGraph, createRailGraph, type RailGraph, type RailGraphSources } from './rail-graph.svelte';
+import { railSources } from './rail-sources';
+import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
+import { connectionStore, processConnectionKey } from './connection.svelte';
+import { taskStore } from './tasks.svelte';
+import { widgetPanelStore } from './widget-panels.svelte';
+import { interruptions } from './interruptions.svelte';
+import { turnIndex } from './turn-index.svelte';
+import { processActivity } from './process-activity.svelte';
+import type { DesktopProcess } from '$lib/types/desktop';
+import type { ChatSlotLike } from './rail-graph.svelte';
+import { closeToastText } from '$lib/utils/rail-nodes';
+import { createActivityClock } from './activity-clock.svelte';
+
+/**
+ * The clock child-row ages are read against. Ages are minutes at their finest, so it ticks every
+ * 30s, and only while a tree that shows children holds it (reference counted, paused when hidden).
+ */
+export const railClock = createActivityClock(30_000);
+
+/** The app's stores, as the graph reads them. */
+export function appRailSources(): RailGraphSources {
+  return {
+    desktops: () => desktopStore.desktops,
+    hostOf: (p) => {
+      const proc = p as DesktopProcess;
+      const key = processConnectionKey(proc);
+      if (key === 'local') return { key, label: null };
+      const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+      return { key, label: sm?.hostLabel ?? proc.source?.hostname ?? null };
+    },
+    tasksByDesktop: () => taskStore.byDesktop,
+    panelsByDesktop: () => widgetPanelStore.byDesktop,
+    interruptions: () => interruptions.interruptions,
+    stillLost: (sessionId, reason) => interruptions.reasonFor(sessionId) === reason,
+    connectionStates: () => connectionStore.connectionStates,
+    olderServer: (key) => !!connectionStore.getOlderServer(key),
+    turns: () => turnIndex.allByDesktop(),
+    chatSlots: () => railSources.allSlots() as Iterable<readonly [string, readonly ChatSlotLike[]]>,
+    activity: () => processActivity.allStatusCells(),
+    failures: () => turnIndex.allOutcomes()
+  };
+}
+
+let graph: RailGraph | null = null;
+
+/**
+ * The app's rail graph, created on first use (the sidebar's script) and kept for the life of the
+ * page. Never created during a template read: it writes its cells as it is built.
+ */
+export function railGraph(): RailGraph {
+  if (!graph) {
+    graph = createRailGraph(appRailSources());
+    connectRailGraph(graph);
+  }
+  return graph;
+}
+
+// --- Rows, focus, the transient slot -----------------------------------------------------------
+
+/** A focusable row: a desktop (`desktop:<id>`), a child node (its node key), or "+n more". */
+export type RailRowKey = string;
+
+export const desktopRowKey = (desktopId: string): RailRowKey => `desktop:${desktopId}`;
+export const moreRowKey = (desktopId: string): RailRowKey => `more:${desktopId}`;
+
+export interface RailToast {
+  id: number;
+  text: string;
+  /** Close toasts offer Undo; key notices do not. */
+  undo?: () => void;
+  kind: 'close' | 'notice';
+}
+
+const TOAST_MS = 5000;
+
+function createRailStore() {
+  const expanded = new SvelteSet<string>();
+  /** Desktops whose "+ n more" was opened. */
+  const showAll = new SvelteSet<string>();
+  let focusedKey = $state<RailRowKey | null>(null);
+  let toast = $state<RailToast | null>(null);
+  let announcement = $state('');
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let toastSeq = 0;
+  /** The last rail act that Ctrl+Z can take back. */
+  let lastUndo: (() => void) | null = null;
+  /** Keys whose "does nothing here" notice was already given this session (§5.1). */
+  const announcedKeys = new Set<string>();
+  /** Where Ctrl+Shift+B returns to when it leaves the rail. Not state: nothing renders it. */
+  let returnTo: HTMLElement | null = null;
+
+  function showToast(next: Omit<RailToast, 'id'>) {
+    if (toastTimer) clearTimeout(toastTimer);
+    const id = ++toastSeq;
+    toast = { ...next, id };
+    announcement = next.text;
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      if (toast?.id === id) {
+        toast = null;
+        flushSync();
+      }
+    }, TOAST_MS);
+  }
+
+  function dismissToast() {
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = null;
+    toast = null;
+  }
+
+  // Every close, whichever path closed it, names the desktop and what kept running (§4.3).
+  railSources.onClosed((note) => {
+    const undo = () => {
+      dismissToast();
+      void desktopStore.reattachDesktop(note.id);
+    };
+    lastUndo = undo;
+    showToast({ kind: 'close', text: closeToastText(note.name, note.summary), undo });
+    flushSync();
+  });
+
+  return {
+    isExpanded: (desktopId: string) => expanded.has(desktopId),
+    setExpanded(desktopId: string, open: boolean) {
+      if (open) expanded.add(desktopId);
+      else expanded.delete(desktopId);
+    },
+    toggleExpanded(desktopId: string) {
+      if (expanded.has(desktopId)) expanded.delete(desktopId);
+      else expanded.add(desktopId);
+    },
+    isShowingAll: (desktopId: string) => showAll.has(desktopId),
+    showAllOf(desktopId: string) {
+      showAll.add(desktopId);
+    },
+
+    get focusedKey() {
+      return focusedKey;
+    },
+    /** The row with the roving tab stop; survives lens switches and collapse. */
+    setFocused(key: RailRowKey | null) {
+      focusedKey = key;
+    },
+
+    get toast() {
+      return toast;
+    },
+    dismissToast,
+    get announcement() {
+      return announcement;
+    },
+
+    /**
+     * A familiar destructive key was consumed on a row it does not apply to. Says so once per key
+     * per session, then stays silent (§5.1: a key that does nothing reads as a hang).
+     */
+    noteConsumedKey(keyName: string, sentence: string) {
+      if (announcedKeys.has(keyName)) return;
+      announcedKeys.add(keyName);
+      showToast({ kind: 'notice', text: sentence });
+    },
+
+    /** Ctrl+Z on the rail: takes back the last rail act. False when there is none. */
+    undoLast(): boolean {
+      const undo = lastUndo;
+      if (!undo) return false;
+      lastUndo = null;
+      undo();
+      return true;
+    },
+
+    rememberReturn(el: HTMLElement | null) {
+      returnTo = el;
+    },
+    takeReturn(): HTMLElement | null {
+      const el = returnTo;
+      returnTo = null;
+      return el && el.isConnected ? el : null;
+    },
+
+    /** Test seam. */
+    reset() {
+      expanded.clear();
+      showAll.clear();
+      focusedKey = null;
+      dismissToast();
+      announcement = '';
+      lastUndo = null;
+      announcedKeys.clear();
+      returnTo = null;
+    }
+  };
+}
+
+export const railStore = createRailStore();

@@ -15,6 +15,9 @@
  *  - `tree` — directory-tree / object-navigator keyboard navigation, dispatched
  *    locally by ObjectTable. Bare keys (arrows, Enter, Home/End) so they never
  *    collide with the modifier-driven global tier.
+ *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
+ *    row: App.svelte's capture listener yields to it, so a destructive global key (Ctrl+W) acts
+ *    on the focused row's own type or does nothing — never on "the active desktop".
  *
  * To add or rebind a command: edit {@link KEYMAP}. The matcher, the help
  * overlay, and any consumer pick it up automatically.
@@ -50,6 +53,7 @@ export type KeybindingAction =
   | 'desktop:kill-all'
   // Sidebar
   | 'sidebar:toggle-collapse'
+  | 'rail:focus-toggle'
   // Command input
   | 'command:focus'
   // General
@@ -83,9 +87,33 @@ export type TreeAction =
   | 'tree:info'
   | 'tree:menu';
 
-export type KeyContext = 'global' | 'tree' | 'blocks';
+/**
+ * The rail's row keys (context: `rail`). Rule 1 (§5.1): each acts on the focused row's own type
+ * or does nothing; `rail:consume` is a key the rail swallows so it cannot fall through to a
+ * global binding (Ctrl+arrows would otherwise switch desktops from inside the rail).
+ */
+export type RailAction =
+  | 'rail:next'
+  | 'rail:prev'
+  | 'rail:first'
+  | 'rail:last'
+  | 'rail:expand'
+  | 'rail:collapse'
+  | 'rail:open'
+  | 'rail:open-stay'
+  | 'rail:toggle'
+  | 'rail:close'
+  | 'rail:rename'
+  | 'rail:move-up'
+  | 'rail:move-down'
+  | 'rail:undo'
+  | 'rail:menu'
+  | 'rail:leave'
+  | 'rail:consume';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction> {
+export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
@@ -119,6 +147,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
     tier: 1 as const,
   })),
   { keys: 'Ctrl+B', action: 'sidebar:toggle-collapse', description: 'Toggle sidebar collapse', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+B', action: 'rail:focus-toggle', description: 'Move focus to the rail and back to where you were', context: 'global', tier: 1 },
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
 
   // Tier 2: Shift+Alt
@@ -183,15 +212,48 @@ const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
   { keys: 'Shift+F10', action: 'tree:menu', description: 'Open the action menu', context: 'tree' },
 ];
 
+/**
+ * The rail's trees (§5.1). Ctrl+Tab, Ctrl+1..9, Ctrl+T and Ctrl+B are deliberately absent: they
+ * stay global while the rail has focus.
+ */
+const RAIL_BINDINGS: KeyBinding<RailAction>[] = [
+  { keys: 'Down', action: 'rail:next', description: 'Next row', context: 'rail' },
+  { keys: 'Up', action: 'rail:prev', description: 'Previous row', context: 'rail' },
+  { keys: 'Home', action: 'rail:first', description: 'First row', context: 'rail' },
+  { keys: 'End', action: 'rail:last', description: 'Last row', context: 'rail' },
+  { keys: 'Right', action: 'rail:expand', description: 'Expand, then go to the first child', context: 'rail' },
+  { keys: 'Left', action: 'rail:collapse', description: 'Collapse, then go to the parent', context: 'rail' },
+  { keys: 'Enter', action: 'rail:open', description: 'Open it and go there', context: 'rail' },
+  { keys: 'Ctrl+Enter', action: 'rail:open-stay', description: 'Open it and stay in the rail', context: 'rail' },
+  { keys: 'Space', action: 'rail:toggle', description: 'Expand / collapse a desktop; open a child', context: 'rail' },
+  { keys: 'Ctrl+W', action: 'rail:close', description: 'Close the focused desktop (nothing on other rows)', context: 'rail' },
+  { keys: 'Delete', action: 'rail:close', description: 'Close the focused desktop (nothing on other rows)', context: 'rail' },
+  { keys: 'F2', action: 'rail:rename', description: 'Rename the focused desktop', context: 'rail' },
+  { keys: 'Ctrl+Shift+Up', action: 'rail:move-up', description: 'Move the focused desktop up', context: 'rail' },
+  { keys: 'Ctrl+Shift+Down', action: 'rail:move-down', description: 'Move the focused desktop down', context: 'rail' },
+  { keys: 'Ctrl+Z', action: 'rail:undo', description: 'Undo the last rail act', context: 'rail' },
+  { keys: 'Shift+F10', action: 'rail:menu', description: 'Row menu', context: 'rail' },
+  { keys: 'Menu', action: 'rail:menu', description: 'Row menu', context: 'rail' },
+  { keys: 'Ctrl+.', action: 'rail:menu', description: 'Row menu', context: 'rail' },
+  { keys: 'Esc', action: 'rail:leave', description: 'Back to where you were', context: 'rail' },
+  // Panes are not moved from the rail, and the rail never switches desktops behind its focus.
+  { keys: 'Ctrl+Left', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
+  { keys: 'Ctrl+Right', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
+  { keys: 'Ctrl+Up', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
+  { keys: 'Ctrl+Down', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
+];
+
 /** All bindings, by context. */
 export const KEYMAP: {
   global: KeyBinding<KeybindingAction>[];
   tree: KeyBinding<TreeAction>[];
   blocks: KeyBinding<BlockAction>[];
+  rail: KeyBinding<RailAction>[];
 } = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
   blocks: BLOCK_BINDINGS,
+  rail: RAIL_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -254,10 +316,11 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  rail: new Map(RAIL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
 };
 
 function createKeybindingsStore() {
@@ -269,6 +332,11 @@ function createKeybindingsStore() {
   /** Match a keyboard event against the `tree` context. */
   function matchTreeAction(event: KeyboardEvent): TreeAction | null {
     return (COMPILED.tree.get(eventSignature(event)) as TreeAction) ?? null;
+  }
+
+  /** Match a keyboard event against the `rail` context (a focused rail row). */
+  function matchRailAction(event: KeyboardEvent): RailAction | null {
+    return (COMPILED.rail.get(eventSignature(event)) as RailAction) ?? null;
   }
 
   /** Match a keyboard event against the `blocks` context (a focused history block). */
@@ -295,6 +363,11 @@ function createKeybindingsStore() {
     return TREE_BINDINGS;
   }
 
+  /** The rail's keys for the help overlay, minus the swallowed ones (they do nothing to show). */
+  function getRailBindings(): KeyBinding<RailAction>[] {
+    return RAIL_BINDINGS.filter((b) => b.action !== 'rail:consume');
+  }
+
   /** Look up the display combo (e.g. `Ctrl+/`) bound to an action, if any. */
   function getKeysForAction(action: KeybindingAction | TreeAction): string | null {
     return (
@@ -307,11 +380,13 @@ function createKeybindingsStore() {
   return {
     processKeyEvent,
     matchTreeAction,
+    matchRailAction,
     matchBlockAction,
     getBlockBindings,
     getBindings,
     getBindingsByTier,
     getTreeBindings,
+    getRailBindings,
     getKeysForAction,
   };
 }

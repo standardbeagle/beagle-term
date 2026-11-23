@@ -21,6 +21,7 @@
     { title: 'Advanced', badge: 'Ctrl+Alt', bindings: keybindingsStore.getBindingsByTier(3) },
     { title: 'General', badge: '', bindings: keybindingsStore.getBindingsByTier(4) },
     { title: 'Directory Tree / Object Navigator', badge: 'when focused', bindings: keybindingsStore.getTreeBindings() },
+    { title: 'Rail', badge: 'Ctrl+Shift+B to enter', bindings: keybindingsStore.getRailBindings() },
   ];
 
   let query = $state('');

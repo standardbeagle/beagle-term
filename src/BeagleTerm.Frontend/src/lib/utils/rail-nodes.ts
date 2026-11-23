@@ -555,3 +555,62 @@ export function closedSummaryPhrases(summary: DesktopCloseSummary | null | undef
   }
   return out;
 }
+
+// --- Row text ------------------------------------------------------------------------------------
+
+/** A row's age at the coarsest useful precision: "now", "4m", "2h", "3d" (§7.4: ages are never cut). */
+export function shortAge(sinceMs: number, nowMs: number): string {
+  const minutes = Math.floor(Math.max(0, nowMs - sinceMs) / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/** The time a row's age is measured from: how long it has waited on you, else how long it has run. */
+export function nodeSince(n: RailNode): number | undefined {
+  return n.status === 'needs' ? (n.blockedSince ?? n.startedAt) : n.startedAt;
+}
+
+const KIND_WORD: Record<RailNodeKind, string> = {
+  process: 'shell',
+  terminal: 'terminal',
+  agent: 'agent',
+  task: 'task',
+  panel: 'panel'
+};
+
+/** "last command failed", then "exit 1" when the process said (a tile never carries this). */
+export function lastFailurePhrases(n: RailNode): string[] {
+  if (n.kind !== 'process' || !n.lastFailure) return [];
+  return n.lastFailure.exit !== undefined ? ['last command failed', `exit ${n.lastFailure.exit}`] : ['last command failed'];
+}
+
+/**
+ * A child row's accessible name (§5.3): what it is, its state, where, how long, and what Enter
+ * does. "npm test, terminal, needs you, on devbox, 4m. Enter to open."
+ */
+export function nodeAccessibleName(n: RailNode, age: string | null): string {
+  const kind = n.kind === 'process' && n.tile ? 'terminal' : n.kind === 'agent' && n.detail ? `${n.detail} agent` : KIND_WORD[n.kind];
+  const parts = [
+    n.title,
+    kind,
+    STATUS_WORD[n.status] || null,
+    ...lastFailurePhrases(n),
+    n.hostLabel ? `on ${n.hostLabel}` : null,
+    age && age !== 'now' ? age : null
+  ].filter(Boolean);
+  return `${parts.join(', ')}. Enter to open.`;
+}
+
+/** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
+export function aggregatePhrases(a: NodeAggregate): string[] {
+  const out: string[] = [];
+  if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
+  if (a.working > 0) out.push(`${a.working} working`);
+  if (a.failed > 0) out.push(`${a.failed} failed`);
+  if (a.disconnected > 0) out.push(`${a.disconnected} disconnected`);
+  if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);
+  return out;
+}
