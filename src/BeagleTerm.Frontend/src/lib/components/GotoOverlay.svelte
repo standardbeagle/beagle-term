@@ -23,11 +23,13 @@
     onClose: () => void;
     /** States to start filtered to; empty or absent shows every terminal. */
     initialStates?: GotoState[];
+    /** Text to start with: the rail filter's query when its no-match state hands over (§4.4). */
+    initialQuery?: string;
   }
 
-  let { desktops, activeDesktopId, onGoto, onClose, initialStates = [] }: Props = $props();
+  let { desktops, activeDesktopId, onGoto, onClose, initialStates = [], initialQuery = '' }: Props = $props();
 
-  let query = $state('');
+  let query = $state(untrack(() => initialQuery));
   // Read once: the filter is the user's from then on, whatever the parent passes later.
   let states = $state<Set<GotoState>>(new Set(untrack(() => initialStates)));
   let selected = $state(0);

@@ -166,6 +166,15 @@ describe('keybindings — the rail context (spec §5.1)', () => {
     expect(keybindingsStore.matchRailAction(kev({ key: 'ArrowUp', ctrl: true, shift: true }))).toBe('rail:move-up');
   });
 
+  it('maps `/` to the filter on any layout, and Ctrl+/ stays the global command focus', () => {
+    expect(keybindingsStore.matchRailAction(kev({ key: '/' }))).toBe('rail:filter');
+    // German layout: `/` is Shift+7; the character decides, not the chord.
+    expect(keybindingsStore.matchRailAction(kev({ key: '/', shift: true }))).toBe('rail:filter');
+    expect(keybindingsStore.matchRailAction(kev({ key: '/', ctrl: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: '/', ctrl: true }))).toBe('command:focus');
+    expect(keybindingsStore.getRailBindings().some((b) => b.keys === '/' && b.action === 'rail:filter')).toBe(true);
+  });
+
   it('swallows Ctrl+arrows so they never switch desktops from inside the rail', () => {
     for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
       expect(keybindingsStore.matchRailAction(kev({ key, ctrl: true }))).toBe('rail:consume');

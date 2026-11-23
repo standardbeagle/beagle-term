@@ -149,7 +149,8 @@
   let showProcessPicker = $state(false);
   let showGoto = $state(false);
   let gotoStates = $state<GotoState[]>([]);
-  function openGoto(states: GotoState[]) { gotoStates = states; showGoto = true; }
+  let gotoQuery = $state('');
+  function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /** Straight to the next terminal that needs input, with no overlay; says so when nothing does. */
   function jumpToBlocked() {
     const desktop = desktopStore.activeDesktop;
@@ -669,6 +670,7 @@
       onAttachSession={() => { showAttachSessionDialog = true; }}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
+      onGoto={(q) => openGoto([], q)}
     />
     <main class="main">
       <!--
@@ -927,6 +929,7 @@
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
       initialStates={gotoStates}
+      initialQuery={gotoQuery}
       onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showGoto = false; }}
       onClose={() => { showGoto = false; }}
     />

@@ -109,6 +109,7 @@ export type RailAction =
   | 'rail:undo'
   | 'rail:menu'
   | 'rail:leave'
+  | 'rail:filter'
   | 'rail:consume';
 
 export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail';
@@ -236,6 +237,9 @@ const RAIL_BINDINGS: KeyBinding<RailAction>[] = [
   { keys: 'Menu', action: 'rail:menu', description: 'Row menu', context: 'rail' },
   { keys: 'Ctrl+.', action: 'rail:menu', description: 'Row menu', context: 'rail' },
   { keys: 'Esc', action: 'rail:leave', description: 'Back to where you were', context: 'rail' },
+  // The one printable key: the rail has no type-ahead, so `/` is free (§5.1). Matched on the
+  // character, not the key position — it is Shift+7 on a German layout.
+  { keys: '/', action: 'rail:filter', description: 'Filter this list', context: 'rail' },
   // Panes are not moved from the rail, and the rail never switches desktops behind its focus.
   { keys: 'Ctrl+Left', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
   { keys: 'Ctrl+Right', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
@@ -336,6 +340,9 @@ function createKeybindingsStore() {
 
   /** Match a keyboard event against the `rail` context (a focused rail row). */
   function matchRailAction(event: KeyboardEvent): RailAction | null {
+    // `/` is whatever chord types it on this layout (Shift+7 on German), so it is matched on the
+    // character; only Ctrl/Alt/Meta make it something else (Ctrl+/ is the global command focus).
+    if (event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey) return 'rail:filter';
     return (COMPILED.rail.get(eventSignature(event)) as RailAction) ?? null;
   }
 

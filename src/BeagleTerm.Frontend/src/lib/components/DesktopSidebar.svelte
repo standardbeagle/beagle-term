@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -11,6 +11,10 @@
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
+  import RailFilter from './rail/RailFilter.svelte';
+  import FilterResults from './rail/FilterResults.svelte';
+  import { filterResults } from '$lib/utils/rail-filter';
+  import { appFilterSources } from '$lib/stores/rail-filter-sources';
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
   import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
@@ -47,10 +51,42 @@
     onFocusWork?: () => void;
     /** Esc in the rail: back to where focus came from. */
     onLeaveRail?: () => void;
+    /** "Search everything in Go to…" from the filter's no-match state. */
+    onGoto?: (query: string) => void;
   }
 
-  let { onAttachSession, onFocusWork, onLeaveRail }: Props = $props();
+  let { onAttachSession, onFocusWork, onLeaveRail, onGoto }: Props = $props();
   let tree: DesktopTree | undefined = $state();
+  let filterField: RailFilter | undefined = $state();
+  let filterList: FilterResults | undefined = $state();
+
+  // Built here, at script time, so the filter's derived read below never creates it (it writes
+  // its cells as it is built).
+  railGraph();
+
+  // --- The filter (§5.2): the field under the header, the results in place of the lens ---------
+  const FILTER_LIST_ID = 'rail-filter-results';
+  const results = $derived(railStore.filtering ? (filterResults(appFilterSources(), railStore.filterQuery) ?? []) : null);
+
+  /** `/` on a row, or the pinned button: the field opens (the rail first, if it was collapsed). */
+  async function openFilter() {
+    if (collapsed) collapsed = false;
+    railStore.openFilter();
+    await tick();
+    filterField?.focus(true);
+  }
+
+  /** Esc on a result: the filter goes and focus lands on the lens's tab stop. */
+  async function clearFilterToLens() {
+    railStore.closeFilter();
+    await tick();
+    tree?.focusRail();
+  }
+
+  function filterDown() {
+    if (results && results.length > 0) filterList?.focusFirst();
+    else if (!railStore.filtering) tree?.focusRail();
+  }
 
   let collapsed = $state(false);
   let sidebarWidth = $state(DEFAULT_WIDTH);
@@ -227,12 +263,16 @@
 
   /** Ctrl+Shift+B: focus the rail's last focused row (or the active desktop's). */
   export function focusRail(): boolean {
+    if (railStore.filterOpen && filterField) {
+      filterField.focus();
+      return true;
+    }
     return tree?.focusRail() ?? false;
   }
 
-  /** Focus is on one of the rail's rows. */
+  /** Focus is on one of the rail's rows, the filter field, or a result. */
   export function hasRailFocus(): boolean {
-    return tree?.hasFocus() ?? false;
+    return !!(tree?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
   }
 </script>
 
@@ -262,6 +302,30 @@
         title={hasProfiles ? 'New desktop or connection' : 'New desktop (Ctrl+T)'}
       ><RailIcon name="plus" size={14} /></button>
     </div>
+    {#if railStore.filterOpen && !collapsed}
+      <RailFilter
+        bind:this={filterField}
+        controls={FILTER_LIST_ID}
+        onOpenFirst={(go) => { filterList?.openFirst(go); }}
+        onDown={filterDown}
+        onLeave={() => { railStore.closeFilter(); onLeaveRail?.(); }}
+      />
+    {/if}
+    <div class="panel-wrap">
+    <!--
+      Pinned top-right of the list, outside the scroller (§5.2): it sits over the first section
+      line, which keeps 38px clear for it, so it never covers a row. The field replaces it.
+    -->
+    {#if !collapsed && !railStore.filterOpen}
+      <button
+        type="button"
+        class="filter-pin"
+        aria-label="Filter this list ( / )"
+        title="Filter this list ( / )"
+        data-testid="rail-filter-button"
+        onclick={() => void openFilter()}
+      ><RailIcon name="search" /></button>
+    {/if}
     <div
       class="sidebar-panel"
       role="tabpanel"
@@ -295,6 +359,26 @@
           {/if}
         </div>
       {/if}
+      {#if results}
+        <FilterResults
+          bind:this={filterList}
+          id={FILTER_LIST_ID}
+          {results}
+          query={railStore.filterQuery}
+          onField={(select) => filterField?.focus(select)}
+          onClear={() => void clearFilterToLens()}
+          onGoto={(q) => onGoto?.(q)}
+          {onFocusWork}
+          onDiagnose={(uri) => { doctorUri = uri; }}
+        />
+      {/if}
+      <!-- Hidden, not unmounted, while filtering: the tree's focus and expansion outlive a query. -->
+      <div class="lens-body" hidden={!!results} data-testid="rail-lens-body">
+      {#if !collapsed && desktopStore.desktops.length > 0}
+        <div class="sec" aria-hidden="true">
+          <span>Open</span><span class="n">{desktopStore.desktops.length}</span><span class="line"></span>
+        </div>
+      {/if}
       <DesktopTree
         bind:this={tree}
         {collapsed}
@@ -305,9 +389,12 @@
         onLeave={onLeaveRail}
         onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
         onDiagnose={(uri) => { doctorUri = uri; }}
+        onFilter={() => void openFilter()}
       />
 
       <NotOpenSection {collapsed} />
+      </div>
+    </div>
     </div>
     <!--
       Slot A (§4.1): the close toast with its Undo, or a one-time key notice. Above the footer so
@@ -435,12 +522,85 @@
     padding: 8px 0 6px;
   }
 
+  /* The list panel: the scroller and, over it, the pinned filter button (§5.2). */
+  .panel-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   .sidebar-panel {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
     padding-bottom: 6px;
+  }
+
+  .lens-body[hidden] {
+    display: none;
+  }
+
+  /* 24px hit area, 12px glyph, 4px from the top and 8px from the right. */
+  .filter-pin {
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    z-index: 3;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .filter-pin:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .filter-pin:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  /* A section line (§7.2): sticky, and 38px kept clear on the right for the filter button. */
+  .sec {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 10px 38px 4px 14px;
+    box-sizing: border-box;
+    background: var(--rail-bg);
+    color: var(--text-muted);
+    font-size: var(--fs-label);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .sec .n {
+    letter-spacing: 0;
+    font-weight: 400;
+  }
+
+  .sec .line {
+    flex: 1;
+    min-width: 8px;
+    height: 1px;
+    background: var(--border);
   }
 
   .sidebar-footer {

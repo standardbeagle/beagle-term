@@ -102,6 +102,9 @@ function createRailStore() {
   const announcedKeys = new Set<string>();
   /** Where Ctrl+Shift+B returns to when it leaves the rail. Not state: nothing renders it. */
   let returnTo: HTMLElement | null = null;
+  /** The filter (§5.2): its field is open, and what is typed in it. Survives a lens switch. */
+  let filterOpen = $state(false);
+  let filterQuery = $state('');
 
   function showToast(next: Omit<RailToast, 'id'>) {
     if (toastTimer) clearTimeout(toastTimer);
@@ -184,6 +187,28 @@ function createRailStore() {
       return true;
     },
 
+    get filterOpen() {
+      return filterOpen;
+    },
+    get filterQuery() {
+      return filterQuery;
+    },
+    /** The field is open with something typed: the lens shows the results instead of itself. */
+    get filtering() {
+      return filterOpen && filterQuery.trim() !== '';
+    },
+    openFilter() {
+      filterOpen = true;
+    },
+    setFilterQuery(q: string) {
+      filterQuery = q;
+    },
+    /** Esc's second press, or a result opened: the field goes and the lens is whole again. */
+    closeFilter() {
+      filterOpen = false;
+      filterQuery = '';
+    },
+
     rememberReturn(el: HTMLElement | null) {
       returnTo = el;
     },
@@ -203,6 +228,8 @@ function createRailStore() {
       lastUndo = null;
       announcedKeys.clear();
       returnTo = null;
+      filterOpen = false;
+      filterQuery = '';
     }
   };
 }

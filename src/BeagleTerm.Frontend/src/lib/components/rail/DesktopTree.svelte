@@ -19,6 +19,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
+  import { openDesktop, openNode } from '$lib/utils/rail-open';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
@@ -55,9 +56,11 @@
     onMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
     /** Opens the connection doctor for a host URI (a host note's Diagnose…). */
     onDiagnose?: (uri: string) => void;
+    /** `/`: open the filter (§5.2). */
+    onFilter?: () => void;
   }
 
-  let { collapsed, renamingDesktopId, onRenameRequest, onDesktopMenu, onFocusWork, onLeave, onMenu, onDiagnose }: Props = $props();
+  let { collapsed, renamingDesktopId, onRenameRequest, onDesktopMenu, onFocusWork, onLeave, onMenu, onDiagnose, onFilter }: Props = $props();
   const hostActs = hostReconnect();
 
   const graph = railGraph();
@@ -202,28 +205,15 @@
   // --- Acts --------------------------------------------------------------------------------------
 
   function activateDesktop(desktopId: string, go: boolean) {
-    desktopStore.setActiveDesktop(desktopId);
-    attentionStore.clearDesktop(desktopId);
+    openDesktop(desktopId);
     if (go) onFocusWork?.();
   }
 
   function activateNode(node: RailNode, go: boolean) {
-    const a = node.activate;
-    desktopStore.setActiveDesktop(a.desktopId);
-    attentionStore.clearDesktop(a.desktopId);
-    const owns = (processId: string | null) =>
-      !!processId && !!desktopStore.desktops.find((d) => d.id === a.desktopId)?.processes.some((p) => p.id === processId);
-    if (a.to === 'process') {
-      if (owns(a.processId)) desktopStore.foregroundProcess(a.desktopId, a.processId);
-    } else if (a.to === 'task') {
-      if (owns(a.ownerProcessId)) desktopStore.foregroundProcess(a.desktopId, a.ownerProcessId);
-    } else {
-      if (owns(a.ownerProcessId)) desktopStore.foregroundProcess(a.desktopId, a.ownerProcessId!);
-      // Selecting a chat asks it to take focus; open-and-stay takes it straight back below.
-      overlayManager?.getOrCreateOverlay(a.desktopId).selectChat(a.provider, a.slotId);
-    }
+    // A chat asks for focus as it is selected; open-and-stay takes it straight back below.
+    openNode(node.activate, overlayManager);
     if (go) {
-      if (a.to !== 'chat') onFocusWork?.();
+      if (node.activate.to !== 'chat') onFocusWork?.();
     } else {
       const key = node.key;
       void tick().then(() => rowEl(key)?.focus());
@@ -343,6 +333,7 @@
         else if (row.kind === 'host') openHostMenu(row);
         break;
       case 'rail:leave': onLeave?.(); break;
+      case 'rail:filter': onFilter?.(); break;
       case 'rail:consume': break;
     }
   }
