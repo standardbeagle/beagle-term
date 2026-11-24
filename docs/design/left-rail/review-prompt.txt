@@ -1,0 +1,22 @@
+You are reviewing a proposed redesign of the LEFT sidebar ("rail") of BeagleTerm, a desktop terminal app (Photino + Svelte 5 frontend in src/BeagleTerm.Frontend, .NET backend in src/BeagleTerm, session server in src/BeagleTerm.SessionServer). The current sidebar is src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte. Architecture notes: AGENTS.md; frontend rules: .claude/rules/*.md.
+
+The user's brief: "come up with a better design for the left sidebar, come up with better support for task inbox, session oriented, and project oriented views, the weird list of connected systems under the list of sessions is goofy, and the existing version has no pizzaz or polish."
+
+Design under review (version 11): test-results/sidebar-design/SPEC.md, test-results/sidebar-design/mockup.html (views via ?view=lenses|app|widths|states|legend|motion&theme=dark|light), renders test-results/sidebar-design/mockup-*.png, and test-results/sidebar-design/CHANGES-v11.md (how each round-10 must-fix was handled; CHANGES-v10.md covers round 9, CHANGES-v9.md round 8, CHANGES-v8.md round 7, CHANGES-v7.md round 6, CHANGES-v6.md round 5, plus the user's new direction "don't worry about previous data, I'm the only user right now", so legacy/back-compat paths were deliberately deleted; CHANGES-v5.md, CHANGES-v4.md, CHANGES-v3.md and CHANGES-v2.md cover earlier rounds). Earlier reviews are in test-results/sidebar-design/reviews/r1-*.md, r2-*.md, r3-*.md, r4-*.md, r5-*.md, r6-*.md, r7-*.md, r8-*.md, r9-*.md (round 9 re-ran only the two developer reviewers) and r10-*.md and research on T3 Code's inbox in research-t3code.md; the orchestrator's binding decisions are summarised in CHANGES-v2.md, CHANGES-v3.md, CHANGES-v4.md, CHANGES-v5.md, CHANGES-v6.md, CHANGES-v7.md, CHANGES-v8.md, CHANGES-v9.md, CHANGES-v10.md and CHANGES-v11.md. Judge v11 on its merits, and check that the previous rounds' must-fixes were actually resolved, not just claimed. Read all of them, and read the current sidebar and whatever source you need to judge the claims.
+
+Review ONLY from the perspective given below. Do not modify any file. Output markdown, starting with exactly one line `SCORE: N/10` (integer), then:
+1. Verdict (2-4 sentences).
+2. MUST-FIX to reach 9/10 — numbered, concrete, each with the spec section it concerns and what the change should be.
+3. Should-fix (lower priority).
+4. What is already strong (brief).
+5. Your answers to any open questions at the end of SPEC.md, from your perspective (one line each).
+Be demanding: 9 means you would ship it and be proud of it; do not inflate.
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BeagleTerm — Left rail v3 (mockup)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* ---------- Theme slots: values copied from src/lib/theme/themes/{dark,light}.ts ---------- */
+:root, :root[data-theme="dark"] {
+  --surface-base:#1e1e1e; --surface-raised:#252526; --surface-overlay:#2d2d30;
+  --surface-hover:#3e3e42; --surface-selected:#37373d;
+  --text-primary:#d4d4d4; --text-muted:#9d9d9d; --text-subtle:#9a9a9a; --text-on-accent:#ffffff;
+  --border:#3e3e42; --border-strong:#4e4e52; --focus-ring:#569cd6;
+  --accent:#569cd6; --accent-hover:#6cb0e6; --accent-cyan:#06b6d4; --category-accent:#a855f7;
+  --intent-error:#ef4444; --intent-warning:#eab308; --intent-success:#22c55e;
+  --obj-process:#ce9178;
+  --surface-hover-scrim:rgba(255,255,255,.06);
+  --on-attention:#1e1e1e;                 /* NEW theme slot */
+  --page:#131313; --shadow:0 10px 28px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.35); --hi:rgba(255,255,255,.05);
+}
+:root[data-theme="light"] {
+  --surface-base:#ffffff; --surface-raised:#f3f3f3; --surface-overlay:#ffffff;
+  --surface-hover:#e8e8e8; --surface-selected:#e4e6f1;
+  --text-primary:#1e1e1e; --text-muted:#616161; --text-subtle:#6e6e6e; --text-on-accent:#ffffff;
+  --border:#d4d4d4; --border-strong:#bcbcbc; --focus-ring:#0066b8;
+  --accent:#0066b8; --accent-hover:#005299; --accent-cyan:#0598bc; --category-accent:#8250df;
+  --intent-error:#d13438; --intent-warning:#b7791f; --intent-success:#1a7f37;
+  --obj-process:#b5500f;
+  --surface-hover-scrim:rgba(0,0,0,.05);
+  --on-attention:#ffffff;
+  --page:#e7e7ea; --shadow:0 10px 28px rgba(0,0,0,.16), 0 2px 6px rgba(0,0,0,.10); --hi:rgba(255,255,255,.75);
+}
+:root {
+  --font-mono:'Cascadia Code','Consolas','Monaco','Courier New',monospace;
+  --font-ui:var(--font-mono);
+  --font-size:14px;
+  --accent-orange:var(--obj-process);
+  --rail-bg:var(--surface-raised);
+  --rail-hover:var(--surface-hover-scrim);
+  --on-accent:var(--surface-base);
+  --st-needs:var(--accent-orange); --st-working:var(--accent); --st-stalled:var(--intent-warning);
+  --st-off:var(--text-subtle); --st-error:var(--intent-error); --st-done:var(--intent-success);
+  --tx-needs:color-mix(in srgb, var(--accent-orange) 88%, var(--text-primary));
+  --tx-error:color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
+  --tx-warn:color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
+  --tx-done:color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
+  --fs-title:calc(var(--font-size) * .9); --fs-meta:calc(var(--font-size) * .8); --fs-label:calc(var(--font-size) * .72);
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--page);color:var(--text-primary);font:13px/1.4 var(--font-mono);padding:26px 30px 44px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+h1{font-size:18px;margin:0 0 4px;font-weight:600}
+.lede{color:var(--text-muted);margin:0 0 20px;max-width:1040px;font-size:12.5px}
+.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+.toggle{border:1px solid var(--border-strong);border-radius:6px;padding:6px 12px;background:var(--surface-raised);font-size:12px}
+section.v{margin-bottom:30px}
+h2{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-muted);margin:0 0 12px;font-weight:600}
+.flex{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+figure{margin:0}
+figcaption{margin-top:9px;font-size:11.5px;color:var(--text-muted);line-height:1.5;max-width:520px}
+figcaption b{color:var(--text-primary);font-weight:600}
+
+.win{display:inline-flex;max-width:100%;border:1px solid var(--border-strong);border-radius:8px;overflow:hidden;background:var(--surface-base);box-shadow:var(--shadow);position:relative}
+.stage{flex:1;min-width:0;padding:12px 14px;font-size:12px;color:var(--text-muted);overflow:hidden;white-space:nowrap;display:flex;flex-direction:column}
+.stage .p{color:var(--tx-done)} .stage .c{color:var(--text-primary)}
+.stage .blk{border:1px solid var(--border);border-radius:4px;padding:7px 9px;margin:0 0 9px}
+.stage .inp{margin-top:auto;border:1px solid var(--border-strong);border-radius:4px;padding:8px 10px;color:var(--text-subtle)}
+.dock{width:230px;flex:none;border-left:1px solid var(--border);background:var(--surface-raised);padding:10px;font-size:11px;color:var(--text-muted)}
+.dock .dc{border:1px solid var(--border);border-radius:4px;padding:8px;margin-bottom:8px;background:var(--surface-base)}
+.appcol{flex:1;min-width:0;display:flex;flex-direction:column}
+.sbar{height:24px;flex:none;border-top:1px solid var(--border);background:var(--surface-raised);display:flex;align-items:center;gap:14px;padding:0 10px;font-size:11px;color:var(--text-muted)}
+
+/* ================= THE RAIL ================= */
+.rail{width:var(--rw,264px);flex:none;display:flex;flex-direction:column;background:var(--rail-bg);border-right:1px solid var(--border);
+  --fs-title:calc(var(--font-size) * .9); --fs-meta:calc(var(--font-size) * .8); --fs-label:calc(var(--font-size) * .72);
+  font:var(--fs-title)/1.35 var(--font-ui);container-type:inline-size;container-name:rail;position:relative;min-height:0}
+.ic{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}
+.ic.l{width:16px;height:16px;stroke-width:1.4}
+
+/* header: lens switcher + New. The filter button lives on the first section line. */
+.head{display:flex;gap:6px;padding:8px 8px 6px;align-items:center}
+.lens{flex:1;min-width:0;position:relative;display:grid;grid-template-columns:repeat(3,1fr);padding:2px;border-radius:6px;background:var(--surface-base);border:1px solid var(--border)}
+:root[data-theme="light"] .lens{background:var(--surface-hover)}
+.lens .thumb{position:absolute;top:2px;bottom:2px;left:2px;width:calc((100% - 4px) / 3);border-radius:4px;background:var(--surface-overlay);
+  box-shadow:inset 0 1px 0 var(--hi), 0 1px 2px rgba(0,0,0,.28);transform:translateX(calc(var(--i,1) * 100%));transition:transform .18s var(--ease)}
+:root[data-theme="dark"] .lens .thumb{background:var(--surface-hover)}
+.lens button{position:relative;height:24px;display:flex;align-items:center;justify-content:center;gap:4px;font-size:var(--fs-meta);color:var(--text-muted);border-radius:4px;transition:color .12s;min-width:0;white-space:nowrap}
+.lens button[aria-selected="true"]{color:var(--text-primary);font-weight:600}
+.lens .ic{display:none}
+.lens.icons .lbl{display:none} .lens.icons .ic{display:block}
+.count{min-width:16px;height:16px;padding:0 4px;border-radius:8px;font-size:var(--fs-label);font-weight:700;line-height:16px;text-align:center;background:var(--st-needs);color:var(--on-attention);overflow:hidden;position:relative;flex:none}
+.count b{display:block;font-weight:700}
+.count.roll b{animation:roll .16s var(--ease)}
+@keyframes roll{from{transform:translateY(100%)}to{transform:none}}
+.hb{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;flex:none;color:var(--text-muted)}
+.hb:hover{background:var(--rail-hover);color:var(--text-primary)}
+.hb.new{background:var(--accent);color:var(--on-accent)}
+.filter{margin:0 8px 6px;height:26px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:4px;border:1px solid var(--focus-ring);background:var(--surface-base);font-size:var(--fs-meta);color:var(--text-primary)}
+.filter .caret{width:1px;height:13px;background:var(--text-primary)}
+.filter kbd{margin-left:auto;font:inherit;color:var(--text-subtle)}
+
+.pulse{margin:0 8px 6px;padding:6px 8px;border-radius:6px;display:grid;grid-template-columns:auto 1fr auto;column-gap:8px;align-items:center;width:calc(100% - 16px);
+  background:var(--surface-overlay);border:1px solid var(--border);box-shadow:inset 2px 0 0 var(--st-needs)}
+.pulse.flash{animation:flash .4s ease-out}
+@keyframes flash{from{border-color:var(--st-needs);box-shadow:inset 2px 0 0 var(--st-needs),0 0 0 3px color-mix(in srgb,var(--st-needs) 35%,transparent)}}
+.pulse .l1{font-size:var(--fs-meta);font-weight:600;color:var(--tx-needs)}
+.pulse .l2{grid-column:2 / 4;font-size:var(--fs-meta);color:var(--text-primary)}
+.pulse .age{font-size:var(--fs-meta);color:var(--text-muted)}
+.pulse .orb{grid-row:1 / 3}
+
+.body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.sec{display:flex;align-items:center;gap:6px;padding:10px 38px 4px 14px;min-height:30px;font-size:var(--fs-label);letter-spacing:.08em;text-transform:uppercase;color:var(--text-muted);font-weight:600;position:sticky;top:0;background:var(--rail-bg);z-index:2;white-space:nowrap}
+.sec .n{letter-spacing:0;font-weight:400}
+.sec .line{flex:1;height:1px;background:var(--border);min-width:8px}
+.sec .act{letter-spacing:0;text-transform:none;font-weight:400;font-size:var(--fs-meta);color:var(--text-muted);display:flex;gap:4px;align-items:center}
+.sec .fb{width:20px;height:20px;border-radius:4px;display:grid;place-items:center;color:var(--text-muted);margin:-3px 0}
+.sec .chev{transition:transform .15s var(--ease)} .sec[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.panel{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.fb.pin{position:absolute;top:4px;right:8px;z-index:3;width:24px;height:24px;border-radius:4px;display:grid;place-items:center;color:var(--text-muted)}  /* one place in every lens, outside the scroller */
+.rail.filtering .fb.pin{display:none}
+.pslot{flex:none}
+.sg.agep{display:none}
+.row.agem .sg.agep{display:block} .row.agem .tr.age{display:none}
+.row.agem .l1{max-height:calc(var(--fs-title) * 2.7)} .row.agem .t{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical} .row.agem .m{max-height:3em}   /* the one row whose name matters most may take two title lines */   /* the title would elide: the age moves to the meta line, after the state word */
+.sub{padding:6px 14px 2px;font-size:var(--fs-meta);color:var(--text-muted)}
+
+/* ----- wrapping units ----- */
+.tk{display:inline-block;white-space:nowrap;vertical-align:top;text-indent:0}  /* a word, a flag, or a short flag with its value: moves whole and never breaks inside */
+.tk.long{display:inline;white-space:nowrap}                                              /* v6: a token wider than the well wraps at forced breaks; each piece is unbreakable; a hanging mark opens every continuation line */
+.tk.hang{position:relative} .tk.hang .bsl{position:absolute;left:100%;top:0;color:var(--text-muted);font-weight:400}   /* v9: drawn like the continuation mark; still part of the text and still copied */                                                          /* the word fits and only its line-continuation backslash does not: the backslash hangs in the well's right padding */
+.bsm{color:var(--text-muted);font-weight:400}   /* v11: every line-continuation backslash is drawn muted, hung or not; still text, still copied */
+.cont{display:inline-block;width:1ch;color:var(--text-muted);font-weight:400;user-select:none}   /* muted, hanging, never copied */
+.sp{display:inline-block;width:12px;text-align:center;color:var(--text-subtle)}  /* a typed separator gets the same 12px cell as a phrase separator */
+.sgw{display:flex;flex-wrap:wrap;align-items:center;margin-left:-12px;min-width:0}   /* shifted left by one separator width: the first phrase on every line has its dot clipped by the parent */
+.sg{white-space:nowrap;flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;position:relative;padding-left:12px}
+.sg .host,.sg .pips{vertical-align:middle}                                  /* a meta phrase, separator included */
+.sg.d::before{content:"·";position:absolute;left:0;width:12px;text-align:center;color:var(--text-subtle)}  /* sits in the left padding; the first phrase on a line starts at -12px, so its dot is clipped by the container */
+.m{font-size:var(--fs-meta);color:var(--text-subtle);display:block;line-height:1.5;max-height:1.5em;overflow:hidden;min-width:0}
+.m.w2{max-height:3em}
+.m.wrap{max-height:none}
+.m.w2 .sg,.wh .sg,.note .sg{white-space:normal}   /* in multi-line contexts a phrase moves whole first, and breaks at a space only if it alone is wider than the line */
+
+/* ----- rows ----- */
+.row{position:relative;display:flex;align-items:flex-start;gap:8px;margin:1px 6px;padding:4px 6px;border-radius:4px;min-height:26px}
+.row:hover,.row.hover{background:var(--rail-hover)}
+.row:hover .m,.row.hover .m{color:var(--text-muted)}
+.row .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.l1{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:12px;min-width:0;max-height:calc(var(--fs-title) * 1.35);overflow:hidden}  /* a breadcrumb that does not fit whole wraps out of sight */
+.l1.pin{flex-wrap:nowrap}                                                                   /* an age never leaves line 1 */
+.row .t{font-size:var(--fs-title);color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0;max-width:100%}
+.tr{flex:0 100000 auto;min-width:0;overflow:hidden;white-space:nowrap;margin-left:auto;font-size:var(--fs-meta);color:var(--text-muted)}  /* breadcrumb: gives way before the title */
+.tr{flex:none}
+.tr.needs{color:var(--tx-needs);font-weight:600}
+.row.focus{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.row.par{min-height:40px;padding:6px;align-items:center}
+.row.par .t{font-weight:600}
+.row.active{background:var(--surface-base);box-shadow:inset 3px 0 0 var(--accent), 0 0 0 1px var(--border)}
+.row.active .t{font-weight:700}
+.row .chev{color:var(--text-subtle);transition:transform .15s var(--ease);align-self:center}
+.row[aria-expanded="true"]>.chev{transform:rotate(90deg)}
+.row.paused .t{color:var(--text-muted)}
+.tile{width:24px;height:24px;border-radius:6px;flex:none;display:grid;place-items:center;font-size:var(--fs-label);font-weight:700;letter-spacing:.02em;
+  color:var(--text-primary);background:color-mix(in srgb,var(--tint,transparent) 16%,var(--surface-overlay));border:1px solid var(--border-strong);position:relative;box-shadow:inset 0 1px 0 var(--hi)}
+.row.active .tile,.mt.active .tile{background:var(--accent);border-color:var(--accent);color:var(--on-accent);box-shadow:none}
+.tile.ghost{border:1px dashed var(--text-subtle);background:none;color:var(--text-muted);box-shadow:none}
+/* aggregate badge: the leaf orb shapes at 12px; the element always exists (class state-indicator) and is empty when quiet */
+.bdg{position:absolute;right:-6px;bottom:-6px;width:14px;height:14px;border-radius:50%;display:grid;place-items:center}
+.bdg:not(.state-idle):not(.state-none){background:var(--bdg-bg,var(--rail-bg))}
+.row.active .bdg,.mt.active .bdg{--bdg-bg:var(--surface-base)}
+.kids{position:relative}
+.kids::before{content:"";position:absolute;left:23.5px;top:0;bottom:4px;width:1px;background:var(--border)}
+.row.kid{padding-left:32px;gap:7px}
+.row.kid .g{width:14px;height:calc(var(--fs-title) * 1.35);display:grid;place-items:center;flex:none;color:var(--text-subtle);background:var(--rail-bg);position:relative}
+.row.kid:hover .g{background:none}
+.row.kid.cur .t{font-weight:700}
+.row.kid.sub2{padding-left:46px}
+.row.kid.co .t{color:var(--text-muted)}
+.sg.needs{color:var(--tx-needs);font-weight:600} .sg.err{color:var(--tx-error);font-weight:600} .sg.warn{color:var(--tx-warn);font-weight:600} .sg.ok{color:var(--tx-done)}
+.row.kid.attn{box-shadow:inset 2px 0 0 var(--st-needs)}
+.acts{display:none;gap:2px;flex:none;align-self:center}
+.row.hover .acts,.row:hover .acts{display:flex}
+.ib{width:22px;height:22px;border-radius:4px;display:grid;place-items:center;color:var(--text-muted)}
+.ib:hover{background:var(--surface-hover);color:var(--text-primary)}
+.more{margin:1px 6px 1px 38px;font-size:var(--fs-meta);color:var(--text-muted);padding:3px 6px}
+
+/* ----- state orb ----- */
+.orb{width:12px;height:12px;flex:none;overflow:visible}
+.orb[data-s="needs"]{color:var(--st-needs)} .orb[data-s="working"]{color:var(--st-working)} .orb[data-s="stalled"]{color:var(--st-stalled)}
+.orb[data-s="off"],.orb[data-s="exit"],.orb[data-s="unv"]{color:var(--st-off)}
+.orb[data-s="fail"]{color:var(--st-error)} .orb[data-s="done"]{color:var(--st-done)}
+.orb .spin{transform-box:fill-box;transform-origin:center}   /* the group turns about the centre of its own box; the start angle stays on the arc inside it */
+.orb.flow .spin{animation:spin 1.1s linear infinite}
+.orb.fx .spin{transform:rotate(var(--a,0deg))}                /* fixed-angle frames for the legend */
+.orb.halo{border-radius:50%;animation:halo 1.8s ease-in-out infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes halo{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--st-needs) 32%,transparent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--st-needs) 6%,transparent)}}
+/* pips: neutral, told apart by SHAPE; colour lives only on the tile badge */
+.pips{display:inline-flex;gap:4px;align-items:center;flex:none;height:1.5em}
+.pip{flex:none;background:var(--text-subtle)}
+.pip[data-s="quiet"]{width:5px;height:5px;border-radius:50%}
+.pip[data-s="working"]{width:8px;height:8px;border-radius:50%;background:none;border:1.5px solid var(--text-subtle)}
+.pip[data-s="needs"]{width:3px;height:10px;border-radius:1.5px}
+.pip[data-s="fail"]{width:7px;height:7px;border-radius:1px}
+.pip[data-s="off"]{width:8px;height:2px;border-radius:1px}
+.sg.np0{padding-left:12px}
+.host{display:inline-flex;align-items:center;gap:4px;height:1.5em;padding:0 5px;border-radius:4px;flex:0 1 auto;color:var(--text-muted);border:1px solid var(--border-strong);max-width:100%;min-width:0}
+.host b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.host i{width:6px;height:6px;border-radius:50%;background:var(--hc,var(--text-subtle));flex:none}
+.host[data-c="re"]{border:1px dashed var(--st-stalled);color:var(--text-primary)}
+.host[data-c="down"]{border:1px dashed var(--st-error);color:var(--text-primary)}
+.host[data-c="ask"]{border:1px dotted var(--text-muted);color:var(--text-primary)}
+.unread{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
+
+.note{margin:1px 6px 2px 38px;padding:5px 8px;border-radius:4px;font-size:var(--fs-meta);color:var(--text-primary);border:1px solid var(--border);background:var(--surface-overlay);display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.note .w{flex:1 1 100%;overflow:hidden}
+.note .w .sg.d{color:var(--text-muted)}
+.btn{height:24px;padding:0 9px;border-radius:4px;font-size:var(--fs-meta);border:1px solid var(--border-strong);color:var(--text-primary);background:var(--surface-raised);display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;flex:none}
+.btn.q{border-color:transparent;background:none;color:var(--text-muted)}
+.btn.focus{outline:2px solid var(--focus-ring);outline-offset:1px}
+.btn.sq{width:24px;padding:0}
+
+/* not-open rows: name + button; button drops under the text when the rail is narrow (measured in the app; a query here) */
+.row.np{display:grid;grid-template-columns:auto 1fr auto;column-gap:8px;row-gap:1px;align-items:center}
+.row.np .tile{grid-row:1 / 3;align-self:start}
+.row.np .m{grid-column:2 / 4}
+.row.np.err .m{color:var(--tx-error)}
+
+/* ----- Inbox ----- */
+.icard{position:relative;margin:4px 8px 6px;padding:8px 10px 8px 12px;border-radius:6px;background:var(--surface-overlay);border:1px solid var(--border);box-shadow:inset 0 1px 0 var(--hi), inset 3px 0 0 var(--st-needs);
+  display:grid;grid-template-columns:12px 1fr auto;column-gap:8px;row-gap:5px}
+.icard.sel{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.icard>.orb{margin-top:3px}
+.icard .ti{font-size:var(--fs-title);font-weight:700;color:var(--text-primary);min-width:0}
+.icard .age{font-size:var(--fs-meta);color:var(--tx-needs);font-weight:600;line-height:calc(var(--fs-title) * 1.35)}
+.icard .wh{grid-column:2 / 4;font-size:var(--fs-meta);color:var(--text-muted);overflow:hidden;margin-top:-3px}
+.icard .wh .sg.d::before{color:var(--text-muted)}
+.icard pre,.icard .qa{grid-column:2 / 4;margin:0;padding:6px 8px;border-radius:4px;background:var(--surface-base);border:1px solid var(--border);font:var(--fs-meta)/1.45 var(--font-mono);color:var(--text-primary);white-space:normal;min-width:0}
+.icard pre{overflow:visible} .icard pre .cps{float:right;width:18px;height:15px;margin:-2px -5px 0 3px}
+.icard .req{grid-column:2 / 4;min-width:0;position:relative;display:grid;row-gap:5px} .icard .req>pre,.icard .req>.dec{grid-column:auto}
+.icard .req>.cpy{position:absolute;top:5px;right:4px;width:18px;height:15px;padding:0;border:0;background:none;display:grid;place-items:center;border-radius:3px;color:var(--text-muted);user-select:none}
+.icard .req>.cpy::after{content:"";position:absolute;inset:-5px -3px -4px -3px}   /* v8: the drawn glyph is 18x15; its target is 24x24 */
+.icard .req>.cpy:hover{background:var(--surface-overlay);color:var(--text-primary)} .icard .req>.cpy.ok{color:var(--tx-done)} .icard .req>.cpy.focus{outline:2px solid var(--focus-ring);outline-offset:1px}                       /* v5: the whole request is always in view */
+.icard .qa{font-family:var(--font-ui)}
+.icard pre .ln{padding-left:2ch;text-indent:-2ch}
+.icard .dec{grid-column:2 / 4;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.icard .dec.n3{grid-template-columns:1fr}
+.icard .dec .btn{width:100%;min-width:0}
+.icard .sec2{grid-column:2 / 4;display:flex;justify-content:flex-end;gap:2px;margin:-1px -6px -2px 0}
+.icard .exp{grid-column:2 / 4;font-size:var(--fs-meta);color:var(--tx-warn);font-weight:600}
+.it{position:relative;display:grid;grid-template-columns:12px 20px 1fr auto;margin:1px 6px;padding:6px 6px 6px 4px;border-radius:4px}   /* col 1 is the unseen dot's own gutter */
+.it .udot{width:6px;height:6px;border-radius:50%;margin:6px 0 0 2px} .it .udot.on{background:var(--accent)}
+.it:hover,.it.hover{background:var(--rail-hover)}
+.it.focus{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.it>.orb,.it>.ic{margin-top:3px}
+.it>.ic{color:var(--text-subtle)}
+.it .tx{min-width:0}
+.it .t{font-size:var(--fs-title);color:var(--text-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.it.un .t{color:var(--text-primary);font-weight:700}
+.it .rt{display:flex;align-items:flex-start;gap:6px;font-size:var(--fs-meta);color:var(--text-muted);margin-left:8px}
+.it .rt .ag{line-height:calc(var(--fs-title) * 1.35)}
+.it .settle{width:22px;height:22px;border-radius:4px;display:grid;place-items:center;color:var(--text-muted);border:1px solid var(--border-strong);margin-top:-2px}
+.it .ax{display:flex;gap:6px;margin-top:5px;flex-wrap:wrap}
+.it.w1.cv .m{font-size:var(--fs-meta);color:var(--text-muted)} .it.w1.st2 .t{color:var(--text-muted)} .it.w1.st2 .rt{white-space:nowrap}
+.it.w1{padding:3px 6px 3px 4px;align-items:center} .it.w1>.orb{margin-top:0} .it.w1 .udot{margin-top:0} .it.w1 .t{color:var(--text-primary);display:block;white-space:nowrap;text-overflow:ellipsis}
+.foot2{margin:8px 14px 2px;font-size:var(--fs-meta);color:var(--text-muted);display:flex;gap:2px 10px;flex-wrap:wrap}
+.scopel{flex:none;padding:5px 14px;border-top:1px solid var(--border);font-size:var(--fs-meta);line-height:1.5;color:var(--text-muted);overflow:hidden}   /* quiet, unboxed, outside the scroller */
+.scopel .sg{white-space:normal}
+.toast ~ .scopel{display:none}
+.scopel.short .sg:first-child,.scopel.short .lg2{display:none} .lg4{display:none} .scopel.tiny .lg3{display:none} .scopel.tiny .lg4{display:inline}   /* v6: the short form whenever the long one would wrap past two lines */
+.row.lead{padding-left:1px;cursor:default} .row.lead>.chev{flex:none;margin-right:-3px}   /* v7: the chevron takes its room from the left padding; tile-to-text stays 8px */   /* project and checkout rows: the chevron leads, because the row only expands */
+.row.kid.co>.chev{flex:none;margin-left:-14px;margin-right:-4px;align-self:flex-start;margin-top:5px}
+.resl{display:flex;align-items:center;gap:7px;height:22px;margin:6px -9px -7px;padding:0 9px;border-top:1px solid var(--border);color:var(--text-muted);font-size:11.5px}   /* the result line: the header's badge again, muted, no fill */
+.xb{display:inline-flex;align-items:center;gap:4px;font-weight:600} .xb.bad{color:var(--tx-error)} .xb.good{color:var(--tx-done)} .xb.mut{color:var(--text-muted);font-weight:400} .resl .sp{margin:0 -3px}
+.blk .hd{display:flex;gap:8px;align-items:baseline} .blk .hd .xb,.blk .hd>span[title]{margin-left:auto}
+.blk .fade{color:var(--text-subtle)}   /* fixed rows above the footer: the toast takes the scope line's place for its 5s */
+.sg.drop{display:none}
+.icard .st{grid-column:2 / 4;font-size:var(--fs-meta);color:var(--text-muted)}
+.lnk{color:var(--accent);font-weight:600}
+:root[data-theme="dark"] .lnk{color:var(--accent-hover)}
+.hint{margin:4px 8px;padding:6px 8px;border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,var(--rail-bg));font-size:var(--fs-meta);color:var(--text-primary);display:flex;gap:6px;align-items:flex-start}
+.hint .ic{margin-top:3px}
+
+.toast{margin:0 8px 6px;padding:7px 9px;border-radius:6px;background:var(--surface-overlay);border:1px solid var(--border-strong);box-shadow:var(--shadow);font-size:var(--fs-meta);display:flex;gap:8px;align-items:flex-start;position:relative;overflow:hidden;flex:none}
+.toast .g{flex:1;min-width:0}
+.toast .ic{margin-top:3px}
+.toast::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:62%;background:var(--accent)}
+.toast.run::after{width:100%;animation:drain 5s linear forwards}
+@keyframes drain{to{width:0}}
+.jumpbar{flex:none;height:24px;border-top:1px solid var(--border);background:var(--surface-overlay);font-size:var(--fs-meta);color:var(--text-primary);display:flex;gap:6px;align-items:center;justify-content:center;width:100%}
+
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:7px;padding:34px 20px 14px;color:var(--text-muted);font-size:var(--fs-meta)}
+.empty .ring{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--tx-done);border:1.5px solid var(--border-strong);position:relative}
+.empty .ring::before,.empty .ring::after{content:"";position:absolute;inset:-7px;border-radius:50%;border:1px solid color-mix(in srgb,var(--st-done) 45%,transparent)}
+.empty .ring::after{inset:-14px;border-color:color-mix(in srgb,var(--st-done) 18%,transparent)}
+.empty .ring svg{width:20px;height:20px;stroke-width:1.8}
+.empty.live .ring path{stroke-dasharray:14;stroke-dashoffset:14;animation:draw .5s .1s var(--ease) forwards}
+.empty.live .ring::before{animation:ripple .45s var(--ease)} .empty.live .ring::after{animation:ripple .5s .1s var(--ease) backwards}   /* all three finish by 600ms */
+@keyframes draw{to{stroke-dashoffset:0}} @keyframes ripple{from{transform:scale(.6);opacity:0}}
+.empty b{color:var(--text-primary);font-size:var(--fs-title);font-weight:700}
+.estate{margin:10px 14px;font-size:var(--fs-meta);color:var(--text-muted);display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.estate b{color:var(--text-primary);font-weight:600}
+
+.foot{display:flex;align-items:center;gap:2px;padding:6px 8px;border-top:1px solid var(--border);flex:none}
+.conn{flex:1;min-width:0;display:flex;align-items:center;gap:7px;height:26px;padding:0 6px;border-radius:4px;font-size:var(--fs-meta);color:var(--text-muted)}
+.conn.open{background:var(--rail-hover);color:var(--text-primary)}
+.conn .g{flex:1;min-width:0;max-height:1.5em;line-height:1.5;overflow:hidden}
+.conn.bad{color:var(--text-primary)}
+
+.pop{position:absolute;z-index:6;background:var(--surface-raised);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);padding:5px;font-size:var(--fs-meta)}
+.pop h4{margin:5px 8px 5px;font-size:var(--fs-label);letter-spacing:.08em;text-transform:uppercase;color:var(--text-muted);font-weight:600}
+.hrow{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:4px}
+.hrow .tx{flex:1;min-width:0} .hrow .t{color:var(--text-primary);font-size:var(--fs-title)} .hrow .mm{color:var(--text-muted)}
+.mi{display:flex;align-items:center;gap:8px;min-height:26px;padding:0 8px;border-radius:4px;color:var(--text-primary);white-space:nowrap}
+.mi.hl{background:var(--surface-hover)}
+.mi kbd{margin-left:auto;padding-left:10px;font:inherit;color:var(--text-muted)} kbd.kh{font:inherit;font-size:10px;color:var(--text-muted);border:1px solid var(--border);border-radius:3px;padding:0 3px;line-height:14px}
+.msep{height:1px;margin:4px 6px;background:var(--border)}
+
+.rail.mini{width:48px;align-items:center;padding:8px 0 6px;gap:4px}
+.mb{width:32px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--text-muted);position:relative}
+.mb[aria-selected="true"]{background:var(--surface-overlay);color:var(--text-primary);box-shadow:inset 0 1px 0 var(--hi)}
+.mb .count{position:absolute;top:-4px;right:-5px;box-shadow:0 0 0 2px var(--rail-bg)}
+.hr{width:24px;height:1px;background:var(--border);margin:5px 0 4px}
+.mt{width:36px;height:36px;border-radius:6px;display:grid;place-items:center;margin-top:2px}
+.mt.active{background:var(--surface-base);box-shadow:inset 3px 0 0 var(--accent),0 0 0 1px var(--border)}
+
+/* ----- narrow ----- */
+@container rail (max-width: 215px){ .icard .dec{grid-template-columns:1fr} }
+@container rail (max-width: 231px){
+  .sec .lg{display:none}
+  .pips{display:none}
+  .row.np .m{max-height:none}
+  .pulse .age{display:none}
+  .row.np{grid-template-columns:auto 1fr} .row.np .t{grid-column:2} .row.np .m{grid-column:2;grid-row:2} .row.np .btn{grid-column:2;grid-row:3;justify-self:start;margin-top:3px} .row.np .tile{grid-row:1 / 4}
+  .it .settle{display:none} .it:hover .settle,.it:focus-within .settle,.it.focus .settle{display:grid}
+  .icard pre,.icard .qa,.icard .dec,.icard .exp,.icard .sec2,.icard .wh,.icard .req{grid-column:1 / 4} .icard .req>.cpy{right:2px}
+  .scopel .sg:first-child,.scopel .lg2{display:none}
+  .sec .act:not(.keep){display:none}                                   /* the grouping control moves to the section menu */     /* the well and the decision grid take the full card width */
+  .icard pre{padding:6px 7px 6px 4px}.icard pre .ln{padding-left:.75ch;text-indent:-.75ch}   /* v8: the narrow well gives 2px of left padding and a quarter character of indent to the line, which is the room a hanging backslash needs */ .lg5{display:none}
+  .row.kid{padding-left:26px} .kids::before{left:17.5px} .note{margin-left:26px} .row.kid.sub2{padding-left:38px}
+}
+
+.legend{display:grid;grid-template-columns:repeat(4,auto 1fr);gap:9px 12px;align-items:center;font-size:11.5px;color:var(--text-muted);padding:14px 16px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface-raised)}
+.legend b{color:var(--text-primary);font-weight:600}
+.legend .full{grid-column:1/-1;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-muted);font-weight:600;margin-top:6px}
+.zoom{zoom:3;display:inline-flex;gap:7px;align-items:center;padding:5px 7px;background:var(--rail-bg);border-radius:2px}
+.gray{filter:grayscale(1)}
+table.ct{border-collapse:collapse;font-size:11px;background:var(--surface-raised);border:1px solid var(--border-strong)}
+table.ct td,table.ct th{padding:3px 10px;border-bottom:1px solid var(--border);text-align:left;font-weight:400}
+table.ct th{color:var(--text-muted);font-weight:600}
+table.ct .sw{display:inline-block;padding:1px 8px;border-radius:3px;border:1px solid var(--border)}
+table.ct .bad{color:var(--tx-error);font-weight:700}
+
+/* one rule set stops every loop and transition: reduced motion, the app's dormant flag, and the static legend */
+@media (prefers-reduced-motion: reduce){ *,*::before,*::after{animation:none !important;transition:none !important} .orb.halo{box-shadow:0 0 0 3px color-mix(in srgb,var(--st-needs) 30%,transparent)} .empty.live .ring path{stroke-dashoffset:0} }
+:root[data-dormant] *, :root[data-dormant] *::before, :root[data-dormant] *::after, .nomotion *, .nomotion *::before{animation:none !important;transition:none !important}
+:root[data-dormant] .orb.halo,.nomotion .orb.halo{box-shadow:0 0 0 3px color-mix(in srgb,var(--st-needs) 30%,transparent)}
+:root[data-dormant] .empty.live .ring path{stroke-dashoffset:0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-shell" viewBox="0 0 12 12"><path d="M2.5 3.5 5.5 6l-3 2.5M6.75 9h3"/></symbol>
+  <symbol id="i-tty" viewBox="0 0 12 12"><rect x="1.5" y="2" width="9" height="8" rx="1.5"/><path d="M3.75 4.75 5.25 6l-1.5 1.25"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 12 12"><path d="M6 1.5 7.2 4.8 10.5 6 7.2 7.2 6 10.5 4.8 7.2 1.5 6l3.3-1.2z"/></symbol>
+  <symbol id="i-task" viewBox="0 0 12 12"><circle cx="3.5" cy="2.75" r="1.25"/><circle cx="3.5" cy="9.25" r="1.25"/><circle cx="8.5" cy="4.25" r="1.25"/><path d="M3.5 4v4M8.5 5.5c0 2-5 1.25-5 2.5"/></symbol>
+  <symbol id="i-ssh" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="3.25" rx="1"/><rect x="2" y="6.75" width="8" height="3.25" rx="1"/></symbol>
+  <symbol id="i-wsl" viewBox="0 0 12 12"><path d="M6 1.5 10 3.75v4.5L6 10.5 2 8.25v-4.5zM2 3.75 6 6l4-2.25M6 6v4.5"/></symbol>
+  <symbol id="i-local" viewBox="0 0 12 12"><rect x="1.5" y="2" width="9" height="6.5" rx="1"/><path d="M4.5 10.5h3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 12 12"><path d="M1.5 3.5c0-.5.3-.75.75-.75H4.5l1.1 1.1h4.15c.45 0 .75.3.75.75v4.4c0 .45-.3.75-.75.75h-7.5c-.45 0-.75-.3-.75-.75z"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 12 12"><path d="M4.5 3 7.5 6l-3 3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 12 12"><path d="M6 2.5v7M2.5 6h7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 12 12"><circle cx="5.25" cy="5.25" r="3.25"/><path d="M7.75 7.75 10 10"/></symbol>
+  <symbol id="i-x" viewBox="0 0 12 12"><path d="m3.25 3.25 5.5 5.5M8.75 3.25l-5.5 5.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 12 12"><path d="M2.75 6h.01M6 6h.01M9.25 6h.01" stroke-width="1.9"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 12 12"><rect x="4.25" y="4.25" width="6" height="6" rx="1.25"/><path d="M7.75 2.5V2.4c0-.5-.4-.9-.9-.9H2.65c-.5 0-.9.4-.9.9v4.2c0 .5.4.9.9.9h.1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 12 12"><path d="M2.75 6.5 5 8.75 9.25 3.75"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5"/><path d="M6 3.5V6l1.75 1.25"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 12 12"><path d="M10 6a4 4 0 1 1-1.3-2.95M10 2.25V5H7.25"/></symbol>
+  <symbol id="i-open" viewBox="0 0 12 12"><path d="M4.75 3H9v4.25M9 3 3.25 8.75"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 12 12"><path d="M4.5 1.75h3l-.5 3L8.75 6.5h-5.5L5 4.75zM6 6.5v3.75"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 12 12"><path d="M3 4.5h4a2.75 2.75 0 0 1 0 5.5H5M3 4.5l2-2M3 4.5l2 2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 12 12"><path d="M6 2.5v7M3 6.5 6 9.5l3-3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5"/><path d="M6 5.5v3M6 3.6h.01"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 16 16"><path d="M2.5 9.5 4.5 3.5h7l2 6v3h-11z"/><path d="M2.5 9.5H6l.75 1.5h2.5L10 9.5h3.5"/></symbol>
+  <symbol id="i-sessions" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.75 6.5 6.75 8l-2 1.5M8.25 10h3"/></symbol>
+  <symbol id="i-projects" viewBox="0 0 16 16"><path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1v6c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M6 3v10M11 6.5 9.5 8 11 9.5"/></symbol>
+  <symbol id="i-cog" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" stroke-width="2.1" stroke-dasharray="2.2 2.2" stroke-linecap="butt"/><circle cx="8" cy="8" r="4.1"/><circle cx="8" cy="8" r="1.5"/></symbol>
+  <symbol id="i-hosts" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.25" rx="1.25"/><rect x="2.5" y="9.25" width="11" height="4.25" rx="1.25"/><path d="M5 4.6h.01M5 11.4h.01" stroke-width="1.8"/></symbol>
+</svg>
+
+<div class="topbar">
+  <div>
+    <h1>BeagleTerm left rail v11 — Inbox · Sessions · Projects</h1>
+    <p class="lede">Static mockup. Rails are rendered at their real widths; the lens header switches to icons by measuring its own labels. What this page proves: layout, wrapping, state shapes, contrast (computed below from these tokens) and the motion in the “motion” view. What it does not prove: keyboard semantics beyond the motion view’s arrow keys, approval races, screen-reader output — those are acceptance work in the spec.</p>
+  </div>
+  <button class="toggle" id="tgl" type="button">Toggle light / dark</button>
+</div>
+<div id="app"></div>
+
+<script>
+const q=new URLSearchParams(location.search);
+const I=(n,c='')=>`<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
+/* orbs are INLINE paths (not <use>), so their foreground paint and the arc animation reach real elements */
+const OA='fill="var(--on-attention)"', OS='stroke="var(--on-attention)"';
+const ORB={
+ needs:`<circle cx="6" cy="6" r="5.75" fill="currentColor"/><rect ${OA} x="5.15" y="2.4" width="1.7" height="4.6" rx=".85"/><circle ${OA} cx="6" cy="9.05" r="1"/>`,
+ working:`<circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".28"/><g class="spin"><circle class="arc" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"/></g>`,
+ stalled:`<circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.9 1.92"/><circle cx="6" cy="6" r="1.7" fill="currentColor"/>`,
+ off:`<circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.4 9.6 9.6 2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`,
+ unv:`<circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.6 4.9a1.5 1.5 0 1 1 2 1.4c-.4.2-.6.5-.6.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="6" cy="8.9" r=".8" fill="currentColor"/>`,
+ fail:`<rect x=".75" y=".75" width="10.5" height="10.5" rx="2.75" fill="currentColor"/><path d="M3.9 3.9l4.2 4.2M8.1 3.9 3.9 8.1" fill="none" ${OS} stroke-width="1.7" stroke-linecap="round"/>`,
+ exit:`<rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>`,
+ done:`<path d="M2.25 6.5 4.9 9.1 9.9 3.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`};
+const orb=(s,c='',st='')=>`<svg class="orb ${c}" data-s="${s}" viewBox="0 0 12 12" ${st?`style="${st}"`:''}>${ORB[s]}</svg>`;
+const pips=a=>`<span class="pips">${a.map(s=>`<i class="pip" data-s="${s}"></i>`).join('')}</span>`;
+const host=(l,c='ok',col='')=>`<span class="host connection-badge" data-c="${c}" ${col?`style="--hc:${col}"`:''}>${c==='ok'?'<i></i>':I(c==='ask'?'clock':'retry')}<b>${l}</b></span>`;
+/* meta line: each argument is one no-wrap unit; from the 2nd on it carries its own separator, so a line never ends on "·" */
+const raw=p=>typeof p==='string'&&(p.startsWith('<span class="host')||p.startsWith('<span class="pips'));
+const dot=x=>typeof x==='string'?x.replace(/ · /g,'<span class="sp">·</span>'):x;
+const SG=(parts)=>`<span class="sgw">${parts.filter(Boolean).map((p,i)=>raw(p)?`<span class="sg">${p}</span>`:`<span class="sg ${i?'d':''} ${p.c||''}">${dot(p.t||p)}</span>`).join('')}</span>`;
+const M=(parts,cls='')=>`<span class="m ${cls}">${SG(parts)}</span>`;
+const S=(t,c)=>({t,c});
+const W=parts=>SG(parts);
+const tk=s=>{const w=s.replace(/ \\$/,'\u00a0\\').split(' '),o=[];for(let i=0;i<w.length;i++){ if(/^--?[A-Za-z][\w-]*$/.test(w[i])&&w[i+1]&&!w[i+1].startsWith('-')&&w[i+1]!=='\\'&&!/^\\/.test(w[i+1])){o.push(w[i]+'\u00a0'+w[++i])} else o.push(w[i]) } return o.map(x=>x==='·'?'<span class="sp">·</span>':`<span class="tk">${x.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</span>`).join(' ').replace(/ (<span class="sp">·<\/span>) /g,'$1')};   /* a trailing \\ stays with its word; a short flag stays with its value */
+const cmd=lines=>lines.map(l=>`<div class="ln">${tk(l)}</div>`).join('');
+const sec=(t,n='',right='',exp='')=>`<div class="sec" ${exp?`aria-expanded="${exp}"`:''}>${exp?I('chev','chev'):''}<span>${t}</span>${n!==''?`<span class="n">${n}</span>`:''}<span class="line"></span>${right}</div>`;
+const FB='';   /* v4: the filter button is pinned to the panel (railEl), not to a section line */
+const BST={needs:'state-needs',working:'state-executing',fail:'state-error',off:'state-off',unseen:'state-unseen unread-badge','':'state-idle'};
+const tile=(tx,b='',cls='',tint='')=>`<span class="tile card-initials ${cls}" ${tint?`style="--tint:${tint}"`:''}>${tx}<i class="bdg state-indicator ${BST[b]}">${b==='unseen'?`<svg class="orb" viewBox="0 0 12 12" style="color:var(--accent)"><circle cx="6" cy="6" r="3.4" fill="currentColor"/></svg>`:b?orb(b):''}</i></span>`;
+const g=inner=>`<span class="g">${inner}</span>`;
+const kid=o=>`<div class="row kid ${o.cls||''}" role="treeitem" aria-level="${o.lv||2}" ${(o.cls||'').includes('co')?'aria-expanded="true"':''}>${(o.cls||'').includes('co')?I('chev','chev'):''}${g(o.g)}<span class="tx"><span class="l1 ${(o.trc||'').includes('age')?'pin':''}"><span class="t">${dot(o.t)}</span>${o.tr?`<span class="tr ${o.trc||''}">${o.tr}</span>`:''}</span>${o.mp?M([o.mp[0],S(o.tr,'agep needs'),...o.mp.slice(1)]):(o.m||'')}</span>${o.x||''}</div>`;
+const par=o=>`<div class="row par card tab ${o.lead?'lead':''} ${o.cls||''}" role="treeitem" aria-level="1" ${o.exp!==undefined?`aria-expanded="${o.exp}"`:''}>${o.lead?I('chev','chev'):''}${tile(o.mono,o.b,o.tcls,o.tint)}<span class="tx"><span class="l1"><span class="t tab-name">${o.t}</span></span>${o.m}</span>${o.x||''}${o.exp!==undefined&&!o.lead?I('chev','chev'):''}</div>`;
+const np=(mono,t,m,btn,cls='',tmuted=false)=>`<div class="row par np ${cls}" role="treeitem" aria-level="2">${tile(mono,'','ghost')}<span class="t" ${tmuted?'style="color:var(--text-muted)"':''}>${t}</span>${btn?`<span class="btn" aria-hidden="true">${btn}</span>`:'<span></span>'}${m}</div>`;
+
+const TIP={inbox:'Inbox — what needs you, and what ended while you were not looking',sessions:'Sessions — your desktops and what runs on them',projects:'Projects — the same work, by repository'};
+function head(lens,n,o={}){
+  const idx={inbox:0,sessions:1,projects:2}[lens];
+  const b=(id,ic,label,extra='')=>`<button role="tab" aria-selected="${lens===id}" tabindex="${lens===id?0:-1}" data-lens="${id}" title="${TIP[id]}">${I(ic,'l')}<span class="lbl">${label}</span>${extra}</button>`;
+  return `<div class="head"><div class="lens" role="tablist" aria-label="Sidebar view" style="--i:${idx}"><span class="thumb"></span>
+    ${b('inbox','inbox','Inbox',n?`<span class="count"><b>${n}</b></span>`:'')}${b('sessions','sessions','Sessions')}${b('projects','projects','Projects')}
+  </div><button class="hb new tab-new" title="New desktop… (Ctrl+T)">${I('plus')}</button></div>${o.filter?`<div class="filter">${I('search')}<span>${o.filter}</span><span class="caret"></span><kbd>Esc</kbd></div>`:''}`;
+}
+function foot(state='re',open=false){
+  const m={ok:[`<svg class="ic l"><use href="#i-hosts"/></svg>`,['4 hosts<span class="lg5"> connected</span>'],''],
+           re:[orb('stalled'),['prod-db','reconnecting'],'bad'],
+           down:[orb('off'),['prod-db','unreachable'],'bad']}[state];
+  return `<div class="foot"><button class="conn ${m[2]} ${open?'open':''}" data-testid="connection-strip" title="Connections">${m[0]}<span class="g">${SG(m[1])}</span></button>
+    <button class="hb" title="Settings">${I('cog','l')}</button><button class="hb collapse-btn" title="Collapse sidebar (Ctrl+B)">${I('collapse','l')}</button></div>`;
+}
+const pulse=(n=3)=>`<button class="pulse" data-testid="rail-pulse" title="Go to the next thing that needs you (Ctrl+Alt+J)">${orb('needs')}<span class="l1">${n} need you</span><span class="age">4m</span><span class="l2">${tk('Claude · approve git push')}</span></button>`;
+
+/* ---------------- Inbox ---------------- */
+const SEC2=(sn=true,cp=false)=>`<div class="sec2">${sn?`<button class="btn q" title="Snooze 30 minutes (menu: 2 hours)">${I('clock')}Snooze</button>`:''}<button class="btn q">Open${I('open')}</button></div>`;
+const approve=(o={})=>`<div class="icard ${o.sel?'sel':''}" role="listitem" data-testid="inbox-item" data-kind="approval">${orb('needs')}<div class="ti">${tk('fix the login redirect')}</div><span class="age">4m</span>
+  <div class="wh">${W(['Claude wants to run','api-server','this PC'])}</div>
+  <div class="req"><pre><span class="cps" aria-hidden="true"></span>${o.long?cmd(['git push origin feat/auth --force-with-lease \\','&& gh pr create --fill --base main \\','&& gh pr merge --auto --squash \\','&& curl -fsS https://deploy.internal/hooks/api \\','-H X-Deploy-Token:$STAGING_DEPLOY_TOKEN_2026 \\','-d ref=feat/auth -d env=staging']):cmd(['git push origin feat/auth --force-with-lease'])}</pre>
+  <div class="dec"><button class="btn ${o.focusBtn?'focus':''}">Allow once</button><button class="btn">Deny</button></div><button class="cpy ${o.copied?'ok':''} ${o.cpyFocus?'focus':''}" aria-label="Copy command" title="${o.copied?'Copied':'Copy the command exactly as it was sent'}">${I(o.copied?'check':'copy')}</button></div>${SEC2(true,true)}</div>`;
+const question=`<div class="icard" role="listitem" data-kind="question">${orb('needs')}<div class="ti">${tk('add coupon field')}</div><span class="age">2m</span>
+  <div class="wh">${W(['opencode asks','web','devbox'])}</div>
+  <div class="qa">${tk('Should the coupon apply before or after tax? The existing cart total is computed after tax.')}</div>
+  <div class="dec n3"><button class="btn">Answer in chat${I('open')}</button></div>${SEC2().replace('<button class="btn q">Open'+I('open')+'</button>','')}</div>`;
+const tinput=`<div class="icard" role="listitem" data-kind="input">${orb('needs')}<div class="ti">${tk('apt upgrade')}</div><span class="age">1m</span>
+  <div class="wh">${W(['terminal waits for input','web','devbox'])}</div>
+  <pre>${cmd(['[sudo] password for andy:'])}</pre>
+  <div class="dec n3"><button class="btn">Go to terminal${I('open')}</button></div>${SEC2().replace('<button class="btn q">Open'+I('open')+'</button>','')}</div>`;
+const replace=`<div class="icard" role="listitem" data-kind="decision">${orb('needs')}<div class="ti">${tk('staging: replace the session server?')}</div><span></span>
+  <div class="wh">${W(['running v0.9.2','this app is v0.9.4','ends 2 sessions on it'])}</div>
+  <div class="exp">Keeps the older server in 38s</div>
+  <div class="dec n3"><button class="btn">Show dialog</button></div></div>`;
+const ageAfterState=(m,age)=>{let i=1;while(i<m.length&&m[i]&&m[i].c==='err')i++;return [...m.slice(0,i),age,...m.slice(i)]};
+const rev=(o)=>`<div class="it ${o.un?'un':''} ${o.cls||''}" role="listitem"><i class="udot ${o.un?'on':''}" ${o.un?'title="not seen yet"':''}></i>${o.g}<div class="tx"><div class="t">${o.t}</div>${M(ageAfterState(o.m,o.age),'w2')}${o.ax?`<div class="ax">${o.ax}</div>`:''}</div><span class="rt"><button class="settle" title="Settle — done with this (Delete)">${I('check')}</button></span></div>`;
+const reviewRows=(o={})=>
+ rev({un:1,cls:o.focusIt?'focus':'',g:orb('fail'),t:'dotnet test',m:[S('failed','err'),S('exit 1','err'),'api-server'],age:'2m'})+
+ rev({un:1,g:orb('done'),t:'Refactor auth middleware',m:[S('finished','ok'),'Copilot','web','devbox'],age:'12m'})+
+ rev({un:1,g:I('task'),t:'perf-spare-host',m:['worker ended',S('4 changed','warn')],age:'31m',ax:`<button class="btn">Review changes</button>`})+
+ rev({g:orb('fail'),t:'npm run test:watch',m:[S('lost','err'),'daemon restarted'],age:'1h',ax:`<button class="btn">${I('retry')}Restart</button>`})+
+ (o.work?rev({un:1,g:orb('unv'),t:'release notes',m:['may have finished','Claude','web'],age:'3m',ax:`<button class="btn" title="A message was sent while the previous one was still running, so this ending may belong to either. Open the chat to check.">Open${I('open')}</button>`}):'');
+const SCOPEL=`<div class="scopel" data-testid="inbox-scope"><div style="overflow:hidden">${W(['Open here only','1 <span class="lg3">closed<span class="lg2"> desktop</span> not watched</span><span class="lg4">closed</span>','<button class="lnk" title="Show it under Not open here">View</button>'])}</div></div>`;
+const authc=`<div class="icard" role="listitem" data-kind="credential">${orb('needs')}<div class="ti">${tk('staging: password for andy')}</div><span class="age">40s</span>
+  <div class="wh">${W(['connecting data-migration-q4'])}</div>
+  <div class="st">Authentication dialog open</div></div>`;
+const replaceDlg=`<div class="icard" role="listitem" data-kind="decision">${orb('needs')}<div class="ti">${tk('devbox: replace the session server?')}</div><span></span>
+  <div class="wh">${W(['running v0.9.2','this app is v0.9.4','ends 3 sessions on it'])}</div>
+  <div class="exp">Keeps the older server in 51s</div>
+  <div class="st">Dialog open · waiting behind the password dialog</div></div>`;
+const inbox=(o={})=>`
+${sec('Needs you',o.q?'4':'3',FB)}
+${approve(o)}${o.q?question:''}${tinput}${replace}
+${sec('To review',o.work?'5':'4',`<button class="fb" title="Settle all seen…">${I('more')}</button>`)}
+${o.hint?`<div class="hint">${I('info')}<span>Settle what you’re done with. The work stays where it is.</span></div>`:''}
+${reviewRows(o)}
+${o.work?sec('Working','6','<span class="act keep">2 can’t verify</span>','true')+`
+<div class="it w1"><i class="udot"></i>${orb('working','flow')}<div class="tx"><div class="t">add coupon field</div></div><span class="rt">opencode</span></div>
+<div class="it w1"><i class="udot"></i>${orb('working')}<div class="tx"><div class="t">perf-inbox</div></div><span class="rt">task</span></div>
+<div class="it w1"><i class="udot"></i>${orb('working')}<div class="tx"><div class="t">dotnet watch run</div></div><span class="rt">2h</span></div>
+<div class="it w1"><i class="udot"></i>${orb('stalled')}<div class="tx"><div class="t">prod-db reconnecting</div></div><span class="rt">try 3 of 5</span></div>
+<div class="it w1 cv"><i class="udot"></i>${orb('working')}<div class="tx"><div class="t">Refactor auth tests</div><div class="m"><span style="color:var(--tx-error);font-weight:600">error reported</span><span class="sp">·</span>still open</div></div></div>
+<div class="it w1 cv"><i class="udot"></i>${orb('unv')}<div class="tx"><div class="t">npm run e2e</div><div class="m">can’t verify · web</div></div><span class="rt"><button class="btn">${I('retry')}Retry</button></span></div>
+<div class="it w1 cv"><i class="udot"></i>${orb('unv')}<div class="tx"><div class="t">changelog entry</div><div class="m">can’t verify · web</div></div><span class="rt"><button class="btn" title="Open the chat to check" aria-label="Open the chat to check">Open${I('open')}</button></span></div>`:sec('Working','5','','false')}
+${sec('Snoozed','2','<span class="act keep" style="color:var(--tx-needs);font-weight:600">1 waiting<span class="lg">on you</span></span>','false')}
+${o.work?sec('Settled today','','<button class="lnk" style="font-size:var(--fs-meta)">Notification log</button>','true')+`
+<div class="it w1 st2"><i class="udot"></i>${orb('done')}<div class="tx"><div class="t">Run migrations</div></div><span class="rt">by you · 1m</span></div>
+<div class="it w1 st2"><i class="udot"></i>${orb('done')}<div class="tx"><div class="t">pnpm build</div></div><span class="rt">watched · 14m</span></div>
+<div class="it w1 st2"><i class="udot"></i>${orb('exit')}<div class="tx"><div class="t">fix lint errors</div></div><span class="rt">new turn · 1h</span></div>
+<div class="foot2"><span>3 more</span><button class="lnk">Show all</button><span style="flex-basis:100%">Commands: this window only</span></div>`:`<div class="foot2"><span>Settled today</span><button class="lnk">Show</button><button class="lnk">Notification log</button></div>`}`;
+
+/* ---------------- Sessions ---------------- */
+const CY='var(--accent-cyan)', PU='var(--category-accent)';
+const sessions=(o={})=>`
+${o.pulse===false?'':pulse()}
+<div role="tree" aria-label="Open desktops">
+${sec('Open','4',FB)}
+${par({cls:'active'+(o.triple?' focus':''),exp:true,mono:'AP',b:'needs',t:'api-server',m:M(['main','~/work/beagle-term']),x:o.triple?`<span class="acts" style="display:flex"><span class="ib" aria-hidden="true">${I('more')}</span><span class="ib tab-close" aria-hidden="true">${I('x')}</span></span>`:''})}
+<div class="kids" role="group">
+  ${kid({cls:'cur',g:I('shell'),t:'pwsh',m:o.lastFail?M([S('last command failed','err'),'exit 1']):''})}
+  ${kid({g:orb('working'),t:'dotnet watch run',tr:'2h',trc:'age'})}
+  ${kid({cls:'attn',g:orb('needs','halo'),t:'fix the login redirect',tr:'4m',trc:'age needs',mp:[S('needs approval','needs'),'Claude']})}
+  ${kid({g:orb('fail'),t:'npm run test:watch',m:M([S('lost','err'),'daemon restarted'])})}
+</div>
+${par({cls:o.menu?'hover':'',exp:false,mono:'WE',b:'needs',tint:CY,t:'web',m:M([host('devbox','ok',CY),pips(['quiet','working','working','needs'])]),x:o.menu?`<span class="acts" style="display:flex"><span class="ib" aria-hidden="true">${I('more')}</span><span class="ib tab-close" aria-hidden="true">${I('x')}</span></span>`:''})}
+${par({exp:false,mono:'IN',tint:PU,t:'infra',m:M([host('Ubuntu-24.04','ok',PU),pips(['quiet','quiet'])])})}
+${par({cls:'paused',exp:true,mono:'DM',b:'off',t:'data-migration-q4',m:M([host('prod-db',o.down?'down':'re')])})}
+<div class="kids" role="group">
+${o.down
+ ? `<div class="note" role="treeitem" aria-level="2" data-testid="host-note"><span class="w">${W(['prod-db unreachable','sessions kept'])}</span><span class="btn" aria-hidden="true">${I('retry')}Reconnect</span><span class="btn q" aria-hidden="true">Diagnose…</span></div>`
+ : `<div class="note" role="treeitem" aria-level="2" data-testid="host-note"><span class="w">${W(['Reconnecting to prod-db','try 3 of 5'])}</span><span class="btn" aria-hidden="true">${I('retry')}Reconnect now</span><span class="btn q" aria-hidden="true">Cancel</span></div>`}
+  ${kid({cls:'paused',g:orb('off'),t:'psql migrate_q4.sql'})}
+  ${kid({cls:'paused',g:orb('off'),t:'pwsh'})}
+</div></div>
+${o.short?'':notOpen(o)}`;
+const notOpen=(o={})=>`<div role="tree" aria-label="Not open here">${sec('Not open here','3')}
+<div class="sub" role="treeitem" aria-level="1" aria-expanded="true">Closed here</div>
+${np('SC','scratch',M(['closed 2h ago','1 agent was working'],'w2'),'Reattach','detached-item')}
+<div class="sub" role="treeitem" aria-level="1" aria-expanded="true">On devbox</div>
+${o.attachFail?np('NB','nightly-build',M(['Couldn’t attach','held by another window'],'w2'),'Try again','host-item err'):np('NB','nightly-build',M(['3 processes']),'Attach','host-item')}
+<div class="sub" role="treeitem" aria-level="1" aria-expanded="true">On staging</div>
+${np('?','staging',M(['can’t reach it','desktops unknown, not gone'],'w2'),'Reconnect','',true)}</div>`;
+
+/* ---------------- Projects ---------------- */
+const projects=()=>`
+${pulse()}
+<div role="tree" aria-label="Projects">
+${sec('Projects','5',`<button class="act">by repository ${I('chev')}</button>${FB}`)}
+${par({lead:true,exp:true,mono:'BT',b:'needs',t:'beagle-term',m:M([host('this PC'),'main','~/work/beagle-term'])})}
+<div class="kids" role="group">
+  ${kid({cls:'cur',g:I('shell'),t:'pwsh',tr:'api-server'})}
+  ${kid({g:orb('working'),t:'dotnet watch run',tr:'api-server'})}
+  ${kid({cls:'attn',g:orb('needs','halo'),t:'fix the login redirect',tr:'4m',trc:'age needs',mp:[S('needs approval','needs'),'Claude','api-server']})}
+  ${kid({g:orb('working','flow'),t:'perf-inbox',m:M(['working','Claude','api-server'])})}
+  ${kid({g:I('task'),t:'perf-spare-host',m:M(['worker ended',S('4 changed','warn')]),x:'<i class="unread" style="align-self:center"></i>'})}
+</div>
+${par({lead:true,exp:true,mono:'SW',b:'working',t:'storefront-web',m:M(['acme','3 checkouts'])})}
+<div class="kids" role="group">
+  ${kid({cls:'co',g:I('ssh'),t:'devbox · feat/checkout'})}
+  ${kid({cls:'sub2',lv:3,g:orb('working'),t:'vite dev',tr:'web'})}
+  ${kid({cls:'sub2',lv:3,g:orb('working','flow'),t:'add coupon field',m:M(['working','opencode','web'])})}
+  ${kid({cls:'co',g:I('local'),t:'this PC · main',m:M(['~/work/storefront'])})}
+  ${kid({cls:'sub2',lv:3,g:I('shell'),t:'pwsh',tr:'api-server'})}
+  ${kid({cls:'co',g:I('local'),t:'this PC · main',m:M(['~/review/storefront'])})}
+  ${kid({cls:'sub2',lv:3,g:orb('working'),t:'npm test',tr:'web'})}
+</div>
+${par({lead:true,exp:false,mono:'SW',t:'storefront-web',m:M(['jdoe (fork)',host('this PC'),'main'])})}
+${par({lead:true,exp:false,mono:'IL',tint:PU,t:'infra-live',m:M([host('Ubuntu-24.04','ok',PU),'prod',pips(['quiet','quiet'])])})}
+<div class="row par np" role="treeitem" aria-level="1" style="padding-left:18px" aria-label="docs-site, pinned, on devbox, ~/work/docs-site, no sessions. Enter starts a session here">${tile('DS','','ghost')}<span class="t">docs-site</span><span class="btn" aria-hidden="true" title="New session here: devbox, ~/work/docs-site">New session</span>${M([`${I('pin')} pinned`,'no sessions'])}</div>
+${sec('No repository','2')}
+${par({lead:true,cls:'paused',exp:false,mono:I('folder'),b:'off',t:'/var/lib/postgresql',m:M([host('prod-db','re')])})}
+${par({lead:true,exp:false,mono:I('folder'),t:'~',m:M([host('this PC'),pips(['quiet'])])})}</div>`;
+
+const hoist=b=>{const m=b.match(/^\s*(<button class="pulse"[\s\S]*?<\/button>)/);return m?[m[1],b.slice(m[0].length)]:['',b]};   /* the pulse is a fixed row, not list content */
+const railEl=(lens,body,n,f,o={})=>{const [pl,rest]=hoist(body);return `<nav class="rail sidebar ${o.cls||''} ${o.filter?'filtering':''}" aria-label="Workspace" style="--rw:${o.w||264}px;${o.fs?`--font-size:${o.fs}px;`:''}${o.sans?`--font-ui:'Segoe UI',system-ui,sans-serif;`:''}">${head(lens,n,o)}<div class="pslot">${pl}</div><div class="panel"><button class="fb pin" title="Filter this list ( / )" aria-label="Filter this list">${I('search')}</button><div class="body sidebar-cards tab-bar" role="tabpanel">${rest}</div></div>${o.over||''}${lens==='inbox'&&!o.noscope?SCOPEL:''}${foot(f,o.open)}</nav>`};
+const stageApi=`<div class="stage"><div style="margin-bottom:9px">api-server › pwsh · ~/work/beagle-term · main</div>
+ <div class="blk"><span class="p">❯</span> <span class="c">dotnet watch run</span><br>watch : Started · Now listening on http://localhost:5280</div>
+ <div class="blk"><span class="p">❯</span> <span class="c">/claude fix the login redirect</span><br>Claude · wants to run a command<br><span style="color:var(--tx-needs)">● Permission needed: git push origin feat/auth</span></div>
+ <div class="blk"><span class="p">❯</span> <span class="c">git status</span><br>On branch main · 4 modified</div><div class="inp">Enter command…</div></div>`;
+const stageDlg=`<div class="stage" style="white-space:normal;align-items:center;justify-content:center"><div style="width:250px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface-raised);box-shadow:var(--shadow);padding:14px;color:var(--text-primary)"><b>Authentication required</b><div style="margin:6px 0 10px;color:var(--text-muted)">andy@staging’s password</div><div style="border:1px solid var(--focus-ring);border-radius:4px;height:26px;margin-bottom:10px"></div><div style="display:flex;gap:6px;justify-content:flex-end"><span class="btn q">Cancel</span><span class="btn">Connect</span></div></div><div style="margin-top:10px;font-size:11px">schematic of the existing modal AuthDialog</div></div>`;
+const frow=(st,p,n,note='')=>`<div style="display:flex;gap:8px;padding:2px 0"><span style="width:16px;color:var(--text-muted)">${st}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)">${p}</span><span>${n}</span>${note?`<span style="color:var(--tx-warn)">${note}</span>`:''}</div>`;
+const stageReview=`<div class="stage" style="white-space:normal"><div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px"><b style="color:var(--text-primary);font-size:13px">perf-spare-host</b><span style="color:var(--text-primary)">Changes since main</span><span>merge-base a1b2c3d</span></div>
+ <div style="margin-bottom:8px">4 files changed · +128 −31 · 1 untracked · on this PC · worker ended 31m ago</div>
+ <div class="blk" style="padding:5px 9px">${frow('M','src/BeagleTerm.SessionServer/SpareHostPool.cs','+80 −22')}${frow('M','src/BeagleTerm.SessionServer/PowerShellWarmup.cs','+19 −9')}${frow('A','tests/BeagleTerm.Tests/Sessions/SpareHostProbe.cs','+25 −0')}${frow('M','src/BeagleTerm.SessionServer/Program.cs','+4 −0')}<div style="border-top:1px solid var(--border);margin:4px 0"></div>${frow('?','notes/spare-host.md','','untracked · not in the diff · open')}</div>
+ <div class="blk" style="font-family:var(--font-mono);font-size:11px;white-space:pre;overflow:hidden"><span style="color:var(--text-muted)">@@ SpareHostPool.cs -41,6 +41,9 @@</span>\n<span style="color:var(--tx-done)">+    if (!spec.Equals(_spare?.Spec)) { Discard(); return null; }</span>\n<span style="color:var(--tx-error)">-    return _spare;</span>\n<span style="color:var(--tx-done)">+    return Interlocked.Exchange(ref _spare, null);</span></div>
+ <div style="display:flex;gap:6px;margin-top:auto"><span class="btn">Open worker</span><span class="btn">${I('check')}Settle</span></div><div style="margin-top:8px;font-size:11px">schematic of the review panel. The list, its status letters and the totals come from the path inventory (B10); the patch is fetched for the selected file</div></div>`;
+const stageRepl=`<div class="stage" style="white-space:normal;align-items:center;justify-content:center"><div style="width:350px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface-raised);box-shadow:var(--shadow);padding:14px;color:var(--text-primary)"><b>Replace the session server on devbox?</b><div style="margin:6px 0 10px;color:var(--text-muted)">It is running v0.9.2; this app is v0.9.4. Replacing it ends 3 sessions there.</div><div style="display:flex;gap:6px;justify-content:flex-end"><span class="btn q">Keep older</span><span class="btn">Replace</span></div><div style="display:flex;align-items:baseline;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid var(--border)"><span class="btn q">Decide later</span><span style="color:var(--text-muted);font-weight:400;font-size:11.5px;white-space:nowrap">keeps the older server in 51s</span><kbd style="margin-left:auto;font:inherit;font-size:11px;color:var(--text-muted)">Esc</kbd></div></div><div style="margin-top:10px;font-size:11px">schematic of ConfirmReplaceServerDialog with the one new control</div></div>`;
+const popS=(w,inner)=>`<div class="pop" style="position:static;width:${w}px">${inner}</div>`;
+const stageMenus=`<div class="stage" style="white-space:normal;flex-direction:row;gap:16px 18px;align-items:flex-start;flex-wrap:wrap"><div><div style="margin-bottom:6px">checkout · devbox · feat/checkout</div>${popS(196,`<div class="mi hl">New session here</div><div class="mi">New task…</div><div class="msep"></div><div class="mi">Copy path</div>`)}</div><div><div style="margin-bottom:6px">checkout · prod-db · not connected</div>${popS(276,`<div class="mi hl">Connect prod-db and start a session</div><div class="mi">Connect prod-db and start a task…</div><div class="msep"></div><div class="mi">Copy path</div>`)}</div><div><div style="margin-bottom:6px">project · storefront-web · New task on…</div>${popS(300,`<div class="mi hl">devbox · feat/checkout</div><div class="mi">this PC · main<kbd>~/work/storefront</kbd></div><div class="mi">this PC · main<kbd>~/review/storefront</kbd></div>`)}</div><div><div style="margin-bottom:6px">pinned · docs-site · devbox</div>${popS(180,`<div class="mi hl">New session here<kbd>Enter</kbd></div><div class="msep"></div><div class="mi">Unpin</div>`)}</div><div><div style="margin-bottom:6px">pinned · couldn’t reach devbox</div>${popS(170,`<div class="mi hl">Retry<kbd>Enter</kbd></div><div class="msep"></div><div class="mi">Unpin</div>`)}</div><div><div style="margin-bottom:6px">the empty pinned row, focused</div><div style="width:266px;background:var(--rail-bg);border:1px solid var(--border);border-radius:6px;padding:3px 0"><div class="row par np focus" role="treeitem" style="padding-left:18px">${tile('DS','','ghost')}<span class="t">docs-site</span><span class="btn" aria-hidden="true">New session<kbd class="kh" title="Enter">↵</kbd></span>${M([`${I('pin')} pinned`,'no sessions'])}</div></div></div></div>`;
+const stageRevFail=`<div class="stage" style="white-space:normal;gap:10px"><div><b style="color:var(--text-primary);font-size:13px">perf-spare-host</b> <span style="color:var(--text-primary)">Changes since main</span></div>
+ <div class="blk" style="padding:8px 9px"><div style="color:var(--text-primary)">Couldn’t read the changes on devbox</div><div style="margin:2px 0 7px">git could not be run in the task’s worktree</div><span class="btn focus">${I('retry')}Retry</span></div>
+ <div style="margin-top:4px">6,412 files changed · +41,200 −3,918 · showing the first 2,000 · <span class="lnk">Filter by path</span></div>
+ <div class="blk" style="padding:5px 9px">${frow('M','src/BeagleTerm.Frontend/pnpm-lock.yaml','+9,812 −3,104')}<div style="margin:3px 0 3px 24px;color:var(--tx-warn)">This file’s patch is too large to show in full · <span class="lnk">Open file</span></div>${frow('M','src/BeagleTerm.SessionServer/Program.cs','+4 −0')}<div style="margin:3px 0 3px 24px">No longer changed · <span class="lnk">Refresh</span></div>${frow('A','tests/BeagleTerm.Tests/Sessions/SpareHostProbe.cs','+25 −0')}<div style="margin:3px 0 3px 24px">Couldn’t read this file’s changes · <span class="lnk">Retry</span></div></div>
+ <div style="font-size:11px">schematic. Top: the inventory itself failed — never the empty sentence. Below: a list past its limit, and the three per-file states</div></div>`;
+const bdg=(k,t)=>`<span class="xb ${k}">${t}</span>`;   /* the header's own badge: ✓ · ✗ <code> · — · (cancelled) */
+const resl=(k,t,d)=>`<div class="resl" aria-hidden="true">${bdg(k,t)}<span class="sp">·</span><span>${d}</span></div>`;
+const stageResult=`<div class="stage" style="font-size:12.5px"><div style="margin-bottom:9px">api-server › pwsh · ~/work/beagle-term · main</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">dotnet test</span></span>${bdg('bad','✗ 1')}</div>  Determining projects to restore…<br>  All projects are up-to-date for restore.<br><span class="fade">  ⋮  1,204 lines</span><br>  Failed ReconcileTests.History_Failed_Is_Unresolved [38 ms]<br>  Failed!  - Failed: 1, Passed: 3986, Skipped: 12, Total: 3999${resl('bad','✗ 1','3m 12s')}</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">pnpm build</span></span>${bdg('good','✓')}</div>  vite v6.0.3 building for production…<br><span class="fade">  ⋮  312 lines</span><br>  dist/assets/main-C4k1.js   1,012.44 kB │ gzip: 301.20 kB<br>  ✓ built in 39.81s${resl('good','✓','41s')}</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">pnpm test --watch</span></span>${bdg('mut','(cancelled)')}</div>  RUN  v3.2.4 ~/work/beagle-term/src/BeagleTerm.Frontend<br><span class="fade">  ⋮  640 lines</span><br>  ✓ src/lib/stores/rpc.test.ts (41 tests) 212ms${resl('mut','(cancelled)','2m 04s')}</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">./deploy.sh staging</span></span><span title="The exit code is not known">${bdg('mut','—')}</span></div>  uploading bundle…<br><span class="fade">  ⋮  288 lines</span><br>  connection to staging closed${resl('mut','exit unknown','6m 40s')}</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">npm run soak</span></span><span title="Abandoned — did not stop when cancelled; later commands queue behind it until it ends or the session is stopped">${bdg('mut','Abandoned')}</span></div>  soak: iteration 412 of 5000<br><span class="fade">  ⋮  9,870 lines</span><br>  soak: iteration 431 of 5000${resl('mut','Abandoned','12m')}</div>
+ <div class="blk"><div class="hd"><span><span class="p">❯</span> <span class="c">git status</span></span>${bdg('good','✓')}</div>On branch main · 4 modified</div><div class="inp">Enter command…</div></div>`;
+const stageChat=`<div class="stage" style="font-size:12.5px;white-space:normal"><div style="margin-bottom:9px">api-server › Claude · fix the login redirect</div>
+ <div class="blk"><span class="c">Claude</span><br>The redirect now keeps the return URL. Tests pass.</div>
+ <div style="margin:0 0 9px;padding:0 2px" role="status"><span style="color:var(--tx-error);font-weight:600">Not sent.</span> This chat is attached in another window.</div>
+ <div class="inp" style="color:var(--text-primary);border-color:var(--accent,var(--border-strong))">also update the changelog<span style="border-left:1px solid currentColor;margin-left:1px">&#8203;</span></div></div>`;
+const fig=(html,cap,h,w)=>`<figure><div class="win" style="height:${h}px;${w?`width:${w}px`:''}">${html}</div><figcaption>${cap}</figcaption></figure>`;
+
+const mini=`<nav class="rail sidebar mini" aria-label="Workspace">
+  <button class="mb" aria-selected="false" title="Inbox">${I('inbox','l')}<span class="count"><b>3</b></span></button>
+  <button class="mb" aria-selected="true" title="Sessions">${I('sessions','l')}</button>
+  <button class="mb" aria-selected="false" title="Projects">${I('projects','l')}</button>
+  <span class="hr"></span>
+  <span class="mt active tab">${tile('AP','needs')}</span><span class="mt tab">${tile('WE','needs','',CY)}</span><span class="mt tab">${tile('IN','','',PU)}</span><span class="mt tab">${tile('DM','off')}</span>
+  <span class="hr"></span>
+  <button class="mb" title="Not open here: 3" style="font-size:11px;color:var(--text-muted)">+3</button>
+  <span style="flex:1"></span>
+  <button class="mb" title="prod-db reconnecting">${orb('stalled')}</button>
+  <button class="mb tab-new" title="New desktop…">${I('plus')}</button>
+</nav>`;
+const peek=`<div class="pop" style="left:54px;top:150px;width:200px;padding:8px 10px"><div style="font-size:var(--fs-title);font-weight:700;color:var(--text-primary)">web</div>${M([host('devbox','ok',CY),pips(['quiet','working','working','needs'])])}${M([S('1 needs you','needs'),'2 working'])}</div>`;
+const menu=`<div class="pop" style="left:112px;top:252px;width:222px">
+  <div class="mi hl">Open<kbd>Enter</kbd></div><div class="mi">Rename<kbd>F2</kbd></div><div class="mi">Show in Projects</div>
+  <div class="msep"></div><div class="mi">Move up<kbd>Ctrl+Shift+↑</kbd></div><div class="mi">Move down<kbd>Ctrl+Shift+↓</kbd></div>
+  <div class="msep"></div><div class="mi">Disconnect devbox…</div>
+  <div class="msep"></div><div class="mi">Close — keeps running<kbd>Del</kbd></div></div>`;
+const connPop=`<div class="pop" style="left:8px;bottom:44px;width:248px"><h4>Connections</h4>
+  <div class="hrow">${I('local')}<div class="tx"><div class="t">This PC</div><div class="mm">2 desktops open</div></div></div>
+  <div class="hrow">${I('ssh')}<div class="tx"><div class="t">devbox</div><div class="mm">1 open · 1 not open here</div></div><button class="ib" title="New desktop on devbox">${I('plus')}</button></div>
+  <div class="hrow">${I('wsl')}<div class="tx"><div class="t">Ubuntu-24.04</div><div class="mm">1 desktop open</div></div><button class="ib" title="New desktop on Ubuntu-24.04">${I('plus')}</button></div>
+  <div class="hrow">${orb('off')}<div class="tx"><div class="t">prod-db</div><div class="mm">unreachable · 2 sessions kept</div></div><button class="btn">Reconnect</button></div>
+  <div class="msep"></div><div class="mi">Manage connections…</div></div>`;
+const zero=(live='')=>`<div class="empty ${live}"><span class="ring"><svg class="ic" viewBox="0 0 12 12"><path d="M2.75 6.5 5 8.75 9.25 3.75"/></svg></span><b>Inbox zero</b><span>Nothing needs you on the desktops open here.</span><span>1 closed desktop isn’t watched: an agent on it can wait for you without a word here. <button class="lnk">View</button></span></div>
+ ${sec('Working','5','','false')}${sec('Snoozed','0','','false')}<div class="foot2"><span>Settled today</span><button class="lnk">Show</button><button class="lnk">Notification log</button></div>`;
+const toast=(txt,run='')=>`<div class="toast ${run}" role="status">${I('check')}<span class="g">${txt}</span><button class="lnk" title="Undo (Ctrl+Z)">Undo</button></div>`;
+const JUMP=`<button class="jumpbar">Not open here 3 ${I('down')}</button>`;
+
+const V={};
+V.lenses=`<section class="v"><h2>The three lenses — default width 264px</h2><div class="flex">
+ ${fig(railEl('inbox',inbox({sel:true}),3,'re')+stageApi,`<b>Inbox</b> — emptied by settling. Only <b>Needs you</b> items are raised cards, with the whole request and the reporter’s own options; <b>Enter opens, never approves</b>. <b>To review</b> holds only what ended while you were not looking; each row has a resting ✓ Settle and its age after the state word; an unseen row has a solid dot in its own gutter. A replace-server question that was put off shows its time left and <b>Show dialog</b>. A snoozed block still counts (“1 waiting on you”). The quiet line above the footer, outside the scrolling list, says what the Inbox does not watch.`,1150,520)}
+ ${fig(railEl('sessions',sessions(),3,'re')+stageApi,`<b>Sessions</b> (default) — monogram tiles; the open desktop wears the pane’s surface. Quiet children show only a kind glyph. Parents carry one signal, the tile badge; the orange edge marks only the actionable leaf. An age sits on line 1 while the title fits and moves after the state word when it would not; a meta line drops whole phrases, never half of one. The filter button is pinned top right in every lens.`,1150,520)}
+ ${fig(railEl('projects',projects(),3,'re')+stageApi,`<b>Projects</b> — the same rows by repository. Two repositories with one name are told apart by owner; one repository on two hosts has a checkout level. The desktop breadcrumb gives way before a name is cut. Path rows get a folder tile.`,1150,520)}
+</div></section>`;
+V.app=`<section class="v"><h2>Whole window (schematic terminal and right rail, real rail)</h2>${fig(railEl('sessions',sessions(),3,'re')+`<div class="appcol"><div style="display:flex;flex:1;min-height:0">${stageApi.replace('<div class="stage">','<div class="stage" style="font-size:12.5px">')}<div class="dock"><div style="margin-bottom:8px;letter-spacing:.08em;text-transform:uppercase;font-size:10px;font-weight:600">On this desktop</div><div class="dc">dotnet watch run<br>docked · working</div><div class="dc">Task perf-inbox<br>Claude working</div><div class="dc">Notifications · 3</div></div></div><div class="sbar"><span>andy@this-pc</span><span>~/work/beagle-term</span><span>main</span><span style="margin-left:auto">pwsh 7.5</span></div></div>`,`Left rail = everywhere, right rail = this desktop. The terminal and right rail here are schematic stand-ins, not the app’s components.`,1010,1320)}</section><section class="v"><h2>The result line — the one change to the terminal surface</h2>${fig(stageResult,`A block taller than its pane when it ends gets one muted line at its end: <b>the header’s own badge</b> (✓, ✗ and the exit code, “(cancelled)”) and the duration. The header’s — reads <b>exit unknown</b> in the footer. A badge that is a sentence is cut at its dash in the header and the footer alike (<b>Abandoned</b>), with the sentence in the tooltip. The line is always one line. The short block at the bottom has none. No fill, no second banner; the failed one is no louder than its header. The line is a pointer target that jumps to the block’s header; it is hidden from assistive tech, which already has the header.`,805,760)}</section>`;
+V.widths=`<section class="v"><h2>Sessions at every width</h2><div class="flex">
+ ${fig(mini+peek,`<b>Collapsed 48px</b> — badges are the 12px orb shapes; peek stays while the pointer is on the tile or the peek.`,560,270)}
+ ${fig(railEl('sessions',sessions(),3,'re',{w:180}),`<b>180px</b> (minimum). Icon tabs; pips yield; buttons stack; long titles elide at the end; state words and ages stay.`,1120)}
+ ${fig(railEl('sessions',sessions(),3,'re',{w:208}),`<b>208px</b>`,1120)}
+ ${fig(railEl('sessions',sessions(),3,'re',{w:264,fs:16}),`<b>264px, 16px UI font</b> — the header measured its labels and switched to icons.`,1180)}
+ ${fig(railEl('sessions',sessions(),3,'re',{w:420}),`<b>420px</b> (maximum)`,1010)}
+</div></section>
+<section class="v"><h2>Inbox and Projects, narrow and large-font</h2><div class="flex">
+ ${fig(railEl('inbox',inbox({}),3,'re',{w:180}),`<b>Inbox 180px</b>`,1560)}
+ ${fig(railEl('inbox',inbox({focusIt:true}),3,'re',{w:208}),`<b>Inbox 208px</b> — below 232px the ✓ Settle shows on the focused or hovered row: here “dotnet test” has focus. Request wells and decision buttons take the full card width.`,1480)}
+ ${fig(railEl('inbox',inbox({}),3,'re',{w:264,fs:16}),`<b>Inbox 264px, 16px font</b>`,1480)}
+ ${fig(railEl('projects',projects(),3,'re',{w:180}),`<b>Projects 180px</b> — two checkouts on one host and one branch are told apart by path.`,1300)}
+ ${fig(railEl('projects',projects(),3,'re',{w:208}),`<b>Projects 208px</b>`,1240)}
+ ${fig(railEl('projects',projects(),3,'re',{w:264,fs:16}),`<b>Projects 264px, 16px font</b>`,1260)}
+</div></section>
+<section class="v"><h2>Told apart at narrow widths · a non-monospace UI font</h2><div class="flex">
+ ${[[180,'180px'],[264,'264px']].map(([w,l])=>fig(railEl('sessions',`${sec('Open','1')}${par({exp:true,act:true,mono:'OP',b:'working',tint:CY,t:'ops',m:M(['2 hosts'])})}<div role="group">
+  ${kid({g:orb('working','flow'),t:'fix flaky test',m:M(['working',S('devbox','keep'),'Claude'])})}
+  ${kid({cls:'focus',g:orb('working'),t:'fix flaky test',m:M(['working',S('staging','keep'),'Claude'])})}
+  <div class="note" role="group" aria-label="Details"><span class="w">${W(['fix flaky test'])}</span><span class="w">${W(['host staging','desktop ops'])}</span><span class="w">${W(['~/work/api','branch fix/flaky'])}</span><span class="w">${W(['working 6m','Claude'])}</span></div>
+ </div>`,0,'ok',{w}),w===180?`<b>${l}</b> — two agents with one title on one desktop: the host is the phrase that is kept. The focused row’s details (<b>Alt+Enter</b>) give everything a narrow row dropped.`:`<b>${l}</b>`,w===180?470:360)).join('')}
+ ${fig(railEl('inbox',inbox({}),3,'re',{sans:true}),`<b>Inbox, UI font set to a sans-serif</b> (the app’s <code>--font-ui</code>): titles and meta follow it; request text stays monospace.`,1180)}
+</div></section>
+<section class="v"><h2>One approval, short and long, at 180 · 208 · 264px/16px — nothing is hidden: a flag stays with its value, a trailing backslash never gets a line of its own, and a token longer than the well wraps with a mark at each break</h2><div class="flex">
+ ${[[180,0,'180px'],[208,0,'208px'],[264,16,'264px, 16px font']].map(([w,fs,l])=>fig(railEl('inbox',sec('Needs you','2')+approve(w===180?{copied:true}:{})+approve(w===180?{long:true,cpyFocus:true}:{long:true}),2,'re',{w,fs}),w===180?`<b>${l}</b> — the first card just after Copy (a check for 1s, in the same box); the second with keyboard focus on Copy, which comes after Allow and Deny`:`<b>${l}</b>`,w<200?990:w<220?880:900)).join('')}
+</div></section>`;
+V.states=`<section class="v"><h2>Key states</h2><div class="flex">
+ ${fig(railEl('sessions',sessions({triple:true,menu:true,short:true}),3,'re')+menu,`<b>Three channels on one row</b> — api-server is open (accent bar, pane surface), needs you (tile badge) and has keyboard focus (outline). Below it, a hovered row with its menu.`,640,360)}
+ ${fig(railEl('sessions',sessions({down:true,short:true}),3,'down',{open:true})+connPop,`<b>Host unreachable, connection strip open</b>`,640)}
+ ${fig(railEl('inbox',inbox({long:true,focusBtn:true,focusIt:true,work:true,q:true,hint:true}),4,'re',{over:toast('Settled “Run migrations”')}),`<b>Inbox in use</b> — a six-line request: nothing hidden. A short flag stays with its value, and the one token longer than the well wraps with a mark at the break; focus on Allow; a question card (answered in the chat, not here); first-run hint; Working unfolded, with the threads whose restore could not be verified listed apart: a command offers <b>Retry</b>, an agent whose turn cannot be attributed offers <b>Open</b> (named “Open the chat to check”) and names its desktop like the command does; a Copilot turn that reported an error and never went idle says so in the failed colour; in To review, an ending that cannot be attributed reads <b>may have finished</b>, never “finished”; Settled today unfolded, each line saying why it settled (by you, watched, a new turn); Undo toast in its own row.`,1990)}
+ ${fig(railEl('inbox',zero(),0,'ok',{noscope:true}),`<b>Inbox zero</b> — the check draws in and two rings ripple once, all inside 600ms (static here; live in the motion view). The fuller scope sentence lives here, so the footer line is not repeated under it.`,470)}
+ ${fig(railEl('sessions',sessions({short:true,lastFail:true}),3,'re',{over:JUMP}),`<b>Short window</b> — the jump bar is docked above the footer and covers nothing. The shell row says <b>last command failed</b> until its next command starts: a failure you watched makes no Inbox row, and stays where it happened.`,490)}
+ ${fig(railEl('sessions',`${sec('Matching “dev”','3')}${par({exp:false,mono:'WE',b:'needs',tint:CY,t:'web',m:M([host('<u>dev</u>box','ok',CY),pips(['quiet','working','working','needs'])])})}${kid({g:orb('working'),t:'vite <u>dev</u>',tr:'web'})}${np('NB','nightly-build',M(['not open here','on <u>dev</u>box']),'')}`,3,'re',{filter:'dev'}),`<b>Filter</b> ( / )`,330)}
+ ${fig(railEl('inbox',sec('Needs you','2')+authc+replaceDlg,2,'re')+stageDlg,`<b>A request that has a dialog</b> — one request, one answer state. While a dialog is up its card is status only: no button that cannot be pressed. <b>Decide later</b> or <b>Esc</b> closes the replace dialog without refusing; its card then shows the time left and <b>Show dialog</b> (as in the lens render). Answers are given in the dialog only.`,470,580)}
+ ${fig(railEl('inbox',sec('To review','1')+rev({un:1,cls:'focus',g:I('task'),t:'perf-spare-host',m:['worker ended',S('4 changed','warn')],age:'31m',ax:`<button class="btn focus">Review changes</button>`}),0,'ok')+stageReview,`<b>Review changes</b> opens the task’s own diff — <b>Changes since main</b>, committed or not — so a worker that committed everything is still reviewable. New files are in the diff; untracked ones are listed and open in the viewer. Then <b>Open worker</b> or <b>Settle</b>.`,470,900)}
+ ${fig(railEl('inbox',sec('Needs you','1')+replaceDlg.replace('Dialog open · waiting behind the password dialog','Dialog open'),1,'re')+stageRepl,`<b>The replace-server dialog</b> — <b>Decide later</b> says how much later: the same countdown the card shows sits beside it. It and <b>Esc</b> close the dialog and refuse nothing; refusing is <b>Keep older</b>.`,330,700)}
+ ${fig(stageChat,`<b>A refused message, in the chat that sent it</b> — one line says it was not sent and why. The message is not left in the transcript: its text is back in the composer, with the caret after it. If you had already typed something new, the composer is left alone and the unsent message stays above the line.`,250,420)}
+ ${fig(stageMenus,`<b>Projects menus</b> — a checkout is one host and one path, so <b>New session here</b> and <b>New task…</b> live on it. An empty pinned project starts a session on <b>Enter</b>, and its menu names the same act, and the focused row shows the key; when its host cannot be reached the act becomes <b>Retry</b>. On a host that is not connected, both acts connect first and then carry on. A project with several checkouts asks which one.`,430,640)}
+ ${fig(stageRevFail,`<b>Task review, when it cannot show everything</b> — a failed inventory offers Retry; a list past 2,000 paths says so and keeps the full totals; an oversized patch, a file that no longer differs and a failed patch each say what happened, in place.`,400,640)}
+</div></section>
+<section class="v"><h2>Empty, loading and failure states (each ships with its feature)</h2><div class="flex">
+ ${fig(railEl('sessions',`<div class="estate sidebar-empty" data-testid="sidebar-desktops-empty">Loading desktops…</div>`,0,'ok'),`<b>Loading</b>`,190)}
+ ${fig(railEl('sessions',`<div class="estate sidebar-empty" data-testid="sidebar-desktops-empty"><b>Could not load your desktops.</b><button class="btn">${I('retry')}Retry</button></div>`,0,'ok'),`<b>Bootstrap failed</b>`,190)}
+ ${fig(railEl('sessions',`${sec('Matching “zzz”','0')}<div class="estate"><b>Nothing matches “zzz”.</b><span>Searched names, commands, hosts, branches and states.</span><button class="lnk">Search everything in Go to…</button></div>`,3,'re',{filter:'zzz'}),`<b>Filter, no matches</b>`,270)}
+ ${fig(railEl('sessions',notOpen({attachFail:true}),3,'re'),`<b>Attach failed</b> — the row stays, says why, and offers the act again.`,400)}
+ ${fig(railEl('sessions',sessions({short:true}),3,'re',{over:toast('Closed “web”. 2 agents keep working; 1 is waiting on you and you won’t be told here.')}),`<b>Close toast</b> when the closed desktop has live or blocked agents.`,520)}
+</div></section>`;
+const strip=(extra='')=>`<span class="zoom nomotion ${extra}">${['needs','working','stalled','off','unv','fail','done','exit'].map(s=>orb(s,s==='needs'?'halo':'')).join('')}</span>`;
+const bstrip=(extra='')=>`<span class="zoom nomotion ${extra}" style="gap:12px;padding:6px 12px 10px 8px">${tile('AP','needs')}${tile('WE','working')}${tile('DM','off')}${tile('BT','fail')}${tile('IN','unseen')}${tile('QT','')}${tile('SC','','ghost')}<span style="width:4px"></span>${pips(['quiet','working','needs','fail','off'])}</span>`;
+V.legend=`<section class="v"><h2>State vocabulary — actual size, 3×, greyscale, motion off</h2>
+<div class="legend">
+  <span class="full">Leaf states (12px). Quiet states have no orb — the kind glyph shows instead.</span>
+  ${orb('needs','halo')}<span><b>Needs you</b> — halo on a tree leaf only</span>
+  ${orb('working','flow')}<span><b>Working, output flowing</b> — arc turns</span>
+  ${orb('working')}<span><b>Working, steady</b> — static arc</span>
+  ${orb('stalled')}<span><b>Stalled</b> — busy, silent &gt; 20s</span>
+  ${orb('off')}<span><b>Disconnected</b></span>
+  ${orb('unv')}<span><b>Can’t verify</b> — may still be running</span>
+  ${orb('fail')}<span><b>Failed / lost</b></span>
+  ${orb('done')}<span><b>Finished</b></span>
+  ${orb('exit')}<span><b>Exited</b> 0</span><span></span><span></span><span></span><span></span><span></span><span></span>
+  <span class="full">Kind glyphs · host tag · pips (shape, not colour) · tile badge (the orb shapes)</span>
+  ${I('shell')}<span>shell</span>${I('tty')}<span>terminal tile</span>${I('agent')}<span>agent</span>${I('task')}<span>task</span>
+  ${host('devbox','ok',CY)}<span>connected</span>${host('prod-db','re')}<span>reconnecting</span>${host('prod-db','down')}<span>unreachable</span>${host('staging','ask')}<span>waiting on an answer</span>
+  ${pips(['quiet','working','needs','fail','off'])}<span>quiet · working · needs · failed · off</span>
+  <span style="display:inline-flex;gap:12px;padding:0 6px 6px 0">${tile('AP','needs')}${tile('WE','working')}${tile('DM','off')}${tile('BT','fail')}${tile('IN','unseen')}${tile('SC','','ghost')}</span><span>needs · working · off · failed · unseen · not open</span><span></span><span></span><span></span><span></span>
+  <span class="full">Request wells</span>
+  <span style="font:var(--fs-meta)/1.45 var(--font-mono);background:var(--surface-base);border:1px solid var(--border);border-radius:4px;padding:3px 7px;color:var(--text-primary)">https://deploy.<br><span class="cont">›</span>internal/hooks</span><span><b>›</b> — the same word continues on this line. It is not part of the text and is not copied.</span><span></span><span></span>
+  <span class="full">3× — orbs in colour and greyscale</span>
+  <span style="grid-column:1/-1;display:flex;gap:26px;flex-wrap:wrap;padding:6px 0">${strip()}${strip('gray')}</span>
+  <span class="full">Working arc, one revolution — fixed angles 0° to 315° at 1× and 4×, then the animated orb frozen wherever the capture caught it. Measured: <b id="orbm">…</b></span>
+  <span style="grid-column:1/-1;display:flex;gap:26px;flex-wrap:wrap;align-items:center;padding:6px 0"><span style="display:inline-flex;gap:7px;padding:5px 7px;background:var(--rail-bg);border-radius:2px">${[0,45,90,135,180,225,270,315].map(a=>orb('working','fx',`--a:${a}deg`)).join('')}${orb('working')}${orb('working','flow')}</span>
+   <span class="zoom" style="zoom:4">${[0,45,90,135,180,225,270,315].map(a=>orb('working','fx',`--a:${a}deg`)).join('')}${orb('working')}${orb('working','flow')}</span></span>
+  <span class="full">3× — tile badges and pips in colour and greyscale</span>
+  <span style="grid-column:1/-1;display:flex;gap:26px;flex-wrap:wrap;padding:6px 0">${bstrip()}${bstrip('gray')}</span>
+  <span class="full">3× — icon sets</span>
+  <span style="grid-column:1/-1;display:flex;gap:26px;flex-wrap:wrap;padding:6px 0">
+    <span class="zoom">${['shell','tty','agent','task','ssh','wsl','local','folder','search','clock','retry','pin','check'].map(n=>I(n)).join('')}</span>
+    <span class="zoom">${I('cog','l')}${I('inbox','l')}${I('sessions','l')}${I('projects','l')}${I('hosts','l')}${I('collapse','l')}</span>
+  </span>
+</div>
+<h2 style="margin-top:22px">Contrast — computed in this page from the tokens above, composited over the real background</h2>
+<table class="ct" id="ct"></table></section>`;
+V.motion=`<section class="v"><h2>Motion prototype — click the tabs and buttons; ↑ ↓ move focus in the list, ← → switch lens when a tab has focus</h2><div class="flex">
+ <figure><div class="win" style="height:560px" id="live">${railEl('sessions','',2,'ok')}</div><figcaption><b>Live.</b> Thumb slides 180ms; the count rolls 160ms and the pulse flashes once on a new blocking item; a settled row collapses (160ms) and the Undo toast drains and leaves after 5s; settling the last row plays the Inbox-zero flourish once. Enter on a card only reports “open”. Toggle <code>?dormant=1</code> to see every one of these stopped.</figcaption></figure>
+ <figure><div style="display:flex;flex-direction:column;gap:10px;width:300px">
+   <button class="btn" id="btnNew">${I('plus')}New item needs you</button><button class="btn" id="btnSettle">${I('check')}Settle the top To-review row</button><button class="btn" id="btnUndo">${I('undo')}Undo</button>
+   <div id="log" style="font-size:11.5px;color:var(--text-muted);min-height:18px"></div>
+   <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5">Filmstrip of the thumb for the static renders:</div>
+   ${[0,.5,1,1.5,2].map(i=>`<div class="rail" style="--rw:264px;border:0;background:none"><div class="head" style="padding:0"><div class="lens" style="--i:${i}"><span class="thumb"></span><button aria-selected="${i===0}"><span class="lbl">Inbox</span><span class="count"><b>${i<1?2:3}</b></span></button><button aria-selected="${i===1}"><span class="lbl">Sessions</span></button><button aria-selected="${i===2}"><span class="lbl">Projects</span></button></div></div></div>`).join('')}
+ </div></figure>
+</div></section>`;
+
+const order=['lenses','app','widths','states','legend','motion'];
+const view=q.get('view');
+document.getElementById('app').innerHTML=(view?[view]:order).map(k=>V[k]).join('');
+
+const root=document.documentElement;
+root.dataset.theme=q.get('theme')||(location.hash==='#light'?'light':location.hash==='#dark'?'dark':(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));
+if(q.get('dormant')) root.dataset.dormant='';
+document.getElementById('tgl').onclick=()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';contrast()};
+
+/* ---- lens header: labels or icons, decided by measuring (what LensTabs does with a ResizeObserver) ---- */
+function fitLens(scope=document){ scope.querySelectorAll('.lens').forEach(l=>{ l.classList.remove('icons');
+  const tight=[...l.querySelectorAll('button')].some(b=>{ const need=[...b.children].filter(c=>getComputedStyle(c).display!=='none').reduce((w,c)=>w+c.getBoundingClientRect().width,0)+4*(b.querySelector('.count')?1:0)+16; return need>b.clientWidth; });
+  if(tight) l.classList.add('icons'); }); }
+/* ---- age: on line 1 while the title fits; on the meta line after the state word when it would elide (measured, like the header) ---- */
+function fitAge(scope=document){ scope.querySelectorAll('.row.kid').forEach(r=>{ if(!r.querySelector('.agep'))return; r.classList.remove('agem'); const t=r.querySelector('.t'); if(t.scrollWidth>t.clientWidth+.5) r.classList.add('agem'); }); }
+const CONT='<br><span class="cont" aria-hidden="true" title="the same word continues">›</span>';
+function fitWell(scope=document){ const esc=q=>q.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  scope.querySelectorAll('.icard pre').forEach(p=>{ const pr=document.createElement('span'); pr.textContent='0000000000'; pr.style.cssText='visibility:hidden;position:absolute'; p.appendChild(pr); const ch=pr.getBoundingClientRect().width/10; pr.remove();
+  const padR=parseFloat(getComputedStyle(p).paddingRight);
+  const fit=t=>{ if(t.dataset.raw===undefined) t.dataset.raw=t.textContent; else { t.textContent=t.dataset.raw; t.classList.remove('long','hang'); delete t.dataset.lone; delete t.dataset.bs; }
+    const ln=t.closest('.ln'), ls=getComputedStyle(ln), avail=ln.clientWidth-parseFloat(ls.paddingLeft)-parseFloat(ls.paddingRight);
+    if(t.getBoundingClientRect().width<=avail+.5) return;
+    const raw=t.dataset.raw, tail=/\u00a0\\$/.test(raw), body=tail?raw.slice(0,-2):raw;
+    /* v8: a long flag and its value are one token only while the pair fits a line; otherwise they are two */
+    if(/^(--[^\u00a0]+|-[A-Za-z]{3,})\u00a0[^\\]/.test(raw)&&body.length*ch>avail+.5){ const i=raw.indexOf('\u00a0'), x=document.createElement('span'), y=document.createElement('span'); x.className=y.className='tk'; x.textContent=raw.slice(0,i); y.textContent=raw.slice(i+1); t.replaceWith(x,' ',y); fit(x); fit(y); return; }
+    if(tail&&body.length*ch<=avail+.5){ const room=avail-body.length*ch+padR-1;
+      if(room>=ch){ /* v8: the word stays whole and its backslash hangs in the well's right padding */ t.classList.add('hang'); t.innerHTML=esc(body)+'<span class="bsl" style="margin-left:'+Math.max(0,Math.min(ch*.6,room-ch)).toFixed(2)+'px'+(room-ch<2?';transform:scaleX(.7);transform-origin:left center':'')+'"><span style="font-size:0">\u00a0</span>\\</span>'; return; }
+      /* no room even in the padding: the backslash goes to the next line behind the mark (v7) */ t.classList.add('long'); t.dataset.bs=room.toFixed(1)+'of'+ch.toFixed(1)+'pad'+padR; t.innerHTML=esc(body)+'<span style="font-size:0">\u00a0</span>'+CONT+'<span class="bsm">\\</span>'; return; }
+    /* longer than the well: break only after / : = _ , . -  (a path or URL: only after / or .), never between a short flag and its value */
+    const brk=/\//.test(body)?/[\/.][^\/.]*$/:/[\/:=_,.-][^\/:=_,.-]*$/;
+    let x=body+(tail?'\u0001\u0001':''); const parts=[]; let first=true;
+    while(true){ const n=Math.max(6,Math.floor((avail-(first?0:ch))/ch)); if(x.length<=n) break;
+      let cut=n; const m=x.slice(0,n).search(brk); if(m>=n*.35) cut=m+1;
+      parts.push(x.slice(0,cut)); x=x.slice(cut); first=false; }
+    parts.push(x);
+    if(/^\u0001*$/.test(parts[parts.length-1])) t.dataset.lone='1';
+    t.classList.add('long'); t.innerHTML=parts.map((q,i)=>(i?CONT:'')+esc(q).replace(/\u0001\u0001/,'\u00a0<span class="bsm">\\</span>')).join(''); };
+  [...p.querySelectorAll('.tk')].forEach(fit);
+  p.querySelectorAll('.tk').forEach(t=>{ if(t.children.length) return; const x=t.textContent; if(/\u00a0\\$/.test(x)) t.innerHTML=esc(x.slice(0,-1))+'<span class="bsm">\\</span>'; }); }); }
+/* ---- the scope line uses its short form whenever the long one would run past two lines ---- */
+function fitScope(scope=document){ scope.querySelectorAll('.scopel').forEach(e=>{ e.classList.remove('short','tiny'); const lh=parseFloat(getComputedStyle(e).lineHeight), hh=()=>e.firstElementChild.getBoundingClientRect().height; if(hh()>2*lh+2) e.classList.add('short'); if(e.querySelector('.sg').offsetParent===null&&hh()>lh+2) e.classList.add('tiny'); }); }
+/* ---- a where-line never leaves one phrase alone on its last line: the lowest-priority phrase is dropped instead ---- */
+function fitOrphan(scope=document){ const where=x=>x.className.trim().split(/\s+/).every(c=>c==='sg'||c==='d')&&!/^\d+[smhd]$/.test(x.textContent.trim()); scope.querySelectorAll('.it .m.w2').forEach(m=>{ const g=[...m.querySelectorAll('.sg')]; g.forEach(x=>x.classList.remove('drop')); for(let k=0;k<2;k++){ const v=g.filter(x=>!x.classList.contains('drop')); if(v.length<3)break; const last=v[v.length-1], prev=v[v.length-2]; /* a place phrase alone on the last line goes, as long as another place phrase stays */ if(last.offsetTop>prev.offsetTop && where(last) && v.slice(0,-1).some(where)) last.classList.add('drop'); else break; } }); }
+/* ---- orb: is the arc's box centred on the track's box, in every working orb on the page? ---- */
+function orbCheck(){ let n=0,max=0; document.querySelectorAll('.orb[data-s="working"]').forEach(o=>{const a=o.querySelector('.spin').getBoundingClientRect(),t=o.querySelector('circle').getBoundingClientRect(),z=t.width/9.2; max=Math.max(max,Math.hypot((a.left+a.width/2)-(t.left+t.width/2),(a.top+a.height/2)-(t.top+t.height/2))/z); n++}); return [n,max]; }
+const fitAll=()=>{fitLens();fitAge();fitWell();fitOrphan();fitScope()};
+(document.fonts?document.fonts.ready:Promise.resolve()).then(fitAll);
+fitAll();
+
+/* ---- live motion prototype ---- */
+const live=document.getElementById('live');
+if(live){
+  let n=2, lens='inbox', settled=null, timer=null;
+  const log=t=>document.getElementById('log').textContent=t;
+  let rows=[['fail','dotnet test',[S('failed','err'),S('exit 1','err'),'api-server'],'2m'],['done','Refactor auth middleware',[S('finished','ok'),'Copilot'],'12m']];
+  const bodies={inbox:()=> (n===0&&rows.length===0)? zero('live') :
+     `${sec('Needs you',String(n))}${Array.from({length:Math.min(n,2)},(_,i)=>`<div class="icard" tabindex="-1" role="listitem">${orb('needs')}<div class="ti">${i?'apt upgrade':'fix the login redirect'}</div><span class="age">${i?'1m':'4m'}</span><div class="wh">${W(i?['terminal','web','devbox']:['Claude','api-server'])}</div></div>`).join('')}${sec('To review',String(rows.length))}${rows.map(r=>`<div class="it un" tabindex="-1" role="listitem" style="transition:opacity .16s,max-height .16s;max-height:70px;overflow:hidden"><i class="udot on"></i>${orb(r[0])}<div class="tx"><div class="t">${r[1]}</div>${M(ageAfterState(r[2],r[3]),'w2')}</div><span class="rt"><button class="settle" tabindex="-1">${I('check')}</button></span></div>`).join('')}`,
+    sessions:()=>sessions({short:true}).replace(/3 need you/,`${n} need you`), projects:()=>projects().replace(/3 need you/,`${n} need you`)};
+  const paint=()=>{ const [pl,rest]=hoist(bodies[lens]()); live.querySelector('.scopel')?.remove(); if(lens==='inbox'&&!(n===0&&rows.length===0)) live.querySelector('.foot').insertAdjacentHTML('beforebegin',SCOPEL); live.querySelector('.pslot').innerHTML=pl; live.querySelector('.body').innerHTML=rest; fitAge(live); fitOrphan(live); const p=live.querySelector('.pulse'); if(p&&paint.flash){p.classList.add('flash');paint.flash=false}
+    live.querySelectorAll('.settle').forEach((b,i)=>b.onclick=()=>settle(i)); };
+  const sync=()=>{ const l=live.querySelector('.lens'); l.style.setProperty('--i',{inbox:0,sessions:1,projects:2}[lens]); l.querySelectorAll('button').forEach(b=>{b.setAttribute('aria-selected',b.dataset.lens===lens);b.tabIndex=b.dataset.lens===lens?0:-1}); };
+  const setLens=x=>{lens=x;sync();paint()};
+  live.querySelectorAll('.lens button').forEach(b=>b.onclick=()=>setLens(b.dataset.lens));
+  const cnt=live.querySelector('.count');
+  const killToast=()=>{clearTimeout(timer); const t=live.querySelector('.toast'); if(t)t.remove()};
+  function settle(i=0){ if(lens!=='inbox')setLens('inbox'); const el=live.querySelectorAll('.it')[i]; if(!el)return; el.style.opacity=0;el.style.maxHeight=0;
+    setTimeout(()=>{settled=[i,rows.splice(i,1)[0]]; if(rows.length===0&&n>0){n=0;cnt.style.display='none'} paint(); killToast();
+      (live.querySelector('.scopel')||live.querySelector('.foot')).insertAdjacentHTML('beforebegin',toast(`Settled “${settled[1][1]}”`,'run')); live.querySelector('.toast .lnk').onclick=undo; timer=setTimeout(()=>{killToast();log('Toast gone after 5s. Still in “Settled today”.')},5000)},170) }
+  function undo(){ if(!settled)return; rows.splice(settled[0],0,settled[1]);settled=null;killToast();paint();log('Undone.') }
+  document.getElementById('btnNew').onclick=()=>{n++;cnt.style.display='';cnt.innerHTML=`<b>${n}</b>`;cnt.classList.remove('roll');void cnt.offsetWidth;cnt.classList.add('roll');paint.flash=true;paint()};
+  document.getElementById('btnSettle').onclick=()=>settle(0);
+  document.getElementById('btnUndo').onclick=undo;
+  live.addEventListener('keydown',e=>{ const tab=e.target.closest('[role=tab]');
+    if(tab&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){const o=['inbox','sessions','projects'];setLens(o[(o.indexOf(lens)+(e.key==='ArrowRight'?1:2))%3]);live.querySelector(`[data-lens=${lens}]`).focus();e.preventDefault();return}
+    const items=[...live.querySelectorAll('.body .row,.body .icard,.body .it,.body .note')]; const i=items.indexOf(e.target.closest('.row,.icard,.it,.note'));
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){const t=items[Math.max(0,Math.min(items.length-1,i+(e.key==='ArrowDown'?1:-1)))]; if(t){items.forEach(x=>x.classList.remove('focus','sel'));t.tabIndex=-1;t.classList.add(t.classList.contains('icard')?'sel':'focus');t.focus();} e.preventDefault()}
+    if(e.key==='Enter'&&i>=0){log('Enter → open (nothing was approved).');e.preventDefault()}
+    if(e.key==='Delete'&&e.target.closest('.it')){settle([...live.querySelectorAll('.it')].indexOf(e.target.closest('.it')))}
+    if(e.key==='z'&&e.ctrlKey)undo(); });
+  live.querySelector('.body').tabIndex=0;
+  paint(); sync();
+}
+
+/* ---- contrast table ---- */
+function rgba(expr){const d=document.createElement('div');d.style.color=expr;document.body.appendChild(d);const c=getComputedStyle(d).color;d.remove();
+  let m=c.match(/color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+))?\)/); if(m)return[+m[1]*255,+m[2]*255,+m[3]*255,m[4]===undefined?1:+m[4]];
+  m=c.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/); return[+m[1],+m[2],+m[3],m[4]===undefined?1:+m[4]];}
+const over=(f,b)=>[0,1,2].map(i=>f[i]*f[3]+b[i]*(1-f[3])).concat(1);
+const lum=c=>{const f=v=>{v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)};return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2])};
+const ratio=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+function contrast(){const t=document.getElementById('ct'); if(!t)return;
+  const B={rail:['var(--rail-bg)'],hover:['var(--rail-hover)','var(--rail-bg)'],active:['var(--surface-base)'],card:['var(--surface-overlay)'],pre:['var(--surface-base)'],pop:['var(--surface-raised)'],accent:['var(--accent)'],attn:['var(--st-needs)'],err:['var(--st-error)'],menuhl:['var(--surface-hover)'],hint:['color-mix(in srgb,var(--accent) 12%,var(--rail-bg))']};
+  const bg=k=>B[k].map(rgba).reduceRight((b,f)=>b?over(f,b):f,null);
+  const P=[['Row title','--text-primary','rail',4.5],['Row meta (rest)','--text-subtle','rail',4.5],['Row meta on hover wash','--text-muted','hover',4.5],['Title on hover wash','--text-primary','hover',4.5],
+   ['Paused title','--text-muted','rail',4.5],['Meta on active row','--text-subtle','active',4.5],['Section label','--text-muted','rail',4.5],['Host tag label','--text-muted','rail',4.5],['Host tag label on hover','--text-muted','hover',4.5],
+   ['“needs approval” text','--tx-needs','rail',4.5],['“needs approval” on hover','--tx-needs','hover',4.5],['“needs approval” on active row','--tx-needs','active',4.5],['Age on a needs card','--tx-needs','card',4.5],
+   ['“lost / failed” text','--tx-error','rail',4.5],['“failed” on hover','--tx-error','hover',4.5],['“4 changed” text','--tx-warn','rail',4.5],['“4 changed” on hover','--tx-warn','hover',4.5],['Expiry line on a card','--tx-warn','card',4.5],['“finished” text','--tx-done','rail',4.5],
+   ['Card title','--text-primary','card',4.5],['Card where-line','--text-muted','card',4.5],['Request text','--text-primary','pre',4.5],['Continuation mark in a request','--text-muted','pre',4.5],['Hung backslash in a request','--text-muted','pre',4.5],['Copy confirmed (check)','--tx-done','pre',3],['First-run hint','--text-primary','hint',4.5],
+   ['Count badge','--on-attention','attn',4.5],['Primary button / New / active tile','--on-accent','accent',4.5],['Menu item highlighted','--text-primary','menuhl',4.5],['Popover meta','--text-muted','pop',4.5],['Link','--accent','rail',4.5],
+   ['Orb: needs (non-text)','--st-needs','rail',3],['“!” inside the needs orb','--on-attention','attn',3],['“×” inside the failed orb','--on-attention','err',3],['Orb: working arc','--st-working','rail',3],['Orb: stalled','--st-stalled','rail',3],['Orb: off / kind glyph','--st-off','rail',3],['Orb: failed','--st-error','rail',3],
+   ['Pip (all shapes, neutral)','--text-subtle','rail',3],['Dashed “not open” tile border','--text-subtle','rail',3],['Settle button glyph','--text-muted','rail',3],['Focus ring','--focus-ring','rail',3]];
+  const dark=root.dataset.theme==='dark';
+  t.innerHTML=`<tr><th>Pair (${root.dataset.theme})</th><th>sample</th><th>ratio</th><th>target</th></tr>`+P.map(([n,f,b,min])=>{
+    const fe=(f==='--accent'&&dark)?'var(--accent-hover)':`var(${f})`; const bc=bg(b), fc=over(rgba(fe),bc), r=ratio(fc,bc);
+    return `<tr><td>${n}</td><td><span class="sw" style="color:${fe};background:rgb(${bc.slice(0,3).map(Math.round)})">Aa 4m</span></td><td class="${r<min?'bad':''}">${r.toFixed(2)}:1</td><td>≥ ${min}</td></tr>`}).join('')+
+    `<tr><td colspan="4" style="color:var(--text-muted)">Solid tile border and section rule (${'--border-strong'}, ${'--border'}) are decoration: the tile is identified by its fill and monogram, so they carry no target.</td></tr>`;
+  const rows=[...t.querySelectorAll('tr')].slice(1,-1);
+  document.title='pairs '+rows.length+' bad '+t.querySelectorAll('.bad').length+' min '+Math.min(...rows.map(tr=>parseFloat(tr.children[2].textContent)/parseFloat(tr.children[3].textContent.slice(2)))).toFixed(2);
+}
+contrast();
+setTimeout(()=>{const [n,mx]=orbCheck(); const m=document.getElementById('orbm'); if(m)m.textContent=`${n} working orbs on this page, largest arc-to-track centre offset ${mx.toFixed(3)} of 12 units`; document.title=(document.getElementById('ct')?document.title:'view '+view)+' orbs '+n+' off '+mx.toFixed(3)+' h '+document.documentElement.scrollHeight+' brokenflags '+[...document.querySelectorAll('.icard pre .tk:not(.long)')].filter(t=>t.textContent.startsWith('-')&&t.getClientRects().length>1).length+' wrapped-tokens '+document.querySelectorAll('.tk.long').length+' bs-next-line '+document.querySelectorAll('.tk[data-bs],.tk[data-lone]').length+' hang '+document.querySelectorAll('.tk.hang').length+' bsroom '+[...document.querySelectorAll('.tk[data-bs]')].map(t=>t.dataset.bs).join(',')+' lpairs '+[...document.querySelectorAll('.icard pre .tk')].filter(t=>/^--[^\u00a0]+\u00a0[^\\]/.test(t.dataset.raw||'')&&t.getClientRects().length===1).length+' cpy '+document.querySelectorAll('.icard .req>.cpy').length+'/'+document.querySelectorAll('.icard[data-kind="approval"] pre').length+' copy-ok '+[...document.querySelectorAll('.icard pre .tk')].every(t=>t.textContent.replace(/›/g,'')===t.dataset.raw)+' hidden-wells '+[...document.querySelectorAll('.icard pre')].filter(p=>p.scrollWidth>p.clientWidth+1).length+' split-pairs '+[...document.querySelectorAll('.icard pre .tk.long')].filter(t=>/^-[A-Za-z]{1,2}\u00a0/.test(t.dataset.raw)&&t.innerHTML.indexOf('class="cont"')>-1&&t.innerHTML.indexOf('class="cont"')<t.dataset.raw.indexOf('\u00a0')+1).length;},600);
+</script>
+</body>
+</html>
