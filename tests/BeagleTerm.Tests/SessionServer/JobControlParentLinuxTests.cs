@@ -63,7 +63,7 @@ public class JobControlParentLinuxTests : IAsyncLifetime
         }
     }
 
-    private async Task<string> SpawnAsync(string script)
+    private async Task<string> SpawnAsync(string script, bool jobControl = true)
     {
         var sm = await _bridge.SendRequestAsync("sm.connect",
             new { connectionKind = "local", sessionKey = $"jobctl-{Guid.NewGuid():N}" });
@@ -71,7 +71,7 @@ public class JobControlParentLinuxTests : IAsyncLifetime
         var smId = sm.Result!.Value.GetProperty("sessionManagerId").GetString()!;
         var spawn = await _bridge.SendRequestAsync("process.spawn", new
         {
-            sessionManagerId = smId, command = "sh", args = new[] { "-c", script }, cols = 80, rows = 24,
+            sessionManagerId = smId, command = "sh", args = new[] { "-c", script }, cols = 80, rows = 24, jobControl,
         });
         Assert.False(spawn.IsError, spawn.Error?.Message);
         if (spawn.Result!.Value.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var p)) _pid = p;
@@ -107,6 +107,23 @@ public class JobControlParentLinuxTests : IAsyncLifetime
         Assert.Contains("three", _events.Output(id));
         // The wrapper's own job notices never reach the screen.
         Assert.DoesNotContain("Stopped", _events.Output(id));
+    }
+
+    [SkippableFact]
+    public async Task AHeadlessOperation_GetsNoParent_SoAStopIsDiscardedInsteadOfFreezingTheTree()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && JobControlParent.FindBash() is not null,
+            "Job control is Linux-only (and needs /bin/bash); run the Linux tier.");
+
+        // The same stop the first test honours. Under the parent it stops the job and the parent stops
+        // itself until process.resume — for an operation (`beaglectl op start`, jobControl: false)
+        // nobody sends one, and the whole tree sits in state T. Launched directly, the program's group
+        // is orphaned and the kernel discards the stop, so it runs on to its own exit.
+        var id = await SpawnAsync("printf 'one\\n'; kill -TSTP $$; printf 'two\\n'; exit 4", jobControl: false);
+
+        Assert.Equal(4, await _events.WaitForExitAsync(id, Budget));
+        Assert.Contains("two", _events.Output(id));
+        Assert.Empty(_suspension);
     }
 
     [SkippableFact]

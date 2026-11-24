@@ -46,6 +46,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     {
         _processes = processes;
         _desktops = desktops;
+        _processes.ExitReported = DeliverExitReport;
         Register("msg.directory", HandleDirectory);
         Register("msg.send", HandleSend);
         Register("msg.recv", HandleRecv);
@@ -395,9 +396,47 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>Tells the window holding the recipient (never the sender's own connection).</summary>
-    private void Notify(Peer peer, ProcessMailboxes.Message message, ServerClient sender)
+    /// <summary>The client id a daemon-made message (an exit report) is recorded as coming from.</summary>
+    internal const string DaemonClientId = "daemon";
+
+    /// <summary>
+    /// Mails a linked process's exit to its parent: <c>[op &lt;id&gt; exited &lt;code&gt;] &lt;command&gt;</c>, then
+    /// the end of its screen. From the process itself, so a reply names it. A parent that has gone is
+    /// logged and dropped: there is nobody left to tell.
+    /// </summary>
+    internal void DeliverExitReport(ProcessRpcHandler.ExitReport report)
     {
-        if (!_processes.TryGetOwnerClient(peer.Id, out var owner) || owner.Id == sender.Id) return;
+        if (Resolve(report.ReportTo) is not { } parent || parent.Id == report.ProcessId)
+        {
+            ServerLog.Log($"msg.exitReport: {report.ProcessId} -> {report.ReportTo}: no such live parent");
+            return;
+        }
+        var sender = new ProcessMailboxes.Sender(report.PaneId ?? report.ProcessId, report.ProcessId, report.PaneId,
+            report.Name, DaemonClientId);
+        var text = ExitReportText(report);
+        var id = Mailboxes.NextId();
+        Mailboxes.Remember(id, id, sender);
+        var message = new ProcessMailboxes.Message(id, id, null, sender, parent.Address, parent.Id, text, "mailbox", DateTime.UtcNow);
+        var delivery = DeliverMailbox(parent, message);
+        if (delivery.Delivered) Notify(parent, message, sender: null);
+        ServerLog.Log($"msg.exitReport: {id} {report.ProcessId} -> {parent.Address} delivered={delivery.Delivered}");
+    }
+
+    /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>
+    internal static string ExitReportText(ProcessRpcHandler.ExitReport report)
+    {
+        var head = $"[op {report.ProcessId} exited {report.ExitCode}] {report.Command}";
+        var tail = report.Tail?.TrimEnd();
+        if (string.IsNullOrEmpty(tail)) return head.Length > ProcessMailboxes.MaxTextChars ? head[..ProcessMailboxes.MaxTextChars] : head;
+        var room = ProcessMailboxes.MaxTextChars - head.Length - 1;
+        if (room <= 0) return head[..ProcessMailboxes.MaxTextChars];
+        if (tail.Length > room) tail = tail[^room..];
+        return head + "\n" + tail;
+    }
+
+    private void Notify(Peer peer, ProcessMailboxes.Message message, ServerClient? sender)
+    {
+        if (!_processes.TryGetOwnerClient(peer.Id, out var owner) || owner.Id == sender?.Id) return;
         _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.message", MessageWire(message)),
             CancellationToken.None);
     }

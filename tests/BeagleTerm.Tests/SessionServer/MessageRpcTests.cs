@@ -159,6 +159,47 @@ public class MessageRpcTests
     private static JsonElement Delivery(JsonElement sendReply, string address) =>
         Result(sendReply).GetProperty("results").EnumerateArray().Single(d => d.GetProperty("address").GetString() == address);
 
+    // ---- exit reports (op start --report-to) --------------------------------------------------
+
+    [Fact]
+    public async Task ExitReport_MailsTheParent_FromTheProcess_WithTheCodeCommandAndScreenEnd()
+    {
+        var rig = NewRig();
+        Assert.NotNull(rig.Processes.ExitReported); // wired by the handler, or no exit is ever reported
+
+        rig.Processes.ExitReported!(new ProcessRpcHandler.ExitReport(
+            "p-mate", rig.MatePane, "claude", rig.LeadPane, "tman gate", 3, "building\n2 failed"));
+
+        var messages = Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane }))
+            .GetProperty("messages").EnumerateArray().ToList();
+        var m = Assert.Single(messages);
+        var text = m.GetProperty("text").GetString()!;
+        Assert.StartsWith("[op p-mate exited 3] tman gate\n", text);
+        Assert.EndsWith("2 failed", text);
+        Assert.Equal(rig.MatePane, m.GetProperty("from").GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public async Task ExitReport_ToAParentThatIsGone_IsDropped()
+    {
+        var rig = NewRig();
+        rig.Handler.DeliverExitReport(new ProcessRpcHandler.ExitReport("p-mate", null, "x", "p-nobody", "x", 0, null));
+
+        var reply = await CallAsync(rig, "msg.directory", new { });
+        Assert.All(Result(reply).GetProperty("processes").EnumerateArray(),
+            r => Assert.Equal(0, r.TryGetProperty("unread", out var u) ? u.GetInt32() : 0));
+    }
+
+    [Fact]
+    public void ExitReportText_KeepsTheEndOfALongScreen_AndTheHeadline()
+    {
+        var tail = new string('a', ProcessMailboxes.MaxTextChars) + "VERDICT";
+        var text = MessageRpcHandler.ExitReportText(new ProcessRpcHandler.ExitReport("p1", null, "n", "p2", "make", 1, tail));
+        Assert.StartsWith("[op p1 exited 1] make", text);
+        Assert.EndsWith("VERDICT", text);
+        Assert.True(text.Length <= ProcessMailboxes.MaxTextChars);
+    }
+
     // ---- directory ----------------------------------------------------------------------------
 
     [Fact]

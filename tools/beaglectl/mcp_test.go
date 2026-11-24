@@ -152,6 +152,10 @@ func TestMCPRunCommandStartsThroughTheDaemon(t *testing.T) {
 			if p["command"] != "make" || p["args"].([]any)[0] != "test" {
 				t.Errorf("spawn params %v", p)
 			}
+			// Headless: no job-control parent, or an honoured stop freezes it for good.
+			if p["jobControl"] != false {
+				t.Errorf("an operation must ask for no job control: %v", p["jobControl"])
+			}
 			return reply(req, `{"processId":"p7"}`)
 		}
 		return reply(req, `{}`)

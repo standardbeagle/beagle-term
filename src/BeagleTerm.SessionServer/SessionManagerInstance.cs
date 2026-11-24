@@ -910,7 +910,8 @@ internal sealed class SessionManagerInstance : IDisposable
         bool usePty = true,
         string? cwdOverride = null,
         IReadOnlyDictionary<string, string>? extraEnv = null,
-        string? tmuxPane = null)
+        string? tmuxPane = null,
+        bool jobControl = true)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -950,7 +951,11 @@ internal sealed class SessionManagerInstance : IDisposable
             // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
             // suspends it instead of being discarded (JobControlParent). Decided after resolution,
             // so a missing program is still refused by name before anything starts.
-            var jobParent = usePty ? JobControlBash() : null;
+            // Not for a headless operation (jobControl: false, `beaglectl op start`). Under the parent a
+            // stop of the job is honoured and the parent then stops ITSELF until process.resume — which
+            // nobody sends to an operation, so the whole tree sits in state T (a fleet build did, for
+            // fifty minutes). Launched directly, the program's group is orphaned and the stop is discarded.
+            var jobParent = usePty && jobControl ? JobControlBash() : null;
 
             try
             {

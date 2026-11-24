@@ -65,6 +65,28 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
+    /// <summary>The environment variable a spawner names its parent in (<c>op start --report-to</c>).</summary>
+    internal const string ReportToEnvVar = "BEAGLE_REPORT_TO";
+
+    /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
+    internal sealed record ExitReport(
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail);
+
+    /// <summary>
+    /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
+    /// started to report to. Invoked BEFORE the process leaves the index, so its pane still resolves.
+    /// </summary>
+    internal Action<ExitReport>? ExitReported { get; set; }
+
+    /// <summary>
+    /// processId -> (parent, command line) for processes spawned with <see cref="ReportToEnvVar"/>.
+    /// Only an agent's own hook ever read that variable (<c>beaglectl activity report</c>), so an
+    /// operation that was a build or a test run — `op start --report-to self -- tman gate` — told its
+    /// parent nothing when it finished, which is the one thing the flag promised. The daemon sees every
+    /// exit and outlives the beaglectl that started it, so the report is made here.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, (string Parent, string Command)> _reportTo = new();
+
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
     {
@@ -199,6 +221,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // A headless operation asks for no job-control parent (JobControlParent): Ctrl+Z is a terminal
+        // user's key, and for a process nobody resumes, an honoured stop is a hang.
+        var jobControl = request.GetParam("jobControl") is not { ValueKind: JsonValueKind.False };
+
         // Where it starts, decided here rather than inside the spawn, so the reply can say: a
         // restart has to start it in the same place, and the session's cwd may have moved by then.
         cwd ??= sm.Cwd;
@@ -209,12 +235,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
-                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null);
+                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
             if (usePty) _panes.Bind(managed.Id, pane, window: pane, cwd: cwd);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
+            if (extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var reportTo) && reportTo.Length > 0)
+            {
+                var line = args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command;
+                _reportTo[managed.Id] = (reportTo, line.Length > 300 ? line[..300] + "…" : line);
+            }
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
@@ -1158,14 +1189,31 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
         // screen, so its tail is null (its stream is the transcript, served by process.transcript).
-        if (_operations is not null)
+        var linked = _reportTo.TryRemove(processId, out var link);
+        if (_operations is not null || linked)
         {
             string? tail = null;
-            if (_processIndex.TryGetValue(processId, out var exiting))
+            _processIndex.TryGetValue(processId, out var exiting);
+            if (exiting is not null)
             {
                 tail = exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars);
             }
-            _operations.Complete(processId, exitCode, tail);
+            _operations?.Complete(processId, exitCode, tail);
+
+            if (linked)
+            {
+                var paneId = _panes.TryGet(processId, out var pane) ? PaneRegistry.PaneId(pane.Number) : null;
+                try
+                {
+                    ExitReported?.Invoke(new ExitReport(processId, paneId, exiting?.Model.Name ?? link.Command,
+                        link.Parent, link.Command, exitCode, tail));
+                }
+                catch (Exception ex)
+                {
+                    // A report that cannot be delivered must not stop the exit's own bookkeeping below.
+                    ServerLog.Log($"process.exited: report to {link.Parent} failed: {ex.GetType().Name}");
+                }
+            }
         }
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.

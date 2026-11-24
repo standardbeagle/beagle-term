@@ -85,6 +85,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 		"args":             command[1:],
 		"cols":             120,
 		"rows":             40,
+		// No job-control parent: under one, a stop of the command is honoured and waits for a resume
+		// that nobody sends to an operation, freezing the whole tree. Ignored by an older daemon.
+		"jobControl": false,
 	}
 	if cwd != "" {
 		params["cwd"] = cwd
