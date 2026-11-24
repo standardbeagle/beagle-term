@@ -81,7 +81,7 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
     const row = await rowFor({ collapsed: true, needsInput: true });
     expect(orb(row)).toBe('needs');
     expect(row.querySelector('.tab-name')).toBeNull();
-    expect(row.querySelector('.card-initials')?.textContent?.trim()).toBe('D1');
+    expect(row.querySelector('.card-initials')?.getAttribute('data-initials')).toBe('D1');
   });
 
   it('marks unseen activity on a background desktop, never on the open one', async () => {
@@ -100,11 +100,11 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
 });
 
 describe('a desktop row names what it shows (WCAG 2.5.3, axe label-content-name-mismatch)', () => {
-  it('hides the monogram from assistive tech, so the initials are not text the name leaves out', async () => {
+  it('draws the monogram\'s initials with CSS, so they are not text the name leaves out', async () => {
     const row = await rowFor({});
     const tile = row.querySelector('.card-initials')!;
-    expect(tile.textContent?.trim()).toBe('D1');
-    expect(tile.querySelector('[aria-hidden="true"]')?.textContent).toBe('D1');
+    expect(tile.getAttribute('data-initials')).toBe('D1');
+    expect(tile.textContent?.trim()).toBe('');
   });
 
   it('carries the meta line\'s branch and path, in the order shown', async () => {
@@ -123,7 +123,7 @@ describe('a desktop row says where it runs', () => {
     const tag = row.querySelector('.connection-badge')!;
     expect(tag.textContent?.trim()).toBe('devbox');
     expect(tag.getAttribute('data-c')).toBe('ok');
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, on devbox, Enter to open, Delete to close');
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, devbox, Enter to open, Delete to close');
   });
 
   it('a reconnecting host is dashed, a lost one is down', async () => {

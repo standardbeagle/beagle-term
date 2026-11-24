@@ -165,9 +165,11 @@
   const accessibleName = $derived(
     [
       desktop.name,
-      host ? `on ${host.label}` : null,
-      // The meta line's phrases, in the order shown: visible text the name leaves out is a WCAG 2.5.3
-      // (label-in-name) failure, and a branch or path is how two same-named desktops differ.
+      // The host tag and the meta line's phrases, worded and ordered exactly as shown: axe's
+      // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
+      // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
+      // desktops differ.
+      host ? host.label : null,
       ...phrases.map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...counts,

@@ -29,12 +29,13 @@
   let { text, tint, active = false, badge, indicator, badgeLabel }: Props = $props();
 </script>
 
-<span class="tile card-initials" class:active style:--tint={tint}>
-  <!--
-    Decoration: the row's name says the same thing in full. Left exposed, the initials are text the
-    accessible name does not contain (axe label-content-name-mismatch, WCAG 2.5.3).
-  -->
-  <span aria-hidden="true">{text}</span>
+<!--
+  The initials are drawn by CSS (`::before` from `data-initials`), not written as text. They are
+  decoration for the name beside them, and as DOM text they were words the row's accessible name
+  does not contain: axe's label-content-name-mismatch (WCAG 2.5.3) measures what is visible ON
+  SCREEN, so aria-hidden does not take them out of it.
+-->
+<span class="tile card-initials" class:active style:--tint={tint} data-initials={text}>
   <span
     class="bdg state-indicator"
     class:state-idle={indicator.idle}
@@ -71,6 +72,10 @@
     letter-spacing: 0.02em;
     line-height: 1;
     user-select: none;
+  }
+
+  .tile::before {
+    content: attr(data-initials);
   }
 
   /* The open desktop's tile: accent, with --on-accent letters (contrast pair "active tile"). */
