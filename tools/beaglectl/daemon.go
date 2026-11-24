@@ -34,7 +34,17 @@ func DiscoverDaemon() (DaemonEndpoint, error) {
 	infoPath := filepath.Join(dir, "local-server.info")
 	data, err := os.ReadFile(infoPath)
 	if err != nil {
-		return DaemonEndpoint{}, fmt.Errorf("no running session server found (checked BEAGLE_DAEMON_SOCKET and %s): %w", infoPath, err)
+		// Only a `--local` daemon (the one a GUI spawns on its own machine) writes the discovery file.
+		// The daemon a GUI deploys to a WSL/SSH host runs `--daemon`, which binds the well-known
+		// session-server socket with its key beside it and writes no info file — so inside a terminal
+		// on that host, beaglectl found nothing and every command needed BEAGLE_DAEMON_SOCKET and
+		// BEAGLE_DAEMON_KEY set by hand. A socket that is there is the daemon's own claim; Dial is
+		// still the judge of whether anyone listens on it.
+		sock := filepath.Join(dir, "session-server.sock")
+		if st, serr := os.Stat(sock); serr == nil && st.Mode()&os.ModeSocket != 0 {
+			return withKey(DaemonEndpoint{SocketPath: sock}), nil
+		}
+		return DaemonEndpoint{}, fmt.Errorf("no running session server found (checked BEAGLE_DAEMON_SOCKET, %s and %s): %w", infoPath, sock, err)
 	}
 
 	// First line is the socket path; the PID and start time follow. The path is trusted only as far as
@@ -44,11 +54,15 @@ func DiscoverDaemon() (DaemonEndpoint, error) {
 		return DaemonEndpoint{}, fmt.Errorf("empty discovery file %s", infoPath)
 	}
 
-	ep := DaemonEndpoint{SocketPath: sock}
-	if key, err := os.ReadFile(sock + ".key"); err == nil {
+	return withKey(DaemonEndpoint{SocketPath: sock}), nil
+}
+
+// withKey reads the key a daemon keeps beside its socket, if it keeps one.
+func withKey(ep DaemonEndpoint) DaemonEndpoint {
+	if key, err := os.ReadFile(ep.SocketPath + ".key"); err == nil {
 		ep.AuthKey = strings.TrimSpace(string(key))
 	}
-	return ep, nil
+	return ep
 }
 
 func daemonRuntimeDir() string {

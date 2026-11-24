@@ -180,6 +180,29 @@ func TestNamedInstanceUsesItsOwnDirectory(t *testing.T) {
 	}
 }
 
+func TestDiscoverDaemonFindsAHostDaemonByItsWellKnownSocket(t *testing.T) {
+	// A WSL/SSH host's daemon runs --daemon: a session-server socket and key, no local-server.info.
+	runtime := t.TempDir()
+	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	t.Setenv("BEAGLETERM_INSTANCE", "")
+
+	dir := filepath.Join(runtime, "beagle-term")
+	os.MkdirAll(dir, 0o700)
+	sock := filepath.Join(dir, "session-server.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("unix sockets unavailable: %v", err)
+	}
+	defer l.Close()
+	os.WriteFile(sock+".key", []byte("hostkey\n"), 0o600)
+
+	ep, err := DiscoverDaemon()
+	if err != nil || ep.SocketPath != sock || ep.AuthKey != "hostkey" {
+		t.Fatalf("got %+v, %v", ep, err)
+	}
+}
+
 func TestDiscoverDaemonSaysWhereItLooked(t *testing.T) {
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -253,7 +276,7 @@ func TestRelayCommandPinsTheInstanceAndQuotesTheScript(t *testing.T) {
 		t.Fatalf("argv: %v", argv)
 	}
 	remote := argv[len(argv)-1]
-	if !strings.HasPrefix(remote, "sh -lc '") || !strings.Contains(remote, "BEAGLETERM_INSTANCE=dev") ||
+	if !strings.HasPrefix(remote, "sh -c '") || !strings.Contains(remote, "BEAGLETERM_INSTANCE=dev") ||
 		!strings.Contains(remote, ".beagle-term-dev") {
 		t.Fatalf("remote command: %s", remote)
 	}
@@ -282,6 +305,20 @@ func TestTakeHostFlagLeavesTheStartedCommandAlone(t *testing.T) {
 	want := []string{"--cwd", "/x", "--", "tool", "--host", "other"}
 	if strings.Join(rest, "|") != strings.Join(want, "|") {
 		t.Fatalf("rest %v", rest)
+	}
+}
+
+func TestRelayRunsWithoutALoginShell(t *testing.T) {
+	// A login sh sources /etc/profile.d, and under dash one bash-only file there ends the shell.
+	for _, h := range []hostSpec{{kind: "ssh", target: "box"}, {kind: "wsl"}} {
+		for _, a := range relayCommand(h, "default") {
+			if a == "-lc" || strings.HasPrefix(a, "sh -lc") {
+				t.Fatalf("%s relay uses a login shell: %v", h.kind, relayCommand(h, "default"))
+			}
+		}
+	}
+	if !strings.Contains(relayScript("default"), "$HOME/.dotnet") {
+		t.Fatal("a framework-dependent relay must look for dotnet where installers put it")
 	}
 }
 

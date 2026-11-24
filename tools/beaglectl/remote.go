@@ -118,8 +118,13 @@ func relayScript(instance string) string {
 	// which left a `d=...` assignment useless). $HOME is the same either way, so the path is spelled
 	// out each time. A HOME containing a space would break the unquoted paths; no deployed host has one.
 	home := `$HOME/` + dir
+	// A framework-dependent server needs dotnet, and the script no longer runs under a login shell (see
+	// relayCommand), so a dotnet the profile would have put on PATH is looked for where installers put
+	// it. PATH is the host's own exported variable, not one of ours, so the wsl.exe rule above holds.
 	return `if [ -x ` + home + `/workspace-server ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` ` + home + `/workspace-server --attach; ` +
-		`elif [ -f ` + home + `/BeagleTerm.SessionServer.dll ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` dotnet ` + home + `/BeagleTerm.SessionServer.dll --attach; ` +
+		`elif [ -f ` + home + `/BeagleTerm.SessionServer.dll ]; then ` +
+		`command -v dotnet >/dev/null 2>&1 || PATH=$PATH:$HOME/.dotnet:/usr/share/dotnet:/usr/lib/dotnet:/usr/local/share/dotnet:/opt/dotnet; ` +
+		`exec env BEAGLETERM_INSTANCE=` + instance + ` dotnet ` + home + `/BeagleTerm.SessionServer.dll --attach; ` +
 		`else echo no session server deployed in ` + home + ` - connect once from the app first >&2; exit 3; fi`
 }
 
@@ -128,16 +133,18 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 // relayCommand is the local command that opens the relay: [name, args...].
 func relayCommand(h hostSpec, instance string) []string {
-	// `sh -lc`, not the user's login shell: the script is POSIX, and fish/csh would not run it. -l still
-	// sources the profile that puts dotnet on PATH, as the app's own relay does.
-	remote := "sh -lc " + shellQuote(relayScript(instance))
+	// `sh -c`, not the user's shell: the script is POSIX, and fish/csh would not run it. And not `sh -l`:
+	// on a host whose /bin/sh is dash, a bash-only file under /etc/profile.d (sdkman-init.sh, a [[ ]]
+	// test) is a syntax error that ends the shell, so the relay never started and the caller read
+	// "read response: EOF". The script finds dotnet itself (relayScript).
+	remote := "sh -c " + shellQuote(relayScript(instance))
 	switch h.kind {
 	case "wsl":
 		args := []string{"wsl.exe"}
 		if h.distro != "" {
 			args = append(args, "-d", h.distro)
 		}
-		return append(args, "--", "sh", "-lc", relayScript(instance))
+		return append(args, "--", "sh", "-c", relayScript(instance))
 	default:
 		args := []string{"ssh", "-o", "BatchMode=yes"}
 		if h.port != "" {
