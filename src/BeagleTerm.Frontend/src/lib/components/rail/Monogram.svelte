@@ -30,7 +30,11 @@
 </script>
 
 <span class="tile card-initials" class:active style:--tint={tint}>
-  {text}
+  <!--
+    Decoration: the row's name says the same thing in full. Left exposed, the initials are text the
+    accessible name does not contain (axe label-content-name-mismatch, WCAG 2.5.3).
+  -->
+  <span aria-hidden="true">{text}</span>
   <span
     class="bdg state-indicator"
     class:state-idle={indicator.idle}

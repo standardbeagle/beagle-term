@@ -166,6 +166,9 @@
     [
       desktop.name,
       host ? `on ${host.label}` : null,
+      // The meta line's phrases, in the order shown: visible text the name leaves out is a WCAG 2.5.3
+      // (label-in-name) failure, and a branch or path is how two same-named desktops differ.
+      ...phrases.map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...counts,
       'Enter to open',

@@ -99,6 +99,20 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
   });
 });
 
+describe('a desktop row names what it shows (WCAG 2.5.3, axe label-content-name-mismatch)', () => {
+  it('hides the monogram from assistive tech, so the initials are not text the name leaves out', async () => {
+    const row = await rowFor({});
+    const tile = row.querySelector('.card-initials')!;
+    expect(tile.textContent?.trim()).toBe('D1');
+    expect(tile.querySelector('[aria-hidden="true"]')?.textContent).toBe('D1');
+  });
+
+  it('carries the meta line\'s branch and path, in the order shown', async () => {
+    const row = await rowFor({ gitBranch: 'main', cwd: '~/work/app' });
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, main, ~/work/app, Enter to open, Delete to close');
+  });
+});
+
 describe('a desktop row says where it runs', () => {
   it('a local desktop has no host tag', async () => {
     expect((await rowFor({})).querySelector('.connection-badge')).toBeNull();
