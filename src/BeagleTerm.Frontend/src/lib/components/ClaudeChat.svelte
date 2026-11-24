@@ -14,8 +14,21 @@
     buildInterruptRequest,
     buildControlErrorResponse,
     classifyClaudeMessage,
+    buildInitializeRequest,
+    buildGetSettingsRequest,
+    buildSetModelRequest,
+    buildSetPermissionModeRequest,
+    buildSetEffortRequest,
+    parseInitializeResponse,
+    parseEffortSetting,
+    currentModelChoice,
+    autoModeForCliMode,
+    CLAUDE_PERMISSION_MODES,
   } from '$lib/utils/claude-messages';
-  import type { ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
+  import type {
+    ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion, ClaudePermissionMode,
+    ClaudeControlResponseMessage, ClaudeSessionControls,
+  } from '$lib/utils/claude-messages';
   import {
     createClaudeOutputParser,
     buildClaudeSpawnArgs,
@@ -237,7 +250,40 @@
     emptyStateText: 'Start a conversation with Claude.',
   };
 
-  const permissionMode = $derived(detectPermissionMode(args));
+  /**
+   * What this chat answers on its own. From the args until the CLI reports its mode (on
+   * `initialize`, `init` and every `status`) — from then on the CLI's, which the picker can change
+   * under a running chat, and which a reload reads back from the replayed status records.
+   */
+  let cliAutoMode = $state<ClaudePermissionMode | null>(null);
+  const permissionMode = $derived(cliAutoMode ?? detectPermissionMode(args));
+
+  // --- session controls: model, effort, permission mode, slash commands -----------------------
+  // All of it is asked of the CLI over its own stream (claude-messages.ts § session controls):
+  // what it offers is what the pickers show, and what it reports is what they say.
+
+  /** `initialize`'s answer: the commands and models this CLI offers. Null until it answers. */
+  let controls = $state<ClaudeSessionControls | null>(null);
+  /** The model id the CLI runs, from `init` or a `set_model` answer. */
+  let runningModel = $state<string | undefined>(undefined);
+  /** The entry the user picked — `default` and `opus` can resolve to the same model. */
+  let chosenModel = $state<string | null>(null);
+  /** The session's effort level; null is the CLI's default. */
+  let effort = $state<string | null>(null);
+  let cliPermissionMode = $state<string | null>(null);
+  /** The process the controls were last asked of: once per bound CLI. Plain: nothing renders it. */
+  let controlsRequestedFor: string | null = null;
+  /** This chat's control requests awaiting an answer, by request id. A replayed answer matches none. */
+  const pendingControls = new Map<string, (answer: ClaudeControlResponseMessage) => void>();
+  const MAX_PENDING_CONTROLS = 16;
+
+  const modelChoice = $derived(controls ? currentModelChoice(controls.models, runningModel, chosenModel) : null);
+  const permissionModes = $derived(CLAUDE_PERMISSION_MODES.filter(
+    (m) => !m.needsAutoMode || modelChoice?.supportsAutoMode || m.value === cliPermissionMode));
+  const slashCommands = $derived((controls?.commands ?? []).map((c) => ({
+    name: c.name, description: c.description, input: c.argumentHint ? { hint: c.argumentHint } : null,
+  })));
+  const controlsEnabled = $derived(controls !== null && !recovered);
 
   let processId: string | null = null;
 
@@ -476,6 +522,7 @@
     // The replay follows the attach's answer; its quiet window starts here, so an empty ring
     // (nothing to replay) still ends it.
     noteReplayActivity();
+    requestControls();
     if (!lifecycle.starting && session.isConnected) return;
     lifecycle.confirmAttach();
     // flushSync: reached from a WS output callback and from a message handler alike — paint now.
@@ -591,6 +638,81 @@
     if (!sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL)) noteUndelivered('answer');
   }
 
+  /** Sends a control request and remembers who takes its answer. False when nothing was sent. */
+  function sendControl(build: (id: string) => string, onAnswer: (answer: ClaudeControlResponseMessage) => void): boolean {
+    const id = crypto.randomUUID();
+    if (!sendResponse(build(id) + CLAUDE_INPUT_EOL)) return false;
+    pendingControls.set(id, onAnswer);
+    // An answer that never comes (the CLI exited) must not hold its entry forever.
+    if (pendingControls.size > MAX_PENDING_CONTROLS) pendingControls.delete(pendingControls.keys().next().value!);
+    return true;
+  }
+
+  /** Asks the bound CLI what it offers and how it is set. Once per process. */
+  function requestControls() {
+    if (!processId || recovered || controlsRequestedFor === processId) return;
+    controlsRequestedFor = processId;
+    sendControl(buildInitializeRequest, (answer) => {
+      const parsed = answer.ok ? parseInitializeResponse(answer.response) : null;
+      if (!parsed) return;
+      controls = parsed;
+      if (parsed.permissionMode) applyCliPermissionMode(parsed.permissionMode);
+    });
+    sendControl(buildGetSettingsRequest, (answer) => {
+      if (answer.ok) effort = parseEffortSetting(answer.response);
+    });
+  }
+
+  function applyCliPermissionMode(mode: string) {
+    cliPermissionMode = mode;
+    cliAutoMode = autoModeForCliMode(mode);
+  }
+
+  /** A setting the CLI refused: said in the transcript, in the CLI's words. */
+  function noteControlRefused(what: string, error: string | undefined) {
+    session.messages = [...session.messages, {
+      id: crypto.randomUUID(),
+      role: 'system',
+      content: `Claude did not change the ${what}${error ? `: ${error}` : '.'}`,
+      timestamp: new Date()
+    }];
+  }
+
+  function chooseModel(value: string) {
+    if (!value || value === modelChoice?.value) return;
+    const previous = chosenModel;
+    chosenModel = value;
+    const sent = sendControl((id) => buildSetModelRequest(id, value), (answer) => {
+      if (!answer.ok) { chosenModel = previous; noteControlRefused('model', answer.error); return; }
+      const model = answer.response?.model;
+      if (typeof model === 'string' && model) runningModel = model;
+    });
+    if (!sent) chosenModel = previous;
+  }
+
+  function chooseEffort(value: string) {
+    const next = value || null;
+    if (next === effort) return;
+    const previous = effort;
+    effort = next;
+    const sent = sendControl((id) => buildSetEffortRequest(id, next), (answer) => {
+      if (!answer.ok) { effort = previous; noteControlRefused('effort level', answer.error); }
+    });
+    if (!sent) effort = previous;
+  }
+
+  function choosePermissionMode(value: string) {
+    if (!value || value === cliPermissionMode) return;
+    const previous = cliPermissionMode;
+    cliPermissionMode = value;
+    const sent = sendControl((id) => buildSetPermissionModeRequest(id, value), (answer) => {
+      if (answer.ok) { applyCliPermissionMode(value); return; }
+      cliPermissionMode = previous;
+      noteControlRefused('permission mode', answer.error);
+    });
+    if (!sent) cliPermissionMode = previous;
+  }
+
   /**
    * Stop: asks the CLI to interrupt its turn. It answers, voids any open prompt
    * (`control_cancel_request`), and ends the turn with its `result` — which is what clears the
@@ -606,8 +728,10 @@
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
     switch (msg.type) {
       case 'system':
+        if (msg.permissionMode) applyCliPermissionMode(msg.permissionMode);
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
+          if (msg.model) runningModel = msg.model;
           onLiveInit?.();
           session.isConnected = true;
           session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
@@ -718,10 +842,15 @@
         settleReplayedPrompts(msg.toolResultIds);
         break;
 
-      case 'control_response':
-        // The answer to an interrupt. Success is followed by the turn's `result`, which is the
-        // confirmation the shell waits on; a refusal leaves the shell's stop deadline to settle it.
+      case 'control_response': {
+        // A control request of this chat's (a setting, `initialize`). Replayed answers match none.
+        const onAnswer = pendingControls.get(msg.requestId);
+        if (onAnswer) { pendingControls.delete(msg.requestId); onAnswer(msg); }
+        // Otherwise the answer to an interrupt. Success is followed by the turn's `result`, which
+        // is the confirmation the shell waits on; a refusal leaves the shell's stop deadline to
+        // settle it.
         break;
+      }
 
       case 'result':
         replayedPrompts.clear();
@@ -827,6 +956,7 @@
       // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
       // processId is a plain local (not $state); assign it outside flushSync.
       bindProcess(pid);
+      requestControls();
       flushSync(() => {
         sess.sessionId = pid;
       });
@@ -926,6 +1056,8 @@
       // The previous teardown unsubscribed the output stream, so re-bind it — and ONLY that:
       // spawning or attaching again here is how a second claude ended up racing the first.
       bindProcess(sess.sessionId);
+      // This component is new; the controls it shows are not carried across a remount.
+      if (sess.isConnected) requestControls();
       // An attach still unconfirmed when the chat remounted: its deadline goes on.
       if (sess.pendingStart?.kind === 'attach') lifecycle.resumePending();
       // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
@@ -1204,7 +1336,53 @@
   {onClose}
   {onBackground}
   {onInsertCommand}
+  {slashCommands}
 >
+  {#snippet headerRightExtra()}
+    <!--
+      Each picker shows what the state says, and its change handler puts it back to that: a pick
+      the CLI refuses (or one that could not be sent) leaves the state where it was, and Svelte
+      does not rewrite a select whose bound value did not change. The model shows the model the
+      CLI RUNS, so it moves when the CLI confirms the change, not when it is picked.
+    -->
+    {#if controls}
+      {#if controls.models.length}
+        <label class="claude-config" title={modelChoice?.description ?? 'Model'}>
+          <span class="claude-config-label">Model</span>
+          <select value={modelChoice?.value ?? ''} disabled={!controlsEnabled}
+            onchange={(e) => { chooseModel(e.currentTarget.value); e.currentTarget.value = modelChoice?.value ?? ''; }}>
+            {#if !modelChoice}<option value="">{runningModel ?? 'unknown'}</option>{/if}
+            {#each controls.models as m (m.value)}
+              <option value={m.value}>{m.displayName}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+      {#if modelChoice?.effortLevels.length}
+        <label class="claude-config" title="Effort: how much the model thinks before it answers">
+          <span class="claude-config-label">Effort</span>
+          <select value={effort ?? ''} disabled={!controlsEnabled}
+            onchange={(e) => { chooseEffort(e.currentTarget.value); e.currentTarget.value = effort ?? ''; }}>
+            <option value="">default</option>
+            {#if effort && !modelChoice.effortLevels.includes(effort)}<option value={effort}>{effort}</option>{/if}
+            {#each modelChoice.effortLevels as level (level)}
+              <option value={level}>{level}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+      <label class="claude-config" title="Which tool uses Claude asks you about">
+        <span class="claude-config-label">Permissions</span>
+        <select value={cliPermissionMode ?? 'default'} disabled={!controlsEnabled}
+          onchange={(e) => { choosePermissionMode(e.currentTarget.value); e.currentTarget.value = cliPermissionMode ?? 'default'; }}>
+          {#each permissionModes as m (m.value)}
+            <option value={m.value}>{m.label}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+  {/snippet}
+
   {#snippet overlays()}
     {#if session.pendingPermission}
       <PermissionDialog
@@ -1223,3 +1401,31 @@
     {/if}
   {/snippet}
 </AiChat>
+
+<style>
+  .claude-config {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  .claude-config-label {
+    opacity: 0.7;
+  }
+
+  .claude-config select {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 0.1rem 0.2rem;
+    font-size: 0.75rem;
+    max-width: 12rem;
+  }
+
+  .claude-config select:disabled {
+    opacity: 0.5;
+  }
+</style>

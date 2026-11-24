@@ -665,7 +665,7 @@ describe('ClaudeChat start lifecycle', () => {
       session.inputValue = 'hello';
       host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await settle();
-      expect(inputs('proc-1')).toEqual([expect.objectContaining({ type: 'user' })]);
+      expect(inputs('proc-1').filter((r) => r.type !== 'control_request')).toEqual([expect.objectContaining({ type: 'user' })]);
 
       // Neither a spawn silence nor a ready budget fires against a chat that is up.
       vi.advanceTimersByTime(120_000);
@@ -885,5 +885,127 @@ describe('ClaudeChat turn state', () => {
     expect(agentTurns.stateOf('proc-1')).toBeDefined();
     for (const l of [...linkListeners]) l({ status: 'disconnected' });
     expect(agentTurns.stateOf('proc-1')).toBeUndefined();
+  });
+});
+
+describe('ClaudeChat session controls', () => {
+  const INIT = {
+    commands: [{ name: 'compact', description: 'Compact the conversation', argumentHint: '<instructions>' }, { name: 'context' }],
+    models: [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default', supportsEffort: true,
+        supportedEffortLevels: ['low', 'high'], supportsAutoMode: true },
+      { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', supportsEffort: false },
+    ],
+    current_permission_mode: 'default',
+  };
+
+  const controlRequests = (pid: string, subtype: string) =>
+    inputs(pid).filter((r) => r.type === 'control_request' && r.request.subtype === subtype);
+  const answer = (pid: string, requestId: string, response: object = {}) =>
+    output(pid, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+  const refuse = (pid: string, requestId: string, error: string) =>
+    output(pid, { type: 'control_response', response: { subtype: 'error', request_id: requestId, error } });
+  const select = (label: string) =>
+    [...host!.querySelectorAll<HTMLLabelElement>('.claude-config')]
+      .find((l) => l.querySelector('.claude-config-label')?.textContent === label)?.querySelector('select') ?? null;
+  async function choose(label: string, value: string) {
+    const el = select(label)!;
+    el.value = value;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  }
+
+  /** A live chat whose CLI has answered `initialize` and `get_settings`. */
+  async function controlledChat(props: Record<string, unknown> = {}, effort?: string) {
+    const session = await liveChat('proc-1', props);
+    answer('proc-1', controlRequests('proc-1', 'initialize')[0].request_id, INIT);
+    answer('proc-1', controlRequests('proc-1', 'get_settings')[0].request_id,
+      { effective: effort ? { effortLevel: effort } : {} });
+    await settle();
+    return session;
+  }
+
+  it('asks the CLI once what it offers, and shows nothing until it answers', async () => {
+    await liveChat();
+    expect(controlRequests('proc-1', 'initialize')).toHaveLength(1);
+    expect(controlRequests('proc-1', 'get_settings')).toHaveLength(1);
+    expect(host!.querySelector('.claude-config')).toBeNull();
+  });
+
+  it('shows the running model, its effort levels and the mode, as the CLI reports them', async () => {
+    await controlledChat({}, 'high');
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'claude-opus-5-5' });
+    await settle();
+    expect(select('Model')!.value).toBe('default');
+    expect([...select('Effort')!.options].map((o) => o.value)).toEqual(['', 'low', 'high']);
+    expect(select('Effort')!.value).toBe('high');
+    expect(select('Permissions')!.value).toBe('default');
+    // Auto is offered because this model supports it.
+    expect([...select('Permissions')!.options].map((o) => o.value)).toContain('auto');
+  });
+
+  it('a model change is asked of the CLI, and a refusal puts the picker back and says why', async () => {
+    await controlledChat();
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'claude-opus-5-5' });
+    await settle();
+
+    await choose('Model', 'haiku');
+    const [req] = controlRequests('proc-1', 'set_model');
+    expect(req.request.model).toBe('haiku');
+    // Still the model it runs, until the CLI says otherwise.
+    expect(select('Model')!.value).toBe('default');
+    answer('proc-1', req.request_id, { model: 'claude-haiku-5-5' });
+    await settle();
+    expect(select('Model')!.value).toBe('haiku');
+    // Haiku takes no effort level, so there is nothing to pick.
+    expect(select('Effort')).toBeNull();
+
+    await choose('Model', 'default');
+    const second = controlRequests('proc-1', 'set_model')[1];
+    refuse('proc-1', second.request_id, 'Model not available');
+    await settle();
+    expect(select('Model')!.value).toBe('haiku');
+    expect(host!.textContent).toContain('Claude did not change the model: Model not available');
+  });
+
+  it('an effort change goes to the session settings; default clears it', async () => {
+    await controlledChat({}, 'high');
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'claude-opus-5-5' });
+    await settle();
+    await choose('Effort', 'low');
+    await choose('Effort', '');
+    expect(controlRequests('proc-1', 'apply_flag_settings').map((r) => r.request.settings))
+      .toEqual([{ effortLevel: 'low' }, { effortLevel: null }]);
+  });
+
+  it('the mode the CLI is switched to is the one this chat answers prompts by', async () => {
+    // Started skipping permissions: a Write prompt is approved without asking.
+    const session = await controlledChat({ args: ['--dangerously-skip-permissions'] });
+    output('proc-1', { type: 'system', subtype: 'status', permissionMode: 'bypassPermissions' });
+    await settle();
+    expect(select('Permissions')!.value).toBe('bypassPermissions');
+
+    await choose('Permissions', 'default');
+    const [req] = controlRequests('proc-1', 'set_permission_mode');
+    expect(req.request.mode).toBe('default');
+    answer('proc-1', req.request_id, { mode: 'default' });
+    output('proc-1', writePrompt('perm-1'));
+    await settle();
+    // Now it asks.
+    expect(session.pendingPermission?.requestId).toBe('perm-1');
+  });
+
+  it('offers the commands of the CLI to the composer', async () => {
+    const session = await controlledChat();
+    session.inputValue = '/com';
+    await settle();
+    expect(host!.textContent).toContain('compact');
+  });
+
+  it('an answer replayed from an earlier window matches nothing of this one', async () => {
+    await liveChat();
+    answer('proc-1', 'old-window-request', INIT);
+    await settle();
+    expect(host!.querySelector('.claude-config')).toBeNull();
   });
 });

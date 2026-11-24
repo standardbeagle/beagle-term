@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+	parseInitializeResponse, parseEffortSetting, currentModelChoice, autoModeForCliMode,
+	buildSetModelRequest, buildSetPermissionModeRequest, buildSetEffortRequest, buildInitializeRequest,
 	parsePermissionRequest,
 	parseUserQuestion,
 	shouldAutoApprove,
@@ -238,7 +240,7 @@ describe('classifyClaudeMessage', () => {
 		expect(classifyClaudeMessage({
 			type: 'control_response',
 			response: { subtype: 'success', request_id: 'probe-interrupt-1', response: { still_queued: [] } },
-		})).toEqual({ type: 'control_response', requestId: 'probe-interrupt-1', ok: true });
+		})).toEqual({ type: 'control_response', requestId: 'probe-interrupt-1', ok: true, response: { still_queued: [] } });
 		expect(classifyClaudeMessage({
 			type: 'control_response', response: { subtype: 'error', request_id: 'i', error: 'busy' },
 		})).toEqual({ type: 'control_response', requestId: 'i', ok: false, error: 'busy' });
@@ -279,5 +281,66 @@ describe('classifyClaudeMessage', () => {
 		['the invented legacy shape', { type: 'assistant:control_request', tool: 'Edit' }],
 	])('classifies malformed payload (%s) as unknown without throwing', (_label, raw) => {
 		expect(classifyClaudeMessage(raw)).toEqual({ type: 'unknown', raw });
+	});
+});
+
+describe('session controls', () => {
+	// The shape `initialize` answers with on 2.1.331, trimmed.
+	const init = {
+		commands: [{ name: 'compact', description: 'Compact', argumentHint: '<instructions>' }, { name: 'clear' }, { description: 'nameless' }],
+		models: [
+			{ value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', supportsEffort: true,
+				supportedEffortLevels: ['low', 'high'], supportsAutoMode: true },
+			{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsEffort: true, supportedEffortLevels: ['low'] },
+			{ value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', supportsEffort: false, supportedEffortLevels: ['low'] },
+		],
+		current_permission_mode: 'default',
+	};
+
+	it('reads the commands, the models with their effort levels, and the mode from initialize', () => {
+		const c = parseInitializeResponse(init)!;
+		expect(c.commands.map((x) => x.name)).toEqual(['compact', 'clear']);
+		expect(c.commands[0].argumentHint).toBe('<instructions>');
+		expect(c.models.map((m) => [m.value, m.effortLevels, m.supportsAutoMode])).toEqual([
+			['default', ['low', 'high'], true], ['opus', ['low'], false], ['haiku', [], false],
+		]);
+		expect(c.permissionMode).toBe('default');
+		expect(parseInitializeResponse({ still_queued: [] })).toBeNull();
+		expect(parseInitializeResponse(undefined)).toBeNull();
+	});
+
+	it('names the running model by the choice that was made, else the first that resolves to it', () => {
+		const { models } = parseInitializeResponse(init)!;
+		expect(currentModelChoice(models, 'claude-opus-5-5', null)?.value).toBe('default');
+		expect(currentModelChoice(models, 'claude-opus-5-5', 'opus')?.value).toBe('opus');
+		// A choice the CLI is no longer running is not what the picker shows.
+		expect(currentModelChoice(models, 'claude-haiku-5-5', 'opus')?.value).toBe('haiku');
+		expect(currentModelChoice(models, 'something-else', null)).toBeNull();
+	});
+
+	it('reads the effective effort level, and none', () => {
+		expect(parseEffortSetting({ effective: { effortLevel: 'high' } })).toBe('high');
+		expect(parseEffortSetting({ effective: {} })).toBeNull();
+	});
+
+	it('answers locally only what the CLI mode still asks, and lets a plan exit reach the user', () => {
+		expect(autoModeForCliMode('bypassPermissions')).toBe('dangerously-skip');
+		expect(autoModeForCliMode('acceptEdits')).toBe('acceptEdits');
+		expect(autoModeForCliMode('plan')).toBe('default');
+		expect(autoModeForCliMode('auto')).toBe('default');
+	});
+
+	it('builds the requests the CLI takes', () => {
+		expect(JSON.parse(buildSetModelRequest('r', 'opus'))).toEqual(
+			{ type: 'control_request', request_id: 'r', request: { subtype: 'set_model', model: 'opus' } });
+		expect(JSON.parse(buildSetPermissionModeRequest('r', 'plan')).request).toEqual({ subtype: 'set_permission_mode', mode: 'plan' });
+		expect(JSON.parse(buildSetEffortRequest('r', null)).request).toEqual(
+			{ subtype: 'apply_flag_settings', settings: { effortLevel: null } });
+		expect(JSON.parse(buildInitializeRequest('r')).request).toEqual({ subtype: 'initialize' });
+	});
+
+	it('keeps the permission mode a status record reports', () => {
+		expect(classifyClaudeMessage({ type: 'system', subtype: 'status', permissionMode: 'plan' }))
+			.toEqual({ type: 'system', subtype: 'status', model: undefined, permissionMode: 'plan' });
 	});
 });

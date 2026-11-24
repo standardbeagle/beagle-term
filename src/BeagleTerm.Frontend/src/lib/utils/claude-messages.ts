@@ -139,6 +139,8 @@ export interface ClaudeSystemMessage {
   model?: string;
   /** The CLI's own conversation id (`session_id` on the init message); `--resume` takes it. */
   sessionId?: string;
+  /** The CLI's permission mode, on `init` and on every `status` that reports a change. */
+  permissionMode?: string;
 }
 
 export interface ClaudeAssistantMessage {
@@ -171,12 +173,14 @@ export interface ClaudeControlCancelMessage {
   requestId: string;
 }
 
-/** The CLI's answer to a control request this chat sent (an interrupt). */
+/** The CLI's answer to a control request this chat sent (an interrupt, a setting, `initialize`). */
 export interface ClaudeControlResponseMessage {
   type: 'control_response';
   requestId: string;
   ok: boolean;
   error?: string;
+  /** The success payload, when the request has one (`initialize`, `set_model`, `get_settings`). */
+  response?: Record<string, unknown>;
 }
 
 /** A `user` record: the CLI echoing a turn's tool results (and an interrupt's notice). */
@@ -262,6 +266,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         subtype: typeof raw.subtype === 'string' ? raw.subtype : undefined,
         model: typeof raw.model === 'string' ? raw.model : undefined,
         ...(typeof raw.session_id === 'string' ? { sessionId: raw.session_id } : {}),
+        ...(typeof raw.permissionMode === 'string' ? { permissionMode: raw.permissionMode } : {}),
       };
     case 'assistant':
       return { type: 'assistant', message: parseAssistantBody(raw.message) };
@@ -290,6 +295,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         requestId: response.request_id,
         ok: response.subtype === 'success',
         ...(typeof response.error === 'string' ? { error: response.error } : {}),
+        ...(isRecord(response.response) ? { response: response.response } : {}),
       };
     }
     case 'user': {
@@ -410,3 +416,122 @@ export function buildInterruptRequest(requestId: string): string {
 export function buildControlErrorResponse(requestId: string, error: string): string {
   return JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error } });
 }
+
+// --- session controls ---------------------------------------------------------------------------
+//
+// The CLI answers these on the same stream (verified against 2.1.331):
+//
+//   initialize                          → { commands, models, current_permission_mode, ... }
+//   set_model {model}                   → { model: <resolved id> }   (takes a `models[].value`)
+//   set_permission_mode {mode}          → { mode }, then a `system/status` carrying permissionMode
+//   apply_flag_settings {settings:{effortLevel}}  — null clears it. An unknown level is ACCEPTED
+//                                         silently, so only a model's own levels may be offered.
+//   get_settings                        → { effective: { effortLevel? } }
+//
+// Everything offered comes from the CLI's own answer, never from a list kept here — except the
+// permission modes, which `initialize` does not list. The CLI refuses an unknown one by name.
+
+/** A command the CLI runs when a prompt starts with `/name`. */
+export interface ClaudeCommand {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+}
+
+/** A model the CLI offers, and the effort levels it takes. */
+export interface ClaudeModelChoice {
+  /** What `set_model` takes (`default`, `opus`, a full id). */
+  value: string;
+  /** The model id it runs as — what `system/init` reports. */
+  resolvedModel?: string;
+  displayName: string;
+  description?: string;
+  effortLevels: string[];
+  supportsAutoMode: boolean;
+}
+
+export interface ClaudeSessionControls {
+  commands: ClaudeCommand[];
+  models: ClaudeModelChoice[];
+  permissionMode?: string;
+}
+
+/** The CLI's permission modes, in the order a picker lists them. */
+export const CLAUDE_PERMISSION_MODES: readonly { value: string; label: string; needsAutoMode?: boolean }[] = [
+  { value: 'default', label: 'Ask' },
+  { value: 'acceptEdits', label: 'Accept edits' },
+  { value: 'plan', label: 'Plan' },
+  { value: 'auto', label: 'Auto', needsAutoMode: true },
+  { value: 'dontAsk', label: "Don't ask" },
+  { value: 'bypassPermissions', label: 'Bypass' },
+];
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+/** Reads `initialize`'s answer. Null when it is not one (no command or model list). */
+export function parseInitializeResponse(raw: Record<string, unknown> | undefined): ClaudeSessionControls | null {
+  if (!raw || (!Array.isArray(raw.commands) && !Array.isArray(raw.models))) return null;
+  const commands: ClaudeCommand[] = (Array.isArray(raw.commands) ? raw.commands : [])
+    .filter(isRecord)
+    .flatMap((c) => {
+      const name = str(c.name);
+      return name ? [{ name, description: str(c.description), argumentHint: str(c.argumentHint) }] : [];
+    });
+  const models: ClaudeModelChoice[] = (Array.isArray(raw.models) ? raw.models : [])
+    .filter(isRecord)
+    .flatMap((m) => {
+      const value = str(m.value);
+      if (!value) return [];
+      return [{
+        value,
+        resolvedModel: str(m.resolvedModel),
+        displayName: str(m.displayName) ?? value,
+        description: str(m.description),
+        effortLevels: Array.isArray(m.supportedEffortLevels) && m.supportsEffort !== false
+          ? m.supportedEffortLevels.filter((l): l is string => typeof l === 'string')
+          : [],
+        supportsAutoMode: m.supportsAutoMode === true,
+      }];
+    });
+  return { commands, models, permissionMode: str(raw.current_permission_mode) };
+}
+
+/** The effective effort level in `get_settings`' answer, or null when none is set. */
+export function parseEffortSetting(raw: Record<string, unknown> | undefined): string | null {
+  const effective = raw && isRecord(raw.effective) ? raw.effective : null;
+  return effective ? str(effective.effortLevel) ?? null : null;
+}
+
+/**
+ * The picker entry the CLI's running model is: a remembered choice when it still resolves to that
+ * model, else the first entry that does (`default` and `opus` can name the same model).
+ */
+export function currentModelChoice(models: readonly ClaudeModelChoice[], runningModel: string | undefined,
+  chosen: string | null): ClaudeModelChoice | null {
+  const byChoice = chosen ? models.find((m) => m.value === chosen) : undefined;
+  if (byChoice && (!runningModel || byChoice.resolvedModel === runningModel || byChoice.value === runningModel)) return byChoice;
+  if (!runningModel) return byChoice ?? null;
+  return models.find((m) => m.resolvedModel === runningModel || m.value === runningModel) ?? null;
+}
+
+/**
+ * The local auto-answer mode a CLI permission mode implies. The CLI applies its own mode before it
+ * asks anything, so only what it still asks reaches this chat; `plan` maps to `default` here rather
+ * than to the args' deny-all, because plan mode asks to EXIT plan, and that must reach the user.
+ */
+export function autoModeForCliMode(mode: string): ClaudePermissionMode {
+  return mode === 'bypassPermissions' ? 'dangerously-skip' : mode === 'acceptEdits' ? 'acceptEdits' : 'default';
+}
+
+export function buildControlRequest(requestId: string, request: Record<string, unknown>): string {
+  return JSON.stringify({ type: 'control_request', request_id: requestId, request });
+}
+
+export const buildInitializeRequest = (id: string) => buildControlRequest(id, { subtype: 'initialize' });
+export const buildGetSettingsRequest = (id: string) => buildControlRequest(id, { subtype: 'get_settings' });
+export const buildSetModelRequest = (id: string, model: string) => buildControlRequest(id, { subtype: 'set_model', model });
+export const buildSetPermissionModeRequest = (id: string, mode: string) =>
+  buildControlRequest(id, { subtype: 'set_permission_mode', mode });
+/** `null` clears the session's level, so the CLI's own default applies. */
+export const buildSetEffortRequest = (id: string, effort: string | null) =>
+  buildControlRequest(id, { subtype: 'apply_flag_settings', settings: { effortLevel: effort } });
