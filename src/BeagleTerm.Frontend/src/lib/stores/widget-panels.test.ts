@@ -300,17 +300,41 @@ describe('persistence', () => {
   });
 
   /**
-   * A kind that cannot re-derive its own contents would come back permanently blank, which is
-   * worse than not restoring it. `gitDag` needs arguments the binding does not carry.
+   * A panel that cannot re-derive its own contents would come back permanently blank, which is
+   * worse than not restoring it. A blame panel whose object named no file has nothing to re-ask.
    */
-  it('does not persist a kind that cannot refresh itself', () => {
+  it('does not persist a panel that cannot refresh itself', () => {
     mockSend.mockClear();
     widgetPanelStore.spawnOrRefresh(
-      DESKTOP, 'gitDag', { sessionManagerId: 'sm-1', repoPath: '/src/app' }, {}, 'proc-1'
+      DESKTOP, 'gitBlame', { sessionManagerId: 'sm-1', repoPath: '/src/app' }, {}, 'proc-1'
     );
     expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment')).toHaveLength(0);
     expect(isPersistablePanelKind('gitStatus')).toBe(true);
-    expect(isPersistablePanelKind('gitDag')).toBe(false);
+    expect(isPersistablePanelKind('gitDag')).toBe(true);
+    expect(isPersistablePanelKind('testResult' as never)).toBe(false);
+  });
+
+  it('persists a DAG or blame panel with the arguments its command ran with', () => {
+    mockSend.mockClear();
+    const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitDag', target, { Nodes: [], Count: 30, All: true }, 'proc-1');
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitBlame', target, { Path: 'src/a.ts', Lines: [], StartLine: 10, EndLine: 20 }, 'proc-1');
+    const payloads = mockSend.mock.calls
+      .filter(([t]) => t === 'desktop:recordAttachment')
+      .map(([, p]) => (p as { payload: Record<string, unknown> }).payload);
+    expect(payloads).toEqual([
+      expect.objectContaining({ widgetKind: 'gitDag', args: { count: 30, all: true } }),
+      expect.objectContaining({ widgetKind: 'gitBlame', args: { path: 'src/a.ts', startLine: 10, endLine: 20 } }),
+    ]);
+  });
+
+  it('re-persists when the same repo\'s blame panel is refreshed onto another file', () => {
+    const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitBlame', target, { Path: 'a.ts', Lines: [] }, 'proc-1');
+    mockSend.mockClear();
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitBlame', target, { Path: 'b.ts', Lines: [] }, 'proc-1');
+    const call = mockSend.mock.calls.find(([t]) => t === 'desktop:recordAttachment');
+    expect((call![1] as { payload: { args: unknown } }).payload.args).toEqual({ path: 'b.ts' });
   });
 });
 
@@ -571,5 +595,56 @@ describe('restore', () => {
     widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-1');
     widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-1');
     expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+  });
+});
+
+describe('restore — panels whose command took arguments', () => {
+  it('re-asks git:dag with the stored count and normalises the graph for the widget', async () => {
+    widgetPanelStore.restore(DESKTOP, [{
+      id: 'dag-1', kind: 'widget', ownerProcessId: 'proc-1',
+      payload: { widgetKind: 'gitDag', repoPath: '/src/app', connected: true, args: { count: 30, all: true } }
+    }], () => 'sm-1');
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    const sent = lastSent('git:dag');
+    expect(sent).toMatchObject({ count: 30, all: true, cwd: '/src/app', sessionId: 'sm-1' });
+    emit('git:dag:result', {
+      correlationId: sent.correlationId,
+      nodes: [{ hash: 'h1', shortHash: 'h1', subject: 's', parents: [], refs: [], column: 0 }],
+      edges: [{ from: 'h1', to: 'h0' }],
+      maxColumns: 2
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(panel.data).toMatchObject({ MaxColumns: 2, Count: 30, All: true });
+    expect((panel.data.Nodes as Array<Record<string, unknown>>)[0]).toMatchObject({ Hash: 'h1', Subject: 's', Column: 0 });
+    expect((panel.data.Edges as Array<Record<string, unknown>>)[0]).toEqual({ From: 'h1', To: 'h0' });
+  });
+
+  it('re-asks git:blame for the stored file and lines, keeping author names as they are', async () => {
+    widgetPanelStore.restore(DESKTOP, [{
+      id: 'blame-1', kind: 'widget', ownerProcessId: 'proc-1',
+      payload: { widgetKind: 'gitBlame', repoPath: '/src/app', connected: true, args: { path: 'a.ts', startLine: 5, endLine: 9 } }
+    }], () => 'sm-1');
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    const sent = lastSent('git:blame');
+    expect(sent).toMatchObject({ path: 'a.ts', startLine: 5, endLine: 9 });
+    emit('git:blame:result', {
+      correlationId: sent.correlationId,
+      path: 'a.ts',
+      lines: [{ hash: 'h', lineNumber: 5, content: 'x' }],
+      authors: { 'ann lee': 1 }
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(panel.data).toMatchObject({ Path: 'a.ts', StartLine: 5, EndLine: 9, Authors: { 'ann lee': 1 } });
+    expect((panel.data.Lines as Array<Record<string, unknown>>)[0]).toMatchObject({ LineNumber: 5, Content: 'x' });
+  });
+
+  it('drops a stored blame panel that names no file rather than restoring it blank', () => {
+    widgetPanelStore.restore(DESKTOP, [{
+      id: 'blame-2', kind: 'widget', ownerProcessId: 'proc-1',
+      payload: { widgetKind: 'gitBlame', repoPath: '/src/app', connected: true }
+    }], () => 'sm-1');
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
   });
 });

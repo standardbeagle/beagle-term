@@ -2,31 +2,24 @@ import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import type { WidgetKind } from '$lib/types';
 import { createGitClient, sameGitTarget, type GitClient, type GitTarget } from '$lib/stores/git';
-import { normalizeStatusReply, type GitStatusReply } from '$lib/components/widgets/git-status';
+import {
+  isRefillableKind, panelArgs, refillRequest, normalizeRefill, type PanelArgs
+} from '$lib/stores/widget-refill';
 
 /** Attachment kind for a widget panel. Mirrors `DesktopAttachmentKinds.Widget`. */
 const WIDGET_ATTACHMENT_KIND = 'widget';
 
 /**
- * Panel kinds that can re-derive their own contents from the repository, and the method that does
- * it. Only these are persisted.
+ * True when a panel of this kind can survive a restart.
  *
  * A restored panel starts with no data — the contents were never worth storing, since they are a
- * snapshot of a repository that has moved on. A kind that can refresh itself comes back correct;
- * one that cannot would come back permanently blank, which is worse than not restoring it at all.
- * `gitDag` and `gitBlame` are in the second group: their contents come from a command with
- * arguments (which file, how many commits) that the binding does not carry, and there is no
- * `git:*` method that reproduces them.
+ * snapshot of a repository that has moved on — and re-derives them (stores/widget-refill.ts). A
+ * kind that cannot would come back permanently blank, which is worse than not restoring it at all.
+ * `gitDag` and `gitBlame` qualify because the panel carries the arguments their command ran with
+ * (`WidgetPanel.args`); a blame panel whose object named no file has none, and is not persisted.
  */
-const SELF_REFRESHING: Partial<Record<WidgetKind, string>> = {
-  gitStatus: 'git:statusRefresh',
-  gitBisect: 'git:bisect:status',
-  gitConflict: 'git:mergeState'
-};
-
-/** True when a panel of this kind survives a restart. */
 export function isPersistablePanelKind(kind: WidgetKind): boolean {
-  return kind in SELF_REFRESHING;
+  return isRefillableKind(kind);
 }
 
 /** The shape stored in the attachment payload. Read back by `restore`. */
@@ -35,6 +28,8 @@ interface WidgetPanelPayload {
   repoPath: string;
   /** Frozen panels come back frozen: Disconnect is a decision, not a transient UI state. */
   connected: boolean;
+  /** What the contents were made with (DAG count, blame file and lines). See widget-refill.ts. */
+  args?: PanelArgs | null;
 }
 
 /** One attachment as the layout returns it. */
@@ -95,6 +90,11 @@ export interface WidgetPanel {
   /** The most recent payload for this panel. Retained while frozen so the view survives. */
   data: Record<string, unknown>;
   /**
+   * The arguments `data` was made with, for the kinds whose command takes some (gitDag, gitBlame);
+   * null otherwise. Persisted with the binding, so a restart can re-derive the same contents.
+   */
+  args: PanelArgs | null;
+  /**
    * False once disconnected. The data on screen is then a snapshot, not live.
    *
    * Live state, not intent: a restored panel whose session has not connected yet is also
@@ -130,6 +130,16 @@ export function repoLabel(repoPath: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
 }
 
+/** Persisted args, read defensively: the layout hands back whatever was stored. */
+function readArgs(raw: unknown): PanelArgs | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: PanelArgs = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function createWidgetPanelStore() {
   // desktopId -> panels, in spawn order.
   let byDesktop = $state<Map<string, WidgetPanel[]>>(new Map());
@@ -157,7 +167,7 @@ function createWidgetPanelStore() {
    * to whatever session manager that process ends up with.
    */
   function persist(desktopId: string, panel: WidgetPanel): void {
-    if (!isPersistablePanelKind(panel.kind)) return;
+    if (!refillRequest(panel.kind, panel.args)) return;
     send('desktop:recordAttachment', {
       desktopId,
       id: panel.id,
@@ -168,7 +178,8 @@ function createWidgetPanelStore() {
         repoPath: panel.target.repoPath,
         // The decision, not the live state: a panel waiting on its session is not one the
         // user froze, and persisting it as frozen would make every reload after come back frozen.
-        connected: panel.wantsConnection
+        connected: panel.wantsConnection,
+        ...(panel.args ? { args: { ...panel.args } } : {})
       } satisfies WidgetPanelPayload
     });
   }
@@ -197,14 +208,19 @@ function createWidgetPanelStore() {
     );
 
     if (existing) {
+      const args = panelArgs(kind, data);
+      const argsChanged = existing.connected && !!args && JSON.stringify(args) !== JSON.stringify(existing.args);
       flushSync(() => {
         if (existing.connected) {
           existing.data = data;
           existing.stale = false;
+          if (argsChanged) existing.args = args;
         } else {
           existing.stale = true;
         }
       });
+      // `Get-GitBlame other.ts` in the same repo refreshes this panel onto another file.
+      if (argsChanged) persist(desktopId, existing);
       return existing;
     }
 
@@ -232,6 +248,7 @@ function createWidgetPanelStore() {
         adoptable.connected = adoptable.wantsConnection;
         if (adoptable.connected) {
           adoptable.data = data;
+          adoptable.args = panelArgs(kind, data) ?? adoptable.args;
           adoptable.stale = false;
         } else {
           adoptable.stale = true;
@@ -247,6 +264,7 @@ function createWidgetPanelStore() {
       target,
       ownerProcessId,
       data,
+      args: panelArgs(kind, data),
       connected: true,
       wantsConnection: true,
       stale: false,
@@ -283,7 +301,8 @@ function createWidgetPanelStore() {
       // A binding with no repository cannot be re-established, and guessing one from the session
       // cwd is the exact failure the binding exists to prevent.
       if (!widgetKind || !repoPath) continue;
-      if (!isPersistablePanelKind(widgetKind)) continue;
+      const args = readArgs(payload?.args);
+      if (!refillRequest(widgetKind, args)) continue;
 
       const ownerProcessId = attachment.ownerProcessId ?? null;
       const sessionManagerId = resolveSessionManagerId(ownerProcessId);
@@ -305,8 +324,9 @@ function createWidgetPanelStore() {
         kind: widgetKind,
         target,
         ownerProcessId,
-        // Contents are re-derived, never restored — see SELF_REFRESHING.
+        // Contents are re-derived, never restored — see widget-refill.ts.
         data: {},
+        args,
         connected,
         wantsConnection,
         // Nothing on screen yet, so there is nothing to have gone stale.
@@ -338,12 +358,12 @@ function createWidgetPanelStore() {
    * there blank, and Reconnect retries it.
    */
   async function refill(desktopId: string, panel: WidgetPanel): Promise<void> {
-    const method = SELF_REFRESHING[panel.kind];
-    if (!method) return;
+    const request = refillRequest(panel.kind, panel.args);
+    if (!request) return;
     const client = panel.client;
-    const outcome = await client.call<Record<string, unknown>>(method);
+    const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (outcome.ok) {
-      applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value));
+      applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value, panel.args));
       return;
     }
     // Aborted means the panel was frozen, re-bound or closed under the call — that act explains
@@ -352,15 +372,6 @@ function createWidgetPanelStore() {
     if (!find(desktopId, panel.id)) return;
     panel.loadError = outcome.error.message;
     flushSync();
-  }
-
-  /**
-   * The refresh RPCs answer in the capability's own shape, which is not the shape the widgets read
-   * (they were written against the PowerShell object). `gitStatus` is the one that actually
-   * differs; the others already match.
-   */
-  function normalizeRefill(kind: WidgetKind, value: Record<string, unknown>): Record<string, unknown> {
-    return kind === 'gitStatus' ? normalizeStatusReply(value as GitStatusReply) : value;
   }
 
   function find(desktopId: string, panelId: string): WidgetPanel | undefined {
