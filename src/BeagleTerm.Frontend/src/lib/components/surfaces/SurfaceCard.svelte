@@ -13,6 +13,8 @@
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
   import { processStore } from '$lib/stores/process.svelte';
+  import SurfaceChart from './SurfaceChart.svelte';
+  import SurfaceFrame from './SurfaceFrame.svelte';
 
   interface Props {
     surface: Surface;
@@ -178,8 +180,10 @@
             </label>
           {/each}
         </form>
-      {:else if surface.kind === 'chart' || surface.kind === 'frame'}
-        <div class="detail">This {surface.kind} cannot be shown by this version of BeagleTerm yet.</div>
+      {:else if surface.kind === 'chart'}
+        <SurfaceChart data={surface.data} />
+      {:else if surface.kind === 'frame'}
+        <SurfaceFrame {surface} />
       {/if}
     </div>
 
