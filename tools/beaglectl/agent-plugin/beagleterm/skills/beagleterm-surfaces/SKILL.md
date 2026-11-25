@@ -1,6 +1,6 @@
 ---
 name: beagleterm-surfaces
-description: Show the user something richer than terminal text beside your BeagleTerm terminal - a pinned progress note, a plan to approve, a table, a chart, a form, or a full HTML page - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools. Use when asking for approval or a choice, showing results as a table or chart, or keeping a status note visible.
+description: Show the user something richer than terminal text beside your BeagleTerm terminal - a pinned progress note, a plan to approve, a table, a chart, a form, or a full HTML page - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools or beaglectl surface; and the ready-made apps beaglectl docs (review a plan, verdict written back) and beaglectl top (terminals' CPU, memory, project, branch, ports). Use when asking for approval or a choice, showing results as a table or chart, keeping a status note visible, getting a plan reviewed, or checking what dev processes and servers are running.
 ---
 
 # Surfaces
@@ -75,6 +75,30 @@ fonts) and no access to the window. Inline `<script>` and `<style>` work, as do 
 
 Everything in `data` except `html` reaches the page. To change the page without reloading it, update
 the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every other kind at 64 KiB.
+
+## From a shell, or an agent without MCP
+
+`beaglectl surface` does the same (`--help` for all flags). `-` reads the text or JSON from stdin:
+
+    beaglectl surface pin "**3/5** suites green"
+    beaglectl surface post results --kind table --data - < rows.json
+    beaglectl surface ask plan - --choice ship=Ship --choice wait=Wait --comment < plan.md
+    # prints the choice id, then the comment; exit 0 answered, 2 dismissed, 124 timed out
+
+## Ready-made apps
+
+- **Plan review**: `beaglectl docs review docs/plans/x.md` shows the doc with Approve / Request
+  changes and a comment box, prints `approved` or `changes-requested` and the comment, and exits
+  0 / 3 (2 dismissed, 124 timeout). It writes the verdict into the doc's Status line and the comment
+  under `## Review notes` (`--no-write` to leave the file). In the doc, a fenced `chart` block (chart
+  data as JSON) and a fenced `html` block are shown beside it as a chart and a page, so write plans
+  with them. `beaglectl docs list --json` is the index (status, date, title, path); `beaglectl docs`
+  lets the user browse and review on their own.
+- **Processes and projects**: `beaglectl top --once --json` gives every terminal with its state, CPU %
+  and memory of its whole process tree, project directory, git branch and listening ports. Use it to
+  find a dev server's port or a runaway build. `beaglectl top` shows the same beside your terminal,
+  with an Open button per port, until the user dismisses it. Resources need beaglectl on the
+  daemon's host.
 
 ## Limits
 

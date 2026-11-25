@@ -432,9 +432,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             {
                 processId = m.Id,
                 sessionManagerId = m.SessionManagerId,
+                // The OS process on the daemon's host, so a tool there can read its resources
+                // (beaglectl top). Meaningless to a caller on another machine.
+                pid = m.Pid,
                 command = m.Command,
                 name = m.Name,
                 state = verdict?.State ?? ActivityClassifier.Unknown,
+                startedAt = m.StartedAt.ToString("O"),
                 evidence = verdict?.Evidence,
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
             });

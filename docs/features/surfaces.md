@@ -25,6 +25,8 @@ survive GUI reloads and reconnects but not a daemon restart.
 | Chart geometry | `src/BeagleTerm.Frontend/src/lib/utils/surface-chart.ts` |
 | Strict markdown | `renderSurfaceMarkdown` in `src/BeagleTerm.Frontend/src/lib/utils/markdown.ts` |
 | MCP tools | `tools/beaglectl/surface_mcp.go` |
+| CLI | `tools/beaglectl/surface_cli.go` (`beaglectl surface`) |
+| Apps on surfaces | `tools/beaglectl/docs.go` (`beaglectl docs`), `tools/beaglectl/top.go` + `procstat.go` (`beaglectl top`) |
 
 ## The record
 
@@ -58,7 +60,7 @@ survive GUI reloads and reconnects but not a daemon restart.
 | Carrier | Who | Status |
 |---|---|---|
 | `mcp` | `beaglectl mcp` tools (`surface_post`, `surface_update`, `surface_close`, `note_pin`, `surface_ask`, `surface_wait_event`) | done |
-| `rpc` | anything speaking JSON-RPC to the daemon (`surface.post {as, carrier:"rpc", …}`) | done |
+| `rpc` | anything speaking JSON-RPC to the daemon (`surface.post {as, carrier:"rpc", …}`), including `beaglectl surface`, `docs` and `top` | done |
 | `socket` | the terminal socket (`BEAGLE_TERMINAL_SOCKET`) | not yet: daemon-hosted terminals have no socket yet |
 | `osc` | `OSC 1337;BeagleSurface=` | not yet. A frame is refused from it even then. |
 
@@ -119,6 +121,24 @@ frontend treats that host as having no surfaces.
   are dropped and any waiter is woken.
 - GUIs subscribe per host with `surface.list {subscribe:true}` on every `sm:connected`. A client's
   subscription ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.
+
+## Apps
+
+- `beaglectl docs`: reviewing plans. `review <file>` posts the doc as a form (Approve / Request
+  changes, comment), with its fenced `chart` and `html` blocks as chart and frame surfaces beside it,
+  and writes the verdict into the doc's Status line (bold, plain or front-matter spelling kept) and
+  the comment under `## Review notes`. Exit 0 approved, 3 changes requested, 2 dismissed, 124 timeout.
+  `list` prints the index, and the bare command browses (an index table and a picker).
+- `beaglectl top`: `process.listActivity` (which carries `pid` and `startedAt` for this) plus `/proc`
+  on the daemon's host. It shows the CPU and memory of each terminal's process tree, the deepest
+  process's cwd, the git working tree and branch read from `.git`, and the listening ports from
+  `/proc/net/tcp{,6}` matched to the tree's socket fds. It posts a table with an Open action per port,
+  a CPU line chart and a per-project list, refreshing every `--interval` until the table is
+  dismissed. `--once --json` is for agents. On a remote host it shows the daemon's view without
+  resources.
+
+Both were run against a local daemon with the GUI's `surface.action` / `surface.close {by:"user"}`
+simulated, not yet in the window.
 
 ## Not done yet
 

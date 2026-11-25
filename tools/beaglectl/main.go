@@ -76,6 +76,8 @@ func main() {
 		cmdSurface(args)
 	case "docs":
 		cmdDocs(args)
+	case "top":
+		cmdTop(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -137,6 +139,7 @@ Usage:
                                 collect the user's answer (beaglectl surface --help)
   beaglectl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (beaglectl docs --help)
+  beaglectl top [--once] [--json]   Terminals with CPU, memory, project, branch and ports, beside this terminal
   beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
                                 (claude mcp add beagleterm -- beaglectl mcp)
   beaglectl tmux <tmux command>     The tmux personality: split-window, send-keys, capture-pane, list-panes,
