@@ -136,9 +136,10 @@ export function createRefreshScheduler(
  * Watch `target`'s repository and call `onChange` (debounced) when it moves. Returns the disposer,
  * which releases exactly the watches it took.
  */
-export function watchGitRepo(target: GitTarget, onChange: () => Promise<void> | void): () => void {
-  const smId = target.sessionManagerId;
-  if (!smId || !target.repoPath) return () => {};
+export function watchGitRepo(target: GitTarget | undefined, onChange: () => Promise<void> | void): () => void {
+  // A panel whose client has no target yet (or a test's stub client) has nothing to watch.
+  const smId = target?.sessionManagerId;
+  if (!target || !smId || !target.repoPath) return () => {};
   const dirs = gitWatchDirs(target.repoPath);
   const scheduler = createRefreshScheduler(onChange);
   const off = on<{ sessionId?: string; path?: string; oldPath?: string | null; changeType?: string }>(
