@@ -20,6 +20,7 @@
   import GitRefsPanel from './GitRefsPanel.svelte';
   import { ConfirmGate, refNameProblem, readStartOutcome } from './git-ops';
   import { keybindingsStore, type GitAction } from '$lib/stores/keybindings.svelte';
+  import { watchGitRepo } from './git-watch';
 
   interface Props {
     data: Record<string, unknown>;
@@ -468,6 +469,23 @@
     'git:tab-reflog': 'reflog',
   };
 
+  /**
+   * Follow the repository (git-watch.ts): a commit, checkout, stage or ref move from anywhere —
+   * this panel, a terminal, another tool — re-reads the status and whatever tab is open.
+   */
+  async function followRepository(): Promise<void> {
+    await refreshStatus();
+    if (hasConflicts) await loadMergeState();
+    if (activeTab === 'log') await loadLog();
+    else if (activeTab === 'branches') await loadBranches(showRemoteBranches);
+    else if (refsPanel) await refsPanel.reload();
+  }
+
+  $effect(() => {
+    if (!connected) return;
+    return watchGitRepo(client.target, followRepository);
+  });
+
   /** The panel's keymap (KEYMAP.git in stores/keybindings.svelte.ts). */
   function handleKeydown(event: KeyboardEvent) {
     const action = keybindingsStore.matchGitAction(event);
@@ -577,6 +595,7 @@
         data={mergeState}
         {client}
         {connected}
+        autoRefresh={false}
         onData={(next) => { mergeState = next; }}
       />
     {/await}
