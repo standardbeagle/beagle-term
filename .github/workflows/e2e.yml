@@ -27,23 +27,37 @@ jobs:
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
+  #
+  # The macOS leg is off until 2026-12-01 (UTC): the account's hosted minutes are blocked on billing
+  # until then. It comes back by itself on that date; delete MACOS_FROM and this job once it has.
+  legs:
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - id: legs
+        env:
+          MACOS_FROM: '2026-12-01'
+        run: |
+          # Windows runs on basebox's own runner (win-basebox); only macOS uses hosted minutes.
+          # `os` stays the leg's name (the job title and the report artifact are named by it).
+          legs='{"os":"windows-latest","runner":"[\"self-hosted\", \"Windows\", \"X64\"]","advisory":false}'
+          if [[ "$(date -u +%F)" > "$MACOS_FROM" || "$(date -u +%F)" == "$MACOS_FROM" ]]; then
+            legs="$legs"',{"os":"macos-latest","runner":"\"macos-latest\"","advisory":false}'
+          else
+            echo "::notice::macOS smoke leg is off until $MACOS_FROM (hosted-minutes billing)"
+          fi
+          echo "matrix={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
+
   smoke:
     name: smoke (${{ matrix.os }})
+    needs: legs
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 15
     continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # Windows runs on basebox's own runner (win-basebox); only macOS uses hosted minutes.
-          # `os` stays the leg's name (the job title and the report artifact are named by it).
-          - os: windows-latest
-            runner: '["self-hosted", "Windows", "X64"]'
-            advisory: false
-          - os: macos-latest
-            runner: '"macos-latest"'
-            advisory: false
+      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v4
