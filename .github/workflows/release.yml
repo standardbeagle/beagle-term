@@ -34,6 +34,10 @@ jobs:
           fetch-depth: 0
 
       - uses: actions/setup-dotnet@v4
+        env:
+          # A self-hosted runner's service account cannot write C:\Program Files\dotnet, the
+          # installer's default; the tool cache is the runner's own and persists between runs.
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
         with:
           dotnet-version: "10.0.x"
 
