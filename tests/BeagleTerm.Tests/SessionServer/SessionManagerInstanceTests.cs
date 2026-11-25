@@ -102,7 +102,9 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         var cwd = cwdEl.GetString()!;
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Assert.Equal(home, cwd);
+        // Windows paths are case-insensitive, and the two sources spell a service account's profile
+        // differently: USERPROFILE says C:\WINDOWS\ServiceProfiles\..., the filesystem C:\Windows\...
+        Assert.Equal(home, cwd, ignoreCase: OperatingSystem.IsWindows());
     }
 
     [Fact]
@@ -222,12 +224,12 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         // cd session A to a temp directory
         var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
         var (_, completeA) = await ExecuteAndWait($"Set-Location '{tempDir}'", sessionId: sessionA);
-        Assert.Equal(tempDir, completeA.GetProperty("cwd").GetString());
+        Assert.Equal(tempDir, completeA.GetProperty("cwd").GetString(), ignoreCase: OperatingSystem.IsWindows());
 
         // Session B should still be at $HOME
         var (_, completeB) = await ExecuteAndWait("'check'", sessionId: sessionB);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Assert.Equal(home, completeB.GetProperty("cwd").GetString());
+        Assert.Equal(home, completeB.GetProperty("cwd").GetString(), ignoreCase: OperatingSystem.IsWindows());
     }
 
     [Fact]
