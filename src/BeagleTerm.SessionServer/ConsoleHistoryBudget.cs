@@ -194,6 +194,11 @@ internal static class ConsoleHistoryBudget
     {
         public long Chars;
         public long Bytes;
+
+        // Methods rather than `m.Chars += …` at each call: a compound assignment to a member reads
+        // exactly like an event subscription, and the event-subscription lint cannot tell them apart.
+        public void AddChars(long chars) => Chars += chars;
+        public void AddBytes(long bytes) => Bytes += bytes;
         public readonly long StopAt = stopAt;
         public readonly bool Done => Chars > StopAt;
     }
@@ -201,47 +206,47 @@ internal static class ConsoleHistoryBudget
     private static void Walk(object? value, int depth, ref Measurement m)
     {
         if (m.Done) return;
-        if (depth > MaxWalkDepth) { m.Chars += OpaqueValueChars; m.Bytes += OpaqueValueBytes; return; }
+        if (depth > MaxWalkDepth) { m.AddChars(OpaqueValueChars); m.AddBytes(OpaqueValueBytes); return; }
 
         switch (value)
         {
             case null:
-                m.Chars += 4;
+                m.AddChars(4);
                 return;
             case string s:
-                m.Chars += s.Length + 2;
-                m.Bytes += StringBytes(s.Length);
+                m.AddChars(s.Length + 2);
+                m.AddBytes(StringBytes(s.Length));
                 return;
             case OutputBlock block:
-                m.Chars += block.Content.Length + 64;
-                m.Bytes += OutputBlockBytes + StringBytes(block.Content.Length);
+                m.AddChars(block.Content.Length + 64);
+                m.AddBytes(OutputBlockBytes + StringBytes(block.Content.Length));
                 return;
             case ObjectData obj:
-                m.Chars += 128 + obj.Id.Length + obj.TypeName.Length + obj.DisplayName.Length
-                           + (obj.Path?.Length ?? 0) + (obj.Widget?.Length ?? 0);
+                m.AddChars(128 + obj.Id.Length + obj.TypeName.Length + obj.DisplayName.Length
+                           + (obj.Path?.Length ?? 0) + (obj.Widget?.Length ?? 0));
                 // Id, display name and path are the row's own; type name and widget are shared.
-                m.Bytes += ObjectDataBytes + StringBytes(obj.Id.Length) + StringBytes(obj.DisplayName.Length)
+                m.AddBytes(ObjectDataBytes + StringBytes(obj.Id.Length) + StringBytes(obj.DisplayName.Length)
                            + (obj.Path is { } path ? StringBytes(path.Length) : 0)
                            + DictionaryBytes(obj.Properties.Count)
-                           + ListBytes(obj.Columns.Count) + ListBytes(obj.ColumnValues.Count) + ListBytes(obj.Actions.Count);
+                           + ListBytes(obj.Columns.Count) + ListBytes(obj.ColumnValues.Count) + ListBytes(obj.Actions.Count));
                 foreach (var (key, v) in obj.Properties)
                 {
-                    m.Chars += key.Length + 4;
+                    m.AddChars(key.Length + 4);
                     Walk(v, depth + 1, ref m);
                     if (m.Done) return;
                 }
                 // Column and action definitions come from shared templates: references only.
-                foreach (var c in obj.Columns) m.Chars += c.Name.Length + c.Label.Length + 48;
+                foreach (var c in obj.Columns) m.AddChars(c.Name.Length + c.Label.Length + 48);
                 foreach (var cv in obj.ColumnValues)
                 {
-                    m.Chars += cv.Length + 3;
-                    m.Bytes += StringBytes(cv.Length);
+                    m.AddChars(cv.Length + 3);
+                    m.AddBytes(StringBytes(cv.Length));
                 }
                 foreach (var a in obj.Actions)
-                    m.Chars += a.Icon.Length + a.Label.Length + a.Title.Length + a.ActionType.Length + a.Value.Length + 80;
+                    m.AddChars(a.Icon.Length + a.Label.Length + a.Title.Length + a.ActionType.Length + a.Value.Length + 80);
                 if (obj.Children is { } children)
                 {
-                    m.Bytes += ListBytes(children.Count);
+                    m.AddBytes(ListBytes(children.Count));
                     foreach (var child in children)
                     {
                         Walk(child, depth + 1, ref m);
@@ -251,17 +256,17 @@ internal static class ConsoleHistoryBudget
                 return;
             case JsonElement el:
                 // Seeded entries carry their payload as a JsonElement. Rare on the live path.
-                if (el.ValueKind is JsonValueKind.Undefined) { m.Chars += 4; return; }
+                if (el.ValueKind is JsonValueKind.Undefined) { m.AddChars(4); return; }
                 var raw = el.GetRawText().Length;
-                m.Chars += raw;
-                m.Bytes += JsonElementBytes(raw);
+                m.AddChars(raw);
+                m.AddBytes(JsonElementBytes(raw));
                 return;
             case IDictionary dict:
                 // Keys are member names (or a hashtable's own) — charged as references.
-                m.Bytes += DictionaryBytes(dict.Count);
+                m.AddBytes(DictionaryBytes(dict.Count));
                 foreach (DictionaryEntry e in dict)
                 {
-                    m.Chars += (e.Key?.ToString()?.Length ?? 4) + 4;
+                    m.AddChars((e.Key?.ToString()?.Length ?? 4) + 4);
                     Walk(e.Value, depth + 1, ref m);
                     if (m.Done) return;
                 }
@@ -271,23 +276,23 @@ internal static class ConsoleHistoryBudget
                 foreach (var item in items)
                 {
                     Walk(item, depth + 1, ref m);
-                    m.Chars += 1;
+                    m.AddChars(1);
                     count++;
                     if (m.Done) break;
                 }
-                m.Bytes += ListBytes(count);
+                m.AddBytes(ListBytes(count));
                 return;
             case bool or int or long or double or float or DateTime or Enum:
-                m.Chars += OpaqueValueChars;
-                m.Bytes += BoxBytes;
+                m.AddChars(OpaqueValueChars);
+                m.AddBytes(BoxBytes);
                 return;
             case decimal:
-                m.Chars += OpaqueValueChars;
-                m.Bytes += 32;
+                m.AddChars(OpaqueValueChars);
+                m.AddBytes(32);
                 return;
             default:
-                m.Chars += OpaqueValueChars;
-                m.Bytes += OpaqueValueBytes;
+                m.AddChars(OpaqueValueChars);
+                m.AddBytes(OpaqueValueBytes);
                 return;
         }
     }
