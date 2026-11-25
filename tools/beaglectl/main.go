@@ -72,6 +72,8 @@ func main() {
 		os.Exit(tmuxMain(args))
 	case "msg":
 		cmdMsg(args)
+	case "surface":
+		cmdSurface(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -129,6 +131,8 @@ Usage:
   beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
   (term commands take --host like "op")
+  beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
+                                collect the user's answer (beaglectl surface --help)
   beaglectl mcp                     MCP server on stdio: these terminals as tools for an agent
                                 (claude mcp add beagleterm -- beaglectl mcp)
   beaglectl tmux <tmux command>     The tmux personality: split-window, send-keys, capture-pane, list-panes,
