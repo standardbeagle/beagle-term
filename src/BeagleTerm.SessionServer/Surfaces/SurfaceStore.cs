@@ -1,0 +1,263 @@
+using System.Text.Json;
+
+namespace BeagleTerm.SessionServer.Surfaces;
+
+/// <summary>
+/// What one action on a surface does (docs/features/surfaces.md). <c>event</c> goes back to the
+/// emitter; <c>open</c> and <c>command</c> are carried out by the GUI, never by the daemon.
+/// </summary>
+internal sealed record SurfaceEffect(string Type, string? Target, string? Command);
+
+internal sealed record SurfaceAction(string Id, string Label, string? Key, SurfaceEffect Effect, string? Style);
+
+/// <summary>Who posted a surface. Filled by the daemon from the resolved owner; never from the caller.</summary>
+internal sealed record SurfaceEmitter(string ProcessId, string Name, string? PaneId);
+
+/// <summary>
+/// One surface: something a program asked BeagleTerm to show beside its terminal or chat.
+/// Immutable; an update replaces the record and bumps <see cref="Seq"/>.
+/// </summary>
+internal sealed record SurfaceRecord(
+    string Id,
+    string OwnerProcessId,
+    SurfaceEmitter Emitter,
+    string Carrier,
+    string Kind,
+    string? Title,
+    string Placement,
+    JsonElement Data,
+    IReadOnlyList<SurfaceAction> Actions,
+    string State,
+    long Seq,
+    DateTime UpdatedAt,
+    int Bytes)
+{
+    public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
+}
+
+/// <summary>A user act on a surface, queued for its owner (<c>surface.waitEvent</c>).</summary>
+internal sealed record SurfaceEvent(
+    string EventId, string SurfaceId, string Type, string? ActionId, JsonElement? Values, DateTime At);
+
+/// <summary>
+/// The daemon's surfaces (<see cref="SurfaceRpcHandler"/>): records keyed by owner process and
+/// emitter-chosen id, the events users raise on them, and the clients that watch them.
+///
+/// <para>
+/// In memory and bounded, the way <see cref="ProcessMailboxes"/> is: every limit is checked before
+/// anything is stored, and a post over a limit is REFUSED with a reason — the emitter learns its
+/// surface did not land rather than an older one silently vanishing. A surface lives as long as its
+/// owner process, except a pinned one, which outlives it as a closed, read-only record until the
+/// user dismisses it (<see cref="OwnerGone"/>). A daemon restart takes every surface with it, but it
+/// also takes every owner; the GUI keeps its own copy of what it pinned.
+/// </para>
+/// </summary>
+internal sealed class SurfaceStore
+{
+    internal const int MaxPayloadBytes = 64 * 1024;
+    internal const int MaxFrameBytes = 512 * 1024;
+    internal const int MaxPerOwner = 32;
+    internal const long MaxTotalBytes = 8L * 1024 * 1024;
+    internal const int MaxActions = 16;
+    internal const int MaxEventsPerOwner = 64;
+    internal const int MaxValuesBytes = 16 * 1024;
+    internal const double RatePerSecond = 5;
+    internal const double RateBurst = 20;
+
+    internal enum PutResult { Ok, TooLarge, TooMany, StoreFull, RateLimited, Closed }
+
+    private sealed class Owner
+    {
+        public readonly Dictionary<string, SurfaceRecord> Surfaces = new(StringComparer.Ordinal);
+        public readonly List<SurfaceEvent> Events = [];
+        public TaskCompletionSource Arrived = NewSignal();
+        public double Tokens = RateBurst;
+        public DateTime Refilled = DateTime.UtcNow;
+        public bool Gone;
+    }
+
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Owner> _owners = new(StringComparer.Ordinal);
+    private long _totalBytes;
+    private long _seq;
+    private long _eventSeq;
+    private readonly Func<DateTime> _now;
+
+    /// <summary>Raised after a record is stored or replaced. Outside the lock.</summary>
+    internal Action<SurfaceRecord>? Changed { get; set; }
+
+    /// <summary>Raised after a record is removed: (owner, id, reason). Outside the lock.</summary>
+    internal Action<string, string, string>? Removed { get; set; }
+
+    public SurfaceStore(Func<DateTime>? now = null) => _now = now ?? (() => DateTime.UtcNow);
+
+    internal static string KeyOf(string owner, string id) => owner + "\u001f" + id;
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal long NextSeq() => Interlocked.Increment(ref _seq);
+
+    /// <summary>
+    /// Stores <paramref name="record"/>, replacing one with the same owner and id. Rate-limited per
+    /// owner unless <paramref name="byUser"/> (a placement move or dismissal is the user's, not the
+    /// emitter's, and must never be refused for the emitter's flood).
+    /// </summary>
+    public PutResult Put(SurfaceRecord record, bool byUser = false)
+    {
+        var limit = record.Kind == "frame" ? MaxFrameBytes : MaxPayloadBytes;
+        if (record.Bytes > limit) return PutResult.TooLarge;
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
+            {
+                owner = new Owner();
+                _owners[record.OwnerProcessId] = owner;
+            }
+            if (owner.Gone && !byUser) return PutResult.Closed;
+            owner.Surfaces.TryGetValue(record.Id, out var prior);
+            if (prior is null && owner.Surfaces.Count >= MaxPerOwner) return PutResult.TooMany;
+            if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes) return PutResult.StoreFull;
+            if (!byUser && !TakeToken(owner)) return PutResult.RateLimited;
+            owner.Surfaces[record.Id] = record;
+            _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
+        }
+        Changed?.Invoke(record);
+        return PutResult.Ok;
+    }
+
+    private bool TakeToken(Owner owner)
+    {
+        var now = _now();
+        var elapsed = (now - owner.Refilled).TotalSeconds;
+        if (elapsed > 0)
+        {
+            owner.Tokens = Math.Min(RateBurst, owner.Tokens + elapsed * RatePerSecond);
+            owner.Refilled = now;
+        }
+        if (owner.Tokens < 1) return false;
+        owner.Tokens -= 1;
+        return true;
+    }
+
+    public SurfaceRecord? Get(string ownerProcessId, string id)
+    {
+        lock (_lock)
+            return _owners.TryGetValue(ownerProcessId, out var o) && o.Surfaces.TryGetValue(id, out var r) ? r : null;
+    }
+
+    public IReadOnlyList<SurfaceRecord> List()
+    {
+        lock (_lock) return _owners.Values.SelectMany(o => o.Surfaces.Values).OrderBy(r => r.Seq).ToList();
+    }
+
+    /// <summary>Removes one surface. False when there was none.</summary>
+    public bool Remove(string ownerProcessId, string id, string reason)
+    {
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out var r)) return false;
+            _totalBytes -= r.Bytes;
+            if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
+        }
+        Removed?.Invoke(ownerProcessId, id, reason);
+        return true;
+    }
+
+    /// <summary>
+    /// The owner process has exited. Its unpinned surfaces go; pinned ones stay as closed,
+    /// read-only records. Its queued events go too, and a waiter is woken so it returns rather than
+    /// sleeping out its timeout.
+    /// </summary>
+    public void OwnerGone(string ownerProcessId)
+    {
+        List<SurfaceRecord> removed = [], closed = [];
+        TaskCompletionSource? wake;
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
+            owner.Gone = true;
+            owner.Events.Clear();
+            wake = owner.Arrived;
+            foreach (var r in owner.Surfaces.Values.ToList())
+            {
+                if (r.Placement == "pinned")
+                {
+                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now() };
+                    owner.Surfaces[r.Id] = c;
+                    closed.Add(c);
+                }
+                else
+                {
+                    owner.Surfaces.Remove(r.Id);
+                    _totalBytes -= r.Bytes;
+                    removed.Add(r);
+                }
+            }
+            if (owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
+        }
+        wake.TrySetResult();
+        foreach (var r in removed) Removed?.Invoke(ownerProcessId, r.Id, "owner-exited");
+        foreach (var c in closed) Changed?.Invoke(c);
+    }
+
+    /// <summary>Queues a user act for the owner. False when the owner is gone or its queue is full.</summary>
+    public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values)
+    {
+        TaskCompletionSource arrived;
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return false;
+            if (owner.Events.Count >= MaxEventsPerOwner) return false;
+            owner.Events.Add(new SurfaceEvent("e" + Interlocked.Increment(ref _eventSeq), surfaceId, type, actionId,
+                values?.Clone(), _now()));
+            arrived = owner.Arrived;
+            owner.Arrived = NewSignal();
+        }
+        arrived.TrySetResult();
+        return true;
+    }
+
+    /// <summary>
+    /// Takes the owner's queued events (only those for <paramref name="surfaceId"/> when given). With
+    /// <paramref name="wait"/>, waits for the first; empty on timeout or once the owner is gone.
+    /// </summary>
+    public async Task<IReadOnlyList<SurfaceEvent>> TakeEventsAsync(string ownerProcessId, string? surfaceId,
+        TimeSpan wait, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + wait;
+        while (true)
+        {
+            Task arrived;
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(ownerProcessId, out var owner))
+                {
+                    if (wait <= TimeSpan.Zero) return [];
+                    owner = new Owner();
+                    _owners[ownerProcessId] = owner;
+                }
+                if (owner.Gone) return [];
+                var taken = owner.Events.Where(e => surfaceId is null || e.SurfaceId == surfaceId).ToList();
+                if (taken.Count > 0)
+                {
+                    owner.Events.RemoveAll(taken.Contains);
+                    return taken;
+                }
+                arrived = owner.Arrived.Task;
+            }
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) return [];
+            try { await arrived.WaitAsync(remaining, ct).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+    }
+
+    /// <summary>Test seam: bytes held.</summary>
+    internal long TotalBytes { get { lock (_lock) return _totalBytes; } }
+
+    /// <summary>Test seam: queued events for an owner.</summary>
+    internal int EventCount(string ownerProcessId)
+    {
+        lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) ? o.Events.Count : 0;
+    }
+}

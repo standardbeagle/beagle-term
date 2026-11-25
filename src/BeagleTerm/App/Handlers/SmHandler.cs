@@ -54,6 +54,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["job.removed"] = "job:removed",
             ["job.outputAvailable"] = "job:outputAvailable",
             ["filetree.event"] = "filetree:event",
+            // Surfaces (docs/features/surfaces.md): a program posted, replaced or closed something to show
+            // beside its terminal. Only a client that subscribed with surface.list hears these.
+            ["surface.changed"] = "surface:changed",
+            ["surface.removed"] = "surface:removed",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,

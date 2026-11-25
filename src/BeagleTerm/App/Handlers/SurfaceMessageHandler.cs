@@ -1,0 +1,153 @@
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// Relays the frontend's <c>surface:*</c> requests to the owning daemon's <c>surface.*</c> RPCs
+/// (docs/features/surfaces.md). A thin forwarder: the store, its bounds and the event queue live on
+/// the daemon. The daemon's <c>surface.changed</c> / <c>surface.removed</c> broadcasts reach the
+/// frontend through <see cref="SmHandler"/>'s notification router, which stamps the session manager.
+///
+/// <list type="bullet">
+/// <item><c>surface:list</c> → <c>surface.list {subscribe:true}</c>: what the host holds now, and from
+/// then on every change. A subscription lasts as long as this window's connection to that host.</item>
+/// <item><c>surface:action</c> → <c>surface.action</c>: the user pressed an <c>event</c> action or
+/// submitted a form. <c>open</c> and <c>command</c> effects are the frontend's own and never come here.</item>
+/// <item><c>surface:dismiss</c> → <c>surface.close {by:"user"}</c>: the user closed it; the emitter is told.</item>
+/// </list>
+///
+/// Every reply is <c>{method}:result</c> / <c>{method}:error</c> carrying the request's ids. A daemon
+/// refusal passes on its own allowlisted message and its <c>reason</c>; nothing else from it.
+/// </summary>
+internal sealed class SurfaceMessageHandler : IMessageHandler
+{
+    private const int MaxIdChars = 128;
+    private const int MaxValuesBytes = 16 * 1024;
+
+    private readonly MessageSender _sender;
+    private readonly BridgeRequestPipeline _pipeline;
+    private readonly Func<string?> _defaultSessionManagerId;
+
+    public SurfaceMessageHandler(MessageSender sender, BridgeRequestPipeline pipeline,
+        Func<string?> defaultSessionManagerId)
+    {
+        _sender = sender;
+        _pipeline = pipeline;
+        _defaultSessionManagerId = defaultSessionManagerId;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("surface:list", HandleListAsync);
+        register("surface:action", HandleActionAsync);
+        register("surface:dismiss", HandleDismissAsync);
+    }
+
+    private (RequestIds Ids, string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId ?? _defaultSessionManagerId();
+        var scope = ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId);
+        return (ids, sessionManagerId, scope);
+    }
+
+    private static string? IdOf(JsonElement payload, string name)
+        => payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            && el.GetString() is { Length: > 0 and <= MaxIdChars } s ? s : null;
+
+    private async Task HandleListAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:list", payload);
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.list",
+            new Dictionary<string, object?> { ["subscribe"] = true }, scope);
+        if (Finish(reply, scope, "surface.list") is not { } result) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["surfaces"] = result.TryGetProperty("surfaces", out var s) ? s.Clone() : null,
+            ["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var d) ? d.Clone() : null,
+        });
+    }
+
+    private async Task HandleActionAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:action", payload);
+        var owner = IdOf(payload, "ownerProcessId");
+        var id = IdOf(payload, "id");
+        var actionId = IdOf(payload, "actionId");
+        if (owner is null || id is null || actionId is null)
+        {
+            scope.Error("Missing 'ownerProcessId', 'id' or 'actionId'", "bad-request");
+            return;
+        }
+        var rpcParams = new Dictionary<string, object?>
+        {
+            ["ownerProcessId"] = owner, ["id"] = id, ["actionId"] = actionId,
+        };
+        if (payload.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Object)
+        {
+            if (values.GetRawText().Length > MaxValuesBytes)
+            {
+                scope.Error("Values are too large", "too-large");
+                return;
+            }
+            rpcParams["values"] = values.Clone();
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.action", rpcParams, scope);
+        if (Finish(reply, scope, "surface.action") is null) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId, ["ownerProcessId"] = owner, ["id"] = id, ["delivered"] = true,
+        });
+    }
+
+    private async Task HandleDismissAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:dismiss", payload);
+        var owner = IdOf(payload, "ownerProcessId");
+        var id = IdOf(payload, "id");
+        if (owner is null || id is null)
+        {
+            scope.Error("Missing 'ownerProcessId' or 'id'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.close",
+            new Dictionary<string, object?> { ["ownerProcessId"] = owner, ["id"] = id, ["by"] = "user" }, scope);
+        if (Finish(reply, scope, "surface.close") is null) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId, ["ownerProcessId"] = owner, ["id"] = id, ["closed"] = true,
+        });
+    }
+
+    /// <summary>The result, or null after answering a refusal or an empty reply on <paramref name="scope"/>.</summary>
+    private static JsonElement? Finish(BridgeReply reply, ReplyScope scope, string rpcMethod)
+    {
+        if (reply.Answered) return null;
+        if (reply.IsRefused)
+        {
+            var refusal = reply.Refusal!;
+            // Method not found: a daemon from before surfaces. Not a failure the user caused.
+            if (refusal.Code == -32601)
+            {
+                scope.Error("This host does not support surfaces yet", "unsupported");
+                return null;
+            }
+            scope.Error(refusal.Message ?? $"{rpcMethod} failed", ReasonOf(refusal));
+            return null;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult(rpcMethod));
+            return null;
+        }
+        return result;
+    }
+
+    private static string? ReasonOf(JsonRpcError refusal)
+        => refusal.Data is { ValueKind: JsonValueKind.Object } data
+            && data.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
+            && r.GetString() is { Length: > 0 and <= 32 } reason ? reason : null;
+}

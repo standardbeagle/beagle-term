@@ -123,3 +123,29 @@ describe('renderDocument (the /view Markdown viewer)', () => {
     expect(renderMarkdown('![a](https://x.example/a.png)')).toContain('src="https://x.example/a.png"');
   });
 });
+
+describe('renderSurfaceMarkdown (a program\'s surface)', () => {
+  it('shows raw HTML as text, never as markup', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('hi <b>bold</b> <img src=x onerror=alert(1)>\n\n<form><input></form>');
+    expect(html).not.toContain('<b>');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('<form');
+    expect(html).toContain('&lt;b&gt;');
+  });
+
+  it('loads no image, even a markdown one', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('![x](https://example.com/a.png)');
+    expect(html).not.toMatch(/\ssrc=/);
+    expect(html).toContain('md-image-blocked');
+  });
+
+  it('renders ordinary markdown and offers Copy but never Insert', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('# Plan\n\n- [x] one\n\n```sh\nls\n```');
+    expect(html).toContain('<h1>Plan</h1>');
+    expect(html).toContain('data-action="copy"');
+    expect(html).not.toContain('data-action="insert"');
+  });
+});
