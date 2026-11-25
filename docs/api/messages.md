@@ -59,6 +59,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, routePty?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object`. With `routePty: true` the backend first decides whether it needs a terminal (daemon `sm.execRouted`): if so it is not run and the answer is `sm:exec:routed` instead of `sm:exec:started` |
 | `sm:cancel` | `{ sessionManagerId: string, executionId?: string, force?: boolean, correlationId?: string }` | Cancel the running (or queued) command. Always answered: `sm:cancel:result` / `sm:cancel:error` |
 | `sm:completions` | `{ input: string, cursorPosition: number, requestId?: string, sessionManagerId: string }` | Tab completions |
+| `sm:command-help` | `{ input: string, cursorPosition: number, sessionManagerId: string, correlationId?: string }` | Schema and help of the command under the caret, read on the session's own runspace (daemon `sm.commandHelp`; cancellable). The command bar's help popup |
 | `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
 | `sm:get-history` | `{ sessionManagerId: string }` | Execution history recorded by the daemon (restore uses it to rebuild transcripts) |
 | `sm:list-processes` | `{ sessionManagerId: string }` | Live `process.*` entries for a session manager |
@@ -96,6 +97,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`) |
 | `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
 | `completions:result` | `{ requestId: string, result: CompletionResult[] \| null }` | Tab completion results |
+| `sm:command-help:result` | `{ command: CommandHelpInfo \| null, activeParameter?: string, positionalIndex?: number, correlationId }` | Command help (`types/command-help.ts`): parameter sets with syntax, types, mandatory/position/pipeline, aliases, valid values, synopsis and parameter text. `sm:command-help:error` when the session is busy running a command |
 | `children:result` | `{ requestId: string, path: string, children: ChildItem[] }` | Filesystem children |
 | `history:list` | `{ sessionId: string, history: HistoryEntry[] }` | Command history |
 

@@ -477,6 +477,18 @@ internal sealed class SessionManagerInstance : IDisposable
 
     public object GetChildren(string path) => WithRunspace(() => _host.GetChildren(path), ReadWait);
 
+    // Created on first use and kept: it caches help per command definition, and every call runs
+    // under the exec gate, so it is never used by two threads at once.
+    private CommandHelpReader? _helpReader;
+
+    /// <summary>
+    /// The schema and help of the command under the caret, for the command bar's popup. A read like
+    /// completions: under the gate, busy after <see cref="ReadWait"/>, each pipeline bounded.
+    /// </summary>
+    public CommandHelpAtCursor GetCommandHelp(string input, int cursorPosition, CancellationToken cancellationToken)
+        => WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
+            .Read(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
+
     /// <summary>
     /// A variable of THIS session's runspace, read under the gate so it is never read mid-pipeline.
     /// The CLI's <c>bt var</c> used to read the GUI's own companion runspace, which never saw what

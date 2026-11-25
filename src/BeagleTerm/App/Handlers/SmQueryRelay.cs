@@ -28,6 +28,7 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
+        register("sm:command-help", HandleSmCommandHelpAsync);
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
@@ -211,6 +212,43 @@ internal sealed class SmQueryRelay : IMessageHandler
         var merged = MessageSenderReplyExtensions.Flatten(result);
         if (requestId is not null) merged["requestId"] = requestId;
         scope.ResultAs("completions:result", merged);
+    }
+
+    /// <summary>
+    /// The command bar's help popup: the schema and help of the command under the caret, read by
+    /// the host that owns the session (sm.commandHelp). Cancellable like completions — it is asked
+    /// for at typing rate and a superseded one must not hold the runspace.
+    /// </summary>
+    private async Task HandleSmCommandHelpAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:command-help", ids, sessionManagerId);
+
+        var input = payload.TryGetProperty("input", out var inEl) && inEl.ValueKind == JsonValueKind.String
+            ? inEl.GetString() : null;
+        var cursorPosition = payload.TryGetProperty("cursorPosition", out var cpEl)
+            && cpEl.ValueKind == JsonValueKind.Number ? cpEl.GetInt32() : input?.Length ?? 0;
+
+        var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
+        rpcParams["input"] = input ?? "";
+        rpcParams["cursorPosition"] = cursorPosition;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.commandHelp", rpcParams, scope,
+            GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.commandHelp failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.commandHelp"));
+            return;
+        }
+
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
     }
 
     private async Task HandleSmChildrenAsync(JsonElement payload)

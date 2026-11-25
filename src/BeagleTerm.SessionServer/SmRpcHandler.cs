@@ -79,6 +79,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         Register("sm.stop", HandleSmStop);
         Register("sm.getCompletions", HandleSmGetCompletions);
         Register("sm.getChildren", HandleSmGetChildren);
+        Register("sm.commandHelp", HandleSmCommandHelp);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -1635,6 +1636,46 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }, cancellationToken);
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
+    }
+
+    private async Task HandleSmCommandHelp(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessionManagerId = request.GetStringParam("sessionManagerId") ?? client.Id;
+        var input = request.GetStringParam("input") ?? "";
+        var cursorPosition = GetIntParam(request, "cursorPosition") ?? input.Length;
+
+        if (!_registry.TryGet(sessionManagerId, out var sm))
+        {
+            await client.WriteResponseAsync(request.Id, new CommandHelpAtCursor(), cancellationToken);
+            return;
+        }
+
+        CommandHelpAtCursor help;
+        try
+        {
+            help = await Task.Run(() => sm.GetCommandHelp(input, cursorPosition, cancellationToken), cancellationToken);
+        }
+        catch (RunspaceBusyException)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceBusyException.UserMessage, cancellationToken);
+            return;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // A popup is advisory: a command whose metadata cannot be read gets no popup, never an
+            // error that would leak a parser's or a module's internals.
+            help = new CommandHelpAtCursor();
+        }
+
+        await client.WriteResponseAsync(request.Id, help, cancellationToken);
     }
 
     private async Task HandleSmGetChildren(ServerClient client, JsonRpcRequest request,

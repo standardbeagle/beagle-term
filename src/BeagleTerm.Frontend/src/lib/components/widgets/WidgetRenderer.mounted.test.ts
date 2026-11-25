@@ -48,7 +48,7 @@ const node = (i: number, extra: Record<string, unknown> = {}) => ({
   Parents: [`h${i + 1}`], Refs: [], Column: 0, ...extra
 });
 
-function render(data: Record<string, unknown>) {
+function render(data: Record<string, unknown> | null) {
   host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(WidgetRenderer as never, {
@@ -67,8 +67,9 @@ describe('WidgetRenderer', () => {
   });
 
   it('a widget that throws on its payload shows the error, not a spinner that never stops', async () => {
-    // A node without Refs: what Show-GitDag delivered while the daemon flattened nested objects.
-    const el = render({ Nodes: [node(0, { Refs: undefined })], Edges: [], MaxColumns: 1 });
+    // No payload at all: the widget reads `data.Nodes`, so this throws inside the widget's own
+    // render. (A node missing Refs used to be the vector; GitDagWidget now normalises its nodes.)
+    const el = render(null);
     await settle(el);
     expect(el.textContent).not.toContain('Loading widget...');
     expect(el.textContent).toContain('Widget render error (gitDag)');

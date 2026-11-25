@@ -163,6 +163,7 @@ public class RequestCancellationTests
     [Theory]
     [InlineData("sm.getCompletions", true)]
     [InlineData("ps.getCompletions", true)]
+    [InlineData("sm.commandHelp", true)]
     [InlineData("sm.exec", false)]
     [InlineData("sm.clearHistory", false)]
     [InlineData("ps.resolveCommand", false)]

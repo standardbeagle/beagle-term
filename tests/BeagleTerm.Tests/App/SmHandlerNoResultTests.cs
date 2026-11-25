@@ -69,6 +69,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [InlineData("sm:list-processes", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:error")]
     [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "sm:completions:error")]
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "sm:children:error")]
+    [InlineData("sm:command-help", """{ "sessionManagerId": "sm-1", "input": "Get-Item ", "cursorPosition": 9, "correlationId": "c1" }""", "sm:command-help:error")]
     [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:clear-history:error")]
     public async Task NullResult_AnswersOnTheRoutesOwnErrorChannel(
         string route, string payloadJson, string expectedType)
@@ -152,6 +153,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [InlineData("sm:list-processes", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
     [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "executionId": "e1" }""", "sm:completions:error")]
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "executionId": "e1" }""", "sm:children:error")]
+    [InlineData("sm:command-help", """{ "sessionManagerId": "sm-1", "input": "Get-Item", "executionId": "e1" }""", "sm:command-help:error")]
     [InlineData("sm:disconnect", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
     [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:clear-history:error")]
     public async Task DeadBridge_AnswersOnTheRoutesOwnErrorChannel(
@@ -388,6 +390,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [Theory]
     [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "completions:result")]
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "children:result")]
+    [InlineData("sm:command-help", """{ "sessionManagerId": "sm-1", "input": "Get-Item", "correlationId": "c1" }""", "sm:command-help:result")]
     public async Task LegacyResultNames_EchoTheRequestsCorrelationId(string route, string payloadJson, string expectedType)
     {
         _bridge.NextResult = """{ "items": [] }""";

@@ -53,3 +53,82 @@ test('Escape dismisses dropdown and preserves textarea content', async ({ localP
   // The typed text must still be in the textarea
   await expect(textarea(page)).toHaveValue('Get-ChildItem -');
 });
+
+test('the phantom suffix starts exactly where the typed text ends', async ({ localPage: page }) => {
+  // The ghost is a mirror of the input followed by the suffix, laid under the textarea. It drifted
+  // from the caret in two ways: the suffix was cut from a REWRITTEN completion at the caret's index
+  // (phantom-text.ts), and the mirror reserved a wider scrollbar gutter than the textarea and so
+  // wrapped earlier. Measure it: the suffix's first box must begin where the real text ends.
+  const ta = textarea(page);
+  await ta.click();
+  await ta.pressSequentially('Get-ChildIt', { delay: 20 });
+  await expect(phantomText(page)).toBeVisible({ timeout: 10_000 });
+  await expect(phantomText(page)).toHaveText(/^em/);
+
+  const geometry = await page.evaluate(() => {
+    const area = document.querySelector('.desktop-content:not(.hidden) textarea.input') as HTMLTextAreaElement
+      ?? document.querySelector('textarea.input') as HTMLTextAreaElement;
+    const ghost = area.parentElement!.querySelector('.phantom-text') as HTMLElement;
+    const style = getComputedStyle(area);
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const box = area.getBoundingClientRect();
+    const first = ghost.getClientRects()[0];
+    return {
+      expectedLeft: box.left + parseFloat(style.paddingLeft) + ctx.measureText(area.value).width,
+      ghostLeft: first.left,
+      ghostTop: first.top,
+      textTop: box.top + parseFloat(style.paddingTop),
+      lineHeight: parseFloat(style.lineHeight),
+    };
+  });
+  expect(Math.abs(geometry.ghostLeft - geometry.expectedLeft), JSON.stringify(geometry)).toBeLessThan(2);
+  // Same line as the caret, not wrapped onto the next one.
+  expect(Math.abs(geometry.ghostTop - geometry.textTop), JSON.stringify(geometry)).toBeLessThan(geometry.lineHeight / 2);
+});
+
+test('a ghost disappears when the caret leaves the end of the input', async ({ localPage: page }) => {
+  const ta = textarea(page);
+  await ta.click();
+  await ta.pressSequentially('Get-ChildIt', { delay: 20 });
+  await expect(phantomText(page)).toBeVisible({ timeout: 10_000 });
+  // A click mid-line moves the caret without a key, so nothing used to take the ghost away.
+  const box = (await ta.boundingBox())!;
+  await page.mouse.click(box.x + 8, box.y + box.height / 2);
+  await expect(phantomText(page)).toHaveCount(0);
+  // The arrow keys clear the completion outright.
+  await ta.press('End');
+  await ta.pressSequentially('e', { delay: 20 });
+  await expect(phantomText(page)).toBeVisible({ timeout: 10_000 });
+  await ta.press('ArrowLeft');
+  await expect(phantomText(page)).toHaveCount(0);
+});
+
+test('the help popup describes the command and the parameter being typed', async ({ localPage: page }) => {
+  // Read from the session's own runspace (sm:command-help): a function defined in the session is
+  // described as it is defined there, comment-based help included.
+  const ta = textarea(page);
+  await ta.fill('function Invoke-E2eHelp {\n<#\n.SYNOPSIS\nSpins the e2e widget.\n.PARAMETER Speed\nHow fast.\n#> param([Parameter(Mandatory)][ValidateSet("Slow","Fast")][string]$Speed, [switch]$Reverse) }');
+  await ta.press('Enter');
+  await expect(ta).toHaveValue('', { timeout: 10_000 });
+
+  await ta.click();
+  await ta.pressSequentially('Invoke-E2eHelp -Spe', { delay: 20 });
+  const popup = page.locator('.desktop-content:not(.hidden) [data-testid="command-help"]');
+  await expect(popup).toBeVisible({ timeout: 10_000 });
+  await expect(popup).toHaveAttribute('data-command', 'Invoke-E2eHelp');
+  await expect(popup).toContainText('Spins the e2e widget.');
+  await expect(popup).toHaveAttribute('data-parameter', 'Speed');
+  await expect(popup.getByTestId('command-help-parameter')).toContainText('How fast.');
+  await expect(popup.getByTestId('command-help-parameter')).toContainText('required');
+  await expect(popup.locator('.valid-values')).toContainText('Slow');
+
+  // Escape hides it for this command; F1 brings it back.
+  await ta.press('Escape');
+  await expect(popup).toHaveCount(0);
+  await ta.pressSequentially('e', { delay: 20 });
+  await page.waitForTimeout(600);
+  await expect(popup).toHaveCount(0);
+  await ta.press('F1');
+  await expect(popup).toBeVisible({ timeout: 10_000 });
+});

@@ -1,0 +1,117 @@
+/**
+ * Display rules for the command bar's help popup. Pure, so the choices — which parameter is
+ * "current", which sets to show, what to highlight — are tested without mounting anything. The
+ * daemon has already decided what the caret is on (`activeParameter` / `positionalIndex`); these
+ * only pick what to draw for it.
+ */
+import type { CommandHelpAtCursor, CommandHelpInfo, ParameterHelp, ParameterSetHelp } from '$lib/types/command-help';
+
+/** How many parameter sets the popup lists; the rest are summarised as "+N more". */
+export const MAX_SHOWN_SETS = 3;
+
+function sameName(a: string, b: string): boolean {
+  return a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;
+}
+
+/** The default set, else the first. */
+export function defaultSet(help: CommandHelpInfo): ParameterSetHelp | undefined {
+  return help.parameterSets.find((s) => s.isDefault) ?? help.parameterSets[0];
+}
+
+/**
+ * The sets worth showing, best first: those that have the current parameter (a parameter picks
+ * its set), then the default one, then the rest in the command's own order.
+ */
+export function orderedSets(help: CommandHelpInfo, activeParameter: string | null): ParameterSetHelp[] {
+  const rank = (s: ParameterSetHelp) =>
+    (activeParameter && s.parameters.some((p) => sameName(p.name, activeParameter)) ? 0 : 2) + (s.isDefault ? 0 : 1);
+  return help.parameterSets
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i)
+    .map(({ s }) => s);
+}
+
+/**
+ * The parameter the caret is on: the named one, or the positional one the bare word binds to.
+ * Positions need not be contiguous (`0, 2`), so the Nth positional is the Nth by position, not
+ * the one whose position equals N.
+ */
+export function currentParameter(at: CommandHelpAtCursor): ParameterHelp | null {
+  const help = at.command;
+  if (!help) return null;
+  if (at.activeParameter) {
+    const active = at.activeParameter;
+    for (const set of orderedSets(help, active)) {
+      const found = set.parameters.find((p) => sameName(p.name, active));
+      if (found) return found;
+    }
+    return null;
+  }
+  if (at.positionalIndex == null) return null;
+  const set = defaultSet(help);
+  if (!set) return null;
+  const positional = set.parameters
+    .filter((p) => p.position != null)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+  return positional[at.positionalIndex] ?? null;
+}
+
+/** `-Name <string>`, `-Recurse` for a switch. */
+export function parameterSignature(p: ParameterHelp): string {
+  return p.isSwitch ? `-${p.name}` : `-${p.name} <${p.type}>`;
+}
+
+export interface SyntaxSegment {
+  text: string;
+  active: boolean;
+}
+
+/**
+ * The syntax line split so the current parameter's own bracketed group can be highlighted:
+ * `[-Path] <string[]>` for a positional, `[-Filter <string>]` for a named one. Falls back to the
+ * bare `-Name` token when the group cannot be found.
+ */
+export function syntaxSegments(syntax: string, parameterName: string | null): SyntaxSegment[] {
+  if (!parameterName) return [{ text: syntax, active: false }];
+  const escaped = parameterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const token = new RegExp(`-${escaped}(?![\\w-])`, 'i');
+  const match = token.exec(syntax);
+  if (!match) return [{ text: syntax, active: false }];
+
+  let start = match.index;
+  let end = match.index + match[0].length;
+  // Widen to the enclosing group: `[[-Path] <string[]>]`, `[-Force]`, `-Name <string>`.
+  let open = start;
+  while (open > 0 && syntax[open - 1] === '[') open--;
+  const depth = start - open;
+  if (depth > 0) {
+    let d = depth;
+    let i = end;
+    for (; i < syntax.length && d > 0; i++) {
+      if (syntax[i] === '[') d++;
+      else if (syntax[i] === ']') d--;
+    }
+    if (d === 0) { start = open; end = i; }
+  } else {
+    // Mandatory named parameter: `-Name <string>` — take its value placeholder too.
+    const value = /^\s+<[^>]*>/.exec(syntax.slice(end));
+    if (value) end += value[0].length;
+  }
+
+  const segments: SyntaxSegment[] = [];
+  if (start > 0) segments.push({ text: syntax.slice(0, start), active: false });
+  segments.push({ text: syntax.slice(start, end), active: true });
+  if (end < syntax.length) segments.push({ text: syntax.slice(end), active: false });
+  return segments;
+}
+
+/** Same answer, same popup: lets a reply that changes nothing skip the repaint. */
+export function sameHelp(a: CommandHelpAtCursor | null, b: CommandHelpAtCursor | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.activeParameter === b.activeParameter
+    && a.positionalIndex === b.positionalIndex
+    && a.command?.name === b.command?.name
+    && a.command?.aliasOf === b.command?.aliasOf
+    && JSON.stringify(a.command?.parameterSets) === JSON.stringify(b.command?.parameterSets);
+}

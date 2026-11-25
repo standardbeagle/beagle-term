@@ -9,6 +9,11 @@
   import { getPlaceholder } from '$lib/utils/placeholder';
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
+  import { computePhantomSuffix } from '$lib/utils/phantom-text';
+  import { fetchCommandHelp } from '$lib/stores/command-help';
+  import { sameHelp } from '$lib/utils/command-help';
+  import type { CommandHelpAtCursor } from '$lib/types/command-help';
+  import CommandHelpPopup from './CommandHelpPopup.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -151,6 +156,17 @@
   // grace period opened the dropdown only for the old blur to close it — phantom text, no list.
   let blurTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Signature help for the command under the caret (CommandHelpPopup). Asked for a beat after
+  // typing or moving the caret stops, superseded like completions — an abandoned ask is aborted
+  // all the way to the daemon, so it never holds the runspace ahead of the next command.
+  let commandHelp = $state<CommandHelpAtCursor | null>(null);
+  let helpTimer: ReturnType<typeof setTimeout> | null = null;
+  let inFlightHelp: AbortController | null = null;
+  // Escape hides the popup for THAT command until the line names another one (or F1 asks again):
+  // hiding it only until the next keystroke would make Escape mean nothing.
+  let helpDismissedFor = $state<string | null>(null);
+  const HELP_DEBOUNCE_MS = 250;
+
   // PsBash runtime module status — queried per session
   let psBashLoaded = $state(true);
   let psBashError = $state<string | null>(null);
@@ -161,7 +177,68 @@
   $effect(() => desktopLifecycle?.onHide(() => {
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     clearCompletions();
+    clearCommandHelp();
   }) ?? undefined);
+
+  function clearCommandHelp() {
+    if (helpTimer) { clearTimeout(helpTimer); helpTimer = null; }
+    inFlightHelp?.abort();
+    inFlightHelp = null;
+    commandHelp = null;
+  }
+
+  function scheduleCommandHelp() {
+    if (helpTimer) clearTimeout(helpTimer);
+    helpTimer = setTimeout(() => {
+      helpTimer = null;
+      void requestCommandHelp();
+    }, HELP_DEBOUNCE_MS);
+  }
+
+  async function requestCommandHelp(force = false) {
+    const input = desktopStore.inputBuffer;
+    const cursor = inputElement?.selectionStart ?? input.length;
+    // Slash commands are the app's, not PowerShell's: the dropdown already describes them.
+    if (!input.trim() || input.trimStart().startsWith('/') || !desktopStore.isSessionReady) {
+      if (commandHelp) commandHelp = null;
+      return;
+    }
+
+    inFlightHelp?.abort();
+    const request = new AbortController();
+    inFlightHelp = request;
+    const help = await fetchCommandHelp(
+      desktopStore.activeForegroundProcess?.sessionManagerId, input, cursor, request.signal);
+    if (request.signal.aborted) return;
+    inFlightHelp = null;
+
+    const name = help?.command?.name ?? null;
+    if (force) helpDismissedFor = null;
+    else if (helpDismissedFor && name !== helpDismissedFor) helpDismissedFor = null;
+    const next = help && name !== helpDismissedFor ? help : null;
+    // A reply callback, outside any Svelte event: paint now (flush-sync rule).
+    if (!sameHelp(commandHelp, next)) flushSync(() => { commandHelp = next; });
+  }
+
+  function dismissCommandHelp() {
+    helpDismissedFor = commandHelp?.command?.name ?? null;
+    clearCommandHelp();
+  }
+
+  // Shown while typing in the bar, out of the completion list's way (they share the space above
+  // the input, and the list is the thing a Tab is about to act on).
+  const helpVisible = $derived(
+    !!commandHelp?.command && inputFocused && !(showDropdown && completions.length > 1) && ghostCompletions.length <= 1,
+  );
+
+  // A submitted or cleared line has no command under the caret.
+  $effect(() => {
+    if (!desktopStore.inputBuffer.trim() && commandHelp) clearCommandHelp();
+  });
+
+  $effect(() => {
+    if (helpVisible) updateDropdownPlacement();
+  });
 
   // The focuses nobody asked for — mount, session ready, command finished — never take the
   // keyboard from another text field (a tab's rename box commits on blur). See focus-guard.
@@ -262,6 +339,8 @@
       document.removeEventListener('focusout', trackTerminalBlur);
       if (debounceTimer) clearTimeout(debounceTimer);
       if (blurTimer) clearTimeout(blurTimer);
+      if (helpTimer) clearTimeout(helpTimer);
+      inFlightHelp?.abort();
       // Settle an in-flight completion rather than leaving it attached to a destroyed input.
       inFlightCompletion?.abort();
       inFlightCompletion = null;
@@ -279,18 +358,28 @@
     const displayIndex = selectedIndex >= 0 ? selectedIndex : 0;
     const completion = completions[displayIndex];
 
-    // Calculate what the completed text would look like
-    const before = input.slice(0, completionResult.replacementIndex);
-    const after = input.slice(completionResult.replacementIndex + completionResult.replacementLength);
-    const completedInput = before + completion.completionText + after;
+    // Only a completion that continues the typed text can be drawn as a ghost; see phantom-text.ts.
+    phantomText = computePhantomSuffix(
+      input,
+      cursorPos,
+      completionResult.replacementIndex,
+      completionResult.replacementLength,
+      completion.completionText,
+    );
+  }
 
-    // Phantom text is everything after current cursor position
-    if (completedInput.length > cursorPos) {
-      // Show the part of completion that extends beyond current input
-      const suffix = completedInput.slice(cursorPos);
-      phantomText = suffix;
-    } else {
-      phantomText = '';
+  // The ghost belongs at the end of the input, so it has to follow the caret. The arrow keys,
+  // Home and End clear the completion outright (handleKeyDown); a click that puts the caret
+  // mid-line did not, and left the ghost hanging after text the caret was no longer at.
+  function syncPhantomToCaret() {
+    if (completionResult) updatePhantomText();
+    scheduleCommandHelp();
+  }
+
+  // A caret moved by a key changes which argument it is on, so the popup follows it.
+  function handleKeyUp(event: KeyboardEvent) {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+      scheduleCommandHelp();
     }
   }
 
@@ -452,11 +541,28 @@
 
     // Escape to close dropdown and clear completions
     if (event.key === 'Escape') {
+      // An open list is its own layer: Escape closes it and nothing else. A bare ghost is not
+      // a layer, so the same Escape that clears it also hides the help popup.
+      const listOpen = showDropdown && completions.length > 1;
       if (completions.length > 0 || showDropdown) {
         event.preventDefault();
         clearCompletions();
+        if (listOpen) return;
+      }
+      if (commandHelp) {
+        event.preventDefault();
+        dismissCommandHelp();
         return;
       }
+      if (event.defaultPrevented) return;
+    }
+
+    // F1 asks for the popup again — after an Escape, or before the debounce would.
+    if (event.key === 'F1') {
+      event.preventDefault();
+      if (helpTimer) { clearTimeout(helpTimer); helpTimer = null; }
+      void requestCommandHelp(true);
+      return;
     }
 
     // Navigate completions with arrow keys when dropdown is open
@@ -613,6 +719,8 @@
       if (shown) ghostCompletions = shown;
     }
 
+    if (value.trim()) scheduleCommandHelp(); else clearCommandHelp();
+
     // Debounce completion requests for phantom text as you type
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
@@ -765,6 +873,8 @@
       oninput={handleInput}
       onscroll={syncOverlayScroll}
       onkeydown={handleKeyDown}
+      onmouseup={syncPhantomToCaret}
+      onkeyup={handleKeyUp}
       onfocus={() => {
         inputFocused = true;
         if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
@@ -824,6 +934,14 @@
       <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
       <kbd>F1</kbd><span class="focus-hint-label">help</span>
     </button>
+  {/if}
+
+  {#if helpVisible && commandHelp}
+    <CommandHelpPopup
+      help={commandHelp}
+      placement={dropdownPlacement === 'below' ? 'below' : 'above'}
+      onDismiss={dismissCommandHelp}
+    />
   {/if}
 
   {#if (showDropdown && completions.length > 1) || ghostCompletions.length > 1}
@@ -1061,8 +1179,12 @@
     /* Reserve the gutter unconditionally on both boxes. The textarea grows to 10 rows
        and then scrolls; without a stable gutter its content width shrinks the moment
        the scrollbar appears, and the mirror — which has no scrollbar — wraps a
-       character later than the real text from that line on. */
+       character later than the real text from that line on. The gutter's WIDTH follows
+       scrollbar-width, so it must be `thin` here as on the textarea: with the default,
+       the mirror reserved a classic ~15px gutter against the textarea's thin one and
+       wrapped a few characters early, which pushed the ghost onto the wrong line. */
     scrollbar-gutter: stable;
+    scrollbar-width: thin;
   }
 
   .input-mirror {

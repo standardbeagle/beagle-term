@@ -193,7 +193,7 @@ internal static class DispatchOrdering
         Add(Stop, "sm.stop");
         Add(Manager,
             "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearHistory",
-            "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren",
+            "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp",
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
@@ -362,5 +362,5 @@ internal static class DispatchOrdering
     /// Never add a method that mutates state: a cancel can land at any point in its handler.
     /// </summary>
     public static bool IsCancellable(string method) =>
-        method is "sm.getCompletions" or "ps.getCompletions";
+        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp";
 }
