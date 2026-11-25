@@ -12,6 +12,8 @@ public sealed record GitBlameRequest(string Cwd, string Path, int? StartLine = n
 public sealed record GitIndexRequest(string Cwd, int? Index = null) : GitCwdRequest(Cwd);
 public sealed record GitStashPushRequest(string Cwd, string? Message = null, bool IncludeUntracked = false) : GitCwdRequest(Cwd);
 public sealed record GitCountRequest(string Cwd, int Count = 50) : GitCwdRequest(Cwd);
+/// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
+public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);
 public sealed record GitTagCreateRequest(string Cwd, string Name, string? Message = null, string? Hash = null) : GitCwdRequest(Cwd);
 public sealed record GitRefRequest(string Cwd, string Hash) : GitCwdRequest(Cwd);

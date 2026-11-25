@@ -17,7 +17,8 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, and the
         // task review inventory (changesSinceBase).
-        Assert.Equal(54, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(55, GitRpcHandler.AllMethods.Count);
+        Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
         Assert.Contains(GitCapabilityMethods.RebaseEditTodo, GitRpcHandler.AllMethods);
@@ -106,6 +107,48 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(2, result.GetProperty("ahead").GetInt32());
         Assert.Equal(1, result.GetProperty("behind").GetInt32());
         Assert.Equal("new.txt", result.GetProperty("untracked")[0].GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task Dag_ReturnsTheGraphTheWidgetDraws_WithItsCountAndAllPassedThrough()
+    {
+        const char sep = '\x1f';
+        var output = string.Join(sep, "b".PadRight(40, 'b'), "bbbbbbb", "second", "Ann", "2026-11-25T10:00:00+00:00", "a".PadRight(40, 'a'), "HEAD -> main") + "\n"
+                   + string.Join(sep, "a".PadRight(40, 'a'), "aaaaaaa", "first", "Ann", "2026-11-24T10:00:00+00:00", "", "") + "\n";
+        IReadOnlyList<string>? seen = null;
+        var handler = new GitRpcHandler(new GitService((_, args, _, _) =>
+        {
+            seen = args;
+            return Task.FromResult((output, "", 0));
+        }));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Dag, new GitDagRequest("/repo", 20, All: true));
+
+        Assert.NotNull(seen);
+        Assert.Contains("--all", seen!);
+        Assert.Equal("20", seen![seen.ToList().IndexOf("-n") + 1]);
+        var nodes = result.GetProperty("nodes");
+        Assert.Equal(2, nodes.GetArrayLength());
+        Assert.Equal("second", nodes[0].GetProperty("subject").GetString());
+        Assert.Equal(1, result.GetProperty("edges").GetArrayLength());
+        Assert.True(result.GetProperty("maxColumns").GetInt32() >= 1);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public async Task Dag_RefusesACountOutsideTheRange(int count)
+    {
+        var ran = false;
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+        {
+            ran = true;
+            return Task.FromResult(("", "", 0));
+        }));
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            InvokeAsync(handler, GitCapabilityMethods.Dag, new GitDagRequest("/repo", count)));
+        Assert.False(ran);
     }
 
     [Theory]

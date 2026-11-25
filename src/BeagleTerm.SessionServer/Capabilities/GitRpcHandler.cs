@@ -122,7 +122,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.DiffSinceBase, GitCapabilityMethods.ChangesSinceBase,
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
-        GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete
+        GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -180,6 +180,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Status => await _git.GetStatus(P<GitCwdRequest>(parameters).Cwd, ct),
             var m when m == GitCapabilityMethods.Diff => await Diff(parameters, ct),
             var m when m == GitCapabilityMethods.Blame => await Blame(parameters, ct),
+            var m when m == GitCapabilityMethods.Dag => await Dag(parameters, ct),
             var m when m == GitCapabilityMethods.StashList => new { entries = await _git.ListStash(P<GitCwdRequest>(parameters).Cwd, ct) },
             var m when m == GitCapabilityMethods.StashShow => await StashShow(parameters, ct),
             var m when m == GitCapabilityMethods.StashPush => await StashPush(parameters, ct),
@@ -371,6 +372,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.BranchCreate => P<GitBranchCreateRequest>(parameters),
             var m when m == GitCapabilityMethods.BranchDelete => P<GitBranchDeleteRequest>(parameters),
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
+            var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -677,6 +679,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 Required(p.Cwd, "cwd");
                 if (p.Index is < 0) throw new GitRequestValidationException("'index' cannot be negative");
                 break;
+            case GitDagRequest p:
+                Required(p.Cwd, "cwd");
+                if (p.Count is < 1 or > 1000)
+                    throw new GitRequestValidationException("'count' must be between 1 and 1000");
+                break;
             case GitCountRequest p:
                 Required(p.Cwd, "cwd");
                 if (p.Count is < 1 or > 500)
@@ -786,6 +793,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private static string Error(GitCommandResult _) => PublicGitError;
     private async Task<object> Commit(JsonElement? x, CancellationToken ct) { var p=P<GitCommitRequest>(x); return OutputOnSuccess(await _git.Commit(p.Cwd,p.Message,p.Amend,ct)); }
     private async Task<object> Diff(JsonElement? x,CancellationToken ct){var p=P<GitDiffRequest>(x);var r=await _git.GetDiff(p.Cwd,p.Staged,p.Path,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
+    private async Task<object> Dag(JsonElement? x, CancellationToken ct)
+    {
+        var p = P<GitDagRequest>(x);
+        var r = await _git.GetDag(p.Cwd, p.Count, p.All, ct);
+        return new { nodes = r.Nodes, edges = r.Edges, maxColumns = r.MaxColumns };
+    }
+
     private async Task<object> Blame(JsonElement? x,CancellationToken ct){var p=P<GitBlameRequest>(x);var r=await _git.GetBlame(p.Cwd,p.Path,p.StartLine,p.EndLine,ct);return new{path=r.Path,lines=r.Lines,authors=r.Authors};}
     private async Task<object> StashShow(JsonElement? x,CancellationToken ct){var p=P<GitIndexRequest>(x);var r=await _git.ShowStash(p.Cwd,p.Index??0,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
     private async Task<object> StashPush(JsonElement? x,CancellationToken ct){var p=P<GitStashPushRequest>(x);return Basic(await _git.PushStash(p.Cwd,p.Message,p.IncludeUntracked,ct));}
