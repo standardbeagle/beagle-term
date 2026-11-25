@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
   import {
     laneColor,
     classifyRef,
@@ -15,6 +16,7 @@
     offsetIndex,
     isInHighlightedPath as utilIsInHighlightedPath,
     isInRange as utilIsInRange,
+    extractDag,
     NODE_RADIUS,
     ROW_HEIGHT,
     LANE_WIDTH,
@@ -33,21 +35,11 @@
 
   let { data, client, connected = true }: Props = $props();
 
-  interface CommitDetail {
-    hash: string;
-    author: string;
-    authorEmail: string;
-    date: string;
-    subject: string;
-    body: string;
-    files: { path: string; state: string }[];
-    diffStat: string;
-  }
-
   // Data from backend
-  const nodes = $derived((data.Nodes as DagNode[]) ?? []);
-  const edges = $derived((data.Edges as DagEdge[]) ?? []);
-  const maxColumns = $derived((data.MaxColumns as number) ?? 1);
+  const dag = $derived(extractDag(data));
+  const nodes = $derived(dag.nodes);
+  const edges = $derived(dag.edges);
+  const maxColumns = $derived(dag.maxColumns);
 
   const TEXT_PAD = 12;
 
@@ -69,7 +61,9 @@
   // Selection state
   let selectedHash = $state<string | null>(null);
   let detailLoading = $state(false);
-  let commitDetail = $state<CommitDetail | null>(null);
+  let commitDetail = $state<CommitDetailView | null>(null);
+  /** Why the selected commit's details could not be shown (failed read, unknown commit). */
+  let detailError = $state<string | null>(null);
 
   // Collapse state for merge ranges
   let collapsedRanges = $state<Set<string>>(new Set());
@@ -141,15 +135,26 @@
    * a broadcast that every open widget consumed and filtered only by hash.
    */
   async function loadCommitDetail(hash: string): Promise<void> {
+    detailError = null;
     // A frozen panel still lets the user browse what it already has; it just stops fetching more.
-    if (!connected) return;
+    if (!connected) {
+      detailError = 'This panel is disconnected.';
+      return;
+    }
     detailLoading = true;
-    const outcome = await client.call<CommitDetail>('git:commitDetail', { hash });
-    detailLoading = false;
+    const outcome = await client.call<Record<string, unknown>>('git:commitDetail', { hash });
     // The selection may have moved on while the request was in flight.
-    if (!outcome.ok || selectedHash !== hash) return;
-    commitDetail = outcome.value;
+    if (selectedHash !== hash) return;
+    detailLoading = false;
+    if (!outcome.ok) {
+      // A failure used to fall through to the "click a commit" placeholder, under a selected row.
+      if (outcome.error.code !== 'aborted') detailError = outcome.error.message;
+      return;
+    }
+    commitDetail = normalizeCommitDetail(outcome.value);
+    if (!commitDetail) detailError = 'No details for this commit.';
   }
+
 
   function toggleCollapse(hash: string) {
     const next = new Set(collapsedRanges);
@@ -284,6 +289,7 @@
                   type="button"
                   class="dag-row-btn"
                   onclick={(e: MouseEvent) => handleNodeClick(node, e)}
+                  aria-pressed={selectedHash === node.Hash}
                 >
                   <span class="dag-hash">{node.ShortHash}</span>
                   {#if node.Refs.length > 0}
@@ -306,6 +312,7 @@
                     class="dag-collapse-btn"
                     onclick={(e: MouseEvent) => { e.stopPropagation(); toggleCollapse(node.Hash); }}
                     title={collapsedRanges.has(node.Hash) ? 'Expand merge' : 'Collapse merge'}
+                    aria-label={collapsedRanges.has(node.Hash) ? 'Expand merge' : 'Collapse merge'}
                   >
                     {collapsedRanges.has(node.Hash) ? '\u25B6' : '\u25BC'}
                   </button>
@@ -329,6 +336,7 @@
               <button
                 type="button"
                 class="dag-detail-close"
+                aria-label="Close commit details"
                 onclick={() => { selectedHash = null; commitDetail = null; }}
               >&times;</button>
             </div>
@@ -338,26 +346,26 @@
               {#if commitDetail.authorEmail}
                 <span class="dag-detail-email">&lt;{commitDetail.authorEmail}&gt;</span>
               {/if}
-              <span class="dag-detail-date">{formatDate(commitDetail.date)}</span>
+              <span class="dag-detail-date">{formatDate(commitDetail.authorDate)}</span>
             </div>
             {#if commitDetail.body}
               <pre class="dag-detail-body">{commitDetail.body}</pre>
             {/if}
-            {#if commitDetail.diffStat}
-              <div class="dag-detail-stat">{commitDetail.diffStat}</div>
-            {/if}
+            <div class="dag-detail-stat">{commitStatLine(commitDetail)}</div>
             {#if commitDetail.files && commitDetail.files.length > 0}
               <div class="dag-detail-files">
                 <div class="dag-detail-files-title">Changed files ({commitDetail.files.length})</div>
                 {#each commitDetail.files as file}
                   <div class="dag-detail-file">
-                    <span class="dag-detail-file-state">{file.state}</span>
+                    <span class="dag-detail-file-state">{fileChangeLabel(file)}</span>
                     <span class="dag-detail-file-path">{file.path}</span>
                   </div>
                 {/each}
               </div>
             {/if}
           </div>
+        {:else if detailError}
+          <div class="dag-detail-loading dag-detail-error" role="alert">{detailError}</div>
         {:else}
           <div class="dag-detail-loading">
             Click a commit to view details

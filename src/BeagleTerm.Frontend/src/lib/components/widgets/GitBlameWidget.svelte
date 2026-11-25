@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
   import {
     type BlameLine,
     extractCommitDates,
@@ -16,6 +17,8 @@
     computeVirtualScroll,
     lineNumberWidth,
     getVisibleLines,
+    extractBlameLines,
+    isUncommittedHash,
   } from './git-blame';
 
   interface Props {
@@ -28,21 +31,14 @@
 
   let { data, client, connected = true }: Props = $props();
 
-  interface CommitDetail {
-    hash: string;
-    author: string;
-    authorEmail: string;
-    date: string;
-    subject: string;
-    body: string;
-    files: { path: string; state: string }[];
-    diffStat: string;
-  }
-
   // Data from backend
   const filePath = $derived((data.Path as string) ?? '');
-  const lines = $derived((data.Lines as BlameLine[]) ?? []);
-  const authors = $derived((data.Authors as Record<string, number>) ?? {});
+  const lines = $derived(extractBlameLines(data.Lines));
+  const authors = $derived(
+    data.Authors && typeof data.Authors === 'object' && !Array.isArray(data.Authors)
+      ? (data.Authors as Record<string, number>)
+      : {}
+  );
 
   // Layout constants
   const ROW_HEIGHT = 20;
@@ -66,7 +62,9 @@
   // Selection state
   let selectedHash = $state<string | null>(null);
   let detailLoading = $state(false);
-  let commitDetail = $state<CommitDetail | null>(null);
+  let commitDetail = $state<CommitDetailView | null>(null);
+  /** Why the selected commit's details could not be shown (failed read, unknown commit). */
+  let detailError = $state<string | null>(null);
 
   // Compute unique commits with date range for heat map
   const commitDates = $derived(extractCommitDates(lines));
@@ -95,14 +93,31 @@
    * one repo cannot be filled in by a reply meant for another that happens to share a hash prefix.
    */
   async function loadCommitDetail(hash: string): Promise<void> {
+    detailError = null;
+    // Working-tree lines carry git's all-zero hash; asking for that commit can only fail.
+    if (isUncommittedHash(hash)) {
+      detailError = 'Not committed yet.';
+      return;
+    }
     // A frozen panel still lets the user browse what it already has; it just stops fetching more.
-    if (!connected) return;
+    if (!connected) {
+      detailError = 'This panel is disconnected.';
+      return;
+    }
     detailLoading = true;
-    const outcome = await client.call<CommitDetail>('git:commitDetail', { hash });
+    const outcome = await client.call<Record<string, unknown>>('git:commitDetail', { hash });
+    // The selection may have moved on while the request was in flight.
+    if (selectedHash !== hash) return;
     detailLoading = false;
-    if (!outcome.ok || selectedHash !== hash) return;
-    commitDetail = outcome.value;
+    if (!outcome.ok) {
+      // A failure used to fall through to the "click a commit" placeholder, under a selected row.
+      if (outcome.error.code !== 'aborted') detailError = outcome.error.message;
+      return;
+    }
+    commitDetail = normalizeCommitDetail(outcome.value);
+    if (!commitDetail) detailError = 'No details for this commit.';
   }
+
 
   function handleScroll() {
     if (containerEl) {
@@ -174,6 +189,8 @@
                 class="blame-gutter"
                 style="width: {GUTTER_WIDTH}px; background-color: {selectedHash === line.Hash ? 'color-mix(in srgb, var(--accent) 15%, ' + heat + ')' : heat};"
                 onclick={() => handleLineClick(line)}
+                aria-label="Line {line.LineNumber}: commit {line.ShortHash} by {line.Author}"
+                aria-pressed={selectedHash === line.Hash}
               >
                 {#if showAnnotation}
                   <span class="blame-author" style="border-left: 3px solid {authorBg};">
@@ -210,6 +227,7 @@
               <button
                 type="button"
                 class="blame-detail-close"
+                aria-label="Close commit details"
                 onclick={closeDetail}
               >&times;</button>
             </div>
@@ -219,26 +237,26 @@
               {#if commitDetail.authorEmail}
                 <span class="blame-detail-email">&lt;{commitDetail.authorEmail}&gt;</span>
               {/if}
-              <span class="blame-detail-date">{formatDate(commitDetail.date)}</span>
+              <span class="blame-detail-date">{formatDate(commitDetail.authorDate)}</span>
             </div>
             {#if commitDetail.body}
               <pre class="blame-detail-body">{commitDetail.body}</pre>
             {/if}
-            {#if commitDetail.diffStat}
-              <div class="blame-detail-stat">{commitDetail.diffStat}</div>
-            {/if}
+            <div class="blame-detail-stat">{commitStatLine(commitDetail)}</div>
             {#if commitDetail.files && commitDetail.files.length > 0}
               <div class="blame-detail-files">
                 <div class="blame-detail-files-title">Changed files ({commitDetail.files.length})</div>
                 {#each commitDetail.files as file}
                   <div class="blame-detail-file">
-                    <span class="blame-detail-file-state">{file.state}</span>
+                    <span class="blame-detail-file-state">{fileChangeLabel(file)}</span>
                     <span class="blame-detail-file-path">{file.path}</span>
                   </div>
                 {/each}
               </div>
             {/if}
           </div>
+        {:else if detailError}
+          <div class="blame-detail-loading blame-detail-error" role="alert">{detailError}</div>
         {:else}
           <div class="blame-detail-loading">
             Click a blame block to view details

@@ -676,6 +676,69 @@ public class GitServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetBisectState_JustStarted_IsBisectingWithTheStartTerms()
+    {
+        // BISECT_EXPECTED_REV exists from `bisect start` onwards (git writes it for every commit it
+        // checks out to test), and reading it reported "found" before a single step was taken.
+        CreateMultipleCommits(5);
+        var commits = await _sut.GetLog(_repoDir, ct: CancellationToken.None);
+        var newest = commits[0].Hash;
+        var oldest = commits[^1].Hash;
+
+        await _sut.StartBisect(_repoDir, newest, oldest, CancellationToken.None);
+        try
+        {
+            var state = await _sut.GetBisectState(_repoDir, CancellationToken.None);
+
+            Assert.True(state.IsActive);
+            Assert.Equal("bisecting", state.Status);
+            Assert.Null(state.FirstBad);
+            // The start terms are refs, not log lines: they must still be reported.
+            Assert.Equal(newest, state.Bad);
+            Assert.Equal(new[] { oldest }, state.Good);
+        }
+        finally
+        {
+            await _sut.BisectReset(_repoDir, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task GetBisectState_WhenConcluded_IsFoundWithTheFirstBadCommit()
+    {
+        CreateMultipleCommits(5);
+        var commits = await _sut.GetLog(_repoDir, ct: CancellationToken.None);
+        var newest = commits[0].Hash;
+        var oldest = commits[^1].Hash;
+        // commits[] is newest-first; the culprit is the commit that added bisect-file-2.txt.
+        var culprit = commits.Single(c => c.Subject == "Commit 2").Hash;
+
+        await _sut.StartBisect(_repoDir, newest, oldest, CancellationToken.None);
+        try
+        {
+            GitBisectState state = await _sut.GetBisectState(_repoDir, CancellationToken.None);
+            for (var step = 0; step < 10 && state.Status != "found"; step++)
+            {
+                Assert.Equal("bisecting", state.Status);
+                var isBad = File.Exists(Path.Combine(_repoDir, "bisect-file-2.txt"));
+                var r = isBad
+                    ? await _sut.BisectBad(_repoDir, ct: CancellationToken.None)
+                    : await _sut.BisectGood(_repoDir, ct: CancellationToken.None);
+                Assert.Equal(0, r.ExitCode);
+                state = await _sut.GetBisectState(_repoDir, CancellationToken.None);
+            }
+
+            Assert.Equal("found", state.Status);
+            Assert.Equal(culprit, state.FirstBad);
+            Assert.Equal(0, state.StepsRemaining);
+        }
+        finally
+        {
+            await _sut.BisectReset(_repoDir, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GetBisectState_WhenNotBisecting_ReturnsInactive()
     {
         var state = await _sut.GetBisectState(_repoDir, CancellationToken.None);

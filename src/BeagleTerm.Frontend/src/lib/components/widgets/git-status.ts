@@ -86,10 +86,31 @@ export function extractBranchInfo(data: Record<string, unknown>): BranchInfo {
  */
 export function extractFileLists(data: Record<string, unknown>): FileLists {
   return {
-    staged: (data.Staged as FileEntry[]) ?? [],
-    unstaged: (data.Unstaged as FileEntry[]) ?? [],
-    untracked: (data.Untracked as FileEntry[]) ?? [],
+    staged: fileEntries(data.Staged),
+    unstaged: fileEntries(data.Unstaged),
+    untracked: fileEntries(data.Untracked),
   };
+}
+
+/**
+ * The file entries of one zone, whichever producer wrote them.
+ *
+ * `Get-GitStatus` emits `{ Path, State, OldPath }` (PascalCase, the PowerShell object), while a
+ * refresh through `normalizeStatusReply` yields `{ path, state }`. Casting the first to
+ * `FileEntry[]` rendered every file of a freshly spawned panel nameless, and Stage sent
+ * `paths: [undefined]` — a panel worked only once something had refreshed it over RPC.
+ */
+function fileEntries(value: unknown): FileEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: FileEntry[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const e = raw as Record<string, unknown>;
+    const path = e.path ?? e.Path;
+    if (typeof path !== 'string' || path === '') continue;
+    entries.push({ path, state: fileStateName(e.state ?? e.State) });
+  }
+  return entries;
 }
 
 /**

@@ -217,3 +217,39 @@ export function getVisibleLines(
 ): BlameLine[] {
   return lines.slice(startIndex, endIndex);
 }
+
+/**
+ * The blamed lines from a panel's `data` (`Get-GitBlame`'s `BeagleGitBlame` object).
+ *
+ * Normalised rather than cast: every row calls `authorColor(line.Author)`, which reads
+ * `.length`, so a single line without an author threw inside the render and the panel showed
+ * the renderer's error instead of the file.
+ */
+export function extractBlameLines(value: unknown): BlameLine[] {
+  if (!Array.isArray(value)) return [];
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const lines: BlameLine[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const l = raw as Record<string, unknown>;
+    const hash = str(l.Hash);
+    lines.push({
+      Hash: hash,
+      ShortHash: str(l.ShortHash) || hash.slice(0, 8),
+      Author: str(l.Author),
+      AuthorEmail: str(l.AuthorEmail),
+      AuthorDate: str(l.AuthorDate),
+      LineNumber: typeof l.LineNumber === 'number' ? l.LineNumber : lines.length + 1,
+      Content: str(l.Content),
+      OriginalPath: typeof l.OriginalPath === 'string' ? l.OriginalPath : undefined,
+      OriginalLineNumber: typeof l.OriginalLineNumber === 'number' ? l.OriginalLineNumber : undefined,
+      IsRepeated: l.IsRepeated === true,
+    });
+  }
+  return lines;
+}
+
+/** `git blame`'s hash for a line that is not committed yet (all zeros). There is no commit to show. */
+export function isUncommittedHash(hash: string): boolean {
+  return /^0+$/.test(hash);
+}

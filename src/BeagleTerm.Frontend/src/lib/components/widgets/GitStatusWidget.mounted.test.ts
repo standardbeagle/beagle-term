@@ -110,3 +110,121 @@ describe('GitStatusWidget commit', () => {
     expect(input.disabled).toBe(false);
   });
 });
+
+/** Bounded poll: a render that never comes fails the test with what it was waiting for. */
+async function waitFor(cond: () => boolean, what: string, ms = 2000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await tick();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+const silent = async (..._args: unknown[]) => ({ ok: false as const, error: { message: 'aborted', code: 'aborted' } });
+
+/** Field names exactly as Get-GitStatus (GitFunctions.ps1) emits them. */
+function psStatus(): Record<string, unknown> {
+  return {
+    RepoPath: '/repo',
+    Branch: 'feature/x',
+    TrackingBranch: 'origin/feature/x',
+    Ahead: 2,
+    Behind: 0,
+    Staged: [{ Path: 'src/a.ts', State: 'Modified', OldPath: null }],
+    Unstaged: [{ Path: 'src/b.ts', State: 'Deleted', OldPath: null }],
+    Untracked: [{ Path: 'notes.txt', State: 'Untracked' }],
+    HasConflicts: false,
+    StagedCount: 1,
+    UnstagedCount: 1,
+    UntrackedCount: 1
+  };
+}
+
+function mountStatus(props: Record<string, unknown>) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(GitStatusWidget as never, { target: host, props }) as Record<string, unknown>;
+  return host;
+}
+
+describe('GitStatusWidget rendering', () => {
+  it('renders the PowerShell object (PascalCase Path/State) with file names, and Stage sends the path', async () => {
+    const call = vi.fn(silent);
+    const el = mountStatus({ data: psStatus(), client: { call, abortAll: () => {} } });
+    await waitFor(() => !!el.textContent?.includes('src/b.ts'), 'the unstaged file name');
+
+    expect(el.querySelector('.branch-name')?.textContent).toBe('feature/x');
+    expect(el.textContent).toContain('src/a.ts');
+    expect(el.textContent).toContain('notes.txt');
+    expect(el.textContent).toContain('Deleted');
+
+    (el.querySelector('[aria-label="Stage src/b.ts"]') as HTMLButtonElement).click();
+    await waitFor(() => call.mock.calls.some(([m]) => m === 'git:stage'), 'git:stage');
+    expect(call).toHaveBeenCalledWith('git:stage', { paths: ['src/b.ts'] });
+  });
+
+  it('renders the normalised RPC refresh shape the same way', async () => {
+    const el = mountStatus({
+      data: { Branch: 'main', Staged: [], Unstaged: [{ path: 'x.ts', state: 'Modified' }], Untracked: [] },
+      client: { call: vi.fn(silent), abortAll: () => {} }
+    });
+    await waitFor(() => !!el.textContent?.includes('x.ts'), 'the file name');
+    expect(el.querySelector('[aria-label="Stage x.ts"]')).toBeTruthy();
+  });
+
+  it('a clean repository shows the clean badge and no file rows', async () => {
+    const el = mountStatus({
+      data: { Branch: 'main', Ahead: 0, Behind: 0, Staged: [], Unstaged: [], Untracked: [] },
+      client: { call: vi.fn(silent), abortAll: () => {} }
+    });
+    await waitFor(() => !!el.querySelector('.sync-badge.clean'), 'the clean badge');
+    expect(el.querySelectorAll('.file-row')).toHaveLength(0);
+  });
+
+  it('a stage that succeeds re-reads status and hands the normalised reply to the panel', async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === 'git:stage') return { ok: true as const, value: { success: true } };
+      if (method === 'git:statusRefresh') {
+        return { ok: true as const, value: { branch: 'feature/x', staged: [{ path: 'src/b.ts', state: 2 }], unstaged: [], untracked: [] } };
+      }
+      return silent();
+    });
+    const onData = vi.fn();
+    const el = mountStatus({ data: psStatus(), client: { call, abortAll: () => {} }, onData });
+    await waitFor(() => !!el.querySelector('[aria-label="Stage src/b.ts"]'), 'the stage button');
+    (el.querySelector('[aria-label="Stage src/b.ts"]') as HTMLButtonElement).click();
+    await waitFor(() => onData.mock.calls.length > 0, 'onData');
+    expect(onData.mock.calls[0][0]).toMatchObject({ Branch: 'feature/x', Staged: [{ path: 'src/b.ts', state: 'Deleted' }] });
+  });
+
+  it('a frozen panel disables every mutating control but stays browsable', async () => {
+    const el = mountStatus({ data: psStatus(), client: { call: vi.fn(silent), abortAll: () => {} }, connected: false });
+    await waitFor(() => !!el.textContent?.includes('src/a.ts'), 'the file list');
+    const byText = (t: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.includes(t)) as HTMLButtonElement;
+    expect(byText('Fetch').disabled).toBe(true);
+    expect(byText('Pull').disabled).toBe(true);
+    expect(byText('Push').disabled).toBe(true);
+    expect((el.querySelector('[aria-label="Stage src/b.ts"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((el.querySelector('[aria-label="Unstage src/a.ts"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((el.querySelector('.commit-input') as HTMLTextAreaElement).disabled).toBe(true);
+    // Selecting a file is browsing, not mutating.
+    expect((el.querySelector('.file-name') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('a failed commit keeps the message so it can be retried', async () => {
+    const call = vi.fn(async (method: string) => method === 'git:commit'
+      ? { ok: true as const, value: { success: false, error: 'nothing to commit' } }
+      : silent());
+    const el = mountStatus({ data: psStatus(), client: { call, abortAll: () => {} } });
+    await waitFor(() => !!el.querySelector('.commit-input'), 'the commit form');
+    const input = el.querySelector('.commit-input') as HTMLTextAreaElement;
+    input.value = 'fix the thing';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    (el.querySelector('.commit-btn') as HTMLButtonElement).click();
+    await waitFor(() => !!el.querySelector('.feedback-toast.error'), 'the error toast');
+    expect(el.querySelector('.feedback-toast')?.textContent).toContain('nothing to commit');
+    expect(input.value).toBe('fix the thing');
+  });
+});

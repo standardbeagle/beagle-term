@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { GitClient } from '$lib/stores/git';
+  import { extractBisectState, getActionClass, formatLogHash } from './git-bisect';
 
   interface Props {
     data: Record<string, unknown>;
@@ -13,21 +14,17 @@
 
   let { data, client, connected = true, onData }: Props = $props();
 
-  interface BisectLogEntry {
-    hash: string | null;
-    action: string;
-    message: string;
-  }
-
-  // State from props
-  const isActive = $derived(data.IsActive as boolean ?? false);
-  const status = $derived(data.Status as string ?? 'inactive');
-  const current = $derived(data.Current as string ?? '');
-  const good = $derived((data.Good as string[]) ?? []);
-  const bad = $derived(data.Bad as string ?? '');
-  const stepsRemaining = $derived(data.StepsRemaining as number | null ?? null);
-  const firstBad = $derived(data.FirstBad as string ?? '');
-  const logEntries = $derived((data.Log as BisectLogEntry[]) ?? []);
+  // One reader for every producer of `data` (the PowerShell object, the restore refill's nested
+  // camelCase RPC reply, and this widget's own post-action write) — see extractBisectState.
+  const bisect = $derived(extractBisectState(data));
+  const isActive = $derived(bisect.isActive);
+  const status = $derived(bisect.status);
+  const current = $derived(bisect.current ?? '');
+  const good = $derived(bisect.good);
+  const bad = $derived(bisect.bad ?? '');
+  const stepsRemaining = $derived(bisect.stepsRemaining);
+  const firstBad = $derived(bisect.firstBad ?? '');
+  const logEntries = $derived(bisect.logEntries);
 
   // Computed values
   const isFound = $derived(status === 'found');
@@ -76,8 +73,11 @@
       return;
     }
     const s = outcome.value.state ?? {};
+    // A restored panel's `data` is the refill's nested `{ state, log }`, which the reader prefers
+    // over flat fields — carried along, it would keep showing the state from before this step.
+    const { state: _staleState, log: _staleLog, ...rest } = data;
     onData?.({
-      ...data,
+      ...rest,
       IsActive: s.isActive ?? false,
       Status: s.status ?? 'inactive',
       Current: s.current ?? null,
@@ -124,13 +124,6 @@
   function handleReset() {
     actionLoading = true;
     void runBisect('git:bisect:reset');
-  }
-
-  function getActionClass(action: string): string {
-    if (action === 'good') return 'log-good';
-    if (action === 'bad') return 'log-bad';
-    if (action === 'skip') return 'log-skip';
-    return 'log-other';
   }
 </script>
 
@@ -257,7 +250,7 @@
             <div class="log-entry">
               <span class="log-action {getActionClass(entry.action)}">{entry.action}</span>
               {#if entry.hash}
-                <code class="log-hash">{entry.hash.length > 8 ? entry.hash.slice(0, 8) : entry.hash}</code>
+                <code class="log-hash">{formatLogHash(entry.hash)}</code>
               {/if}
             </div>
           {/each}

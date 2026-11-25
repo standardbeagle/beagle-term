@@ -44,7 +44,7 @@
     <!-- Only the mutating controls are disabled while frozen. Selecting a file and expanding a
          zone still work, because a frozen panel is meant to stay browsable. -->
   <div class="zone-header-row">
-    <button type="button" class="zone-header" onclick={() => stagedExpanded = !stagedExpanded}>
+    <button type="button" class="zone-header" onclick={() => stagedExpanded = !stagedExpanded} aria-expanded={stagedExpanded}>
       <span class="zone-chevron">{stagedExpanded ? '\u25BC' : '\u25B6'}</span>
       <span class="zone-label">Staged</span>
       <span class="zone-badge staged-badge">{stagedCount}</span>
@@ -66,7 +66,7 @@
             <span class="file-state">{file.state}</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action unstage-btn" {disabled} onclick={() => onUnstageFile(file.path)} title="Unstage">
+          <button type="button" class="file-action unstage-btn" {disabled} onclick={() => onUnstageFile(file.path)} title="Unstage" aria-label="Unstage {file.path}">
             &minus;
           </button>
         </div>
@@ -78,7 +78,7 @@
 <!-- Unstaged zone -->
 <div class="zone unstaged-zone">
   <div class="zone-header-row">
-    <button type="button" class="zone-header" onclick={() => unstagedExpanded = !unstagedExpanded}>
+    <button type="button" class="zone-header" onclick={() => unstagedExpanded = !unstagedExpanded} aria-expanded={unstagedExpanded}>
       <span class="zone-chevron">{unstagedExpanded ? '\u25BC' : '\u25B6'}</span>
       <span class="zone-label">Unstaged</span>
       <span class="zone-badge unstaged-badge">{unstagedCount}</span>
@@ -100,7 +100,7 @@
             <span class="file-state">{file.state}</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage">
+          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage" aria-label="Stage {file.path}">
             +
           </button>
         </div>
@@ -111,7 +111,7 @@
 
 <!-- Untracked zone -->
 <div class="zone untracked-zone">
-  <button type="button" class="zone-header" onclick={() => untrackedExpanded = !untrackedExpanded}>
+  <button type="button" class="zone-header" onclick={() => untrackedExpanded = !untrackedExpanded} aria-expanded={untrackedExpanded}>
     <span class="zone-chevron">{untrackedExpanded ? '\u25BC' : '\u25B6'}</span>
     <span class="zone-label">Untracked</span>
     <span class="zone-badge untracked-badge">{untrackedCount}</span>
@@ -127,7 +127,7 @@
             <span class="file-state">?</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage">
+          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage" aria-label="Stage {file.path}">
             +
           </button>
         </div>

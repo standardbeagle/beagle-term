@@ -112,6 +112,23 @@ public sealed class GitBisectService : GitServiceBase
                 bad = line["git bisect bad ".Length..].Trim();
         }
 
+        // The terms given to `git bisect start <bad> <good>` are logged as the start line, not as
+        // good/bad lines, so the log alone reports no bad and no good until the first step. The
+        // refs are what git itself bisects on: read them, and keep the log's answer only when they
+        // cannot be read.
+        var badRef = await RunGitAsync(["rev-parse", "--verify", "--quiet", "refs/bisect/bad"], dir, ct)
+            .ConfigureAwait(false);
+        if (badRef.ExitCode == 0 && !string.IsNullOrWhiteSpace(badRef.Stdout))
+            bad = badRef.Stdout.Trim();
+        var goodRefs = await RunGitAsync(["for-each-ref", "--format=%(objectname)", "refs/bisect/good-*"], dir, ct)
+            .ConfigureAwait(false);
+        if (goodRefs.ExitCode == 0)
+        {
+            var fromRefs = goodRefs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (fromRefs.Length > 0)
+                good = [.. fromRefs];
+        }
+
         // Get current HEAD to report which commit is being tested
         var headResult = await RunGitAsync(["rev-parse", "--short", "HEAD"], dir, ct)
             .ConfigureAwait(false);
@@ -127,24 +144,27 @@ public sealed class GitBisectService : GitServiceBase
         {
             var viewLines = viewResult.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             stepsRemaining = viewLines.Length;
+
+            // The bisect has concluded when the only candidate left is the bad commit itself —
+            // that commit is the first bad one. BISECT_EXPECTED_REV is NOT that signal: git writes
+            // it on every checkout it makes for testing, so it exists from `bisect start` onwards
+            // and reading it reported "found" (with the commit under test as the culprit) on the
+            // very first step, which hid the Good/Bad buttons in the bisect panel.
+            var onlyCandidate = viewLines.Length == 1
+                ? viewLines[0].Split(' ', 2)[0].Trim()
+                : null;
+            if (!string.IsNullOrEmpty(onlyCandidate) && bad is not null
+                && bad.StartsWith(onlyCandidate, StringComparison.OrdinalIgnoreCase))
+            {
+                firstBad = bad;
+                status = "found";
+                stepsRemaining = 0;
+            }
         }
         else if (viewResult.Stderr.Contains("no more commits to test"))
         {
             status = "done";
             stepsRemaining = 0;
-        }
-
-        // Check if first bad commit was already identified
-        var bisectRefsPath = Path.Combine(repoRoot, ".git", "BISECT_EXPECTED_REV");
-        if (File.Exists(bisectRefsPath))
-        {
-            var expectedRev = (await File.ReadAllTextAsync(bisectRefsPath, ct)
-                .ConfigureAwait(false)).Trim();
-            if (!string.IsNullOrEmpty(expectedRev))
-            {
-                firstBad = expectedRev;
-                status = "found";
-            }
         }
 
         return new GitBisectState

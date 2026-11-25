@@ -4,23 +4,32 @@
     committing: boolean;
     /** True while the hosting panel is frozen: the repository must not be written to. */
     disabled?: boolean;
-    onCommit: (message: string) => void;
+    /**
+     * Commit with this message. Resolves true when the commit landed: only then is the message
+     * cleared, so a refused or timed-out commit gives the user their text back to retry.
+     */
+    onCommit: (message: string) => boolean | void | Promise<boolean | void>;
   }
 
   let { stagedCount, committing, disabled = false, onCommit }: Props = $props();
 
   let commitMessage = $state('');
 
-  function handleCommit() {
-    if (!commitMessage.trim()) return;
-    onCommit(commitMessage.trim());
-    commitMessage = '';
+  async function handleCommit() {
+    const message = commitMessage.trim();
+    // The same conditions that disable the button: Enter in the textarea used to bypass them and
+    // send a commit with nothing staged.
+    if (!message || committing || disabled || stagedCount === 0) return;
+    const landed = await onCommit(message);
+    // Cleared unless the caller said it failed — and only if the user has not started typing a
+    // different message meanwhile.
+    if (landed !== false && commitMessage.trim() === message) commitMessage = '';
   }
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      handleCommit();
+      void handleCommit();
     }
   }
 </script>
@@ -31,6 +40,7 @@
       class="commit-input"
       bind:value={commitMessage}
       placeholder="Commit message..."
+      aria-label="Commit message"
       rows="2"
       onkeydown={handleKeydown}
       disabled={committing || disabled}

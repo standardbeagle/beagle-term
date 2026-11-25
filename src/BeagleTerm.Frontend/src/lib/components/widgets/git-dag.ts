@@ -248,3 +248,42 @@ export function isInRange(
   const end = Math.max(rangeStart, rangeEnd);
   return index >= start && index <= end && index < nodeCount;
 }
+
+/**
+ * The graph's nodes and edges from a panel's `data` (`Show-GitDag`'s `BeagleGitDag` object).
+ *
+ * Normalised rather than cast: the template reads `node.Refs.length` and `node.Parents.length`
+ * on every row, so one node without them (a payload from a daemon that still flattened nested
+ * objects to strings, or a hand-built object) threw inside the render and the whole panel was
+ * replaced by the renderer's error. A node with no hash cannot be placed and is dropped.
+ */
+export function extractDag(data: Record<string, unknown>): { nodes: DagNode[]; edges: DagEdge[]; maxColumns: number } {
+  const strings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : typeof v === 'string' && v ? [v] : [];
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const nodes: DagNode[] = [];
+  for (const raw of Array.isArray(data.Nodes) ? data.Nodes : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const n = raw as Record<string, unknown>;
+    const hash = str(n.Hash);
+    if (!hash) continue;
+    nodes.push({
+      Hash: hash,
+      ShortHash: str(n.ShortHash) || hash.slice(0, 7),
+      Subject: str(n.Subject),
+      Author: str(n.Author),
+      AuthorDate: str(n.AuthorDate),
+      Parents: strings(n.Parents),
+      Refs: strings(n.Refs),
+      Column: typeof n.Column === 'number' && n.Column >= 0 ? n.Column : 0,
+    });
+  }
+  const edges: DagEdge[] = [];
+  for (const raw of Array.isArray(data.Edges) ? data.Edges : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const e = raw as Record<string, unknown>;
+    if (typeof e.From === 'string' && typeof e.To === 'string') edges.push({ From: e.From, To: e.To });
+  }
+  const maxColumns = typeof data.MaxColumns === 'number' && data.MaxColumns > 0 ? data.MaxColumns : 1;
+  return { nodes, edges, maxColumns };
+}

@@ -6,6 +6,7 @@
     applyResolutions,
     type ConflictParseResult,
   } from '$lib/utils/merge-conflict';
+  import { extractMergeState } from './git-conflict';
 
   interface Props {
     data: Record<string, unknown>;
@@ -19,38 +20,26 @@
 
   let { data, client, connected = true, onData }: Props = $props();
 
-  // Merge state from data
-  const isMerging = $derived((data.IsMerging ?? data.isMerging ?? false) as boolean);
-  const isRebasing = $derived((data.IsRebasing ?? data.isRebasing ?? false) as boolean);
-  const isCherryPicking = $derived((data.IsCherryPicking ?? data.isCherryPicking ?? false) as boolean);
-  const mergeHead = $derived((data.MergeHead ?? data.mergeHead ?? '') as string);
-  const message = $derived((data.Message ?? data.message ?? '') as string);
-  const conflictedFilePaths = $derived(
-    ((data.ConflictedFiles ?? data.conflictedFiles ?? []) as Array<{ path?: string; Path?: string }>)
-      .map(f => f.path ?? f.Path ?? '')
-      .filter(Boolean)
-  );
+  // Both producers of `data` (the PowerShell object and the camelCase `git:mergeState` reply)
+  // through one reader — see git-conflict.ts.
+  const merge = $derived(extractMergeState(data));
+  const isMerging = $derived(merge.isMerging);
+  const isRebasing = $derived(merge.isRebasing);
+  const isCherryPicking = $derived(merge.isCherryPicking);
+  const isReverting = $derived(merge.isReverting);
+  const mergeHead = $derived(merge.mergeHead);
+  const message = $derived(merge.message);
+  const conflictedFilePaths = $derived(merge.conflictedFiles);
 
   // Rebase state
-  const rebaseData = $derived(data.Rebase ?? data.rebase);
-  const rebaseStep = $derived(rebaseData ? (rebaseData as Record<string, unknown>).currentStep as number : 0);
-  const rebaseTotal = $derived(rebaseData ? (rebaseData as Record<string, unknown>).totalSteps as number : 0);
-  const rebaseDone = $derived(
-    rebaseData
-      ? ((rebaseData as Record<string, unknown>).done as Array<{ action: string; hash: string; subject: string }>) ?? []
-      : []
-  );
-  const rebaseTodo = $derived(
-    rebaseData
-      ? ((rebaseData as Record<string, unknown>).todo as Array<{ action: string; hash: string; subject: string }>) ?? []
-      : []
-  );
-  const isInteractiveRebase = $derived(
-    rebaseData ? ((rebaseData as Record<string, unknown>).isInteractive as boolean) ?? false : false
-  );
+  const rebaseStep = $derived(merge.rebase?.currentStep ?? 0);
+  const rebaseTotal = $derived(merge.rebase?.totalSteps ?? 0);
+  const rebaseDone = $derived(merge.rebase?.done ?? []);
+  const rebaseTodo = $derived(merge.rebase?.todo ?? []);
+  const isInteractiveRebase = $derived(merge.rebase?.isInteractive ?? false);
 
   const operationLabel = $derived(
-    isMerging ? 'Merge' : isRebasing ? 'Rebase' : isCherryPicking ? 'Cherry-pick' : 'Conflict'
+    isMerging ? 'Merge' : isRebasing ? 'Rebase' : isCherryPicking ? 'Cherry-pick' : isReverting ? 'Revert' : 'Conflict'
   );
 
   // UI state
@@ -114,7 +103,11 @@
   async function refreshMergeState(): Promise<void> {
     const outcome = await client.call<Record<string, unknown>>('git:mergeState');
     if (!outcome.ok) return;
-    onData?.({ ...data, ...outcome.value });
+    // Replaced, not merged over the old payload: a PowerShell-spawned panel's `data` is PascalCase
+    // and the reply camelCase, so a merge kept both spellings side by side and the stale one could
+    // still be read — the banner went on saying "Merge" after the merge was aborted.
+    const repoPath = data.RepoPath;
+    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value });
   }
 
   async function loadConflictFile(path: string) {
@@ -158,7 +151,22 @@
 
   async function acceptSide(path: string, side: '--ours' | '--theirs') {
     selectedFilePath = path;
-    await act('git:checkoutConflict', { path, side }, `Accepted version for: ${path}`, () => {
+    // `git checkout --ours/--theirs` rewrites the working file and leaves the index entry
+    // unmerged, so the file is not resolved yet: Continue would fail with "you need to resolve
+    // your current index first". Marking it resolved (`git add`, git:resolveFile with no content)
+    // is the second half of the same act.
+    actionInProgress = true;
+    const checkedOut = await client.call<{ success?: boolean; error?: string }>('git:checkoutConflict', { path, side });
+    actionInProgress = false;
+    if (!checkedOut.ok) {
+      if (checkedOut.error.code !== 'aborted') showFeedback(checkedOut.error.message, 'error');
+      return;
+    }
+    if (checkedOut.value.success === false) {
+      showFeedback(checkedOut.value.error ?? 'Accept failed', 'error');
+      return;
+    }
+    await act('git:resolveFile', { path }, `Accepted version for: ${path}`, () => {
       resolvedFiles = new Set([...resolvedFiles, path]);
     });
   }
@@ -180,6 +188,10 @@
     }
     return null;
   }
+
+  // A revert has no abort/continue route on the wire, so its buttons must say so rather than do
+  // nothing when clicked.
+  const hasOperation = $derived(isMerging || isRebasing || isCherryPicking);
 
   function abortOperation() {
     const op = currentOperation();
@@ -250,11 +262,12 @@
         </button>
       {/if}
       <button type="button" class="action-btn continue-btn" onclick={continueOperation}
-        disabled={actionInProgress || !connected || !allFilesResolved}
-        title={allFilesResolved ? 'Continue' : 'Resolve all conflicts first'}>
+        disabled={actionInProgress || !connected || !allFilesResolved || !hasOperation}
+        title={!hasOperation ? 'No merge, rebase or cherry-pick to continue here' : allFilesResolved ? 'Continue' : 'Resolve all conflicts first'}>
         Continue
       </button>
-      <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress || !connected}>
+      <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress || !connected || !hasOperation}
+        title={hasOperation ? 'Abort' : 'No merge, rebase or cherry-pick to abort here'}>
         Abort
       </button>
     </div>

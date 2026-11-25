@@ -101,17 +101,19 @@
   }
 
   /** Run a mutation, report its failure, and re-read the repository on success. */
-  async function mutate(method: string, params: Record<string, unknown>, failure: string): Promise<void> {
+  /** Resolves true when the mutation itself succeeded (the follow-up refresh may still fail). */
+  async function mutate(method: string, params: Record<string, unknown>, failure: string): Promise<boolean> {
     const outcome = await client.call<{ success?: boolean; error?: string }>(method, params);
     if (!outcome.ok) {
       if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
-      return;
+      return false;
     }
     if (outcome.value.success === false) {
       showFeedback(outcome.value.error ?? failure, 'error');
-      return;
+      return false;
     }
     await refreshStatus();
+    return true;
   }
 
   function showFeedback(message: string, type: 'success' | 'error') {
@@ -209,12 +211,12 @@
   }
 
   // Commit
-  function handleCommit(message: string) {
+  function handleCommit(message: string): Promise<boolean> {
     committing = true;
     // Cleared on EVERY outcome. Only refreshStatus cleared it, and mutate skips the refresh on a
     // failed, refused or timed-out commit — which left the button on "..." and the commit form
-    // disabled until the panel was closed.
-    void mutate('git:commit', { message, amend: false }, 'Commit failed')
+    // disabled until the panel was closed. The result tells the form whether to keep the message.
+    return mutate('git:commit', { message, amend: false }, 'Commit failed')
       .finally(() => { committing = false; });
   }
 

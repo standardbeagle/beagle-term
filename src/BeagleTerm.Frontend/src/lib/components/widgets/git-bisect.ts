@@ -15,18 +15,58 @@ export interface BisectState {
   logEntries: BisectLogEntry[];
 }
 
-/** Extract typed bisect state from raw widget data with safe defaults. */
+/**
+ * Extract typed bisect state from raw widget data with safe defaults.
+ *
+ * Three producers write a bisect panel's `data`, in three shapes, and all of them must render:
+ *
+ *  - the PowerShell object (`Start-GitBisect` / `Step-GitBisect` / `Get-GitBisectStatus`): flat
+ *    PascalCase, `Log` entries `{ Hash, Action, Message }`;
+ *  - the panel's own restore refill, `git:bisect:status`, handed through verbatim: the RPC's
+ *    `{ state: { isActive, ... }, log: [{ hash, action, message }] }`, camelCase and nested;
+ *  - the widget's post-action write, which is the first shape again.
+ *
+ * Reading only the first (and lowercase log entries, which nothing produces) left the log rows
+ * blank on every panel and a restored panel showing "Start Git Bisect" over a bisect in progress.
+ */
 export function extractBisectState(data: Record<string, unknown>): BisectState {
-  return {
-    isActive: (data.IsActive as boolean) ?? false,
-    status: (data.Status as string) ?? "inactive",
-    current: (data.Current as string | null) ?? null,
-    good: (data.Good as string[]) ?? [],
-    bad: (data.Bad as string | null) ?? null,
-    stepsRemaining: (data.StepsRemaining as number | null) ?? null,
-    firstBad: (data.FirstBad as string | null) ?? null,
-    logEntries: (data.Log as BisectLogEntry[]) ?? [],
+  const nested = data.state && typeof data.state === 'object' ? (data.state as Record<string, unknown>) : null;
+  const src = nested ?? data;
+  const pick = (pascal: string): unknown => {
+    const camel = pascal[0].toLowerCase() + pascal.slice(1);
+    return src[pascal] ?? src[camel];
   };
+  const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  const good = pick('Good');
+  const steps = pick('StepsRemaining');
+  return {
+    isActive: pick('IsActive') === true,
+    status: str(pick('Status')) ?? 'inactive',
+    current: str(pick('Current')),
+    good: Array.isArray(good) ? good.filter((g): g is string => typeof g === 'string') : typeof good === 'string' ? [good] : [],
+    bad: str(pick('Bad')),
+    stepsRemaining: typeof steps === 'number' ? steps : null,
+    firstBad: str(pick('FirstBad')),
+    logEntries: bisectLogEntries(nested ? data.log ?? data.Log : data.Log ?? data.log),
+  };
+}
+
+function bisectLogEntries(value: unknown): BisectLogEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: BisectLogEntry[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const e = raw as Record<string, unknown>;
+    const hash = e.hash ?? e.Hash;
+    const action = e.action ?? e.Action;
+    const message = e.message ?? e.Message;
+    entries.push({
+      hash: typeof hash === 'string' && hash !== '' ? hash : null,
+      action: typeof action === 'string' ? action : '',
+      message: typeof message === 'string' ? message : '',
+    });
+  }
+  return entries;
 }
 
 /** Return true when the bisect status indicates the first bad commit was found. */
