@@ -12,7 +12,11 @@ const config = {
 
   // Disable broken link check for now
   onBrokenLinks: 'ignore',
-  onBrokenMarkdownLinks: 'ignore',
+  markdown: {
+    hooks: {
+      onBrokenMarkdownLinks: 'ignore',
+    },
+  },
 
   presets: [
     [
@@ -23,6 +27,10 @@ const config = {
           sidebarPath: './sidebars.ts',
           editUrl: 'https://github.com/standardbeagle/beagle-term/tree/main/',
           routeBasePath: 'docs',
+          // Design records (specs, review rounds, change logs) live beside the docs for the repo's
+          // readers, not the site's: they are plain Markdown with `<`, `{` and HTML fragments that
+          // MDX refuses, and they describe work in progress rather than the shipped product.
+          exclude: ['design/**'],
         },
         theme: {
           customCss: './src/css/custom.css',
