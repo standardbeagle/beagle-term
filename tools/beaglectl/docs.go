@@ -46,7 +46,7 @@ type docInfo struct {
 }
 
 var (
-	statusLine = regexp.MustCompile(`(?im)^(?:\*\*status:?\*\*:?|status:)\s*(.+?)\s*$`)
+	statusLine = regexp.MustCompile(`(?im)^(?:\*\*status:?\*\*:?|status:)[ \t]*([^\n]+?)[ \t]*$`)
 	dateLine   = regexp.MustCompile(`(?im)^(?:\*\*date:?\*\*:?|date:)\s*(\d{4}-\d{2}-\d{2})`)
 	fileDate   = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})-`)
 	fenceStart = regexp.MustCompile("^(```+|~~~+)\\s*([A-Za-z0-9_-]*)\\s*$")

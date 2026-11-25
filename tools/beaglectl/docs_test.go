@@ -24,7 +24,7 @@ func TestParseDocReadsTitleStatusAndDate(t *testing.T) {
 
 func TestSetDocStatusReplacesTheLineInTheDocsOwnSpelling(t *testing.T) {
 	got := setDocStatus("# T\n\n**Status:** Draft\n\nbody\n", "Approved", "", reviewDay)
-	if !strings.Contains(got, "**Status:** Approved (2026-11-25)") || strings.Contains(got, "Draft") {
+	if got != "# T\n\n**Status:** Approved (2026-11-25)\n\nbody\n" {
 		t.Fatalf("%q", got)
 	}
 	got = setDocStatus("---\nstatus: draft\n---\n# T\n", "Approved", "", reviewDay)
