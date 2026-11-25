@@ -1,0 +1,181 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Surfaces;
+
+/// <summary>The GUI relay for <c>surface:*</c>: what it forwards, what it refuses itself, and what it echoes.</summary>
+public sealed class SurfaceMessageHandlerTests
+{
+    private sealed class Rig
+    {
+        public readonly RecordingTransport Transport = new();
+        public readonly ScriptBridge Bridge = new();
+        private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
+
+        public Rig()
+        {
+            var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var registry = new SessionTransportRegistry();
+            var pipeline = new BridgeRequestPipeline(
+                new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), (_, _) => { }, "test");
+            new SurfaceMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
+        }
+
+        public async Task<(string Type, JsonElement Payload)> SendAsync(string type, string json)
+        {
+            await _routes[type](JsonDocument.Parse(json).RootElement).WaitAsync(TimeSpan.FromSeconds(5));
+            using var doc = JsonDocument.Parse(Assert.Single(Transport.Snapshot()));
+            return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+        }
+    }
+
+    [Fact]
+    public async Task List_SubscribesAndEchoesTheCorrelationId()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.list", """{"surfaces":[{"id":"plan"}],"daemonInstanceId":"d1"}""");
+
+        var (type, payload) = await rig.SendAsync("surface:list", """{"correlationId":"c1"}""");
+
+        Assert.Equal("surface:list:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("plan", payload.GetProperty("surfaces")[0].GetProperty("id").GetString());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("surface.list", method);
+        Assert.Contains("\"subscribe\":true", sent);
+    }
+
+    [Fact]
+    public async Task Action_ForwardsTheValues()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.action", """{"delivered":true}""");
+
+        var (type, _) = await rig.SendAsync("surface:action",
+            """{"correlationId":"c2","ownerProcessId":"p1","id":"plan","actionId":"approve","values":{"comment":"ok"}}""");
+
+        Assert.Equal("surface:action:result", type);
+        var (_, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Contains("\"comment\":\"ok\"", sent);
+    }
+
+    [Fact]
+    public async Task Action_WithoutAnActionId_IsRefusedWithoutAskingTheDaemon()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("surface:action", """{"correlationId":"c3","ownerProcessId":"p1","id":"plan"}""");
+
+        Assert.Equal("surface:action:error", type);
+        Assert.Equal("bad-request", payload.GetProperty("code").GetString());
+        Assert.Empty(rig.Bridge.Requests);
+    }
+
+    [Fact]
+    public async Task Action_WithOversizedValues_IsRefusedWithoutAskingTheDaemon()
+    {
+        var rig = new Rig();
+        var big = new string('x', 17 * 1024);
+        var (type, payload) = await rig.SendAsync("surface:action",
+            "{\"ownerProcessId\":\"p1\",\"id\":\"plan\",\"actionId\":\"a\",\"values\":{\"v\":\"" + big + "\"}}");
+
+        Assert.Equal("surface:action:error", type);
+        Assert.Equal("too-large", payload.GetProperty("code").GetString());
+        Assert.Empty(rig.Bridge.Requests);
+    }
+
+    [Fact]
+    public async Task ADaemonRefusal_PassesOnItsReason()
+    {
+        var rig = new Rig();
+        rig.Bridge.Refuse("surface.action", -32602, "That action is not an event", """{"reason":"not-an-event"}""");
+
+        var (type, payload) = await rig.SendAsync("surface:action", """{"ownerProcessId":"p1","id":"plan","actionId":"open"}""");
+
+        Assert.Equal("surface:action:error", type);
+        Assert.Equal("not-an-event", payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task AnOlderDaemon_IsUnsupported_NotAFailure()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("surface:list", "{}");
+
+        Assert.Equal("surface:list:error", type);
+        Assert.Equal("unsupported", payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Dismiss_ClosesOnTheUsersBehalf()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.close", """{"closed":true}""");
+
+        var (type, _) = await rig.SendAsync("surface:dismiss", """{"ownerProcessId":"p1","id":"note"}""");
+
+        Assert.Equal("surface:dismiss:result", type);
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("surface.close", method);
+        Assert.Contains("\"by\":\"user\"", sent);
+    }
+
+    // -- Stubs ----------------------------------------------------------------
+
+    private sealed class ScriptBridge : ISessionBridge
+    {
+        private readonly ConcurrentDictionary<string, JsonRpcResponse> _answers = new();
+        private readonly ConcurrentQueue<(string, string)> _log = new();
+        public IReadOnlyList<(string Method, string Params)> Requests => _log.ToArray();
+
+        public void On(string method, string resultJson)
+            => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
+
+        public void Refuse(string method, int code, string message, string dataJson)
+            => _answers[method] = new JsonRpcResponse(1L, null,
+                new JsonRpcError(code, message, JsonDocument.Parse(dataJson).RootElement.Clone()));
+
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            _log.Enqueue((method, JsonSerializer.Serialize(@params)));
+            return Task.FromResult(_answers.TryGetValue(method, out var r)
+                ? r
+                : new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found")));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose() { }
+    }
+
+    private sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

@@ -38,6 +38,7 @@ import type { Execution } from '$lib/types';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
+  import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
@@ -1464,6 +1465,7 @@ import type { Execution } from '$lib/types';
   ondrop={handleDrop}
 >
   {#if !splitActive}
+    <SurfaceStrip processId={foregroundId} />
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -1513,6 +1515,7 @@ import type { Execution } from '$lib/types';
         <!-- The column takes the pointer, so a click on this pane's shelf focuses this pane too. -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane-col" style:flex="{splitRatio} 1 0" onpointerdown={() => focusPane(mainPaneProcessId)}>
+          <SurfaceStrip processId={mainPaneProcessId} />
           <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={mainPaneProcessId}
             foregroundProcessId={foregroundId} scroller={() => mainPaneEl} {liveSessionOf} {overlay}
             active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -1534,6 +1537,7 @@ import type { Execution } from '$lib/types';
           }}></div>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="pane-col" style:flex="{1 - splitRatio} 1 0" onpointerdown={() => focusPane(splitPaneProcessId)}>
+          <SurfaceStrip processId={splitPaneProcessId} />
           <LiveShelf bind:this={splitShelf} rendered={renderedExecutions} pane="split" paneProcessId={splitPaneProcessId}
             foregroundProcessId={foregroundId} scroller={() => splitPaneEl} {liveSessionOf} {overlay}
             active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
