@@ -30,6 +30,17 @@ jobs:
       GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+
+      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
+      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
+      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
+      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
+      - name: Short TEMP for Unix socket paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
         with:
           fetch-depth: 0
 
