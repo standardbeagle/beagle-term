@@ -334,35 +334,50 @@ export function createPtyInstance(
   };
 }
 
-export function measureCellDimensions(terminal: Terminal): { width: number; height: number } {
+/**
+ * The size of one cell in CSS pixels. `measured` is false when xterm has not measured its cells yet
+ * and the size is a canvas estimate of a `W`: xterm draws a cell at a width rounded to device
+ * pixels, so on a HiDPI screen the estimate runs a little narrow, and a fit computed from it has a
+ * few columns too many — a long line then wraps past the right edge of the pane.
+ */
+export function measureCellDimensions(terminal: Terminal): { width: number; height: number; measured: boolean } {
   const core = (terminal as any)?._core;
   const dims = core?._renderService?.dimensions;
   if (dims?.css?.cell?.width && dims?.css?.cell?.height) {
-    return { width: dims.css.cell.width, height: dims.css.cell.height };
+    return { width: dims.css.cell.width, height: dims.css.cell.height, measured: true };
   }
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
   ctx.font = `${PTY_FONT_SIZE}px ${PTY_FONT_FAMILY}`;
   const metrics = ctx.measureText('W');
-  return { width: metrics.width, height: Math.ceil(PTY_FONT_SIZE * PTY_LINE_HEIGHT) };
+  return { width: metrics.width, height: Math.ceil(PTY_FONT_SIZE * PTY_LINE_HEIGHT), measured: false };
 }
 
+/**
+ * Columns and rows for a container. The returned cell size is for the caller to cache and pass
+ * back — and it is 0 when it was only an estimate (`measured: false`), so an estimate is never
+ * cached: the next fit measures again, by which time xterm usually has.
+ */
 export function calculateDimensions(
   terminal: Terminal,
   containerWidth: number,
   containerHeight: number,
   cachedCellWidth?: number,
   cachedCellHeight?: number
-): { cols: number; rows: number; cellWidth: number; cellHeight: number } {
+): { cols: number; rows: number; cellWidth: number; cellHeight: number; measured: boolean } {
   let cellWidth = cachedCellWidth || 0;
   let cellHeight = cachedCellHeight || 0;
+  let measured = true;
   if (!cellWidth || !cellHeight) {
     const dims = measureCellDimensions(terminal);
     cellWidth = dims.width;
     cellHeight = dims.height;
+    measured = dims.measured;
   }
   const availableWidth = containerWidth - PTY_SCROLLBAR_WIDTH;
   const cols = Math.max(Math.floor(availableWidth / cellWidth), 1);
   const rows = Math.max(Math.floor(containerHeight / cellHeight), 1);
-  return { cols, rows, cellWidth, cellHeight };
+  return measured
+    ? { cols, rows, cellWidth, cellHeight, measured }
+    : { cols, rows, cellWidth: 0, cellHeight: 0, measured };
 }

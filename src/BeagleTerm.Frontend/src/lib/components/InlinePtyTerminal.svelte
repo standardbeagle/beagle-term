@@ -408,8 +408,40 @@
     const dims = calculateDimensions(pty.terminal, rect.width, rect.height, cellWidth, cellHeight);
     cellWidth = dims.cellWidth;
     cellHeight = dims.cellHeight;
+    cellsEstimated = !dims.measured;
     pty.terminal.resize(dims.cols, dims.rows);
     return { cols: dims.cols, rows: dims.rows };
+  }
+
+  /**
+   * True when the last fit had to estimate the cell size (xterm had not measured its cells yet).
+   * The estimate runs narrow on a HiDPI screen, so that fit has a few columns too many: a long line
+   * wrapped past the pane's right edge (measured: 270 columns where 268 fit). Plain: nothing renders it.
+   */
+  let cellsEstimated = false;
+  let estimateRefit: { dispose(): void } | null = null;
+
+  /**
+   * After a fit that estimated: fit again once xterm has drawn, when its real cell size is known,
+   * and tell the PTY — so the program rewraps at the width that is actually on screen. Waits for a
+   * process to tell: the size the spawn asked for is the one to correct.
+   */
+  function refitOnceMeasured() {
+    if (!pty || estimateRefit) return;
+    estimateRefit = pty.terminal.onRender(() => {
+      estimateRefit?.dispose();
+      estimateRefit = null;
+      if (destroyed || !pty) return;
+      if (!processId) { refitOnceMeasured(); return; }
+      cellWidth = 0;
+      cellHeight = 0;
+      const result = fitTerminal();
+      if (cellsEstimated) refitOnceMeasured();
+      if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+      lastCols = result.cols;
+      lastRows = result.rows;
+      if (!exited) processStore.resizeProcess(processId, lastCols, lastRows);
+    });
   }
 
   function handleResize() {
@@ -451,6 +483,8 @@
 
     const teardown = () => {
       destroyed = true;
+      estimateRefit?.dispose();
+      estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
       if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
@@ -696,6 +730,7 @@
         }
         lastCols = result.cols;
         lastRows = result.rows;
+        if (cellsEstimated) refitOnceMeasured();
         ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(rect.height);
 

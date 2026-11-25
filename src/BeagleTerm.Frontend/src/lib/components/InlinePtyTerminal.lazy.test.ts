@@ -33,10 +33,24 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     buffer = { active: { baseY: 0, cursorY: 0, length: 0, getLine: () => undefined } };
     // measureCellDimensions reads the renderer's cell size before falling back to a canvas,
     // which happy-dom cannot measure.
-    _core = { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 }, canvas: { height: 64 } } } } };
+    _core: { _renderService: { dimensions: unknown } } =
+      { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 }, canvas: { height: 64 } } } } };
+    /** Set by a test: the next terminal has not measured its cells (a fresh xterm before its first render). */
+    static unmeasured = false;
+    renderListeners = new Set<() => void>();
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
+      if (FakeTerminal.unmeasured) this._core = { _renderService: { dimensions: undefined } };
       FakeTerminal.instances.push(this);
+    }
+    onRender(listener: () => void) {
+      this.renderListeners.add(listener);
+      return { dispose: () => { this.renderListeners.delete(listener); } };
+    }
+    /** xterm drew: its cells are measured now. */
+    render() {
+      this._core = { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 }, canvas: { height: 64 } } } } };
+      for (const l of [...this.renderListeners]) l();
     }
     loadAddon(addon: { terminal?: FakeTerminal }) { addon.terminal = this; }
     keyHandler: ((event: KeyboardEvent) => boolean) | undefined;
@@ -439,5 +453,42 @@ describe('an inline terminal\'s screen across a remount', () => {
     await pastFirstLayout();
     expect(FakeTerminal.instances).toHaveLength(0);
     expect(sent('process:spawn')).toHaveLength(0);
+  });
+});
+
+describe('an inline terminal whose first fit had to estimate the cell size', () => {
+  afterEach(() => {
+    FakeTerminal.unmeasured = false;
+    vi.restoreAllMocks();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect
+    );
+  });
+
+  it('fits again once xterm has drawn, and tells the PTY the width that is on screen', async () => {
+    // Before its first render xterm has no cell size, and the canvas estimate of a `W` runs narrow
+    // (7.9px where xterm draws 8px on this screen): the estimate's fit has one column too many.
+    FakeTerminal.unmeasured = true;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { font: '', measureText: () => ({ width: 7.9 }) } as unknown as CanvasRenderingContext2D);
+
+    mountBlock({ executionId: 'exec-estimate' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId, cols } = sent('process:spawn')[0];
+    expect(cols).toBe(101); // floor(798 / 7.9): the estimate, too wide for the pane
+    deliver('process:spawned', { correlationId, processId: 'proc-est', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    expect(sent('process:resize')).toHaveLength(0);
+
+    const term = FakeTerminal.instances.at(-1)!;
+    term.render();
+    await tick();
+    expect(term.cols).toBe(99);
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-est', cols: 99 })]);
+
+    // Once: a measured fit leaves nothing listening for the next render.
+    term.render();
+    expect(sent('process:resize')).toHaveLength(1);
+    expect(term.renderListeners.size).toBe(0);
   });
 });
