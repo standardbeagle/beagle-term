@@ -33,11 +33,27 @@ export interface TimingSegments {
   otherPct: number;
 }
 
-/** Extract request data from widget data, returning null if absent. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Extract request data from widget data, returning null if absent — or if it is not an object.
+ * A table-shaped conversion hands the request over as its record's `ToString()` text, and reading
+ * `.Method.toUpperCase()` off a string threw, taking the whole widget down with it.
+ */
 export function extractRequest(
   data: Record<string, unknown>,
 ): RequestData | null {
-  return (data.Request as RequestData | undefined) ?? null;
+  const req = data.Request;
+  if (!isRecord(req) || typeof req.Method !== "string") return null;
+  return {
+    Method: req.Method,
+    Uri: typeof req.Uri === "string" ? req.Uri : "",
+    Headers: isRecord(req.Headers) ? (req.Headers as Record<string, string>) : {},
+    Body: typeof req.Body === "string" ? req.Body : null,
+    ContentType: typeof req.ContentType === "string" ? req.ContentType : null,
+  };
 }
 
 /** Extract response data from widget data with safe defaults. */
@@ -45,7 +61,9 @@ export function extractResponse(data: Record<string, unknown>): ResponseData {
   return {
     StatusCode: (data.StatusCode as number) ?? 0,
     StatusDescription: (data.StatusDescription as string | null) ?? null,
-    Headers: (data.Headers as Record<string, string>) ?? {},
+    // A cell-shaped conversion sends a dictionary as a list of "[key, value]" strings; reading
+    // that as a record listed the headers as "0", "1", ... with the pairs as values.
+    Headers: isRecord(data.Headers) ? (data.Headers as Record<string, string>) : {},
     Body: data.Body ?? null,
     RawBody: (data.RawBody as string | null) ?? null,
     ContentType: (data.ContentType as string | null) ?? null,
@@ -53,11 +71,17 @@ export function extractResponse(data: Record<string, unknown>): ResponseData {
   };
 }
 
-/** Extract timing data from widget data, returning null if absent. */
+/**
+ * Extract timing data (milliseconds) from widget data, returning null if absent or not numeric.
+ * A timing that arrived as text rendered "NaNms" and a bar of NaN-wide segments.
+ */
 export function extractTiming(
   data: Record<string, unknown>,
 ): TimingData | null {
-  return (data.Timing as TimingData | undefined) ?? null;
+  const t = data.Timing;
+  if (!isRecord(t) || typeof t.Total !== "number" || !Number.isFinite(t.Total)) return null;
+  const ms = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return { Total: t.Total, ServerProcessing: ms(t.ServerProcessing), ContentDownload: ms(t.ContentDownload) };
 }
 
 /** Return a CSS color variable for an HTTP method badge. */

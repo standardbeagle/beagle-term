@@ -15,7 +15,11 @@ internal sealed class CodeObjectConverter : IObjectTypeConverter
         var displayName = GetDisplayName(psObject);
         var (columns, columnValues) = GetTableColumns(psObject);
 
-        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues);
+        // The complexity report is one object whose widget reads its Functions list; the cell
+        // conversion sent at most ten of them as "@{Name=...}" text. Symbols, functions, types and
+        // search results are one object per row, and keep the cell conversion.
+        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues,
+            structuredPayload: kind == ObjectKind.CodeComplexityReport);
     }
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)

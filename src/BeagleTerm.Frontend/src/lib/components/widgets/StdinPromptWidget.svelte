@@ -31,6 +31,7 @@
       type="text"
       class="prompt-input"
       bind:value={inputValue}
+      aria-label={displayPrompt}
       placeholder="Type your response..."
     />
     <button type="submit" class="send-btn">Send</button>

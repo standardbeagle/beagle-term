@@ -35,8 +35,13 @@
 
   // Complexity report (single-file view)
   const complexityReport = $derived(viewType === 'complexity' ? data as Record<string, unknown> : null);
+  // Only real function objects: a cell-shaped conversion sent each one as its "@{Name=...}" text,
+  // which rendered as a row of dashes per function (and never more than ten of them).
   const complexityFunctions = $derived(
-    (complexityReport?.Functions as Record<string, unknown>[]) ?? []
+    Array.isArray(complexityReport?.Functions)
+      ? (complexityReport.Functions as unknown[]).filter(
+          (f): f is Record<string, unknown> => typeof f === 'object' && f !== null && !Array.isArray(f))
+      : []
   );
 
   // Project stats (flat key-value view)

@@ -111,10 +111,13 @@
                     {item.Name}
                   </td>
                 {:else if col.key === 'CpuPercent'}
+                  {@const cpu = typeof item.CpuPercent === 'number' && Number.isFinite(item.CpuPercent) ? item.CpuPercent : null}
                   <td class="numeric cpu-cell">
-                    <span class="cpu-value">{item.CpuPercent.toFixed(1)}%</span>
+                    <!-- A row with no CPU figure (a ps row, a process that exited mid-read) is "-":
+                         calling toFixed on it threw and took the whole grid down. -->
+                    <span class="cpu-value">{cpu === null ? '-' : `${cpu.toFixed(1)}%`}</span>
                     <span class="cpu-bar-track">
-                      <span class="cpu-bar-fill" style="width: {cpuBarWidth(item.CpuPercent)}%;"></span>
+                      <span class="cpu-bar-fill" style="width: {cpuBarWidth(cpu ?? 0)}%;"></span>
                     </span>
                   </td>
                 {:else}

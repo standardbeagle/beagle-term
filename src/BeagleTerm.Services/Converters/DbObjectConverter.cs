@@ -15,7 +15,11 @@ internal sealed class DbObjectConverter : IObjectTypeConverter
         var displayName = GetDisplayName(psObject, kind.Value);
         var (columns, columnValues) = GetTableColumns(psObject, kind.Value);
 
-        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues);
+        // A query result is ONE object whose widget reads its structure: Columns are objects and Rows
+        // are dictionaries. The cell conversion sent at most ten of each, as "@{Name=...}" text and
+        // "System.Collections.DictionaryEntry" strings. Sessions and tables are plain rows.
+        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues,
+            structuredPayload: kind == ObjectKind.DbQueryResult);
     }
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)

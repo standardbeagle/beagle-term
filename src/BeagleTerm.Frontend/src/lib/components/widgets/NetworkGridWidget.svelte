@@ -177,7 +177,7 @@
                   {:else if col.key === 'BytesReceived'}
                     <td class="numeric mono">{formatBytes(iface.BytesReceived)}</td>
                   {:else if col.key === 'Errors'}
-                    <td class="numeric">{iface.ErrorsIn + iface.ErrorsOut}</td>
+                    <td class="numeric">{(Number(iface.ErrorsIn) || 0) + (Number(iface.ErrorsOut) || 0)}</td>
                   {/if}
                 {/each}
               {:else if viewType === 'ping'}

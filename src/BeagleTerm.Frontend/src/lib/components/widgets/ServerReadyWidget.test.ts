@@ -1,4 +1,27 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// The mounted tests at the end mount the REAL widget; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+vi.mock('$lib/stores/messages', () => ({
+  send: vi.fn(),
+  on: () => () => {},
+  onConnectionChange: () => () => {},
+  discardQueued: () => {}
+}));
+
+const { openPage } = vi.hoisted(() => ({ openPage: vi.fn(async (_req: unknown) => {}) }));
+vi.mock('$lib/stores/browser-open', () => ({ openPage }));
+
+import { mount, unmount, tick } from 'svelte';
+import ServerReadyWidget from './ServerReadyWidget.svelte';
 
 /**
  * ServerReadyWidget accepts a `data: Record<string, unknown>` prop and derives:
@@ -12,8 +35,8 @@ import { describe, it, expect } from 'vitest';
  *   - framework badge is conditionally shown when truthy
  *   - openUrl() calls window.open only when url is non-empty
  *
- * Since the test environment is node (no DOM), we test the derivation
- * logic and the openUrl guard directly.
+ * The first two blocks test a copy of the derivation logic; the mounted block at the end
+ * renders the real component (happy-dom).
  */
 
 /** Mirrors the component's derived-value logic. */
@@ -97,5 +120,72 @@ describe('ServerReadyWidget openUrl guard', () => {
 
   it('blocks open when url is empty', () => {
     expect(wouldOpen('')).toBe(false);
+  });
+});
+
+// ---- Mounted: the real component, not a mirror of its logic ----
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+afterEach(async () => {
+  if (mounted) { await unmount(mounted); mounted = null; }
+  host?.remove();
+  host = null;
+  openPage.mockClear();
+});
+
+function render(data: Record<string, unknown>): HTMLElement {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(ServerReadyWidget as never, { target: host, props: { data } }) as Record<string, unknown>;
+  return host;
+}
+
+function text(el: HTMLElement = host!): string {
+  return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Bounded poll: textContent is empty right after mount, and a missed render must fail, not hang. */
+async function until(pred: () => boolean, what: string, ms = 2000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; rendered: "${host ? text(host) : ''}"`);
+    await tick();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe('ServerReadyWidget (mounted)', () => {
+  it('renders the ServerReadyPayload shape and opens the url with the ids the payload names', async () => {
+    const el = render({
+      url: 'http://localhost:5173/', port: 5173, framework: 'Vite',
+      sessionManagerId: 'sm-1', processId: 'p-1'
+    });
+    await until(() => text(el).includes('Server Ready'), 'the header');
+    expect(text(el)).toContain('Vite');
+    expect(text(el)).toContain('http://localhost:5173/');
+    expect(text(el)).toContain(':5173');
+
+    (el.querySelector('.url-link') as HTMLButtonElement).click();
+    expect(openPage).toHaveBeenCalledWith({
+      url: 'http://localhost:5173/', sessionManagerId: 'sm-1', sessionId: undefined, processId: 'p-1'
+    });
+  });
+
+  it('with no url nothing opens, and no port or framework badge is drawn', async () => {
+    const el = render({ port: 0 });
+    await until(() => text(el).includes('Server Ready'), 'the header');
+    expect(el.querySelector('.framework-badge')).toBeNull();
+    expect(el.querySelector('.port-label')).toBeNull();
+    (el.querySelector('.url-link') as HTMLButtonElement).click();
+    expect(openPage).not.toHaveBeenCalled();
+  });
+
+  it('drops a non-string session id rather than passing it on', async () => {
+    const el = render({ url: 'http://127.0.0.1:3000', sessionManagerId: 42 });
+    await until(() => el.querySelector('.url-link') !== null, 'the link');
+    (el.querySelector('.url-link') as HTMLButtonElement).click();
+    expect(openPage).toHaveBeenCalledWith(expect.objectContaining({ url: 'http://127.0.0.1:3000', sessionManagerId: undefined }));
   });
 });

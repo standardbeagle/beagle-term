@@ -9,7 +9,8 @@ export interface ColumnInfo {
 }
 
 /** Check whether a SQL data type name represents a numeric type. */
-export function isNumericType(dataType: string): boolean {
+export function isNumericType(dataType: unknown): boolean {
+  if (typeof dataType !== 'string') return false;
   const dt = dataType.toUpperCase();
   return dt === 'INTEGER' || dt === 'REAL' || dt === 'NUMERIC' || dt === 'FLOAT'
     || dt === 'DOUBLE' || dt === 'DECIMAL' || dt === 'INT' || dt === 'BIGINT'
@@ -29,6 +30,9 @@ export function formatExecutionTime(value: string | number | null): string {
     if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;
     return `${Math.round(value)}ms`;
   }
+  // Invoke-DbQuery sends milliseconds as TEXT — `TotalMilliseconds.ToString('F1')`, so "12.3", or
+  // "12,3" under a comma-decimal culture. Shown as-is it read as a bare "in 12.3" with no unit.
+  if (/^\d+([.,]\d+)?$/.test(value)) return formatExecutionTime(Number(value.replace(',', '.')));
   // TimeSpan serialized as "HH:MM:SS.fff" or "00:00:00.0012345"
   const match = value.match(/(\d+):(\d+):(\d+)\.?(\d*)/);
   if (match) {
@@ -45,12 +49,22 @@ export function formatExecutionTime(value: string | number | null): string {
 
 /** Extract columns from widget data, defaulting to empty array. */
 export function extractColumns(data: Record<string, unknown>): ColumnInfo[] {
-  return (data.Columns as ColumnInfo[]) ?? [];
+  // Only real column objects: a cell-shaped conversion sends each column as its "@{Name=...}"
+  // text, and a column with no name can neither head nor index a row.
+  const cols = data.Columns;
+  if (!Array.isArray(cols)) return [];
+  return cols.filter((c): c is ColumnInfo => isRecord(c) && typeof c.Name === 'string');
 }
 
 /** Extract rows from widget data, defaulting to empty array. */
 export function extractRows(data: Record<string, unknown>): Record<string, unknown>[] {
-  return (data.Rows as Record<string, unknown>[]) ?? [];
+  const rows = data.Rows;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(isRecord);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Extract the row count, falling back to the length of the rows array. */

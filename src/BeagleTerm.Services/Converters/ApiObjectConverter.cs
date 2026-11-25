@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using BeagleTerm.PowerShell.Api;
 using BeagleTerm.PowerShell.Types;
 using static BeagleTerm.PowerShell.ObjectTypeConverterHelpers;
 
@@ -15,8 +16,48 @@ internal sealed class ApiObjectConverter : IObjectTypeConverter
         var displayName = GetDisplayName(psObject, kind.Value);
         var (columns, columnValues) = GetTableColumns(psObject, kind.Value);
 
-        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues);
+        if (kind != ObjectKind.ApiResponse)
+            return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues);
+
+        // A response is ONE object whose widget reads its structure. The cell conversion sent the
+        // header dictionary as at most ten "[key, value]" strings, and the request and timing
+        // records as their ToString() text — on which the widget's request line threw.
+        var data = BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues,
+            structuredPayload: true);
+        ShapeResponsePayload(psObject, data.Properties);
+        return data;
     }
+
+    /// <summary>
+    /// The request and timing are .NET records, which the structured conversion still renders as
+    /// text (it walks PSCustomObjects, dictionaries and lists). The widget reads them as objects,
+    /// and reads timing in MILLISECONDS — a TimeSpan's text is not a number it can draw.
+    /// </summary>
+    private static void ShapeResponsePayload(PSObject psObject, Dictionary<string, object?> props)
+    {
+        if (Unwrap(psObject.Properties["Timing"]?.Value) is ApiTimingInfo t)
+        {
+            props["Timing"] = new Dictionary<string, object?>
+            {
+                ["Total"] = t.Total.TotalMilliseconds,
+                ["ServerProcessing"] = t.ServerProcessing.TotalMilliseconds,
+                ["ContentDownload"] = t.ContentDownload.TotalMilliseconds,
+            };
+        }
+        if (Unwrap(psObject.Properties["Request"]?.Value) is ApiRequest r)
+        {
+            props["Request"] = new Dictionary<string, object?>
+            {
+                ["Method"] = r.Method,
+                ["Uri"] = r.Uri,
+                ["Headers"] = r.Headers.ToDictionary(h => h.Key, h => (object?)h.Value),
+                ["Body"] = r.Body,
+                ["ContentType"] = r.ContentType,
+            };
+        }
+    }
+
+    private static object? Unwrap(object? value) => value is PSObject ps ? ps.BaseObject : value;
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
     {
