@@ -1,0 +1,243 @@
+/**
+ * Surfaces (docs/features/surfaces.md): what programs in this window's terminals asked BeagleTerm
+ * to show beside them — a pinned note, a plan to approve, a table, a chart, a form, a frame.
+ *
+ * The daemon owns them (`surface.*`); this store mirrors each connected host's set. On every
+ * `sm:connected` it asks `surface:list`, which also subscribes this window to `surface:changed` /
+ * `surface:removed` for that host, so a reconnect re-reads rather than trusting what it held.
+ * Keyed by session manager, owner process and the emitter's id: two hosts' process ids never
+ * collide here even if their spellings do.
+ */
+import { flushSync } from 'svelte';
+import { on } from './messages';
+import { tryRequest } from './rpc';
+
+export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame';
+export type SurfacePlacement = 'inline' | 'pinned' | 'panel' | 'overlay';
+export type SurfaceState = 'fresh' | 'stale' | 'closed';
+
+export interface SurfaceEffect {
+  type: 'event' | 'open' | 'command';
+  target?: string | null;
+  command?: string | null;
+}
+
+export interface SurfaceAction {
+  id: string;
+  label: string;
+  key?: string | null;
+  style?: 'primary' | 'danger' | null;
+  effect: SurfaceEffect;
+}
+
+export interface Surface {
+  id: string;
+  ownerProcessId: string;
+  emitter?: { processId?: string; name?: string; paneId?: string | null };
+  carrier?: string;
+  kind: SurfaceKind;
+  title?: string | null;
+  placement: SurfacePlacement;
+  data: Record<string, unknown>;
+  actions: SurfaceAction[];
+  state: SurfaceState;
+  seq: number;
+  updatedAt?: string;
+  /** Which host's daemon holds it. Stamped here, never by the daemon. */
+  sessionManagerId: string;
+}
+
+const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
+const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'overlay']);
+
+/** A page open for days could hear many hosts; this bounds what one window holds. */
+export const MAX_SURFACES = 256;
+
+export function surfaceKey(sessionManagerId: string, ownerProcessId: string, id: string): string {
+  return `${sessionManagerId}\u001f${ownerProcessId}\u001f${id}`;
+}
+
+/** A wire record made safe to hold, or null when it is not one. */
+export function parseSurface(raw: unknown, sessionManagerId: string): Surface | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.ownerProcessId !== 'string') return null;
+  if (!KINDS.has(r.kind as SurfaceKind)) return null;
+  const placement = PLACEMENTS.has(r.placement as SurfacePlacement) ? (r.placement as SurfacePlacement) : 'panel';
+  const state: SurfaceState = r.state === 'stale' || r.state === 'closed' ? r.state : 'fresh';
+  const data = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? (r.data as Record<string, unknown>) : {};
+  const actions = Array.isArray(r.actions)
+    ? (r.actions as unknown[]).flatMap((a): SurfaceAction[] => {
+        if (!a || typeof a !== 'object') return [];
+        const x = a as Record<string, unknown>;
+        if (typeof x.id !== 'string' || typeof x.label !== 'string') return [];
+        const e = (x.effect ?? {}) as Record<string, unknown>;
+        const type = e.type === 'open' || e.type === 'command' ? e.type : 'event';
+        return [{
+          id: x.id,
+          label: x.label,
+          key: typeof x.key === 'string' ? x.key : null,
+          style: x.style === 'primary' || x.style === 'danger' ? x.style : null,
+          effect: {
+            type,
+            target: typeof e.target === 'string' ? e.target : null,
+            command: typeof e.command === 'string' ? e.command : null
+          }
+        }];
+      })
+    : [];
+  return {
+    id: r.id,
+    ownerProcessId: r.ownerProcessId,
+    emitter: (r.emitter as Surface['emitter']) ?? undefined,
+    carrier: typeof r.carrier === 'string' ? r.carrier : undefined,
+    kind: r.kind as SurfaceKind,
+    title: typeof r.title === 'string' ? r.title : null,
+    placement,
+    data,
+    actions,
+    state,
+    seq: typeof r.seq === 'number' ? r.seq : 0,
+    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
+    sessionManagerId
+  };
+}
+
+interface ChangedPayload { surface?: unknown; sessionId?: string; sessionManagerId?: string }
+interface RemovedPayload { ownerProcessId?: string; id?: string; reason?: string; sessionId?: string; sessionManagerId?: string }
+interface ListResult { surfaces?: unknown[]; sessionManagerId?: string }
+
+/** The daemon's refusal reason, which the relay passes on as `code`. */
+export function refusalCode(payload: unknown): string | undefined {
+  const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function hostOf(p: { sessionId?: string; sessionManagerId?: string }): string | undefined {
+  return p.sessionManagerId ?? p.sessionId;
+}
+
+function createSurfacesStore() {
+  let byKey = $state<Record<string, Surface>>({});
+  let unsubs: Array<() => void> = [];
+
+  function put(s: Surface) {
+    const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
+    const prior = byKey[key];
+    if (prior && prior.seq > s.seq) return; // a late frame never undoes a newer one
+    if (!prior && Object.keys(byKey).length >= MAX_SURFACES) return;
+    byKey = { ...byKey, [key]: s };
+  }
+
+  function changed(p: ChangedPayload) {
+    const host = hostOf(p);
+    if (!host) return;
+    const s = parseSurface(p.surface, host);
+    if (!s) return;
+    put(s);
+    flushSync();
+  }
+
+  function removed(p: RemovedPayload) {
+    const host = hostOf(p);
+    if (!host || !p.ownerProcessId || !p.id) return;
+    const key = surfaceKey(host, p.ownerProcessId, p.id);
+    if (!(key in byKey)) return;
+    const { [key]: _gone, ...rest } = byKey;
+    byKey = rest;
+    flushSync();
+  }
+
+  /** Replaces a host's set with what its daemon holds now. */
+  function replaceHost(host: string, list: unknown[]) {
+    const kept: Record<string, Surface> = {};
+    for (const [k, v] of Object.entries(byKey)) if (v.sessionManagerId !== host) kept[k] = v;
+    byKey = kept;
+    for (const raw of list) {
+      const s = parseSurface(raw, host);
+      if (s) put(s);
+    }
+    flushSync();
+  }
+
+  function forgetHost(host: string) {
+    const kept: Record<string, Surface> = {};
+    let dropped = false;
+    for (const [k, v] of Object.entries(byKey)) {
+      if (v.sessionManagerId === host) dropped = true;
+      else kept[k] = v;
+    }
+    if (!dropped) return;
+    byKey = kept;
+    flushSync();
+  }
+
+  async function refresh(sessionManagerId: string): Promise<void> {
+    const outcome = await tryRequest<ListResult>('surface:list', { sessionManagerId });
+    // A host without surfaces (an older daemon) simply has none: not an error to show.
+    if (outcome.ok) replaceHost(sessionManagerId, outcome.value.surfaces ?? []);
+  }
+
+  return {
+    /** Every surface a process posted, oldest first. */
+    forProcess(processId: string | null | undefined, placement?: SurfacePlacement): Surface[] {
+      if (!processId) return [];
+      return Object.values(byKey)
+        .filter((s) => s.ownerProcessId === processId && (!placement || s.placement === placement))
+        .sort((a, b) => a.seq - b.seq);
+    },
+    get all(): Surface[] {
+      return Object.values(byKey).sort((a, b) => a.seq - b.seq);
+    },
+    get(sessionManagerId: string, ownerProcessId: string, id: string): Surface | undefined {
+      return byKey[surfaceKey(sessionManagerId, ownerProcessId, id)];
+    },
+
+    /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
+    async act(s: Surface, actionId: string, values?: Record<string, unknown>): Promise<string | null> {
+      const outcome = await tryRequest('surface:action', {
+        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
+        ...(values ? { values } : {})
+      });
+      return outcome.ok ? null : outcome.error.message;
+    },
+    /** The user closed it. The emitter is told (a "dismissed" event). */
+    async dismiss(s: Surface): Promise<string | null> {
+      const outcome = await tryRequest('surface:dismiss', {
+        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id
+      });
+      // Gone already (the owner closed it, or a daemon restart took it): nothing to keep.
+      if (outcome.ok || refusalCode(outcome.error.payload) === 'no-surface')
+        removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+      return outcome.ok ? null : outcome.error.message;
+    },
+
+    refresh,
+    changed,
+    removed,
+    start() {
+      if (unsubs.length) return;
+      unsubs = [
+        on<ChangedPayload>('surface:changed', changed),
+        on<RemovedPayload>('surface:removed', removed),
+        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
+          if (p.sessionManagerId) void refresh(p.sessionManagerId);
+        }),
+        on<{ sessionManagerId?: string }>('sm:disconnected', (p) => {
+          if (p.sessionManagerId) forgetHost(p.sessionManagerId);
+        })
+      ];
+    },
+    stop() {
+      for (const u of unsubs) u();
+      unsubs = [];
+    },
+    /** Test seam. */
+    reset() {
+      byKey = {};
+    }
+  };
+}
+
+export const surfaces = createSurfacesStore();
+surfaces.start();

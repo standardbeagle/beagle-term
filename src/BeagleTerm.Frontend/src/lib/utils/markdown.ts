@@ -309,4 +309,46 @@ export function renderDocument(
   return resolveImages(clean, options.image);
 }
 
+// --- Surfaces (docs/features/surfaces.md) ---
+//
+// A surface's markdown comes from a program, not from the user: held to the document rules, and
+// stricter still. Raw HTML is never markup — it renders as the text it is (a program that wants
+// HTML posts a sandboxed `frame`) — no image loads, and heading ids are not emitted, so two
+// surfaces on one page cannot collide or be targeted.
+
+const surfaceMarked = new Marked(
+  {
+    gfm: true,
+    breaks: false,
+    renderer: {
+      html({ text }) {
+        return escapeHtml(text);
+      },
+      code({ text, lang }) {
+        const encoded = btoa(unescape(encodeURIComponent(text)));
+        const langLabel = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '';
+        return `<div class="code-block">
+          <div class="code-toolbar">
+            ${langLabel}
+            <button class="code-btn" data-action="copy" data-code="${encoded}">Copy</button>
+          </div>
+          <pre><code>${escapeHtml(text)}</code></pre>
+        </div>`;
+      },
+      checkbox({ checked }) {
+        return `<span class="task-box${checked ? ' checked' : ''}" role="img" aria-label="${checked ? 'done' : 'not done'}">${checked ? '\u2611' : '\u2610'}</span> `;
+      },
+    },
+  },
+  { extensions: [mathDisplayExtension, mathInlineExtension] },
+);
+
+/** Render a surface's markdown to sanitized HTML; escaped source when it cannot be proven clean. */
+export function renderSurfaceMarkdown(content: string): string {
+  const html = surfaceMarked.parse(content, { async: false }) as string;
+  const clean = sanitizeDocument(html);
+  if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
+  return resolveImages(clean, undefined).html;
+}
+
 export { decodeCode, handleMarkdownClick } from './markdown-actions';
