@@ -6,8 +6,9 @@
  * touches the index, a ref, HEAD's log and the objects in one burst — costs one refresh.
  *
  * Limits: the watch is non-recursive, so an edit in a subdirectory of the worktree is not seen
- * until something under `.git` moves (staging it does). A panel bound to a subdirectory, or to a
- * linked worktree whose `.git` is a file, gets no `.git` watch and keeps refreshing by hand (R).
+ * until something under `.git` moves (staging it does). A panel's repoPath is the worktree root
+ * (Resolve-BeagleGitRepoPath), but in a linked worktree `.git` is a file, not a directory: there
+ * only the root is watched, and HEAD/index/ref moves wait for a manual refresh (R).
  */
 import { untrack } from 'svelte';
 import { on } from '$lib/stores/messages';
