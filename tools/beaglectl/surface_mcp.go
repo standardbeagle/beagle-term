@@ -282,22 +282,31 @@ func surfaceMCPTools() []mcpTool {
 					wait = 600
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					// Drain anything already queued for this id, so an old press cannot answer a new question.
-					if _, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id}); err != nil {
-						return "", errors.New(msgRefusalText(err))
-					}
-					if _, err := c.Call("surface.post", params); err != nil {
-						return "", errors.New(msgRefusalText(err))
-					}
-					r, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id, "waitMs": int(wait * 1000)})
+					r, err := askSurface(c, self, id, params, wait)
 					if err != nil {
-						return "", errors.New(msgRefusalText(err))
+						return "", err
 					}
 					return askAnswer(r)
 				})
 			},
 		},
 	}
+}
+
+// askSurface posts a question and waits for its answer: it first drains what is already queued for
+// the id, so an old press cannot answer a new question. Returns the raw surface.waitEvent reply.
+func askSurface(c caller, self, id string, params map[string]any, waitSeconds float64) (json.RawMessage, error) {
+	if _, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id}); err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	if _, err := c.Call("surface.post", params); err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	r, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id, "waitMs": int(waitSeconds * 1000)})
+	if err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	return r, nil
 }
 
 // askAnswer turns a surface.waitEvent reply into surface_ask's {answer, values}.
