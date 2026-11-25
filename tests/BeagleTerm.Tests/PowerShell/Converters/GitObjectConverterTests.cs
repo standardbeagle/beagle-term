@@ -397,6 +397,61 @@ public class GitObjectConverterTests
         Assert.Equal("Git DAG", result.DisplayName);
     }
 
+    /// <summary>
+    /// The graph panel reads <c>Nodes[i].Refs</c>, <c>.Parents</c>, <c>.Column</c>. The table
+    /// conversion turned each node into its <c>@{Hash=…}</c> string and kept ten of them, so every
+    /// node's Refs was undefined in the widget and the panel never rendered (Show-GitDag "spinning").
+    /// </summary>
+    [Fact]
+    public void TryConvert_GitDag_KeepsEveryNodeAsAnObject()
+    {
+        var nodes = new List<PSObject>();
+        for (var i = 0; i < 30; i++)
+        {
+            var node = new PSObject();
+            node.Properties.Add(new PSNoteProperty("Hash", $"h{i}"));
+            node.Properties.Add(new PSNoteProperty("Parents", new List<string> { $"h{i + 1}" }));
+            node.Properties.Add(new PSNoteProperty("Refs", i == 0 ? new List<string> { "HEAD -> main" } : new List<string>()));
+            node.Properties.Add(new PSNoteProperty("Column", 0));
+            nodes.Add(node);
+        }
+        var dag = new PSObject();
+        dag.Properties.Add(new PSNoteProperty("RepoPath", "/repo"));
+        dag.Properties.Add(new PSNoteProperty("Nodes", nodes.ToArray()));
+        dag.Properties.Add(new PSNoteProperty("MaxColumns", 1));
+        dag.TypeNames.Insert(0, "BeagleGitDag");
+
+        var result = _sut.TryConvert(dag);
+
+        Assert.NotNull(result);
+        Assert.Equal("/repo", result.Properties["RepoPath"]);
+        var converted = Assert.IsType<List<object?>>(result.Properties["Nodes"]);
+        Assert.Equal(30, converted.Count);
+        var first = Assert.IsType<Dictionary<string, object?>>(converted[0]);
+        Assert.Equal("h0", first["Hash"]);
+        Assert.Equal(0, first["Column"]);
+        Assert.Equal(new List<object?> { "h1" }, first["Parents"]);
+        Assert.Equal(new List<object?> { "HEAD -> main" }, first["Refs"]);
+        var last = Assert.IsType<Dictionary<string, object?>>(converted[29]);
+        Assert.Empty(Assert.IsType<List<object?>>(last["Refs"]));
+    }
+
+    [Fact]
+    public void TryConvert_TableKind_StillFlattensNestedValuesForItsCells()
+    {
+        var inner = new PSObject();
+        inner.Properties.Add(new PSNoteProperty("k", "v"));
+        var commit = new PSObject();
+        commit.Properties.Add(new PSNoteProperty("ShortHash", "abc"));
+        commit.Properties.Add(new PSNoteProperty("Nested", inner));
+        commit.TypeNames.Insert(0, "BeagleGitCommit");
+
+        var result = _sut.TryConvert(commit);
+
+        Assert.NotNull(result);
+        Assert.IsType<string>(result.Properties["Nested"]);
+    }
+
     // ---- GitBisect ----
 
     [Fact]

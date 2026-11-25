@@ -105,7 +105,8 @@ internal static class ObjectTypeConverterHelpers
         List<string> columnValues,
         string? path = null,
         bool isExpandable = false,
-        List<ObjectAction>? actions = null)
+        List<ObjectAction>? actions = null,
+        bool structuredPayload = false)
     {
         return new ObjectData
         {
@@ -113,7 +114,9 @@ internal static class ObjectTypeConverterHelpers
             TypeName = psObject.TypeNames.FirstOrDefault() ?? "PSCustomObject",
             DisplayName = displayName,
             Kind = kind,
-            Properties = ExtractProperties(psObject),
+            // A panel widget reads its payload's structure; a table row (and a per-row widget such
+            // as fileGrid, which only reads scalars) reads cells — see ExtractWidgetProperties.
+            Properties = structuredPayload ? ExtractWidgetProperties(psObject) : ExtractProperties(psObject),
             Path = path,
             IsExpandable = isExpandable,
             Widget = widget,
@@ -267,6 +270,95 @@ internal static class ObjectTypeConverterHelpers
     }
 
     private const int MaxEnumeratedItems = 10;
+
+    /// <summary>
+    /// A widget's payload, converted as DATA rather than as a table row. <see cref="ExtractProperties"/>
+    /// shapes a value for a cell — a nested object becomes its <c>@{k=v}</c> string, a list its first
+    /// ten items — and that is right for a table and wrong for a widget, which reads the structure:
+    /// <c>Show-GitDag</c>'s <c>Nodes</c> arrived as at most ten strings, every <c>node.Refs</c> was
+    /// undefined, and the commit graph never rendered. Here a PSCustomObject or dictionary stays an
+    /// object and a list keeps its items, both bounded so a pathological payload cannot balloon the
+    /// wire (<see cref="MaxWidgetDepth"/>, <see cref="MaxWidgetItems"/>).
+    /// </summary>
+    internal static Dictionary<string, object?> ExtractWidgetProperties(PSObject psObject, string? skip = null)
+    {
+        var props = new Dictionary<string, object?>();
+        foreach (var prop in psObject.Properties)
+        {
+            if (!prop.IsGettable || prop.Name.StartsWith("PS", StringComparison.Ordinal) || prop.Name == skip)
+                continue;
+            try
+            {
+                props[prop.Name] = ConvertWidgetValue(prop.Value, 1);
+            }
+            catch
+            {
+                props[prop.Name] = "<error reading value>";
+            }
+        }
+        return props;
+    }
+
+    internal const int MaxWidgetDepth = 8;
+    internal const int MaxWidgetItems = 10_000;
+
+    internal static object? ConvertWidgetValue(object? value, int depth)
+    {
+        if (value is PSObject ps)
+        {
+            if (ps.BaseObject is PSCustomObject)
+                return depth >= MaxWidgetDepth ? ps.ToString() : WidgetObject(ps, depth);
+            value = ps.BaseObject;
+        }
+
+        switch (value)
+        {
+            case null or string or bool or int or long or double or float or decimal:
+                return value;
+            case System.Collections.IDictionary dict when depth < MaxWidgetDepth:
+            {
+                var map = new Dictionary<string, object?>();
+                foreach (System.Collections.DictionaryEntry entry in dict)
+                {
+                    if (map.Count == MaxWidgetItems) break;
+                    map[entry.Key.ToString() ?? ""] = ConvertWidgetValue(entry.Value, depth + 1);
+                }
+                return map;
+            }
+            case System.Collections.IEnumerable items when depth < MaxWidgetDepth:
+            {
+                var list = new List<object?>();
+                foreach (var item in items)
+                {
+                    if (list.Count == MaxWidgetItems) break;
+                    list.Add(ConvertWidgetValue(item, depth + 1));
+                }
+                return list;
+            }
+            default:
+                // Dates, enums, spans and anything else: the same text a table cell gets.
+                return ConvertPropertyValue(value);
+        }
+    }
+
+    private static Dictionary<string, object?> WidgetObject(PSObject ps, int depth)
+    {
+        var map = new Dictionary<string, object?>();
+        foreach (var prop in ps.Properties)
+        {
+            if (!prop.IsGettable || prop.Name.StartsWith("PS", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                map[prop.Name] = ConvertWidgetValue(prop.Value, depth + 1);
+            }
+            catch
+            {
+                map[prop.Name] = "<error reading value>";
+            }
+        }
+        return map;
+    }
 
     /// <summary>
     /// Returns the first non-null, non-whitespace candidate, or "" when every candidate is empty.

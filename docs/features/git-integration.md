@@ -7,157 +7,159 @@ sidebar_position: 3
 
 # Git Integration
 
-BeagleTerm provides rich git integration with interactive widgets for common git operations.
+BeagleTerm's git integration is a set of PowerShell functions that return typed objects instead
+of text. Some of those objects open interactive **panels** (status, commit graph, blame, bisect,
+conflicts); the rest render as rich tables you can pipe like any other PowerShell objects.
 
-## Rich Git Status
+Plain `git` is untouched: `git status`, `git log` and friends run the real git and print its
+text. To get the rich view, call the function — `Get-GitStatus`, not `git status`.
 
-The `git status` command displays a rich widget with:
+The functions run in whichever session you type them into — local, WSL or SSH — against the
+repository in the current directory, on the host that owns it.
 
-- Current branch name
-- Staged/unstaged/untracked file counts
-- Ahead/behind status relative to remote
-- Commit preview
+## Panels
 
-```powershell
-PS> git status
+These five open an interactive panel. A panel is bound to the repository it was spawned from:
+`Get-GitStatus`, `cd ../other-repo`, `Get-GitStatus` gives two panels, each still reporting on its
+own repository. A panel survives a page reload (the status, bisect and conflict panels re-read
+their repository when they come back).
 
-┌────────────────────────────────────────────────────┐
-│  Branch: main  ↑3 ↓1  ○  ●◐  [Sync]                │
-├────────────────────────────────────────────────────┤
-│  Staged (1)                                         │
-│  + M src/App.ts    Modified                         │
-├────────────────────────────────────────────────────┤
-│  Unstaged (3)                                       │
-│  M src/config.kdl  Modified                          │
-│  D  docs/old.md    Deleted                           │
-│  ?? src/new/       Untracked                        │
-└────────────────────────────────────────────────────┘
-```
+| Function | Panel |
+|---|---|
+| `Get-GitStatus` | Working-tree status |
+| `Show-GitDag [-Count <n>] [-All]` | Commit graph |
+| `Get-GitBlame -Path <file> [-StartLine <n>] [-EndLine <n>]` | Line-by-line blame |
+| `Start-GitBisect` / `Step-GitBisect` / `Get-GitBisectStatus` | Bisect session |
+| `Get-GitMergeState` | Merge / rebase / cherry-pick conflicts |
 
-## Git Commands
+### Status — `Get-GitStatus`
 
-### Branch Management
+Branch, ahead/behind counts, and staged, unstaged and untracked files. From the panel you can:
 
-```powershell
-# List branches with rich output
-git branch
-
-# Create and switch to new branch
-git checkout -b feature/new-widget
-
-# Delete branch
-git branch -d feature/old
-```
-
-### Interactive Branch Widget
+- stage and unstage files, or single hunks of a file's diff;
+- view a file's diff;
+- write and make a commit;
+- fetch, pull and push;
+- browse branches and recent commits, and open a commit's details.
 
 ```powershell
-# Opens interactive branch manager
-git branch --interactive
-
-# Features:
-# - Visual branch tree
-# - Branch comparison
-# - Quick actions (checkout, delete, merge)
+PS> Get-GitStatus
 ```
 
-### Git Blame
+### Commit graph — `Show-GitDag`
+
+The last `-Count` commits (default 50) of the current branch, or of every ref with `-All`, drawn
+as a graph with branch and tag labels. Click a commit for its details and changed files;
+shift-click a second commit to select the range between them and see its totals; collapse a
+merge's side branch to shorten the graph.
 
 ```powershell
-# Show blame for a file
-git blame src/App.ts
-
-# Opens rich blame widget with:
-# - Line-by-line commit info
-# - Author avatars
-# - Commit message preview
-# - Click to view full commit
+PS> Show-GitDag -Count 200 -All
 ```
 
-### Git DAG (Commit Graph)
+### Blame — `Get-GitBlame`
+
+Who last changed each line of a file, optionally limited to a line range. Click a line's commit
+for its details.
 
 ```powershell
-# Show interactive commit graph
-git dag
-
-# Features:
-# - Visual branch/merge visualization
-# - Interactive commit details
-# - Search/filter commits
-# - Cherry-pick support
+PS> Get-GitBlame -Path src/App.ts -StartLine 40 -EndLine 80
 ```
 
-### Git Bisect
+### Bisect — `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus`, `Stop-GitBisect`
 
 ```powershell
-# Start interactive bisect
-git bisect start
-
-# Mark good/bad commits
-git bisect good HEAD~10
-git bisect bad HEAD
-
-# BeagleTerm widget shows:
-# - Current commit being tested
-# - Progress indicator
-# - Quick actions (good/bad/skip)
+PS> Start-GitBisect -Bad HEAD -Good v1.2.0
+PS> Step-GitBisect -Good        # or -Bad, or -Skip
+PS> Get-GitBisectStatus         # reopen the panel for a bisect in progress
+PS> Stop-GitBisect              # git bisect reset
 ```
 
-### Git Stash
+The panel shows the commit under test and how many steps remain, and has Good / Bad / Skip /
+Reset buttons that do the same as `Step-GitBisect` and `Stop-GitBisect`.
+
+### Conflicts — `Get-GitMergeState`
+
+Whether a merge, rebase or cherry-pick is in progress, and its conflicted files. From the panel you
+can view each conflicted file, take ours or theirs, mark a file resolved, and continue, skip or
+abort the operation (and edit the todo list of an interactive rebase).
 
 ```powershell
-# List stashes
-git stash list
-
-# Opens rich stash widget with:
-# - Stash content preview
-# - Apply/Drop/Show actions
-# - Branch comparison
+PS> Merge-Git -Branch feature/x
+PS> Get-GitMergeState
 ```
 
-### Git Tags
+## Functions that return tables
+
+Each of these returns typed objects (rendered as a rich table) or performs the operation and
+reports its result.
+
+### History and diffs
+
+| Function | Parameters |
+|---|---|
+| `Get-GitLog` | `-Count` (25), `-Path`, `-Author`, `-Since`, `-Until`, `-Branch` |
+| `Get-GitDiff` | `-Staged`, `-Path`, `-From`, `-To` |
+| `Get-GitReflog` | `-Count` (50) |
+
+### Branches and remotes
+
+| Function | Parameters |
+|---|---|
+| `Get-GitBranch` | `-All` (include remote branches) |
+| `New-GitBranch` | `-Name`, `-StartPoint` |
+| `Switch-GitBranch` | `-Name` |
+| `Remove-GitBranch` | `-Name`, `-Force` |
+| `Get-GitRemote` | |
+| `Fetch-Git` | `-Remote`, `-Prune` |
+| `Pull-Git` | `-Remote`, `-Branch`, `-Rebase` |
+| `Push-Git` | `-Remote`, `-Branch`, `-SetUpstream` |
+
+### Staging and committing
+
+| Function | Parameters |
+|---|---|
+| `Add-GitFile` | `-Path` (one or more; accepts pipeline input) |
+| `Remove-GitStaged` | `-Path` (one or more; accepts pipeline input) — unstages |
+| `New-GitCommit` | `-Message`, `-Amend` |
 
 ```powershell
-# List tags
-git tag
-
-# Tag management widget with:
-# - Tag annotations
-# - Tag comparison
-# - Delete/Create actions
+PS> Get-ChildItem *.md | Add-GitFile
+PS> New-GitCommit -Message "docs: refresh"
 ```
 
-### Git Reflog
+### Stash
 
-```powershell
-# View reflog
-git reflog
+| Function | Parameters |
+|---|---|
+| `Get-GitStash` | |
+| `Push-GitStash` | `-Message`, `-IncludeUntracked` |
+| `Pop-GitStash` | `-Index` (0) |
+| `Apply-GitStash` | `-Index` (0) |
+| `Remove-GitStash` | `-Index` |
 
-# Interactive reflog with:
-# - Action visualization
-# - Recovery options
-# - SHA copying
-```
+### Tags
 
-## Technical Implementation
+| Function | Parameters |
+|---|---|
+| `Get-GitTag` | |
+| `New-GitTag` | `-Name`, `-Message` (annotated when given), `-Hash` |
+| `Remove-GitTag` | `-Name` |
 
-```
-┌─────────────────────────────────────────────────────┐
-│            Git Service (.NET Backend)                │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ GitExecutor │  │ GitParser   │  │ GitTypes    │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│              Widget System                          │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ GitStatus   │  │ GitDag      │  │ GitBlame    │  │
-│  │ Widget      │  │ Widget      │  │ Widget      │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│            Frontend Components                      │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ CommitGraph │  │ FileDiff    │  │ BranchTree  │  │
-│  │ Visualizer  │  │ Viewer      │  │ Navigator   │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-└─────────────────────────────────────────────────────┘
-```
+### Merge and rebase
+
+| Function | Parameters |
+|---|---|
+| `Merge-Git` | `-Branch`, `-NoFf`, `-Squash` |
+| `Continue-GitMerge` / `Abort-GitMerge` | |
+| `Start-GitRebase` | `-Onto`, `-Interactive` |
+| `Continue-GitRebase` / `Skip-GitRebase` / `Abort-GitRebase` | |
+
+## How it works
+
+The functions are defined in `src/BeagleTerm.Core/PowerShell/Scripts/GitFunctions.ps1` and call
+the .NET git service (`src/BeagleTerm.Services/Git/`), which runs `git` and parses its porcelain
+output. Each object carries a `RepoPath` (the worktree root) and, for the five panel kinds, the
+widget it opens. A panel's own actions go back to the session server as `git:*` requests
+(`GitClient` in `src/BeagleTerm.Frontend/src/lib/stores/git.ts`), addressed to the session and
+repository the panel was spawned from — never to whichever session happens to be focused.

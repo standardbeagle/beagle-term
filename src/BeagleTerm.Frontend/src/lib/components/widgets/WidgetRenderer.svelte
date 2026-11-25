@@ -105,6 +105,21 @@
 
 </script>
 
+<!--
+  The boundary is repeated INSIDE each {#await}'s then-branch. A widget that threw while rendering
+  there was not caught by the outer boundary: the block stayed on its pending branch, so a payload
+  the widget could not read showed as "Loading widget..." spinning forever (Show-GitDag, while the
+  daemon flattened its nodes to strings). Inside, the same throw shows the render error.
+-->
+{#snippet renderError(error: Error, reset: () => void)}
+  <div class="widget-render-error">
+    <span class="error-label">Widget render error ({widget.kind})</span>
+    <pre class="error-detail">{error.message}</pre>
+    <pre class="error-data">{JSON.stringify(widget.data, null, 2)}</pre>
+    <button type="button" class="error-retry" onclick={reset}>Retry</button>
+  </div>
+{/snippet}
+
 <ErrorBoundary>
   {#snippet fallback(error, reset)}
     <div class="widget-render-error">
@@ -121,7 +136,9 @@
         <span class="loading-label">Loading widget...</span>
       </div>
     {:then WidgetComp}
-      <WidgetComp data={widget.data} client={client!} {connected} {onData} />
+      <ErrorBoundary fallback={renderError}>
+        <WidgetComp data={widget.data} client={client!} {connected} {onData} />
+      </ErrorBoundary>
     {:catch err}
       <div class="widget-load-error">
         <span class="error-label">Failed to load widget ({widget.kind})</span>
@@ -135,7 +152,9 @@
         <span class="loading-label">Loading widget...</span>
       </div>
     {:then WidgetComp}
-      <WidgetComp data={widget.data} />
+      <ErrorBoundary fallback={renderError}>
+        <WidgetComp data={widget.data} />
+      </ErrorBoundary>
     {:catch err}
       <div class="widget-load-error">
         <span class="error-label">Failed to load widget ({widget.kind})</span>

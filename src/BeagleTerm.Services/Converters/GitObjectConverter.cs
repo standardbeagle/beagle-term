@@ -16,7 +16,10 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
         var (columns, columnValues) = GetTableColumns(psObject, kind.Value);
         var actions = GetActions(kind.Value);
 
-        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues, actions: actions);
+        // The five panel kinds carry nested data (a graph's nodes, a blame's lines, a status's files),
+        // which the table conversion flattens to strings.
+        return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues, actions: actions,
+            structuredPayload: widget != null);
     }
 
     private static (ObjectKind? kind, string? widget) GetObjectKind(PSObject psObject)
