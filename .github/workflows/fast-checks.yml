@@ -38,7 +38,7 @@ on:
 
 jobs:
   gate:
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox); only macOS uses hosted minutes
     timeout-minutes: 15
 
     steps:

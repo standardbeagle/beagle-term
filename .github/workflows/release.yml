@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox); only macOS uses hosted minutes
     timeout-minutes: 60
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases

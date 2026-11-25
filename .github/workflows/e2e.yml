@@ -29,16 +29,20 @@ jobs:
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
   smoke:
     name: smoke (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 15
     continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Windows runs on basebox's own runner (win-basebox); only macOS uses hosted minutes.
+          # `os` stays the leg's name (the job title and the report artifact are named by it).
           - os: windows-latest
+            runner: '["self-hosted", "Windows", "X64"]'
             advisory: false
           - os: macos-latest
+            runner: '"macos-latest"'
             advisory: false
 
     steps:
@@ -110,7 +114,7 @@ jobs:
   playwright:
     if: github.event_name == 'workflow_dispatch'
     needs: smoke
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox)
     timeout-minutes: 120
 
     steps:
