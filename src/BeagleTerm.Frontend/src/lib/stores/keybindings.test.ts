@@ -143,7 +143,7 @@ describe('keybindings — KEYMAP integrity', () => {
       return `${m.c ? 'c' : ''}${m.s ? 's' : ''}${m.a ? 'a' : ''}${m.mm ? 'm' : ''}:${key}`;
     };
 
-    for (const context of ['global', 'tree', 'rail'] as const) {
+    for (const context of ['global', 'tree', 'rail', 'git'] as const) {
       const seen = new Map<string, string>();
       for (const b of KEYMAP[context]) {
         const s = sig(b.keys);
@@ -194,5 +194,33 @@ describe('keybindings — the rail context (spec §5.1)', () => {
 
   it('lists no swallowed key in the help overlay', () => {
     expect(keybindingsStore.getRailBindings().some((b) => b.action === 'rail:consume')).toBe(false);
+  });
+});
+
+describe('keybindings — the git panel context', () => {
+  const withTarget = (key: string, target: unknown, extra: Record<string, unknown> = {}) =>
+    ({ ...kev({ key }), target, repeat: false, ...extra }) as unknown as KeyboardEvent;
+
+  it('maps the bare keys on the panel itself', () => {
+    expect(keybindingsStore.matchGitAction(withTarget('r', { tagName: 'DIV' }))).toBe('git:refresh');
+    expect(keybindingsStore.matchGitAction(withTarget('4', { tagName: 'BUTTON' }))).toBe('git:tab-stash');
+    expect(keybindingsStore.matchGitAction(withTarget('p', { tagName: 'DIV' }))).toBe('git:push');
+  });
+
+  it('never acts while typing in a field of the panel', () => {
+    expect(keybindingsStore.matchGitAction(withTarget('p', { tagName: 'TEXTAREA' }))).toBeNull();
+    expect(keybindingsStore.matchGitAction(withTarget('a', { tagName: 'INPUT', type: 'text' }))).toBeNull();
+    expect(keybindingsStore.matchGitAction(withTarget('a', { tagName: 'DIV', isContentEditable: true }))).toBeNull();
+    // A checkbox is not a text field: the keys still work from it.
+    expect(keybindingsStore.matchGitAction(withTarget('a', { tagName: 'INPUT', type: 'checkbox' }))).toBe('git:stage-all');
+  });
+
+  it('ignores modified and auto-repeated keys', () => {
+    expect(keybindingsStore.matchGitAction(withTarget('p', { tagName: 'DIV' }, { ctrlKey: true }))).toBeNull();
+    expect(keybindingsStore.matchGitAction(withTarget('p', { tagName: 'DIV' }, { repeat: true }))).toBeNull();
+  });
+
+  it('is listed for the help overlay', () => {
+    expect(keybindingsStore.getGitBindings().length).toBeGreaterThan(10);
   });
 });

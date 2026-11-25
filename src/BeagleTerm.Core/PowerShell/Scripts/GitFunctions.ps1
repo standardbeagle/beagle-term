@@ -519,6 +519,9 @@ function Show-GitDag {
             }
         })
         MaxColumns = $dag.MaxColumns
+        # The arguments, so a restored panel can ask git.dag for the same graph.
+        Count = $Count
+        All = $All.IsPresent
         __BeagleWidget = 'gitDag'
     }
     $obj
@@ -569,6 +572,9 @@ function Get-GitBlame {
             }
         })
         Authors = $blame.Authors
+        # The requested range (null = the whole file), so a restored panel re-asks git.blame for it.
+        StartLine = $startArg
+        EndLine = $endArg
     }
 }
 

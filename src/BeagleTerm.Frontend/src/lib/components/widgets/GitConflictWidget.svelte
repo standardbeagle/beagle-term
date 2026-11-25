@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import { refillOnChange } from './git-watch';
   import {
     parseConflicts,
     applyResolutions,
@@ -15,9 +16,19 @@
     connected?: boolean;
     /** Hand refreshed merge/rebase state back to the panel, which owns `data`. */
     onData?: (data: Record<string, unknown>) => void;
+    /** Re-derive on repository changes (off when another widget already watches). */
+    autoRefresh?: boolean;
   }
 
-  let { data, client, connected = true, onData }: Props = $props();
+  let { data, client, connected = true, onData, autoRefresh = true }: Props = $props();
+
+  // Follow the repository: re-derive this panel when HEAD, the index or a ref moves.
+  $effect(() => {
+    if (!connected || !autoRefresh || !onData) return;
+    const push = onData;
+    return refillOnChange('gitConflict', client, () => data, (next) => push(next));
+  });
+
 
   // Merge state from data
   const isMerging = $derived((data.IsMerging ?? data.isMerging ?? false) as boolean);

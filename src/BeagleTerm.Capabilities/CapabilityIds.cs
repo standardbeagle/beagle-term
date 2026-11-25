@@ -74,6 +74,7 @@ public static class GitCapabilityMethods
     public const string Fetch = "git.fetch";
     public const string Branches = "git.branches";
     public const string Log = "git.log";
+    public const string Dag = "git.dag";
     public const string MergeState = "git.mergeState";
     public const string RebaseState = "git.rebaseState";
     public const string ConflictFile = "git.conflictFile";

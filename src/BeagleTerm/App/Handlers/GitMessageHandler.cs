@@ -24,6 +24,7 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:statusRefresh"] = GitCapabilityMethods.Status,
             ["git:diff"] = GitCapabilityMethods.Diff,
             ["git:blame"] = GitCapabilityMethods.Blame,
+            ["git:dag"] = GitCapabilityMethods.Dag,
             ["git:stash:list"] = GitCapabilityMethods.StashList,
             ["git:stash:show"] = GitCapabilityMethods.StashShow,
             ["git:stash:push"] = GitCapabilityMethods.StashPush,

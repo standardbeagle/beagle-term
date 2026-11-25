@@ -7,157 +7,174 @@ sidebar_position: 3
 
 # Git Integration
 
-BeagleTerm provides rich git integration with interactive widgets for common git operations.
+BeagleTerm's shell has git commands that return objects, not text. Five of those objects open a
+**widget panel**: a live view next to your terminals that stays bound to the repository it came
+from and lets you act on that repository.
 
-## Rich Git Status
+## Commands that open a panel
 
-The `git status` command displays a rich widget with:
+| Command | Panel | What it shows |
+|---|---|---|
+| `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags and Reflog tabs |
+| `Show-GitDag [-Count 50] [-All]` | Commit graph | The last `Count` commits of HEAD (or of every ref with `-All`) as a lane graph, with commit details and range selection |
+| `Get-GitBlame <path> [-StartLine n] [-EndLine m]` | Blame | Authorship line by line, with author totals |
+| `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus` | Bisect | The commit under test, progress, and good, bad and skip actions |
+| `Get-GitMergeState` | Conflicts | A merge, rebase or cherry-pick in progress, each conflicted file, and resolve, continue and abort actions |
 
-- Current branch name
-- Staged/unstaged/untracked file counts
-- Ahead/behind status relative to remote
-- Commit preview
+The other commands return plain objects you can pipe, filter and format. They include
+`Get-GitLog`, `Get-GitBranch`, `New-GitBranch`, `Switch-GitBranch`, `Get-GitStash`, `Push-GitStash`,
+`Get-GitTag`, `New-GitTag`, `Get-GitReflog`, `Merge-Git` and `Start-GitRebase`.
 
-```powershell
-PS> git status
+### A panel is bound to one repository
 
-┌────────────────────────────────────────────────────┐
-│  Branch: main  ↑3 ↓1  ○  ●◐  [Sync]                │
-├────────────────────────────────────────────────────┤
-│  Staged (1)                                         │
-│  + M src/App.ts    Modified                         │
-├────────────────────────────────────────────────────┤
-│  Unstaged (3)                                       │
-│  M src/config.kdl  Modified                          │
-│  D  docs/old.md    Deleted                           │
-│  ?? src/new/       Untracked                        │
-└────────────────────────────────────────────────────┘
+A panel binds to the session and the **worktree root** it was produced in, and it stays there.
+Running the same command again in the same repository refreshes the existing panel. Running it
+after a `cd` into another repository opens a second panel. A panel never silently follows your
+working directory.
+
+There are two ways to stop a panel:
+
+- **Disconnect** freezes it. The view stays on screen but stops querying the repository.
+  Reconnect picks up where it left off.
+- **Close** removes it.
+
+## The git status panel
+
+The panel has six tabs. Number keys `1` to `6` switch between them when the panel has focus.
+
+- **Changes:**
+  - Stage or unstage a file, a single hunk, or everything.
+  - View the diff for a file.
+  - Write a commit message and commit.
+  - Fetch (with prune), pull and push from the header.
+- **Log:** the last 15 commits. Click one to expand it and see its files and statistics. Each
+  commit has three actions:
+  - **Cherry-pick** applies the commit to the current branch.
+  - **Tag…** opens the Tags tab set to tag this commit.
+  - **Branch here…** opens the new-branch form with this commit as its start point.
+- **Branches:**
+  - Local branches, plus remote ones when **Remote** is ticked.
+  - **+ New branch** creates a branch from HEAD or from any start point you type.
+  - Each branch other than the current one has **Merge** (merge it into the current branch) and
+    **Rebase onto** (rebase the current branch onto it).
+- **Stash:**
+  - Stash the working tree, with an optional message and optionally including untracked files.
+  - Each stash has **Pop**, **Apply** and **Drop**.
+- **Tags:**
+  - Create a tag at HEAD, or at the commit you picked from the Log. Adding a message makes it an
+    annotated tag.
+  - **Delete** a tag.
+- **Reflog:**
+  - The last 50 moves of HEAD.
+  - **Branch here** recovers a lost commit by creating a branch at it.
+
+Branch and tag names are checked as you type, against the same rules as `git check-ref-format`.
+
+### Confirmation
+
+Some actions change history or throw work away, so they need a second press. The first press
+changes the button to **Confirm …**, and a second press within four seconds runs the action.
+These actions are:
+
+- Merge
+- Rebase onto
+- Cherry-pick
+- Stash Drop
+- Tag Delete
+
+### Conflicts take over
+
+A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
+reloads the merge state, and the conflict view opens in a banner at the top of the panel. From
+there you resolve each file (ours, theirs, or edited) and then continue or abort.
+
+### Keys
+
+These keys work while the panel or one of its buttons has focus. They never fire inside the
+panel's text fields (the commit message, branch name and tag name), so typing there is just
+typing. They are also listed in the F1 help under **Git panel**.
+
+| Key | Action |
+|---|---|
+| `1`–`6` | Changes, Log, Branches, Stash, Tags, Reflog |
+| `R` | Refresh the status and the open tab |
+| `F` / `L` / `P` | Fetch / Pull / Push |
+| `A` / `U` | Stage everything / Unstage everything |
+| `C` | Go to the commit message |
+| `S` | Stash the working tree |
+| `B` | New branch |
+
+## Panels follow the repository
+
+An open panel refreshes itself when the repository changes, whatever made the change: the panel,
+a terminal, an editor or another agent. Each panel watches four directories:
+
+- the worktree root
+- `.git` (HEAD, the index, and MERGE_HEAD and its siblings)
+- `.git/refs/heads`
+- `.git/refs/tags`
+
+Refreshes are paced so they don't pile up:
+
+- A burst of changes, such as a commit, waits 300 ms and then causes one refresh.
+- Refreshes run at most once a second and never overlap.
+- Changes to `*.lock` files, `objects` and `logs` are ignored.
+
+What a refresh does depends on the panel:
+
+- The status panel re-reads the status, the conflicts and whichever tab is open.
+- The graph, blame, bisect and conflict panels re-run the call that produced their contents.
+
+The watches are not recursive. An edit to a file inside a subdirectory shows up once something
+under `.git` moves, for example when you stage it. In a linked worktree, `.git` is a file rather
+than a directory, so only the worktree root is watched and you refresh by hand with `R`.
+
+## Panels survive a restart
+
+A desktop's layout stores each panel's binding, and never its contents, because the contents
+would be out of date by the time anyone saw them again. When the layout is restored, each panel
+fetches its contents fresh:
+
+| Panel | Refilled by | Stored arguments |
+|---|---|---|
+| Status | `git:statusRefresh` | none |
+| Bisect | `git:bisect:status` | none |
+| Conflicts | `git:mergeState` | none |
+| Commit graph | `git:dag` | `count`, `all` |
+| Blame | `git:blame` | `path`, `startLine`, `endLine` |
+
+A blame object that names no file can't be refilled, so it is not stored. A panel you
+disconnected comes back disconnected.
+
+## How it fits together
+
+```
+ PowerShell (GitFunctions.ps1)            Frontend (src/lib)
+ Get-GitStatus, Show-GitDag, ...  ──▶  object with RepoPath + widget kind
+                                         │
+                                         ▼
+                                  widget panel (stores/widget-panels)
+                                    GitClient bound to (session, repoPath)
+                                         │  git:* message
+                                         ▼
+ GUI  GitMessageHandler  ──JSON-RPC──▶  daemon GitRpcHandler (git.*)  ──▶  git
 ```
 
-## Git Commands
+- **PowerShell objects:** `Resolve-BeagleGitRepoPath` sets each object's `RepoPath` to the
+  worktree root.
+- **Frontend calls:** every widget call goes through the panel's `GitClient`
+  (`stores/git.ts`). It adds `sessionId` and `cwd`, and it does nothing while the panel is
+  disconnected.
+- **GUI forwarding:** `GitMessageHandler` forwards each `git:*` message to the daemon method
+  `git.*` and replies with `<message>:result`. Two messages reply differently:
+  `git:commitDetail` replies with `git:commitDetailData`, and every `git:bisect:*` message replies
+  with `git:bisect:result`.
+- **Daemon checks:** the daemon resolves `cwd` to its worktree root and checks every path and
+  ref argument before git runs.
+- **Code:** the pure helpers have their own modules and tests:
 
-### Branch Management
-
-```powershell
-# List branches with rich output
-git branch
-
-# Create and switch to new branch
-git checkout -b feature/new-widget
-
-# Delete branch
-git branch -d feature/old
-```
-
-### Interactive Branch Widget
-
-```powershell
-# Opens interactive branch manager
-git branch --interactive
-
-# Features:
-# - Visual branch tree
-# - Branch comparison
-# - Quick actions (checkout, delete, merge)
-```
-
-### Git Blame
-
-```powershell
-# Show blame for a file
-git blame src/App.ts
-
-# Opens rich blame widget with:
-# - Line-by-line commit info
-# - Author avatars
-# - Commit message preview
-# - Click to view full commit
-```
-
-### Git DAG (Commit Graph)
-
-```powershell
-# Show interactive commit graph
-git dag
-
-# Features:
-# - Visual branch/merge visualization
-# - Interactive commit details
-# - Search/filter commits
-# - Cherry-pick support
-```
-
-### Git Bisect
-
-```powershell
-# Start interactive bisect
-git bisect start
-
-# Mark good/bad commits
-git bisect good HEAD~10
-git bisect bad HEAD
-
-# BeagleTerm widget shows:
-# - Current commit being tested
-# - Progress indicator
-# - Quick actions (good/bad/skip)
-```
-
-### Git Stash
-
-```powershell
-# List stashes
-git stash list
-
-# Opens rich stash widget with:
-# - Stash content preview
-# - Apply/Drop/Show actions
-# - Branch comparison
-```
-
-### Git Tags
-
-```powershell
-# List tags
-git tag
-
-# Tag management widget with:
-# - Tag annotations
-# - Tag comparison
-# - Delete/Create actions
-```
-
-### Git Reflog
-
-```powershell
-# View reflog
-git reflog
-
-# Interactive reflog with:
-# - Action visualization
-# - Recovery options
-# - SHA copying
-```
-
-## Technical Implementation
-
-```
-┌─────────────────────────────────────────────────────┐
-│            Git Service (.NET Backend)                │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ GitExecutor │  │ GitParser   │  │ GitTypes    │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│              Widget System                          │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ GitStatus   │  │ GitDag      │  │ GitBlame    │  │
-│  │ Widget      │  │ Widget      │  │ Widget      │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│            Frontend Components                      │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ CommitGraph │  │ FileDiff    │  │ BranchTree  │  │
-│  │ Visualizer  │  │ Viewer      │  │ Navigator   │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-└─────────────────────────────────────────────────────┘
-```
+  | Module | Holds |
+  |---|---|
+  | `components/widgets/git-ops.ts` | reply parsing, ref-name checks, merge/rebase/cherry-pick outcomes, the two-press confirmation |
+  | `components/widgets/git-watch.ts` | auto-refresh |
+  | `stores/widget-refill.ts` | restore |
