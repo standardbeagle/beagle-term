@@ -18,10 +18,13 @@
 
   interface Props {
     help: CommandHelpAtCursor;
+    /** Which side of the bar it opens on; the bar measures this (it can sit at the top). */
     placement?: 'above' | 'below';
+    /** The room on that side, in px. Unset, it falls back to a share of the viewport. */
+    maxHeight?: number;
     onDismiss?: () => void;
   }
-  let { help, placement = 'above', onDismiss }: Props = $props();
+  let { help, placement = 'above', maxHeight, onDismiss }: Props = $props();
 
   const command = $derived(help.command!);
   const current = $derived(currentParameter(help));
@@ -37,6 +40,8 @@
   data-testid="command-help"
   data-command={command.name}
   data-parameter={current?.name ?? ''}
+  data-placement={placement}
+  style:max-height={maxHeight != null ? `${maxHeight}px` : undefined}
 >
   <div class="header">
     <span class="name">{command.name}</span>

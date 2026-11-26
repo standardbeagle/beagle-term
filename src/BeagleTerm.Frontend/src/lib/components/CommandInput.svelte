@@ -7,7 +7,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
   import { getPlaceholder } from '$lib/utils/placeholder';
-  import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
+  import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
   import { fetchCommandHelp } from '$lib/stores/command-help';
@@ -17,6 +17,7 @@
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
@@ -236,8 +237,24 @@
     if (!desktopStore.inputBuffer.trim() && commandHelp) clearCommandHelp();
   });
 
+  // The popup measures for itself, like the list: the bar can sit at the top of the window
+  // (Settings → Command input position) or anywhere a split put it, so above is a preference,
+  // not a constant. Its limits differ from the list's (HELP_PLACEMENT_LIMITS).
+  let helpPlacement = $state<'above' | 'below'>('above');
+  let helpMaxHeight = $state(HELP_PLACEMENT_LIMITS.maxHeight);
+
+  function updateHelpPlacement() {
+    if (!rootElement) return;
+    const resolved = resolveDropdownPlacement(placementBounds(rootElement), HELP_PLACEMENT_LIMITS);
+    helpPlacement = resolved.placement;
+    helpMaxHeight = resolved.maxHeight;
+  }
+
   $effect(() => {
-    if (helpVisible) updateDropdownPlacement();
+    // Moving the bar (top/bottom) re-runs this: a reorder is not a resize, so no observer sees it.
+    void settingsStore.inputPosition;
+    if (!helpVisible || !rootElement) return;
+    return trackPlacement(updateHelpPlacement);
   });
 
   // The focuses nobody asked for — mount, session ready, command finished — never take the
@@ -661,38 +678,51 @@
   let dropdownPlacement = $state<'above' | 'below'>('above');
   let dropdownMaxHeight = $state(DEFAULT_PLACEMENT_LIMITS.maxHeight);
 
+  /**
+   * The row's edges within the box that clips what hangs off it. The terminal hides its
+   * overflow, so room the window has but the terminal does not would be cut off; the window
+   * is the fallback when the bar is mounted outside one.
+   */
+  function placementBounds(row: HTMLElement) {
+    const rect = row.getBoundingClientRect();
+    const clip = row.closest('.terminal')?.getBoundingClientRect();
+    const top = Math.max(0, clip?.top ?? 0);
+    const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
+    return { top: rect.top - top, bottom: rect.bottom - top, viewportHeight: bottom - top };
+  }
+
   function updateDropdownPlacement() {
     if (!rootElement) return;
-    const rect = rootElement.getBoundingClientRect();
-    const resolved = resolveDropdownPlacement({
-      top: rect.top,
-      bottom: rect.bottom,
-      viewportHeight: window.innerHeight,
-    });
+    const resolved = resolveDropdownPlacement(placementBounds(rootElement));
     dropdownPlacement = resolved.placement;
     dropdownMaxHeight = resolved.maxHeight;
   }
 
-  $effect(() => {
-    // Re-measure while the list is open. Reading both here is what subscribes the effect.
-    if (!showDropdown || completions.length <= 1 || !rootElement) return;
-
-    updateDropdownPlacement();
-
-    const remeasure = () => updateDropdownPlacement();
-    window.addEventListener('resize', remeasure);
+  /** Measures now and again whenever the row could have moved; returns the teardown. */
+  function trackPlacement(measure: () => void): () => void {
+    measure();
+    if (!rootElement) return () => {};
+    window.addEventListener('resize', measure);
     // Capture phase: the row can be moved by any scrolling ancestor, not just the window.
-    window.addEventListener('scroll', remeasure, true);
+    window.addEventListener('scroll', measure, true);
     // The input itself grows with wrapped lines, and panes resize without a window resize.
-    const observer = new ResizeObserver(remeasure);
+    const observer = new ResizeObserver(() => measure());
     observer.observe(rootElement);
     observer.observe(document.documentElement);
-
     return () => {
-      window.removeEventListener('resize', remeasure);
-      window.removeEventListener('scroll', remeasure, true);
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
       observer.disconnect();
     };
+  }
+
+  $effect(() => {
+    // Re-measure while the list is open. Reading these here is what subscribes the effect;
+    // the bar's position too, since moving it top/bottom resizes nothing.
+    void settingsStore.inputPosition;
+    if (!(showDropdown && completions.length > 1) && ghostCompletions.length <= 1) return;
+    if (!rootElement) return;
+    return trackPlacement(updateDropdownPlacement);
   });
 
   function scrollSelectedIntoView() {
@@ -939,7 +969,8 @@
   {#if helpVisible && commandHelp}
     <CommandHelpPopup
       help={commandHelp}
-      placement={dropdownPlacement === 'below' ? 'below' : 'above'}
+      placement={helpPlacement}
+      maxHeight={helpMaxHeight}
       onDismiss={dismissCommandHelp}
     />
   {/if}

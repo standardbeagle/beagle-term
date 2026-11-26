@@ -132,3 +132,46 @@ test('the help popup describes the command and the parameter being typed', async
   await ta.press('F1');
   await expect(popup).toBeVisible({ timeout: 10_000 });
 });
+
+for (const position of ['bottom', 'top'] as const) {
+  test(`the help popup opens on the roomy side of a command bar at the ${position}`, async ({ localPage: page }) => {
+    // Settings → Command input position moves the bar; the popup has to measure, not assume
+    // "above" — above a bar at the top of the window is off-screen.
+    const setPosition = (value: 'top' | 'bottom') => page.evaluate(async (v) => {
+      const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as {
+        settingsStore: { setInputPosition(v: 'top' | 'bottom'): void };
+      };
+      m.settingsStore.setInputPosition(v);
+    }, value);
+
+    await setPosition(position);
+    try {
+      const ta = textarea(page);
+      await ta.click();
+      await ta.pressSequentially('Get-ChildItem -Pat', { delay: 20 });
+      const popup = page.locator('.desktop-content:not(.hidden) [data-testid="command-help"]');
+      await expect(popup).toBeVisible({ timeout: 15_000 });
+
+      const p = (await popup.boundingBox())!;
+      const t = (await ta.boundingBox())!;
+      const viewport = page.viewportSize()!;
+      // Measured within the terminal, which clips: a bar at its top has no room above at all.
+      const placement = await popup.getAttribute('data-placement');
+      expect(placement).toBe(position === 'top' ? 'below' : 'above');
+      // Never over the line being typed, on whichever side it took.
+      if (placement === 'below') expect(p.y).toBeGreaterThanOrEqual(t.y + t.height - 1);
+      else expect(p.y + p.height).toBeLessThanOrEqual(t.y + 1);
+      // Wholly on screen, whichever side it took.
+      expect(p.y).toBeGreaterThanOrEqual(0);
+      expect(p.y + p.height).toBeLessThanOrEqual(viewport.height);
+      // And not hidden under the output it overlaps.
+      const hit = await page.evaluate(({ x, y }) => {
+        const el = document.elementFromPoint(x, y);
+        return !!el?.closest('[data-testid="command-help"]');
+      }, { x: p.x + Math.min(20, p.width / 2), y: p.y + p.height / 2 });
+      expect(hit).toBe(true);
+    } finally {
+      await setPosition('bottom');
+    }
+  });
+}

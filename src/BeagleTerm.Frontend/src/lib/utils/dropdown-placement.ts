@@ -39,6 +39,16 @@ export const DEFAULT_PLACEMENT_LIMITS: PlacementLimits = {
   minHeight: 96,
 };
 
+/**
+ * The command bar's help popup: taller than the list can be, and it needs more room before it
+ * is worth opening on a side — a squeezed popup scrolls its syntax out of sight.
+ */
+export const HELP_PLACEMENT_LIMITS: PlacementLimits = {
+  gap: 4,
+  maxHeight: 360,
+  minHeight: 140,
+};
+
 export function resolveDropdownPlacement(
   bounds: PlacementBounds,
   limits: PlacementLimits = DEFAULT_PLACEMENT_LIMITS,

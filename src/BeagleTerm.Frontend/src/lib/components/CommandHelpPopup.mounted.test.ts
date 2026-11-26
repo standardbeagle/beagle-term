@@ -23,10 +23,14 @@ afterEach(async () => {
   host = null;
 });
 
-function render(help: CommandHelpAtCursor, onDismiss?: () => void) {
+function render(
+  help: CommandHelpAtCursor,
+  onDismiss?: () => void,
+  extra: { placement?: 'above' | 'below'; maxHeight?: number } = {},
+) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(CommandHelpPopup, { target: host, props: { help, onDismiss } });
+  mounted = mount(CommandHelpPopup, { target: host, props: { help, onDismiss, ...extra } });
   flushSync();
   return host.querySelector('[data-testid="command-help"]') as HTMLElement;
 }
@@ -86,6 +90,18 @@ describe('CommandHelpPopup', () => {
     expect(detail.textContent).toContain('required');
     expect(detail.textContent).toContain('position 0');
     expect(detail.textContent).toContain('The widget to spin.');
+  });
+
+  it('opens above by default and below when the bar is at the top', () => {
+    const above = render(widget());
+    expect(above.dataset.placement).toBe('above');
+    expect(above.classList.contains('placement-below')).toBe(false);
+    unmount(mounted!); mounted = null; host!.remove();
+
+    const below = render(widget(), undefined, { placement: 'below', maxHeight: 180 });
+    expect(below.dataset.placement).toBe('below');
+    expect(below.classList.contains('placement-below')).toBe(true);
+    expect(below.style.maxHeight).toBe('180px');
   });
 
   it('dismisses through its button', () => {
