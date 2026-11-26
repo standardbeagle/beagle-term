@@ -1,0 +1,374 @@
+# Secrets — enter a key once, use it on every host you connect to
+
+Status: **draft spec**, 2026-11-25. Nothing here is implemented.
+
+## 1. The problem
+
+A developer keeps a handful of credentials — an `OPENAI_API_KEY`, a `GITHUB_TOKEN`, a cloud
+access key, a registry password — and works across this PC, two WSL distros and four SSH hosts.
+Today each host needs its own copy: pasted into a `~/.bashrc`, a `.env` file, a shell history, a
+`~/.config/<tool>` file. Every copy is plaintext at rest on a machine the user may not fully
+control, every rotation is N edits, and nobody knows which hosts still hold the old key.
+
+BeagleTerm already sits on the one path every one of those sessions goes through: the GUI is on
+the user's own machine and every remote terminal is reached through a session server it deployed
+and talks to over an authenticated channel (SSH, or the WSL relay). That makes it the natural
+place to keep the key and hand it to the session that needs it, when it needs it.
+
+**Goal:** a secret is typed once, on the user's own machine, into a BeagleTerm dialog. From then
+on any terminal, command or agent that is allowed to use it gets it — locally, in WSL, over SSH —
+without the value ever being written to disk anywhere except the user's own encrypted vault.
+
+## 2. Non-goals
+
+- **Not a password manager.** No browser autofill, no sharing between people, no team vault.
+  A backend for an existing manager (1Password, Bitwarden, the OS store) is phase 3, §10.
+- **Not protection from a compromised host.** A process running as the user, or root, on a host
+  the secret was given to can read it (`/proc/<pid>/environ`, ptrace, a core dump). The spec limits
+  WHICH hosts get a secret and for HOW LONG; it cannot make a host that has it unable to read it.
+  The UI must say this in plain words where a secret is first allowed on a host (§6.2).
+- **No revoking a value from a running process.** An environment variable cannot be withdrawn
+  from a process that already has it. Revoke stops future deliveries and wipes caches (§5.5).
+
+## 3. Threat model
+
+The security section of AGENTS.md applies unchanged: the daemon runs with the connecting user's
+uid and an authenticated client is the threat model. On top of that:
+
+| Asset | Where it may exist | Where it must never exist |
+| --- | --- | --- |
+| Secret value at rest | The vault file on the GUI machine, encrypted (§4.2) | Any other disk: remote hosts, `sessions.db`, transcripts, history, env tickets, logs, crash dumps we write |
+| Secret value in memory | The local daemon's vault (decrypted on demand); a remote daemon's lease cache (§5.2); the environment of a process it was granted to | The webview after entry; the GUI backend beyond the hop that carries it in |
+| Secret value in transit | GUI → local daemon socket (owner-only); local daemon → remote daemon over the existing bridge (SSH channel / WSL relay) | Any message the frontend receives; any broadcast |
+
+The channels below already exist, already carry user data, and are the realistic leaks. Each one
+needs a specific answer, not a general "be careful":
+
+1. **Transcripts and screens.** `TranscriptStore` writes console timelines, agent transcripts and
+   pipe rings to disk; `PtyScreen` keeps scrollback. A user who runs `echo $OPENAI_API_KEY` or a
+   tool that prints its config puts the value there. → Output redaction (§7.1).
+2. **Command history.** PSReadLine history, the console timeline behind `sm.getHistory`, and
+   bash history on the remote. A value typed on a command line is recorded. → Never ask the user
+   to type a value into a command; the reference form (`$secret:NAME`, §5.3) is what gets typed.
+3. **Env tickets.** `SessionEnvironmentTickets` hands a session's environment to a native command
+   through a JSON file (Windows) or a self-deleting `sh` script (Unix) — the VALUES, on disk, for
+   up to an hour if unconsumed. A secret must not ride that path (§5.3).
+4. **Logs.** `ServerLog`, the GUI debug log (`BEAGLE_PHOTINO_LOG_VERBOSITY` logs every web message
+   when on), the frontend console. → The secret messages are named and their payloads are never
+   logged by any layer (§8).
+5. **Errors.** `RpcErrorScrub` / `ErrorSanitizer` already allowlist public errors; a secret RPC's
+   own errors must carry names, never values.
+6. **Persisted layout.** `desktop_attachments.payload_json` (editor drafts), the recorded command
+   line a restart re-spawns. → The reference form keeps values out of both by construction.
+7. **Agents.** An agent in a terminal that was granted a secret can read it like any process.
+   That is a grant decision, and the grant UI names agents explicitly (§6.2).
+
+## 4. Where the secrets live
+
+### 4.1 Owner: the local session server
+
+This is a deliberate refinement of the tmux model, not an exception to it. The session server is
+still the source of truth — but **the local one**, the daemon on the user's own machine. A remote
+daemon is the source of truth for that host's sessions; it is not trusted to keep the user's keys,
+and it never stores one.
+
+Why the local daemon and not the GUI: the vault must answer a remote daemon's request while the GUI
+is reloading or gone (a long-running job that asks for a token at minute 40, §5.3), and the local
+daemon is what outlives the GUI. Why not each remote daemon: that is the N-copies problem this
+exists to remove.
+
+New code: `BeagleTerm.SessionServer/Secrets/` — `SecretVault` (storage), `SecretPolicy` (who may
+have what), `SecretRpcHandler` (`secret.*`), plus `SecretLeaseCache` on the remote side (§5.2).
+The vault is a **capability-plane** feature: DTOs in `BeagleTerm.Capabilities`, handler in the
+daemon, thin proxy in the GUI, zero transport edits (`CapabilityBoundaryInvariantTests` applies).
+
+### 4.2 At rest
+
+One file, `<data dir>/secrets/vault.json`, path owned by `BeagleTermPaths` (a new `SecretsDir`
+rule, following "every location has one owner"). Per instance, like the database: the E2E and dev
+instances never see the installed app's vault.
+
+- **Envelope:** each secret's value is encrypted with AES-256-GCM under a random 256-bit vault
+  key; the file holds names, metadata and ciphertext only.
+- **The vault key is wrapped by the OS:** DPAPI (`ProtectedData`, CurrentUser scope) on Windows,
+  Keychain on macOS, libsecret (Secret Service) on Linux desktops. Unlocking needs no prompt while
+  the user is logged in — which is what "enter it once" means in practice.
+- **No OS store** (a headless Linux box running the GUI is the case): the vault key is wrapped
+  with a passphrase through Argon2id, asked once per daemon start. The vault says which it is
+  using, in Settings.
+- Metadata stays readable without unlocking — names, scopes, last-used — so the UI can list what
+  exists without decrypting anything.
+- File mode 0600 / owner-only ACL; written by replace-rename so a crash never leaves half a vault.
+
+### 4.3 The model
+
+```
+Secret
+  name          OPENAI_API_KEY        unique; the default env var name
+  envName?      OPENAI_KEY            when the variable a tool reads differs from the name
+  description?  "personal key, $20 cap"
+  scopes        Scope[]               where it may be delivered (§6.1); empty = local only
+  delivery      auto | on-request     §5.3
+  createdAt, updatedAt, rotatedAt
+  lastUsed      { connectionKey -> epoch }   shown in the UI, never the value
+  value         (ciphertext)
+```
+
+## 5. Getting a secret to a session
+
+### 5.1 One rule, one owner
+
+`SecretPolicy.Allows(secret, TransportConfig)` decides, on the local daemon, whether a secret may
+go to a session. It keys on `TransportConfig.ConnectionKey` / `Kind` — the transport identity's
+one owner — and never re-derives a host from a URI. Nothing else decides: not the GUI, not the
+remote daemon, not the frontend.
+
+### 5.2 The lease
+
+When a session that is allowed a secret needs it, the local daemon sends the value to that host's
+daemon over the existing bridge as a **lease**:
+
+```
+secret.lease { name, envName, value, leaseId, expiresAt }      local daemon -> remote daemon
+secret.revoke { names[] | all }                                local daemon -> remote daemon
+```
+
+The remote daemon keeps it in `SecretLeaseCache` — memory only, pinned (no swap where the OS
+allows it), zeroed on expiry. Leases expire (default 12h, per-secret setting) and are renewed while
+the bridge is up; a remote daemon whose bridge has been gone longer than the lease forgets
+everything. A remote restart forgets everything — the transcript rule ("what a restart keeps is the
+record, never the process") becomes "nothing" for secrets, on purpose.
+
+Ownership is not lifetime applies: a GUI disconnect does not revoke (a running build keeps
+working), it stops renewal. Shutting down a desktop, or the user's own Revoke, revokes.
+
+### 5.3 Delivery modes
+
+**auto — into the environment of new terminals.** For a secret with `delivery: auto` and a scope
+that covers the host, every NEW PTY, `process.spawn` and session runspace on that host starts with
+`envName=value`. This is the "it just works" mode and the default for API keys. The daemon applies
+it itself in `PtyEnvironment.Build` from its lease cache — the spawn request does not carry it.
+
+`process.spawn`'s `env` parameter stays `BEAGLE_*`-only, as it is today. Secrets get their own
+parameter that carries **names, never values**:
+
+```
+process.spawn { ..., secrets: ["GITHUB_TOKEN"] }     // the daemon resolves from its cache
+```
+
+so a value never passes through the frontend, the recorded command line, or the layout.
+
+**on-request — fetched by the program that needs it.** For a secret the user does not want in
+every process's environment (a cloud admin key), nothing is injected. A program gets it by asking:
+
+- `beaglectl secret get NAME` — prints to stdout for `$(...)` use; refuses on a TTY unless
+  `--reveal`, so an accidental run does not paint it into a screen and its scrollback.
+- `beaglectl secret run --with NAME[,NAME] -- cmd args` — execs `cmd` with the variables set, and
+  nothing else gets them. This is the recommended form in scripts and docs.
+- PowerShell: `Get-BeagleSecret NAME` returns a `SecureString`; `-AsPlainText` for the rest.
+  A `$secret:NAME` provider drive (`Get-Item secret:GITHUB_TOKEN`) for use in a command line —
+  the reference is what history records.
+- Helpers for tools that already ask: a **git credential helper**
+  (`git config credential.helper '!beaglectl secret git-helper'`), and an **askpass**
+  (`SSH_ASKPASS` / `SUDO_ASKPASS` / `GIT_ASKPASS`) that maps a prompt to a secret by rule.
+
+An on-request fetch goes `beaglectl` → host daemon (its socket, uid-checked as today) → cache, or,
+on a miss, → `secret.request` up the bridge → the local daemon's policy → lease back. A request the
+policy has no answer for becomes a consent prompt (§6.2); the caller blocks under the same
+human-budget rules `CredentialPrompter` already uses (three minutes, the machine deadline
+suspended while a person is answering), and `$/progress` keeps the RPC alive across the wait.
+
+**Never via env tickets, never via the process environment.** How a session runspace reads and
+hands on a secret — through ps-bash's child-environment filter, not `$env:` — is §5.4.
+
+### 5.4 Inside a session runspace: ps-bash's export filter is the hook
+
+The session runspace is ps-bash, and ps-bash's environment model (`ps-bash/docs/specs/
+environment-model.md`) decides two things for this design:
+
+- **Every scalar shell variable lives in the process environment**, and the process environment is
+  shared by every runspace in the host process (§11 there: a concurrent command, an in-process job,
+  another session's runspace). In a daemon that hosts many sessions, a secret written as
+  `$env:OPENAI_API_KEY` in one session is readable from all of them, and from anything the daemon
+  starts without filtering. So **a secret is never put in the daemon's process environment** — not
+  by the delivery code, and not as a side effect of `auto` delivery to a runspace.
+- **A child's environment is already filtered, in one place.** `BashVariableStore.ApplyTo`
+  (→ `ShellExports.RemoveUnexported`) is THE child-environment primitive: every child ps-bash starts
+  goes through `ChildStdio.Start`, which calls it, and the few spawns outside it are held to it by
+  `BashVariableStoreGuardTests` / `ChildEnvironmentGuardTests`. A child gets the exported variables
+  only, plus what the caller set for it.
+
+So secrets join ps-bash at those two seams, through a small extension point ps-bash exposes and
+BeagleTerm implements (ps-bash stays usable without BeagleTerm; the default is "no secrets"):
+
+1. **Reading in the shell.** A per-runspace **secret overlay**, resolved by `BashVariableStore` the
+   way a job's `ScalarOverlay` already is (first, before the process environment). `$OPENAI_API_KEY`
+   in a bash command line, and `$env:OPENAI_API_KEY` in PowerShell, read the leased value for THIS
+   session only; another session's runspace resolves its own overlay, or nothing. The value never
+   reaches `Environment.SetEnvironmentVariable`.
+2. **Handing it to a child.** `ApplyTo` appends the overlay's **granted** secrets after
+   `RemoveUnexported` — `auto` secrets for every child, an `on-request` one only inside
+   `beaglectl secret run --with` or a `NAME=$secret:NAME cmd` temp export. A secret is
+   "exported" by grant, never by the export table: `export OPENAI_API_KEY` does not change who
+   gets it, and `env -i cmd` (§11 there, the command's own store) gives it to nobody.
+3. **Listing.** `env`, `printenv`, `declare -x`, `Get-ChildItem env:` show a granted secret's NAME
+   with the value `‹secret›`, so a habitual `env | grep KEY` does not paint the value into the
+   screen, the transcript and the history. The value itself is read by name.
+
+The env-ticket path (§3.3) is the Windows case of point 2: the launcher receives the session's
+changes through a ticket, so the ticket carries the secret's lease id and the launcher resolves it
+over the daemon socket at start; the ticket file never holds a value. The guards ps-bash already has
+for "every child goes through `ApplyTo`" are what make "every child gets exactly its granted
+secrets" testable in one place — extend them rather than writing a second walk of spawn sites.
+
+### 5.5 Rotation and revocation
+
+- **Rotate:** the user pastes the new value; the vault replaces it; every live lease is re-sent.
+  New processes get the new value; running ones keep the old one, and the UI lists where it is
+  still running ("3 processes on buildhost3 started before the rotation").
+- **Revoke on a host:** `secret.revoke` → the cache is wiped; `on-request` fetches fail from then on;
+  running processes keep what they have (§2), and the UI says so with the same list.
+- **Delete:** revoke everywhere, then the vault entry is removed.
+
+## 6. Policy and consent
+
+### 6.1 Scopes
+
+A scope says where a secret may go. Kept small on purpose:
+
+- `local` — this PC (and its local daemon only).
+- `host:<connectionKey>` — exactly one host (`beagle@100.64.0.12:22`, `wsl://Ubuntu-24.04`).
+- `hosts:*` — every host the user connects to. Allowed, but the UI calls it out in red.
+- Optional narrowing on any scope: `desktop:<id>` (only terminals on that desktop) and
+  `program:<name>` (only `on-request` fetches by this executable — e.g. `git`).
+
+Scopes are matched by `SecretPolicy` against the `TransportConfig` of the session, never by
+string-prefix on a URI.
+
+### 6.2 Consent: the first use on a host is a question
+
+A secret is never sent to a host it has not been allowed on. The first time a session there needs
+it — an `auto` secret on a new host's first terminal, or an `on-request` fetch — the user is asked:
+
+> **Use OPENAI_API_KEY on beagle@buildhost3?**
+> Anything running as `beagle` on that host, including agents, will be able to read it while it
+> is there. It is held in memory only and forgotten after 12 hours without this app.
+> **Allow on this host** · Allow once · Deny
+
+"Allow on this host" adds a `host:` scope; "Allow once" grants that one lease without changing
+policy; "Deny" is remembered for the session so a loop does not re-ask every second.
+
+The question is an Inbox request — a new `InboxRequestKind`, `'secret'`, beside `credential` and
+`replace`, with the same "answered in its dialog, never by Enter on the row" rule. While it is
+unanswered the asking terminal shows `needs-input` in the shared activity vocabulary, because that
+is exactly what it is.
+
+## 7. Keeping values out of what is recorded
+
+### 7.1 Output redaction
+
+Every daemon that holds a value (the local one, and a remote one with a lease) runs its PTY and
+pipe output through a redactor **before** the ring, the screen and the transcript see it: a
+multi-pattern matcher (Aho–Corasick over the leased values, plus their base64 and URL-encoded
+forms) that replaces a match with `‹secret:OPENAI_API_KEY›`. It must handle a value split across
+two output chunks (keep a tail of `maxLen-1` bytes between chunks) and must not cut an escape
+sequence in half. Values shorter than 8 characters are not redacted (false positives on short
+strings would mangle output) and the UI warns that they will not be.
+
+Redaction is defence in depth, not a guarantee — a program can transform a value before printing
+it. The spec does not claim more than that.
+
+### 7.2 What else is scrubbed
+
+- Execution history (`sm.getHistory`) and PSReadLine history: lines matching a value are dropped
+  from the file, with a System entry saying a line was withheld.
+- `ServerLog` / GUI debug log: the `secret.*` / `secret:*` messages log their method and names
+  only, at every verbosity, including Photino's message log.
+- Crash dumps the app itself writes (`crash` dir) exclude the vault and lease cache regions where
+  the platform allows it; otherwise the crash writer drops to a minidump without heap.
+
+## 8. The UI
+
+### 8.1 Settings → Secrets
+
+A list: name, where it is allowed (host chips), delivery mode, last used per host, rotated date.
+Never the value. Row actions: Rotate, Allow on host…, Revoke on host, Delete.
+
+**Add secret** is a dialog with: name (validated as an env var name), value (masked, paste only
+is fine), description, delivery, scope (defaulting to `local`, with the hosts the user has open
+offered as one-click chips). The value goes from the dialog straight to the local daemon in one
+`secret:put` message and the frontend drops its copy as soon as the send is acknowledged — it is
+never returned to the frontend, by any message, ever. **Reveal** is not offered in phase 1; when
+it comes, it re-prompts the OS (Windows Hello / the login password) first.
+
+### 8.2 Where it shows up elsewhere
+
+- A terminal tile's badge area shows a small key glyph when the terminal was started with secrets;
+  its tooltip lists the names. That answers "which of my processes have this key".
+- The Inbox shows consent requests (§6.2) and, in Review, "OPENAI_API_KEY was rotated; 3 processes
+  still run with the old value".
+- The command bar completes `$secret:` names and `beaglectl secret` subcommands from the vault's
+  metadata (names only).
+
+### 8.3 Frontend ↔ GUI messages (`domain:action`)
+
+| Message | Payload | Reply |
+| --- | --- | --- |
+| `secret:list` | — | names + metadata |
+| `secret:put` | name, value, envName?, description?, delivery, scopes | metadata (no value) |
+| `secret:update` | name, metadata changes (no value) | metadata |
+| `secret:rotate` | name, value | metadata + "still running with old" list |
+| `secret:allow` / `secret:revoke` | name, connectionKey | metadata |
+| `secret:delete` | name | — |
+| `secret:consent` | requestId, allow-host / once / deny | — |
+| `secret:request` (GUI → frontend) | requestId, name, connectionKey, program?, process | — |
+
+All go through `lib/stores/rpc.ts` with correlation ids. The daemon methods mirror them as
+`secret.*`. Ordering: every mutating `secret.*` method takes one ordering key, `secret-vault`, so
+two puts never race on the file; `secret.lease` / `secret.request` take none. None is cancellable.
+
+## 9. Testing
+
+- **ps-bash (its own suite):** the secret overlay is per runspace (a second runspace in the same
+  process reads nothing); `ApplyTo` appends exactly the granted secrets and `env -i` none;
+  `export NAME` does not grant; listing masks; the existing child-environment guards cover the
+  overlay too.
+- **Unit (fast gate):** `SecretPolicy` scope matching against `TransportConfig`s, including the
+  default-distro and user-less SSH keys the identity rules normalise; the redactor (split across
+  chunks, inside escape sequences, encoded forms, short values ignored); vault envelope round
+  trip with a fake key wrapper; the ticket path never contains a value.
+- **Leak tests — the ones that matter:** run a session that is granted a known canary value,
+  print it, run it on a command line, crash a command that had it, restart the daemon; then
+  grep every file under the instance's data, state, log, transcript, history and runtime dirs,
+  and `sessions.db`, for the canary and its encodings. Zero hits is the assertion. Local, WSL and
+  SSH fixture variants (`backend-e2e`, the dedicated distro, never a developer's own).
+- **E2E:** add a secret in Settings; open an SSH fixture terminal; answer the consent prompt;
+  `printenv` shows `‹secret:…›` on screen while `beaglectl secret run --with … -- sh -c 'test
+  "$X" = canary'` exits 0; revoke; the next fetch fails.
+
+## 10. Phases
+
+1. **Vault, UI, auto delivery.** Local vault with the OS key wrap; Settings → Secrets; `auto`
+   delivery to new terminals on local, WSL and SSH, including ps-bash's secret overlay and
+   `ApplyTo` hook (§5.4); leases with expiry; consent prompts in the
+   Inbox; output redaction; the leak tests. This alone delivers "enter once, use everywhere".
+2. **On-request delivery.** `beaglectl secret get/run`, `Get-BeagleSecret` and the `secret:`
+   drive, the git credential helper and askpass, the ticket-by-lease change, rotation's
+   "still running" list.
+3. **External backends and hardening.** Read-through to 1Password / Bitwarden / the OS store
+   instead of our own vault; Reveal behind OS re-auth; per-secret lease lengths; an audit log of
+   deliveries (names, host, program, time — never values).
+
+## 11. Open questions
+
+1. **Default delivery for a new secret:** `auto` is the convenient answer and the riskier one
+   (every process on the host, agents included, gets it). Recommendation: `auto` for secrets
+   scoped to `local` or one host, `on-request` forced for `hosts:*`.
+2. **Agents:** should a terminal running a detected agent (`AgentProcessDetector`) be excluded
+   from `auto` delivery unless the secret explicitly allows agents? Recommendation: yes — it is
+   the one consumer most likely to print or send a value somewhere.
+3. **Hosts the user does not own** (a shared build box): should a scope be refusable per host
+   from the host side, e.g. a `~/.config/beagleterm/paths.conf`-style `secrets = off` key the
+   remote daemon honours? Cheap to add, and it lets an admin opt a shared machine out.
+4. **Syncing the vault between the user's own machines** (desktop and tablet) is out of scope for
+   phase 1; phase 3's external backend is the intended answer rather than a sync of our own.
