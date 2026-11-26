@@ -26,6 +26,7 @@ internal sealed class SecretLeaseCache
     private readonly TimeProvider _time;
     private Dictionary<string, SecretLease> _leases = new(StringComparer.Ordinal);
     private RedactionSet _redaction = RedactionSet.Empty;
+    private long _version;
 
     public SecretLeaseCache(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
@@ -116,6 +117,19 @@ internal sealed class SecretLeaseCache
         return (found, missing);
     }
 
+    /// <summary>
+    /// <see cref="Snapshot"/> with a number that changes whenever the held set does (a lease, a
+    /// revocation, an expiry), so a session runspace re-reads it only then.
+    /// </summary>
+    public (long Version, IReadOnlyList<SecretLease> Held) VersionedSnapshot()
+    {
+        lock (_gate)
+        {
+            PruneLocked();
+            return (_version, _leases.Values.OrderBy(l => l.Name, StringComparer.Ordinal).ToList());
+        }
+    }
+
     public IReadOnlyList<SecretLease> Snapshot()
     {
         lock (_gate)
@@ -136,6 +150,10 @@ internal sealed class SecretLeaseCache
             _leases = next;
             force = true;
         }
-        if (force) _redaction = RedactionSet.From(_leases.Values);
+        if (force)
+        {
+            _redaction = RedactionSet.From(_leases.Values);
+            _version++;
+        }
     }
 }

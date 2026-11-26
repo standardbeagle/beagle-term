@@ -161,6 +161,21 @@ public sealed class SecretPolicyTests
 public sealed class SecretLeaseCacheTests
 {
     [Fact]
+    public void VersionedSnapshot_ChangesOnlyWhenTheHeldSetDoes()
+    {
+        var cache = new SecretLeaseCache();
+        var (v0, _) = cache.VersionedSnapshot();
+        Assert.Equal(v0, cache.VersionedSnapshot().Version);
+        cache.Lease([new SecretLease("K", "K", "value-dddddddd", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
+        var (v1, held) = cache.VersionedSnapshot();
+        Assert.NotEqual(v0, v1);
+        Assert.Equal("value-dddddddd", Assert.Single(held).Value);
+        Assert.Equal(v1, cache.VersionedSnapshot().Version);
+        cache.Revoke(null);
+        Assert.NotEqual(v1, cache.VersionedSnapshot().Version);
+    }
+
+    [Fact]
     public void PtyEnvironment_GivesAPipesProcessNoAutoSecrets()
     {
         var cache = new SecretLeaseCache();

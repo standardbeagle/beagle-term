@@ -89,6 +89,13 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
         };
         BeagleTerm.PowerShell.Secrets.SecretService.Lister = () =>
             [.. cache.Snapshot().OrderBy(l => l.Name, StringComparer.Ordinal).Select(l => (l.Name, l.EnvName, l.Delivery))];
+        // The session runspaces' own view (SPEC §5.4): $KEY / $env:KEY / the secret: drive.
+        BeagleTerm.PowerShell.SessionSecretSource.Current = () =>
+        {
+            var (version, held) = cache.VersionedSnapshot();
+            return (version, [.. held.Select(l => new BeagleTerm.PowerShell.HeldSessionSecret(
+                l.Name, l.EnvName, l.Value, l.Delivery == SecretDelivery.Auto))]);
+        };
     }
 
     private void LendToSelf()

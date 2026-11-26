@@ -80,6 +80,17 @@ export interface ProcessActivityListener {
 
 function createProcessActivityStore() {
   let byProcess = $state<Record<string, ProcessActivity>>({});
+  /**
+   * `needs-input` the GUI itself knows of, and the daemon cannot: a question about this process's host
+   * that only the user can answer (a secret consent, SPEC §6.2). It outranks the daemon's word while
+   * it is held — the terminal IS waiting on the user, whatever its screen shows — and the daemon's
+   * latest word is kept underneath, so a release shows what is true now, not a stale guess.
+   */
+  let held = $state<Record<string, ProcessActivity>>({});
+
+  function effective(id: string): ProcessActivity | undefined {
+    return held[id] ?? byProcess[id];
+  }
   const statusCells = new SvelteMap<string, StatusCell>();
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
 
@@ -122,9 +133,31 @@ function createProcessActivityStore() {
       title: payload.title ?? undefined
     };
     byProcess = { ...byProcess, [id]: next };
+    if (id in held) return;
     writeCells(id, next, Date.now());
     flushSync();
     for (const l of listeners) l.activity?.(id, byProcess[id]);
+  }
+
+  function hold(id: string, evidence: string) {
+    const next: ProcessActivity = { state: 'needs-input', evidence };
+    const was = held[id];
+    if (was && was.evidence === evidence) return;
+    held = { ...held, [id]: next };
+    writeCells(id, next, Date.now());
+    flushSync();
+    for (const l of listeners) l.activity?.(id, next);
+  }
+
+  function release(id: string) {
+    if (!(id in held)) return;
+    const { [id]: _gone, ...rest } = held;
+    held = rest;
+    const daemon = byProcess[id];
+    if (daemon) writeCells(id, daemon, Date.now());
+    else dropCells(id);
+    flushSync();
+    for (const l of listeners) l.activity?.(id, daemon);
   }
 
   let notifySeq = 0;
@@ -144,6 +177,8 @@ function createProcessActivityStore() {
     if (!(id in byProcess)) return;
     const { [id]: _gone, ...rest } = byProcess;
     byProcess = rest;
+    // Typing into the terminal does not answer a question the GUI is holding open for it.
+    if (id in held) return;
     dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, undefined);
@@ -155,7 +190,12 @@ function createProcessActivityStore() {
    * for the life of the page.
    */
   function retire(id: string) {
+    if (id in held) {
+      const { [id]: _gone, ...rest } = held;
+      held = rest;
+    }
     forget(id);
+    if (!(id in byProcess)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
     notifications = rest;
@@ -177,10 +217,17 @@ function createProcessActivityStore() {
     },
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
-      return processId ? byProcess[processId] : undefined;
+      return processId ? effective(processId) : undefined;
     },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
+    /** The GUI holds `needs-input` on this process until `release` (an open question about its host). */
+    hold,
+    release,
+    /** The processes currently held. */
+    heldIds(): string[] {
+      return Object.keys(held);
+    },
     /** The process exited (`process:exited`): its state and its latest notification both go. */
     exited: retire,
     apply,
@@ -208,6 +255,7 @@ function createProcessActivityStore() {
     /** Test seam. */
     reset() {
       byProcess = {};
+      held = {};
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();

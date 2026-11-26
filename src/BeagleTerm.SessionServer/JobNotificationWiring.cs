@@ -41,7 +41,7 @@ internal static class JobNotificationWiring
                 name = job.Name,
                 state = job.State.ToString(),
                 hasMoreData = job.HasMoreData,
-                command = job.Command,
+                command = Secrets.SecretText.RedactOrNull(job.Command),
                 startTime = job.StartTime,
                 endTime = job.EndTime
             });

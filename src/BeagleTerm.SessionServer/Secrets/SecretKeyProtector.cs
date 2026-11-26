@@ -24,7 +24,10 @@ internal static class SecretKeyProtectors
 {
     /// <summary>The strongest protector this platform has without asking the user anything.</summary>
     public static ISecretKeyProtector ForPlatform() =>
-        OperatingSystem.IsWindows() ? new DpapiKeyProtector() : new OwnerOnlyFileKeyProtector();
+        OperatingSystem.IsWindows() ? new DpapiKeyProtector()
+        : OperatingSystem.IsMacOS() ? new OsKeyStoreProtector(new MacKeychainStore(KeyStoreProcess.Real))
+        : OperatingSystem.IsLinux() ? new OsKeyStoreProtector(new LibsecretStore(KeyStoreProcess.Real, Environment.GetEnvironmentVariable))
+        : new OwnerOnlyFileKeyProtector();
 
     internal static byte[] NewKey() => RandomNumberGenerator.GetBytes(32);
 
@@ -135,8 +138,8 @@ internal sealed class DpapiKeyProtector : ISecretKeyProtector
 /// <summary>
 /// Everywhere without an OS key store wired yet: the key in a file only this user can read (0600, in a
 /// 0700 directory). Honest about what that is — anyone who can read the user's files can open the
-/// vault — so Settings shows it (<see cref="IsOsProtected"/> false). Keychain / libsecret replace this
-/// when they land (SPEC §4.2).
+/// vault — so Settings shows it (<see cref="IsOsProtected"/> false). On macOS and Linux it is what
+/// <see cref="OsKeyStoreProtector"/> falls back to when no key store answers (SPEC §4.2).
 /// </summary>
 internal sealed class OwnerOnlyFileKeyProtector : ISecretKeyProtector
 {

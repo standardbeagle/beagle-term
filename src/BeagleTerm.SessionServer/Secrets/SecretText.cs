@@ -64,6 +64,23 @@ internal static class SecretText
 
     public static ObjectData Redact(ObjectData data) => Redact(Held, data);
 
+    /// <summary>Each line redacted (a job's errors and warnings).</summary>
+    public static List<string> Redact(IEnumerable<string> lines) => lines.Select(l => Redact(Held, l)).ToList();
+
+    /// <summary>
+    /// A value a reply relays from the runspace — a variable, a job's output item, a widget: strings
+    /// and objects redacted, anything else (a number, a bool) passed through.
+    /// </summary>
+    public static object? RedactValue(object? value) => RedactValue(Held, value);
+
+    internal static object? RedactValue(RedactionSet set, object? value) => value switch
+    {
+        string s => Redact(set, s),
+        ObjectData d => Redact(set, d),
+        ObjectData[] all => all.Select(d => Redact(set, d)).ToArray(),
+        _ => value,
+    };
+
     /// <summary>
     /// The object with every string in it redacted — display name, column cells, property values at
     /// any depth, children. Returns <paramref name="data"/> itself when nothing changed, and at once

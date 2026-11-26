@@ -23,6 +23,28 @@ describe('processActivity', () => {
     expect(processActivity.get('p1')).toBeUndefined();
   });
 
+  it('a GUI hold outranks the daemon, survives typing, and releases to the daemon\'s latest word', () => {
+    const seen: (string | undefined)[] = [];
+    const off = processActivity.subscribe({ activity: (_id, next) => seen.push(next?.state) });
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host');
+    expect(processActivity.get('p1')).toMatchObject({ state: 'needs-input', evidence: 'Asking whether KEY may be used on this host' });
+    expect(processActivity.statusCell('p1')?.state).toBe('needs-input');
+    processActivity.apply({ processId: 'p1', state: 'idle' });
+    processActivity.answered('p1');
+    expect(processActivity.get('p1')?.state).toBe('needs-input');
+    processActivity.apply({ processId: 'p1', state: 'idle' });
+    processActivity.release('p1');
+    expect(processActivity.get('p1')?.state).toBe('idle');
+    expect(processActivity.heldIds()).toEqual([]);
+    processActivity.hold('p2', 'x');
+    processActivity.release('p2');
+    expect(processActivity.get('p2')).toBeUndefined();
+    expect(processActivity.statusCell('p2')).toBeUndefined();
+    off();
+    expect(seen).toEqual(['working', 'needs-input', 'idle', 'needs-input', undefined]);
+  });
+
   it('forgets a process once the user has answered it', () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input' });
     processActivity.answered('p1');

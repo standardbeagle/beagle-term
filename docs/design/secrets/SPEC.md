@@ -396,10 +396,32 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    or `-AsPlainText`); command-bar output, objects, errors and the console timeline are redacted, and
    a history line holding a held value is not written (§7.2). The 🔑 badge on a terminal (§8.2) and
    Settings' "N processes still run with the previous value" (§5.5), from `secret.usage`.
-   **Not yet:** the ps-bash overlay (§5.4) — being built in ps-bash, and it must be reconciled with
-   `SessionEnvironmentProvider`, which already owns `Env:` here; the `secret:` drive; redaction of
-   `sm.complete`'s fields other than its error; `$secret:` completion; the asking terminal's
-   `needs-input` state; Keychain / libsecret.
+   **Built (1c, the session runspace):** the ps-bash overlay (§5.4) is wired into every command-bar
+   runspace (`SessionSecrets`, bound by reflection). An `auto` secret reads as `$env:NAME` / `$NAME`
+   and reaches the programs a command starts (ps-bash's `ApplyTo`, beneath the env-ticket `exec env`,
+   which only adds to what it inherits); an `on-request` one is readable in the shell and never
+   reaches a child. `SessionEnvironmentProvider` keeps `Env:` and consults the runspace's overlay:
+   `Get-ChildItem env:` lists a held secret masked, and assigning or removing one changes only that
+   runspace. The overlay is registered per runspace and only while it holds something, re-synced
+   before each command when a lease is granted, rotated or revoked, and unregistered on dispose —
+   a spare host carries no lease. Nothing reaches the process environment. It takes effect with a
+   ps-bash that ships `ShellSecretsSession` (0.15.3-dev.2 and later); on an older one (0.14.5) the
+   session gets the drive and `Get-BeagleSecret` only, and no child gets a secret — it fails
+   closed. The read-only `secret:` drive (`Get-ChildItem secret:` lists names and delivery, never
+   values; `$secret:NAME` reads one, by name or variable) and `$secret:` tab completion work with
+   any ps-bash. **Not yet:** `beaglectl` has no shell completion at all, so secret names are not
+   completed there.
+
+   **Built (1d):** every other path that relays command-bar text is redacted too — `ps.execute`'s
+   streams (the bridge's command path), `sm.jobs.list` / `sm.jobs.output` and `job.discovered`,
+   `sm.variable.get` (so `$k = Get-BeagleSecret K -AsPlainText` does not reach `bt var` or an agent),
+   and `sm.widget.get`; `sm.complete` carries no command text (exit code, cwd, repository). While a
+   consent question is open, every terminal on the asked host shows `needs-input`
+   (`processActivity.hold`, matched by the backend's connection key). On macOS and Linux a new vault
+   keeps its key in the login keychain (`security`) or the desktop keyring (`secret-tool`, only with a
+   session bus), the key on standard input only; an existing key file keeps being used, a store that
+   stops answering refuses to open rather than mint a new key, and with no store it is the file, as
+   Settings says.
 2. **On-request delivery.** `Get-BeagleSecret` and the `secret:`
    drive, the git credential helper and askpass, the ticket-by-lease change, rotation's
    "still running" list.

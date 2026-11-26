@@ -133,7 +133,11 @@
     connected. Terminal output that shows a value is masked as <code>‹secret:NAME›</code>.
     {#if secretsStore.protection}
       <br />
-      {#if secretsStore.osProtected}
+      {#if secretsStore.protection === 'keychain'}
+        The vault key is in your macOS login keychain.
+      {:else if secretsStore.protection === 'libsecret'}
+        The vault key is in your desktop keyring (Secret Service).
+      {:else if secretsStore.osProtected}
         The vault is protected by your Windows account.
       {:else}
         The vault key is a file only your user can read. Anyone who can read your files can open it.

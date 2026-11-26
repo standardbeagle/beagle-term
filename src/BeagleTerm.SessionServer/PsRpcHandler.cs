@@ -212,13 +212,14 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             {
                 await sm.ExecuteAsync(
                     command,
+                    // Redacted as sm.exec's streams are (SPEC §7.1): this is the bridge's command path.
                     output =>
                     {
                         var notification = JsonRpcProtocol.SerializeNotification("ps.output", new
                         {
                             sessionId,
                             executionId,
-                            output
+                            output = Secrets.SecretText.Redact(output)
                         });
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
@@ -228,7 +229,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                         {
                             sessionId,
                             executionId,
-                            data = obj
+                            data = Secrets.SecretText.Redact(obj)
                         });
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
@@ -238,7 +239,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                         {
                             sessionId,
                             executionId,
-                            error
+                            error = Secrets.SecretText.Redact(error)
                         });
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },

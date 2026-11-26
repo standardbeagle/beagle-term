@@ -26,7 +26,21 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {}
 }));
 
+// The desktop and its processes: one terminal on the asked host, one local.
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: {
+    desktops: [{ id: 'd1', processes: [
+      { id: 'tile-remote', daemonProcessId: 'p-remote', sessionManagerId: 'sm-remote' },
+      { id: 'tile-local', sessionManagerId: 'sm-local' }
+    ] }]
+  }
+}));
+vi.mock('$lib/stores/connection.svelte', () => ({
+  processConnectionKey: (p: { sessionManagerId?: string }) => (p.sessionManagerId === 'sm-remote' ? 'beagle@buildhost3:22' : 'local')
+}));
+
 import { mount, unmount, tick } from 'svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
 import SecretConsentDialog from './SecretConsentDialog.svelte';
 import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
 
@@ -114,6 +128,31 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
     (host!.querySelector('[data-testid="secret-consent-deny"]') as HTMLButtonElement).click();
     await tick();
     expect(host!.textContent).toContain('Use A, B on beagle@buildhost3?');
+  });
+});
+
+describe('the asked host\'s terminals (SPEC §6.2)', () => {
+  it('wait on the user while the question is open, and not after', async () => {
+    processActivity.reset();
+    processActivity.apply({ processId: 'p-remote', state: 'working' });
+    ask();
+    await tick();
+    expect(processActivity.get('p-remote')).toMatchObject({ state: 'needs-input' });
+    expect(processActivity.get('p-remote')?.evidence).toContain('OPENAI_API_KEY');
+    expect(processActivity.get('tile-local')).toBeUndefined();
+    (host!.querySelector('[data-testid="secret-consent-allow-once"]') as HTMLButtonElement).click();
+    await tick();
+    expect(processActivity.get('p-remote')?.state).toBe('working');
+  });
+
+  it('a question the backend closes releases them too', async () => {
+    processActivity.reset();
+    ask();
+    await tick();
+    expect(processActivity.get('p-remote')?.state).toBe('needs-input');
+    emit('secret:consentClosed', { correlationId: 'q1' });
+    await tick();
+    expect(processActivity.get('p-remote')).toBeUndefined();
   });
 });
 

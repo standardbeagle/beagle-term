@@ -72,7 +72,7 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
         name = job.Name,
         state = job.State.ToString(),
         hasMoreData = job.HasMoreData,
-        command = job.Command,
+        command = Secrets.SecretText.RedactOrNull(job.Command),
         startTime = job.StartTime,
         endTime = job.EndTime
     };
@@ -112,9 +112,10 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
                 // A job's output items are arbitrary .NET objects (FileInfo, Process, ...).
                 // Reflecting those onto the wire is unbounded; project them to what the job list
                 // can show.
-                output = output.Output.Select(ProjectOutputItem).ToList(),
-                errors = output.Errors,
-                warnings = output.Warnings,
+                // Redacted like the command bar's own streams (SPEC §7.1): a job is a command too.
+                output = output.Output.Select(o => Secrets.SecretText.RedactValue(ProjectOutputItem(o))).ToList(),
+                errors = Secrets.SecretText.Redact(output.Errors),
+                warnings = Secrets.SecretText.Redact(output.Warnings),
                 hasMoreData = output.HasMoreData,
                 // Non-zero => this is the retained head, not the whole job output.
                 droppedCount = output.DroppedCount,
@@ -200,7 +201,8 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
 
             var value = sm.GetVariableValue(name);
             await client.WriteResponseAsync(request.Id,
-                new { name, found = value is not null, value = value is null ? null : ProjectVariable(value) }, ct);
+                // `$k = Get-BeagleSecret K -AsPlainText` must not hand the value to `bt var` / an agent.
+                new { name, found = value is not null, value = value is null ? null : Secrets.SecretText.RedactValue(ProjectVariable(value)) }, ct);
         });
 
     /// <summary>Scalars stay scalars (<c>bt var</c> prints them as such); anything else is its string form.</summary>
@@ -228,7 +230,7 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
             }
 
             var found = sm.GetScreenObjects().TryGetValue(id, out var widget);
-            await client.WriteResponseAsync(request.Id, new { id, found, widget = found ? widget : null }, ct);
+            await client.WriteResponseAsync(request.Id, new { id, found, widget = found ? Secrets.SecretText.Redact(widget!) : null }, ct);
         });
 
     private Task HandleStatus(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>

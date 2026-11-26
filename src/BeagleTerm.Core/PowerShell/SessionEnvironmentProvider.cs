@@ -41,10 +41,22 @@ public sealed class SessionEnvironmentProvider : ContainerCmdletProvider, IConte
     private SessionEnvironment? Store =>
         ProviderInfo is { } info && Stores.TryGetValue(info, out var store) ? store : null;
 
+    // The session's secrets (SPEC §5.4): read here, listed masked, assigned in place — never stored in
+    // the session environment or the process environment. Absent without a ps-bash that has them.
+    private static readonly ConditionalWeakTable<ProviderInfo, SessionSecrets> SecretStores = new();
+
+    internal static void BindSecrets(ProviderInfo provider, SessionSecrets secrets)
+        => SecretStores.AddOrUpdate(provider, secrets);
+
+    private SessionSecrets? Secrets =>
+        ProviderInfo is { } info && SecretStores.TryGetValue(info, out var secrets) ? secrets : null;
+
     // ---- storage ---------------------------------------------------------------------------
 
     private object? GetEntry(string name)
     {
+        if (Secrets is { } secrets && secrets.TryGet(name, out var secret))
+            return new DictionaryEntry(name, secret);
         var value = Store is { } store ? store.Get(name) : System.Environment.GetEnvironmentVariable(name);
         return value is null ? null : new DictionaryEntry(name, value);
     }
@@ -59,6 +71,11 @@ public sealed class SessionEnvironmentProvider : ContainerCmdletProvider, IConte
         if (value is DictionaryEntry entry) value = entry.Value;
         var text = value as string ?? PSObject.AsPSObject(value).ToString();
 
+        if (Secrets is { } secrets && secrets.TryAssign(name, text))
+        {
+            if (writeItem) WriteItemObject(new DictionaryEntry(name, SessionSecrets.Mask), name, isContainer: false);
+            return;
+        }
         if (Store is { } store) store.Set(name, text);
         else System.Environment.SetEnvironmentVariable(name, text);
 
@@ -68,6 +85,7 @@ public sealed class SessionEnvironmentProvider : ContainerCmdletProvider, IConte
 
     private void RemoveEntry(string name)
     {
+        if (Secrets is { } secrets && secrets.TryAssign(name, null)) return;
         if (Store is { } store) store.Remove(name);
         else System.Environment.SetEnvironmentVariable(name, null);
     }
@@ -82,6 +100,10 @@ public sealed class SessionEnvironmentProvider : ContainerCmdletProvider, IConte
                 .Select(e => new KeyValuePair<string, string>((string)e.Key, (string)e.Value!));
         foreach (var (name, value) in variables)
             table[name] = new DictionaryEntry(name, value);
+        // A listing shows a secret's name, never its value (`Get-ChildItem Env:`, `dir env: | ...`).
+        if (Secrets is { } secrets)
+            foreach (var name in secrets.Names)
+                table[name] = new DictionaryEntry(name, SessionSecrets.Mask);
         return table;
     }
 

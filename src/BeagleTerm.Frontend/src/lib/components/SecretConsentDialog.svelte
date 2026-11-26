@@ -10,6 +10,10 @@
    */
   import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { consentHolds, syncConsentHolds } from '$lib/stores/secret-consent-activity';
 
   let allowOnceRef: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
@@ -17,6 +21,14 @@
   $effect(() => secretConsentStore.subscribe());
 
   const current = $derived(secretConsentStore.current);
+
+  // The terminals on an asked host wait on the user until the question ends (SPEC §6.2).
+  const owned = new Set<string>();
+  $effect(() => {
+    const processes = desktopStore.desktops.flatMap((d) => d.processes);
+    syncConsentHolds(processActivity, consentHolds(secretConsentStore.pending, processes, processConnectionKey), owned);
+  });
+  $effect(() => () => syncConsentHolds(processActivity, new Map(), owned));
   const more = $derived(Math.max(0, secretConsentStore.pending.length - 1));
 
   $effect(() => {

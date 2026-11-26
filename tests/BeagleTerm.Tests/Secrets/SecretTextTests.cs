@@ -25,6 +25,19 @@ public sealed class SecretTextTests
     }
 
     [Fact]
+    public void RelayedValues_AreRedacted_ScalarsPassThrough()
+    {
+        // sm.variable.get, sm.jobs.output and sm.widget.get relay these from the runspace.
+        var set = Set(Canary);
+        Assert.Equal("k=‹secret:S0›", SecretText.RedactValue(set, "k=" + Canary));
+        Assert.DoesNotContain(Canary, ((ObjectData)SecretText.RedactValue(set, Row(Canary))!).DisplayName);
+        var many = (ObjectData[])SecretText.RedactValue(set, new[] { Row(Canary), Row("x") })!;
+        Assert.DoesNotContain(Canary, many[0].DisplayName);
+        Assert.Equal(42, SecretText.RedactValue(set, 42));
+        Assert.Null(SecretText.RedactValue(set, null));
+    }
+
+    [Fact]
     public void NothingHeld_ReturnsTheSameInstances()
     {
         const string text = "plain output";

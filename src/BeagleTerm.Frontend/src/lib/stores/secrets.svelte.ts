@@ -110,7 +110,7 @@ interface ListReply {
 
 class SecretsStore {
   secrets = $state<SecretInfo[]>([]);
-  /** `dpapi` / `file`, so Settings can say how the vault is protected at rest. */
+  /** `dpapi` / `keychain` / `libsecret` / `file`, so Settings can say how the vault is protected at rest. */
   protection = $state<string | null>(null);
   osProtected = $state(false);
   loading = $state(false);

@@ -14,6 +14,8 @@ namespace BeagleTerm.PowerShell;
 public sealed class PowerShellHost : IDisposable
 {
     private readonly Runspace _runspace;
+    // The session's secrets inside the shell (SPEC §5.4); null without a ps-bash that has ShellSecrets.
+    private SessionSecrets? _secrets;
     private readonly PowerShellExecutionEngine _executionEngine;
     private readonly PowerShellCompletionEngine _completionEngine;
     private bool _disposed;
@@ -136,6 +138,9 @@ public sealed class PowerShellHost : IDisposable
                 SessionEnvironmentProvider.ProviderName, typeof(SessionEnvironmentProvider), null));
             sessionEnvironment.WriteThrough = true;
         }
+        // The secret: drive ($secret:NAME), whichever ps-bash is loaded (SPEC §5.3).
+        iss.Providers.Add(new SessionStateProviderEntry(
+            SecretDriveProvider.ProviderName, typeof(SecretDriveProvider), null));
         var issMs = Split();
 
         // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
@@ -273,6 +278,9 @@ public sealed class PowerShellHost : IDisposable
             sessionEnvironment.WriteThrough = false;
         }
 
+        // ps-bash's session secrets, where the loaded ps-bash has them; nothing otherwise.
+        InstallSessionSecrets(InstallShellSecretsLookup(), sessionEnvironment is not null);
+
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
             $"(iss={issMs} psbashExtract={extractMs} " +
@@ -321,6 +329,8 @@ public sealed class PowerShellHost : IDisposable
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // What the host holds now: a lease that arrived, rotated or expired since the last command.
+        _secrets?.Sync();
         return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
     }
 
@@ -1070,6 +1080,46 @@ public sealed class PowerShellHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// Installs ps-bash's program lookup through <c>ShellSecretsSession.Install</c> where ps-bash has
+    /// session secrets, and returns the <c>PsBash.Core.ShellSecrets</c> type; null (and nothing installed)
+    /// on a ps-bash without them.
+    /// </summary>
+    private Type? InstallShellSecretsLookup()
+    {
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddScript(
+                "if ('PsBash.Cmdlets.ShellSecretsSession' -as [type]) { " +
+                "[PsBash.Cmdlets.ShellSecretsSession]::Install($ExecutionContext.InvokeCommand); " +
+                "'PsBash.Core.ShellSecrets' -as [type] }");
+            return ps.Invoke().Select(o => o?.BaseObject).OfType<Type>().FirstOrDefault();
+        }
+        catch (Exception ex)
+        {
+            StageLogger?.Invoke($"session secrets not installed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void InstallSessionSecrets(Type? shellSecretsType, bool hasSessionEnvironment)
+    {
+        _secrets = SessionSecrets.TryCreate(_runspace, shellSecretsType);
+        if (_secrets is null) return;
+        if (hasSessionEnvironment)
+            SessionEnvironmentProvider.BindSecrets(
+                _runspace.SessionStateProxy.Provider.GetOne(SessionEnvironmentProvider.ProviderName), _secrets);
+        _secrets.Sync();
+    }
+
+    /// <summary>Whether this session's shell holds secrets now (ps-bash has them and the host lent some).</summary>
+    internal bool HoldsShellSecrets
+    {
+        get { _secrets?.Sync(); return _secrets?.Any == true; }
+    }
+
     public void Dispose()
     {
         // Exactly once even under concurrent Dispose calls, which the plain _disposed flag below
@@ -1083,6 +1133,7 @@ public sealed class PowerShellHost : IDisposable
         _executionEngine.Cancel();
 
         ReleaseBackgroundJobs();
+        _secrets?.Dispose();
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
         // After the session runspace, so no command is still feeding the format renderer.
