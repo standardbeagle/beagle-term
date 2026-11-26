@@ -72,6 +72,20 @@ public class BeagleJobManagerTests : IDisposable
     }
 
     [Fact]
+    public void Stop_RightAfterStart_NeverThrows()
+    {
+        // PowerShell.Stop() on a pipeline InvokeAsync is still setting up threw a
+        // NullReferenceException out of BeagleJob.Stop (ClearAllJobs_IsIdempotent, ~1 in 4 runs).
+        for (var i = 0; i < 25; i++)
+        {
+            var job = _manager.StartJob("Start-Sleep 60");
+            job.Stop();
+            Assert.Equal(BeagleJobState.Stopped, job.State);
+        }
+        _manager.ClearAllJobs();
+    }
+
+    [Fact]
     public void ClearAllJobs_IsIdempotent()
     {
         _manager.StartJob("Start-Sleep 60");

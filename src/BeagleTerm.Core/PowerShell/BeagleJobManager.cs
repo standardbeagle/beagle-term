@@ -33,6 +33,10 @@ public sealed class BeagleJob : IDisposable
     /// <summary>Size charged for a retained object whose size cannot be read off it.</summary>
     internal const int NominalObjectBytes = 256;
 
+    // Stop() retries for a pipeline still starting up (see Stop): about 200ms in all.
+    private const int StopStartupRetries = 20;
+    private static readonly TimeSpan StopStartupRetryDelay = TimeSpan.FromMilliseconds(10);
+
     private readonly Runspace _runspace;
     private readonly System.Management.Automation.PowerShell _powershell;
     // Set once the runspace and pipeline have been let go (see ReleaseExecution). A finished job
@@ -396,8 +400,21 @@ public sealed class BeagleJob : IDisposable
         _stopRequested = true;
         // Stop() returns once the pipeline has stopped. The pipeline may have finished — and
         // been released — between the state check and here.
-        try { _powershell.Stop(); }
-        catch (ObjectDisposedException) { }
+        //
+        // A Stop() that lands while InvokeAsync is still setting the pipeline up throws a
+        // NullReferenceException from inside the SDK (seen ~1 run in 4 under load on a job
+        // stopped right after it started). It is retried briefly; if the pipeline still cannot
+        // be reached, ReleaseExecution's Runspace.Close below stops it all the same.
+        for (var attempt = 0; !ExecutionReleased; attempt++)
+        {
+            try { _powershell.Stop(); break; }
+            catch (ObjectDisposedException) { break; }
+            catch (NullReferenceException) when (attempt < StopStartupRetries)
+            {
+                Thread.Sleep(StopStartupRetryDelay);
+            }
+            catch (NullReferenceException) { break; }
+        }
         ReleaseExecution();
         TryFinish(BeagleJobState.Stopped);
     }
