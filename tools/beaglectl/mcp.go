@@ -486,6 +486,9 @@ func terminalMCPTools() []mcpTool {
 				"cwd":             str("Working directory (absolute on the host that runs it)."),
 				"wait":            flag("Wait for it to finish."),
 				"timeout_seconds": num("With wait: give up after this long (default 120, at most 600)."),
+				"secrets": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "Names of keys the user stored in BeagleTerm (Settings > Secrets) to set in the command's environment, e.g. [\"OPENAI_API_KEY\"]. " +
+						"Resolved by the host's session server; you never see the value. secret_list says which are held. Never ask the user for a key."},
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -501,7 +504,7 @@ func terminalMCPTools() []mcpTool {
 					cwd = abs
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					opID, procID, err := startOperation(c, cwd, command, nil)
+					opID, procID, err := startOperation(c, cwd, command, nil, strListArg(a, "secrets")...)
 					if err != nil {
 						return "", err
 					}
@@ -513,6 +516,19 @@ func terminalMCPTools() []mcpTool {
 						timeout = 600
 					}
 					r, err := c.Call("operation.wait", map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "secret_list",
+			Description: "The keys the user stored in BeagleTerm (Settings > Secrets) that this host holds: name, environment variable, delivery, expiry. " +
+				"Never values. Pass names to run_command's secrets to run a command with them; never ask the user to paste a key.",
+			InputSchema: schema(nil),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("secret.status", map[string]any{})
 					return string(r), err
 				})
 			},

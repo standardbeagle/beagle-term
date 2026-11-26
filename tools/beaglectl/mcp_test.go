@@ -206,3 +206,34 @@ func serveMany(t *testing.T, reply func(req map[string]any) []string) string {
 	}()
 	return sock
 }
+
+// A command's secrets travel as names: the daemon resolves them from its own leases.
+func TestMCPRunCommandPassesSecretNamesNeverValues(t *testing.T) {
+	var spawn map[string]any
+	var mu sync.Mutex
+	sock := serveMany(t, func(req map[string]any) []string {
+		switch req["method"].(string) {
+		case "sm.connect":
+			return reply(req, `{"sessionManagerId":"sm1"}`)
+		case "process.spawn":
+			mu.Lock()
+			spawn = req["params"].(map[string]any)
+			mu.Unlock()
+			return reply(req, `{"processId":"p8"}`)
+		}
+		return reply(req, `{}`)
+	})
+	r := runMCP(t, sock, call(1, "run_command", `{"command":["python","eval.py"],"secrets":["OPENAI_API_KEY"]}`))
+	if _, isErr := toolText(t, r["1"]); isErr {
+		t.Fatal("run_command failed")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	got, _ := spawn["secrets"].([]any)
+	if len(got) != 1 || got[0] != "OPENAI_API_KEY" {
+		t.Fatalf("spawn secrets = %v", spawn["secrets"])
+	}
+	if _, hasEnv := spawn["env"]; hasEnv {
+		t.Fatalf("no value may be sent in env: %v", spawn["env"])
+	}
+}

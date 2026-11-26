@@ -385,6 +385,21 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
 
    **Built (1b):** `secret.resolve` and `beaglectl secret list|has|run`, taught to agents by the
    plugin's `beagleterm-secrets` skill (which tells them never to ask for a key or print one).
+
+   **Built (1c, with most of phase 2):** the consent question (§6.2) for secrets that reach a host
+   only through `hosts:*` — its own dialog, not the Inbox; Allow on this host / Allow once / Deny,
+   and a timeout is never a Deny. A pipes process (`/claude`) now gets no `auto` secrets, as
+   recommended (it did, through the shared environment builder). `process.spawn {secrets}` resolves
+   named secrets inside the daemon, so `beaglectl op start --secret` and MCP `run_command {secrets}`
+   never carry a value; MCP `secret_list`. `beaglectl secret run --askpass` (ssh / sudo / git
+   prompts) and `beaglectl secret git-helper`. `Get-BeagleSecret` in the command bar (SecureString,
+   or `-AsPlainText`); command-bar output, objects, errors and the console timeline are redacted, and
+   a history line holding a held value is not written (§7.2). The 🔑 badge on a terminal (§8.2) and
+   Settings' "N processes still run with the previous value" (§5.5), from `secret.usage`.
+   **Not yet:** the ps-bash overlay (§5.4) — being built in ps-bash, and it must be reconciled with
+   `SessionEnvironmentProvider`, which already owns `Env:` here; the `secret:` drive; redaction of
+   `sm.complete`'s fields other than its error; `$secret:` completion; the asking terminal's
+   `needs-input` state; Keychain / libsecret.
 2. **On-request delivery.** `Get-BeagleSecret` and the `secret:`
    drive, the git credential helper and askpass, the ticket-by-lease change, rotation's
    "still running" list.

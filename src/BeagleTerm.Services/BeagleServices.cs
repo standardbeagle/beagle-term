@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell.FileSystem;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.PowerShell.Network;
 using BeagleTerm.PowerShell.Process;
+using BeagleTerm.PowerShell.Secrets;
 using BeagleTerm.PowerShell.ServiceMgmt;
 
 namespace BeagleTerm.PowerShell;
@@ -41,5 +42,6 @@ public static class BeagleServices
         new("__BeagleServiceService",    new ServiceManagementService(), "ServiceFunctions.ps1",    "service"),
         new("__BeagleNetworkService",    new NetworkService(),           "NetworkFunctions.ps1",    "network"),
         new("__BeagleCodeService",       new CodeAnalysisService(),      "CodeFunctions.ps1",       "code"),
+        new("__BeagleSecretService",     new SecretService(),            "SecretFunctions.ps1",     "secrets"),
     ];
 }

@@ -31,10 +31,13 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
     private readonly SecretLeaseCache _cache;
     private readonly TimeProvider _time;
     private readonly string? _vaultProblem;
+    private readonly SecretUsage _usage;
 
-    public SecretRpcHandler(SecretVault? vault, SecretLeaseCache cache, TimeProvider? time = null, string? vaultProblem = null)
+    public SecretRpcHandler(SecretVault? vault, SecretLeaseCache cache, TimeProvider? time = null, string? vaultProblem = null,
+        SecretUsage? usage = null)
     {
         _vault = vault;
+        _usage = usage ?? SecretUsage.Process;
         _cache = cache;
         _time = time ?? TimeProvider.System;
         _vaultProblem = vaultProblem;
@@ -48,6 +51,11 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
         Register("secret.revoke", HandleRevoke);
         Register("secret.status", HandleStatus);
         Register("secret.resolve", HandleResolve);
+        Register("secret.usage", HandleUsage);
+
+        // Get-BeagleSecret in this daemon's session runspaces reads the process-wide cache — the one
+        // the PTY environment and the command bar's redaction read (a test's private cache is not it).
+        if (ReferenceEquals(cache, SecretLeaseCache.Process)) InstallRunspaceLookup(cache);
 
         // The local daemon is a host like any other: its own terminals get what is allowed on `local`,
         // now and after every change this handler makes (it is the vault's only writer).
@@ -69,6 +77,18 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
             ServerLog.Log($"[secrets] vault could not be opened: {ex.GetType().Name}");
             return (null, "The secrets vault could not be opened on this computer");
         }
+    }
+
+    internal static void InstallRunspaceLookup(SecretLeaseCache cache)
+    {
+        BeagleTerm.PowerShell.Secrets.SecretService.Resolver = name =>
+        {
+            var held = cache.Snapshot();
+            var lease = held.FirstOrDefault(l => l.Name == name) ?? held.FirstOrDefault(l => l.EnvName == name);
+            return lease is null ? null : (lease.Name, lease.EnvName, lease.Value);
+        };
+        BeagleTerm.PowerShell.Secrets.SecretService.Lister = () =>
+            [.. cache.Snapshot().OrderBy(l => l.Name, StringComparer.Ordinal).Select(l => (l.Name, l.EnvName, l.Delivery))];
     }
 
     private void LendToSelf()
@@ -172,9 +192,14 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
             return;
         }
         var expiresAt = _time.GetUtcNow() + LeaseLifetime(request);
-        var leases = vault.LeasesFor(key, expiresAt);
-        ServerLog.Log($"[secrets] lent {leases.Count} secret(s) for {key}");
-        await client.ReplyAsync(request, new { leases = leases.Select(WireLease) }, ct);
+        var grants = vault.GrantsFor(key, expiresAt);
+        ServerLog.Log($"[secrets] lent {grants.Count} secret(s) for {key}");
+        // byWildcard: covered only by hosts:*, so the GUI asks before lending it (SPEC §6.2).
+        // secret.lease ignores the field; a host never sees it.
+        await client.ReplyAsync(request, new
+        {
+            leases = grants.Select(g => g.ByWildcardOnly ? WireGrant(g.Lease) : WireLease(g.Lease)),
+        }, ct);
     }
 
     // --- The lease cache ------------------------------------------------------------------------
@@ -242,28 +267,31 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
     private async Task HandleResolve(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var names = StringList(request, "names");
-        var held = _cache.Snapshot();
-        var byName = held.ToDictionary(l => l.Name, StringComparer.Ordinal);
-        var chosen = new List<SecretLease>();
-        var missing = new List<string>();
-        if (names is null || names.Count == 0)
-        {
-            chosen.AddRange(held);
-        }
-        else
-        {
-            foreach (var name in names.Distinct(StringComparer.Ordinal))
-            {
-                // A secret may be asked for by its name or by the variable it is set as.
-                var lease = byName.GetValueOrDefault(name) ?? held.FirstOrDefault(l => l.EnvName == name);
-                if (lease is null) missing.Add(name); else chosen.Add(lease);
-            }
-        }
+        var (chosen, missing) = names is null || names.Count == 0
+            ? (_cache.Snapshot(), Array.Empty<string>())
+            : _cache.Resolve(names);
         ServerLog.Log($"[secrets] resolved {chosen.Count} secret(s) for a local caller ({missing.Count} not held)");
         await client.ReplyAsync(request, new
         {
             values = chosen.Select(l => new { name = l.Name, envName = l.EnvName, value = l.Value }),
             missing,
+        }, ct);
+    }
+
+    /// <summary>
+    /// Which running processes on this daemon started with which secrets (SPEC §5.5): names, process
+    /// ids and start times. Settings compares a start time with a secret's <c>rotatedAt</c> to say
+    /// what still runs with the previous value, and lists a deleted secret's holders.
+    /// </summary>
+    private async Task HandleUsage(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        await client.ReplyAsync(request, new
+        {
+            usage = _usage.BySecret().OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => new
+            {
+                name = kv.Key,
+                processes = kv.Value.OrderBy(u => u.StartedAt).Select(u => new { processId = u.ProcessId, startedAt = u.StartedAt }),
+            }),
         }, ct);
     }
 
@@ -282,6 +310,16 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
         lastUsed = m.LastUsed,
         // Whether output redaction can cover it (SPEC §7.1) — the UI warns when it cannot.
         redacted = m.ValueLength >= SecretRules.MinRedactedLength,
+    };
+
+    private static object WireGrant(SecretLease l) => new
+    {
+        name = l.Name,
+        envName = l.EnvName,
+        value = l.Value,
+        delivery = l.Delivery,
+        expiresAt = l.ExpiresAt,
+        byWildcard = true,
     };
 
     private static object WireLease(SecretLease l) => new

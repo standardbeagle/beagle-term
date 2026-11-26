@@ -33,6 +33,9 @@ internal sealed record SecretMetadata(
 /// <summary>One secret handed to a daemon's cache: in memory only, until it expires (SPEC §5.2).</summary>
 internal sealed record SecretLease(string Name, string EnvName, string Value, string Delivery, DateTimeOffset ExpiresAt);
 
+/// <summary>A lease the vault would grant a host, and whether only the <c>hosts:*</c> wildcard grants it (SPEC §6.2).</summary>
+internal sealed record SecretGrant(SecretLease Lease, bool ByWildcardOnly);
+
 /// <summary>The input rules every entry point applies, so a name the vault takes is one every consumer can use.</summary>
 internal static partial class SecretRules
 {

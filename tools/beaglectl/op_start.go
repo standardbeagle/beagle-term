@@ -18,8 +18,9 @@ const cliSessionKey = "beaglectl-cli"
 type startOptions struct {
 	cwd        string
 	wait       bool
-	timeoutSec float64 // -1 when not given
-	reportTo   string  // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
+	timeoutSec float64  // -1 when not given
+	reportTo   string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
+	secrets    []string // names the daemon resolves from this host's leases into the command's environment
 	command    []string
 }
 
@@ -43,6 +44,11 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.reportTo = strings.TrimPrefix(a, "--report-to=")
 		case a == "--wait":
 			opts.wait = true
+		case a == "--secret" && i+1 < len(args):
+			i++
+			opts.secrets = append(opts.secrets, args[i])
+		case strings.HasPrefix(a, "--secret="):
+			opts.secrets = append(opts.secrets, strings.TrimPrefix(a, "--secret="))
 		case a == "--cwd" && i+1 < len(args):
 			i++
 			opts.cwd = args[i]
@@ -64,7 +70,9 @@ func parseStartArgs(args []string) (startOptions, error) {
 
 // startOperation runs command in the daemon and returns its operation and process ids. cwd must already
 // be absolute for the daemon's host. Shared by the CLI and the MCP server, so it never exits.
-func startOperation(client *Client, cwd string, command []string, env map[string]string) (opID, processID string, err error) {
+// secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
+// passes through this process.
+func startOperation(client *Client, cwd string, command []string, env map[string]string, secrets ...string) (opID, processID string, err error) {
 	if len(command) == 0 {
 		return "", "", fmt.Errorf("nothing to run")
 	}
@@ -94,6 +102,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 	}
 	if len(env) > 0 {
 		params["env"] = env
+	}
+	if len(secrets) > 0 {
+		params["secrets"] = secrets
 	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
@@ -132,7 +143,7 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo))
+	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.secrets...)
 	if err != nil {
 		fatal(err.Error())
 	}

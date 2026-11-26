@@ -16,6 +16,10 @@ func main() {
 	if isTmuxName(os.Args[0]) {
 		os.Exit(tmuxMain(os.Args[1:]))
 	}
+	// Started by ssh / sudo / git as their askpass under `secret run --askpass`: answer the prompt.
+	if askpassMode(os.Args, os.Getenv) {
+		os.Exit(cmdAskpass(os.Args[1:]))
+	}
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)

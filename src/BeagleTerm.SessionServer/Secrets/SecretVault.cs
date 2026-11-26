@@ -153,20 +153,30 @@ internal sealed class SecretVault
     /// <paramref name="expiresAt"/> — and records the delivery in <c>lastUsed</c> (SPEC §4.3).
     /// The one path a value leaves the vault by.
     /// </summary>
-    public IReadOnlyList<SecretLease> LeasesFor(string connectionKey, DateTimeOffset expiresAt)
+    public IReadOnlyList<SecretLease> LeasesFor(string connectionKey, DateTimeOffset expiresAt) =>
+        GrantsFor(connectionKey, expiresAt).Select(g => g.Lease).ToList();
+
+    /// <summary>
+    /// <see cref="LeasesFor"/>, saying of each whether only <c>hosts:*</c> covers the host — the ones
+    /// the GUI asks the user about before lending (SPEC §6.2). Records last use for every grant: the
+    /// value has left the vault for the GUI either way.
+    /// </summary>
+    public IReadOnlyList<SecretGrant> GrantsFor(string connectionKey, DateTimeOffset expiresAt)
     {
         lock (_gate)
         {
-            var leases = new List<SecretLease>();
+            var grants = new List<SecretGrant>();
             var now = _time.GetUtcNow();
             foreach (var entry in _entries.Values.OrderBy(e => e.Name, StringComparer.Ordinal))
             {
                 if (!SecretPolicy.Allows(entry.Scopes, connectionKey)) continue;
-                leases.Add(new SecretLease(entry.Name, entry.EnvName, entry.Open(_key), entry.Delivery, expiresAt));
+                grants.Add(new SecretGrant(
+                    new SecretLease(entry.Name, entry.EnvName, entry.Open(_key), entry.Delivery, expiresAt),
+                    !SecretPolicy.AllowsExplicitly(entry.Scopes, connectionKey)));
                 entry.LastUsed[connectionKey] = now;
             }
-            if (leases.Count > 0) TrySaveLocked();
-            return leases;
+            if (grants.Count > 0) TrySaveLocked();
+            return grants;
         }
     }
 

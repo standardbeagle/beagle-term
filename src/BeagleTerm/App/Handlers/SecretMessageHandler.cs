@@ -36,18 +36,66 @@ internal sealed class SecretMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly Func<CancellationToken, Task<ISessionBridge>> _vault;
     private readonly SecretBroker _broker;
+    private readonly SecretConsentService? _consent;
 
-    public SecretMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> vaultBridge, SecretBroker broker)
+    public SecretMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> vaultBridge, SecretBroker broker,
+        SecretConsentService? consent = null)
     {
         _sender = sender;
         _vault = vaultBridge;
         _broker = broker;
+        _consent = consent;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         foreach (var (type, route) in Routes)
             register(type, payload => RelayAsync(type, route.Method, route.Mutates, payload));
+        register("secret:usage", UsageAsync);
+        // The consent dialog (SPEC §6.2): its answer, and a mounting page asking for open questions.
+        register("secret:consent", payload => { _consent?.HandleAnswer(payload); return Task.CompletedTask; });
+        register("secret:consentPending", _ => { _consent?.ReplayPending(); return Task.CompletedTask; });
+    }
+
+    /// <summary>
+    /// Which running processes started with which secrets, on this computer and every connected host
+    /// (SPEC §5.5) — names, process ids and start times. A host that cannot answer (an older build,
+    /// a dropped bridge) is left out rather than failing the whole list.
+    /// </summary>
+    private async Task UsageAsync(JsonElement payload)
+    {
+        await HandlerYield.OffReadThread();
+        var ids = RequestIds.From(payload);
+        var hosts = new List<(ISessionBridge Bridge, string Key)>();
+        try { hosts.Add((await _vault(CancellationToken.None), "local")); }
+        catch (Exception ex) { DiagnosticLog.Log($"[SecretMessageHandler] secret:usage local failed: {ex.GetType().Name}"); }
+        hosts.AddRange(_broker.Hosts);
+
+        var answers = await Task.WhenAll(hosts.Select(async h =>
+        {
+            try
+            {
+                var reply = await h.Bridge.SendRequestAsync("secret.usage", new { }, CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                return reply.Error is null && reply.Result is { } r && r.TryGetProperty("usage", out var u)
+                    && u.ValueKind == JsonValueKind.Array
+                    ? u.EnumerateArray().Select(e => (h.Key, e.Clone())).ToList()
+                    : [];
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[SecretMessageHandler] secret:usage from a host failed: {ex.GetType().Name}");
+                return new List<(string, JsonElement)>();
+            }
+        }));
+
+        var usage = answers.SelectMany(a => a).Select(a => new
+        {
+            connectionKey = a.Item1,
+            name = a.Item2.TryGetProperty("name", out var n) ? n.GetString() : null,
+            processes = a.Item2.TryGetProperty("processes", out var p) ? p : default(JsonElement?),
+        }).Where(u => u.name is not null);
+        _sender.Reply("secret:usage", ids, new Dictionary<string, object?> { ["usage"] = usage.ToList() });
     }
 
     private async Task RelayAsync(string type, string method, bool mutates, JsonElement payload)

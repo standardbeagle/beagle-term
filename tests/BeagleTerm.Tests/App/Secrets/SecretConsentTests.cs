@@ -1,0 +1,306 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App.Secrets;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Secrets;
+
+/// <summary>
+/// Consent (SPEC §6.2): what the broker lends a host, and what it asks, for secrets that reach the
+/// host only through <c>hosts:*</c>.
+/// </summary>
+public sealed class SecretConsentTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private const string Host = "buildhost3";
+
+    private static WslTransportConfig Config(string distro = Host) => new() { Distro = distro };
+
+    [Fact]
+    public async Task ExplicitScopes_AreLentWithoutAQuestion()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        var asker = new ScriptedAsker();
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Equal(["NAMED"], host.LastLentNames());
+        Assert.Empty(asker.Asked);
+    }
+
+    [Fact]
+    public async Task WildcardOnly_IsWithheldAndAskedOnce_ExplicitOnesStillGo()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false).With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.NotNow);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        Assert.Equal(["NAMED"], host.LastLentNames());
+        var (key, names) = Assert.Single(asker.Asked);
+        Assert.Equal(Host, key);
+        Assert.Equal(["WILD"], names);
+    }
+
+    [Fact]
+    public async Task NotNow_LendsNothing_AndAsksAgainOnTheNextConnect()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.NotNow, SecretConsentAnswer.NotNow);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+
+        var first = new RecordingHost();
+        broker.OnBridgeConnected(first, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        Assert.Empty(first.LastLentNames());
+
+        var reconnect = new RecordingHost();
+        broker.OnBridgeConnected(reconnect, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        Assert.Empty(reconnect.LastLentNames());
+        Assert.Equal(2, asker.Asked.Count);
+        Assert.Empty(vault.Updates);
+    }
+
+    [Fact]
+    public async Task Deny_IsRemembered_NoSecondQuestion()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.Deny);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+
+        broker.OnBridgeConnected(new RecordingHost(), Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        var reconnect = new RecordingHost();
+        broker.OnBridgeConnected(reconnect, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Empty(reconnect.LastLentNames());
+        Assert.Single(asker.Asked);
+        Assert.Empty(vault.Updates);
+
+        // Another host was not denied.
+        broker.OnBridgeConnected(new RecordingHost(), Config("other"));
+        await broker.LastLend.WaitAsync(Bound);
+        Assert.Equal(2, asker.Asked.Count);
+    }
+
+    [Fact]
+    public async Task AllowOnce_LendsOverThisConnectionOnly_PolicyUnchanged()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.AllowOnce, SecretConsentAnswer.NotNow);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        Assert.Equal(["WILD"], host.LastLentNames());
+
+        // A renewal of the same connection keeps lending it without asking.
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Equal(["WILD"], host.LastLentNames());
+        Assert.Single(asker.Asked);
+        Assert.Empty(vault.Updates);
+
+        // A reconnect is a new connection: asked again.
+        var reconnect = new RecordingHost();
+        broker.OnBridgeConnected(reconnect, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        Assert.Empty(reconnect.LastLentNames());
+        Assert.Equal(2, asker.Asked.Count);
+    }
+
+    [Fact]
+    public async Task AllowHost_AddsAHostScope_KeepingTheOthers()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true, scopes: ["hosts:*", "local"]);
+        var asker = new ScriptedAsker(SecretConsentAnswer.AllowHost);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        var (name, scopes) = Assert.Single(vault.Updates);
+        Assert.Equal("WILD", name);
+        Assert.Equal(["hosts:*", "local", "host:" + Host], scopes);
+        // The fake vault now reports it as explicit, and the re-lend sent it.
+        await broker.LastLend.WaitAsync(Bound);
+        Assert.Equal(["WILD"], host.LastLentNames());
+        Assert.Single(asker.Asked);
+    }
+
+    [Fact]
+    public async Task NoAsker_IsNotNow()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault));
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Empty(host.LastLentNames());
+    }
+
+    // --- The dialog's service ---
+
+    [Fact]
+    public async Task Service_AnswerMatchesTheCorrelationId_AndClosesTheQuestion()
+    {
+        var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
+        var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
+
+        var ask = service.AskAsync(Host, ["WILD"], CancellationToken.None);
+        var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
+        Assert.Equal(Host, request.GetProperty("connectionKey").GetString());
+        Assert.Equal("WILD", request.GetProperty("names")[0].GetString());
+        var id = request.GetProperty("correlationId").GetString();
+
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = "someone-else", answer = "deny" }));
+        Assert.False(ask.IsCompleted);
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = id, answer = "allow-once" }));
+
+        Assert.Equal(SecretConsentAnswer.AllowOnce, await ask.WaitAsync(Bound));
+        Assert.Contains(sent, m => m.Type == "secret:consentClosed" && m.Payload.GetProperty("correlationId").GetString() == id);
+        Assert.Equal(0, service.PendingCount);
+    }
+
+    [Fact]
+    public async Task Service_Unanswered_IsNotNow_NeverDeny()
+    {
+        var time = new FakeTimeProvider();
+        var sent = new ConcurrentQueue<string>();
+        var service = new SecretConsentService((t, _) => sent.Enqueue(t), TimeSpan.FromMinutes(3), time);
+
+        var ask = service.AskAsync(Host, ["WILD"], CancellationToken.None);
+        time.Advance(TimeSpan.FromMinutes(3));
+
+        Assert.Equal(SecretConsentAnswer.NotNow, await ask.WaitAsync(Bound));
+        Assert.Contains("secret:consentClosed", sent);
+    }
+
+    [Fact]
+    public void Service_ReplaysOpenQuestions_AndParsesUnknownAnswersAsNotNow()
+    {
+        var sent = new ConcurrentQueue<string>();
+        var service = new SecretConsentService((t, _) => sent.Enqueue(t));
+        _ = service.AskAsync(Host, ["WILD"], CancellationToken.None);
+        service.ReplayPending();
+        Assert.Equal(2, sent.Count(t => t == "secret:consentRequested"));
+
+        Assert.Equal(SecretConsentAnswer.NotNow, SecretConsentService.Parse("whatever"));
+        Assert.Equal(SecretConsentAnswer.NotNow, SecretConsentService.Parse(null));
+        Assert.Equal(SecretConsentAnswer.AllowHost, SecretConsentService.Parse("allow-host"));
+        Assert.Equal(SecretConsentAnswer.Deny, SecretConsentService.Parse("deny"));
+    }
+
+    // --- Fakes ---
+
+    private sealed class ScriptedAsker(params SecretConsentAnswer[] answers) : ISecretConsentAsker
+    {
+        private readonly Queue<SecretConsentAnswer> _answers = new(answers);
+        public List<(string Key, IReadOnlyList<string> Names)> Asked { get; } = [];
+        public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct)
+        {
+            lock (Asked) Asked.Add((connectionKey, names));
+            return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : SecretConsentAnswer.NotNow);
+        }
+    }
+
+    /// <summary>The local daemon's vault: leasesFor, list, update. A host scope makes a lease explicit.</summary>
+    private sealed class FakeVault : StubBridge
+    {
+        private readonly List<(string Name, bool ByWildcard, List<string> Scopes)> _secrets = [];
+        public List<(string Name, List<string> Scopes)> Updates { get; } = [];
+
+        public FakeVault With(string name, bool byWildcard, List<string>? scopes = null)
+        {
+            _secrets.Add((name, byWildcard, scopes ?? (byWildcard ? ["hosts:*"] : ["host:" + Host])));
+            return this;
+        }
+
+        protected override object? Answer(string method, JsonElement p)
+        {
+            switch (method)
+            {
+                case "secret.leasesFor":
+                    var key = p.GetProperty("connectionKey").GetString();
+                    return new
+                    {
+                        leases = _secrets.Select(s =>
+                        {
+                            var wildcard = s.ByWildcard && !s.Scopes.Contains("host:" + key);
+                            return wildcard
+                                ? (object)new { name = s.Name, envName = s.Name, value = "v-" + s.Name, delivery = "auto", byWildcard = true }
+                                : new { name = s.Name, envName = s.Name, value = "v-" + s.Name, delivery = "auto" };
+                        }).ToList(),
+                    };
+                case "secret.list":
+                    return new { secrets = _secrets.Select(s => new { name = s.Name, scopes = s.Scopes }).ToList() };
+                case "secret.update":
+                    var name = p.GetProperty("name").GetString()!;
+                    var scopes = p.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()!).ToList();
+                    lock (Updates) Updates.Add((name, scopes));
+                    var i = _secrets.FindIndex(s => s.Name == name);
+                    _secrets[i] = (name, _secrets[i].ByWildcard, scopes);
+                    return new { };
+                default:
+                    return null;
+            }
+        }
+    }
+
+    /// <summary>A remote daemon: records each secret.lease.</summary>
+    private sealed class RecordingHost : StubBridge
+    {
+        private readonly ConcurrentQueue<JsonElement> _lent = new();
+        public IReadOnlyList<string> LastLentNames() =>
+            _lent.LastOrDefault() is { ValueKind: JsonValueKind.Object } last
+                ? last.GetProperty("leases").EnumerateArray().Select(l => l.GetProperty("name").GetString()!).ToList()
+                : [];
+        protected override object? Answer(string method, JsonElement p)
+        {
+            if (method != "secret.lease") return null;
+            Assert.True(p.GetProperty("replace").GetBoolean());
+            _lent.Enqueue(p.Clone());
+            return new { held = 0 };
+        }
+    }
+
+    private abstract class StubBridge : ISessionBridge
+    {
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        protected abstract object? Answer(string method, JsonElement p);
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            var answer = Answer(method, JsonSerializer.SerializeToElement(@params ?? new { }));
+            return Task.FromResult(answer is null
+                ? new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"))
+                : new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(answer), null));
+        }
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+}

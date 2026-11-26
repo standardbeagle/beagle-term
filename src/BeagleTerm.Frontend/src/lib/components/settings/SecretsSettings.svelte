@@ -12,6 +12,9 @@
     hostScope,
     SCOPE_LOCAL,
     SCOPE_ALL_HOSTS,
+    staleProcesses,
+    orphanedUsage,
+    processCount,
     type SecretInfo,
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
@@ -161,6 +164,12 @@
                 {#each s.scopes as scope (scope)}<span class="chip">{describeScope(scope)}</span>{/each}
               </div>
               <div class="muted small">{lastUsedText(s)}</div>
+              {#if staleProcesses(s, secretsStore.usage).length > 0}
+                {@const stale = staleProcesses(s, secretsStore.usage)}
+                <div class="small stale" title={stale.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+                  {processCount(stale.length)} still run with the previous value — restart them to pick up the new one
+                </div>
+              {/if}
             </div>
             <div class="secret-actions">
               <button type="button" class="reset-btn" onclick={() => openEdit(s)}>Edit</button>
@@ -175,6 +184,12 @@
         {/each}
       </ul>
     {/if}
+
+    {#each orphanedUsage(secretsStore.secrets, secretsStore.usage) as gone (gone.name)}
+      <div class="small stale" title={gone.processes.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+        <code>{gone.name}</code> was removed, but {processCount(gone.processes.length)} started with it still run and keep its value
+      </div>
+    {/each}
 
     {#if !form}
       <button type="button" class="reset-btn" onclick={openNew}>Add secret</button>
@@ -257,7 +272,7 @@
   .reset-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-strong); }
   .reset-btn:disabled { opacity: 0.5; cursor: default; }
   .reset-btn.primary { color: var(--text-primary); border-color: var(--accent, var(--border-strong)); }
-  .reset-btn.danger { color: var(--error, #e5534b); border-color: var(--error, #e5534b); }
+  .reset-btn.danger { color: var(--intent-error); border-color: var(--intent-error); }
   .radio-text { display: inline-flex; align-items: center; gap: 4px; font-size: 0.9em; color: var(--text-primary); }
   code { font-family: var(--font-mono, monospace); font-size: 0.9em; background-color: var(--surface-base); padding: 1px 4px; border-radius: 3px; }
   .secret-list { list-style: none; padding: 0; margin: 0 0 var(--spacing-sm); }
@@ -271,6 +286,7 @@
   .secret-actions .reset-btn { margin-top: 0; }
   .muted { color: var(--text-muted); font-size: 0.85em; }
   .small { font-size: 0.8em; }
+  .stale { color: var(--warning, #c69026); margin-top: 2px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .chip {
     font-size: 0.8em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
@@ -280,8 +296,8 @@
   .chip.toggle[aria-pressed='true'] { color: var(--text-primary); border-color: var(--accent, var(--border-strong)); background: var(--surface-base); }
   .badge { font-size: 0.75em; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--border); color: var(--text-muted); }
   .badge.warn { color: var(--warning, #c69026); border-color: var(--warning, #c69026); }
-  .error { color: var(--error, #e5534b); font-size: 0.9em; margin-bottom: var(--spacing-sm); }
-  .hint-error { color: var(--error, #e5534b); font-size: 0.8em; margin-left: calc(7rem + var(--spacing-sm)); }
+  .error { color: var(--intent-error); font-size: 0.9em; margin-bottom: var(--spacing-sm); }
+  .hint-error { color: var(--intent-error); font-size: 0.8em; margin-left: calc(7rem + var(--spacing-sm)); }
   .empty { color: var(--text-muted); font-size: 0.9em; margin-bottom: var(--spacing-sm); }
   .secret-form { margin-top: var(--spacing-sm); padding-top: var(--spacing-sm); border-top: 1px solid var(--border); }
 </style>

@@ -234,6 +234,35 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // Named secrets this host holds (docs/design/secrets/SPEC.md §5.3), resolved HERE from the
+        // daemon's own leases so a value never crosses the wire on its way to a child: `beaglectl op
+        // start --secret`, `run_command {secrets}`. A name this host does not hold refuses the spawn —
+        // starting without the key the command asked for would fail later and less clearly.
+        if (request.GetParam("secrets") is { ValueKind: JsonValueKind.Array } secretsEl)
+        {
+            var names = new List<string>();
+            foreach (var item in secretsEl.EnumerateArray().Take(Secrets.SecretRules.MaxScopes))
+            {
+                var name = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                if (name is null || !Secrets.SecretRules.IsValidName(name))
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        "secrets must be secret or variable names", new { reason = "bad-secrets" }, cancellationToken);
+                    return;
+                }
+                names.Add(name);
+            }
+            var (found, missing) = Secrets.SecretLeaseCache.Process.Resolve(names);
+            foreach (var lease in found)
+                (extraEnv ??= new Dictionary<string, string>())[lease.EnvName] = lease.Value;
+            if (missing.Count > 0)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Not held on this host: " + string.Join(", ", missing), new { reason = "secret-not-held", missing }, cancellationToken);
+                return;
+            }
+        }
+
         // A headless operation asks for no job-control parent (JobControlParent): Ctrl+Z is a terminal
         // user's key, and for a process nobody resumes, an honoured stop is a hang.
         var jobControl = request.GetParam("jobControl") is not { ValueKind: JsonValueKind.False };
@@ -281,7 +310,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         sessionManagerId,
                         command,
                         args = args ?? Array.Empty<string>(),
-                        cwd
+                        cwd,
+                        // Names of the secrets it started with (the tile's key badge). Never values.
+                        secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -398,6 +429,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 suspended = managed.IsSuspended,
                 // B11: a pipes process's turn state (fields only; never waits on a write). Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
+                secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
             });
         }
 
@@ -1190,6 +1222,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // B11: a pipes process's turn state, BEFORE the replay (claim, reply, replay).
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
+                    secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                 }, cancellationToken);
             }
         }

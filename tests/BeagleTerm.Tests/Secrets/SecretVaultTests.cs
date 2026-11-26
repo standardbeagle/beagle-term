@@ -160,6 +160,30 @@ public sealed class SecretPolicyTests
 
 public sealed class SecretLeaseCacheTests
 {
+    [Fact]
+    public void PtyEnvironment_GivesAPipesProcessNoAutoSecrets()
+    {
+        var cache = new SecretLeaseCache();
+        cache.Lease([new SecretLease("DEV_KEY", "DEV_KEY", "value-cccccccc", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
+        var parent = new System.Collections.Hashtable();
+        Assert.Equal("value-cccccccc", PtyEnvironment.Build(80, 24, parent: parent, secrets: cache)["DEV_KEY"]);
+        Assert.False(PtyEnvironment.Build(80, 24, parent: parent, secrets: cache, autoSecrets: false).ContainsKey("DEV_KEY"));
+    }
+
+    [Fact]
+    public void Resolve_MatchesByNameThenVariable_AndListsTheRest()
+    {
+        var cache = new SecretLeaseCache();
+        cache.Lease([
+            new SecretLease("DEV_KEY", "OPENAI_API_KEY", "value-aaaaaaaa", SecretDelivery.OnRequest, DateTimeOffset.UtcNow.AddHours(1)),
+            new SecretLease("OPENAI_API_KEY", "OTHER_VAR", "value-bbbbbbbb", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1)),
+        ], replace: true);
+
+        var (found, missing) = cache.Resolve(["OPENAI_API_KEY", "DEV_KEY", "NOPE", "NOPE"]);
+        Assert.Equal(["OPENAI_API_KEY", "DEV_KEY"], found.Select(l => l.Name));
+        Assert.Equal(["NOPE"], missing);
+    }
+
     private static SecretLease L(string name, string value, DateTimeOffset expires, string delivery = SecretDelivery.Auto) =>
         new(name, name, value, delivery, expires);
 

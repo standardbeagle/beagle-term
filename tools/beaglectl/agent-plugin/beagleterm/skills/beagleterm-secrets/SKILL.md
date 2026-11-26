@@ -1,6 +1,6 @@
 ---
 name: beagleterm-secrets
-description: Use API keys and tokens the user stored in BeagleTerm (Settings > Secrets) without ever seeing, asking for or printing them - beaglectl secret list, has and run, which starts a script or command with the keys in its environment on the local machine or any WSL/SSH host they are allowed on. Use when a command needs a credential such as OPENAI_API_KEY, GITHUB_TOKEN or a database password, when an environment variable a script expects is missing, or before asking the user to paste a key.
+description: Use API keys and tokens the user stored in BeagleTerm (Settings > Secrets) without ever seeing, asking for or printing them - beaglectl secret list, has and run (plus --askpass, a git credential helper, op start --secret, and the secret_list MCP tool / run_command secrets), which starts a script or command with the keys in its environment on the local machine or any WSL/SSH host they are allowed on. Use when a command needs a credential such as OPENAI_API_KEY, GITHUB_TOKEN or a database password, when an environment variable a script expects is missing, or before asking the user to paste a key.
 ---
 
 # Secrets
@@ -35,6 +35,28 @@ The value goes from the session server straight into that process's environment.
 in the command line, your shell, `ps`, or your transcript. There is deliberately no command that
 prints one. Do not work around that: no `secret run -- env`, `printenv`, or `echo $KEY`. Terminal
 output is masked anyway (`‹secret:NAME›`); a value under 8 characters is not.
+
+## Programs that prompt for a password
+
+    beaglectl secret run --askpass SUDO_PASSWORD -- sudo -A make install
+    beaglectl secret run --askpass DEPLOY_KEY_PASSPHRASE -- ssh deploy@prod uptime
+    beaglectl secret run --askpass GITHUB_TOKEN --askpass-user x-access-token -- git push
+
+`--askpass` answers the command's ssh / `sudo -A` / git prompt with that secret instead of putting
+it in the environment. For git over https, a credential helper is the lasting form:
+
+    git config --global credential.https://github.com.helper '!beaglectl secret git-helper --secret GITHUB_TOKEN'
+
+Without `--secret` it answers github.com with GITHUB_TOKEN or GH_TOKEN and gitlab.com with
+GITLAB_TOKEN; for any other host it says nothing and git falls through to its prompt. Both refuse to
+print to a terminal: never run them by hand.
+
+## Commands that outlive you, and MCP
+
+    beaglectl op start --secret OPENAI_API_KEY -- python long_eval.py
+
+MCP: `secret_list` says what is held; `run_command` takes `secrets: ["OPENAI_API_KEY"]`. The host's
+session server resolves the names itself, so the value never passes through you.
 
 ## Where it works
 

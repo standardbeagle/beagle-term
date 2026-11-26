@@ -54,6 +54,54 @@ export function describeScope(scope: string): string {
   return scope;
 }
 
+/** One process, on one host, that was started with a secret in its environment (SPEC §5.5). */
+export interface SecretUseProcess {
+  connectionKey: string;
+  processId: string;
+  startedAt: string;
+}
+
+interface UsageReply {
+  usage?: { connectionKey?: string; name?: string; processes?: { processId?: string; startedAt?: string }[] }[];
+}
+
+/** `secret:usage` as name → the processes still running with it, on every host. */
+export function groupUsage(reply: UsageReply | null | undefined): Record<string, SecretUseProcess[]> {
+  const out: Record<string, SecretUseProcess[]> = {};
+  for (const u of reply?.usage ?? []) {
+    if (!u.name) continue;
+    for (const p of u.processes ?? []) {
+      if (!p.processId || !p.startedAt) continue;
+      (out[u.name] ??= []).push({ connectionKey: u.connectionKey ?? 'local', processId: p.processId, startedAt: p.startedAt });
+    }
+  }
+  return out;
+}
+
+/**
+ * Processes that still hold a secret's PREVIOUS value: started before it was rotated. A process
+ * keeps the environment it started with, so a rotation does not reach it (SPEC §5.5).
+ */
+export function staleProcesses(secret: SecretInfo, usage: Record<string, SecretUseProcess[]>): SecretUseProcess[] {
+  const rotated = secret.rotatedAt ? Date.parse(secret.rotatedAt) : NaN;
+  if (Number.isNaN(rotated)) return [];
+  return (usage[secret.name] ?? []).filter((p) => Date.parse(p.startedAt) < rotated);
+}
+
+/** Secrets that were deleted (or revoked from this vault) but that running processes still hold. */
+export function orphanedUsage(secrets: readonly SecretInfo[], usage: Record<string, SecretUseProcess[]>): { name: string; processes: SecretUseProcess[] }[] {
+  const known = new Set(secrets.map((s) => s.name));
+  return Object.entries(usage)
+    .filter(([name, procs]) => !known.has(name) && procs.length > 0)
+    .map(([name, processes]) => ({ name, processes }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** "3 processes still run with the previous value" — the count, phrased. */
+export function processCount(n: number): string {
+  return n === 1 ? '1 process' : `${n} processes`;
+}
+
 interface ListReply {
   protection?: string;
   osProtected?: boolean;
@@ -70,6 +118,14 @@ class SecretsStore {
   error = $state<string | null>(null);
   /** The vault cannot be used on this computer at all (`no-vault`). */
   unavailable = $state(false);
+  /** Secret name → running processes started with it, on every connected host (names only). */
+  usage = $state<Record<string, SecretUseProcess[]>>({});
+
+  /** Re-reads which processes still run with which secrets. A failure leaves the last answer. */
+  async refreshUsage(): Promise<void> {
+    const outcome = await tryRequest<UsageReply>('secret:usage');
+    if (outcome?.ok) this.usage = groupUsage(outcome.value);
+  }
 
   async refresh(): Promise<void> {
     this.loading = true;
@@ -85,6 +141,7 @@ class SecretsStore {
     this.secrets = outcome.value.secrets ?? [];
     this.protection = outcome.value.protection ?? null;
     this.osProtected = outcome.value.osProtected ?? false;
+    await this.refreshUsage();
   }
 
   /** Creates, or rotates when `value` is given for an existing name. Returns whether it worked. */

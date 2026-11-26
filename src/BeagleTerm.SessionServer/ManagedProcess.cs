@@ -276,6 +276,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             new OutputNotificationFrame("process.output", "processId", id));
 
         _connection.ProcessExited += OnProcessExited;
+        // Which secrets it starts with (SPEC §5.5/§8.2): names only, for the key badge and the
+        // "still running with the old value" list. Forgotten on exit and dispose.
+        SecretNames = hasScreen ? Secrets.SecretUsage.AutoNamesNow() : [];
+        Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
         if (hasScreen) _pump.OscObserver = OnOsc;
         else
         {
@@ -1003,8 +1007,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>The secret names this process was started with (empty for none).</summary>
+    public IReadOnlyList<string> SecretNames { get; }
+
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {
+        Secrets.SecretUsage.Process.Forget(Model.Id);
         PendingExitCode = e.ExitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         Model.ExitCode = e.ExitCode;
@@ -1036,6 +1044,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        Secrets.SecretUsage.Process.Forget(Model.Id);
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;

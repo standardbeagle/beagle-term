@@ -27,7 +27,8 @@ internal static class PtyEnvironment
         IReadOnlyDictionary<string, string?>? overlay = null,
         System.Collections.IDictionary? parent = null,
         string? toolDir = null,
-        Secrets.SecretLeaseCache? secrets = null)
+        Secrets.SecretLeaseCache? secrets = null,
+        bool autoSecrets = true)
     {
         var env = new Dictionary<string, string>();
         foreach (System.Collections.DictionaryEntry entry in parent ?? Environment.GetEnvironmentVariables())
@@ -39,8 +40,10 @@ internal static class PtyEnvironment
         // The `auto` secrets this daemon holds for its host (docs/design/secrets/SPEC.md §5.3), from
         // its in-memory lease cache — never from the spawn request and never from this process's own
         // environment. Before the session's overlay, so a variable the session set explicitly wins.
-        foreach (var (name, value) in (secrets ?? Secrets.SecretLeaseCache.Process).AutoEnvironment())
-            env[name] = value;
+        // Off for a pipes process (`/claude`, SPEC §2: agents get only what is named for them).
+        if (autoSecrets)
+            foreach (var (name, value) in (secrets ?? Secrets.SecretLeaseCache.Process).AutoEnvironment())
+                env[name] = value;
 
         if (overlay is not null)
         {

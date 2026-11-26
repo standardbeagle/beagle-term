@@ -98,6 +98,24 @@ internal sealed class SecretLeaseCache
     }
 
     /// <summary>What is held, for <c>secret.status</c>: names and expiry, never values.</summary>
+    /// <summary>
+    /// The held leases for <paramref name="names"/>, each matched by secret name or else by the
+    /// variable it is set as, and the names nothing held matches. One lookup for every caller that
+    /// resolves names (<c>secret.resolve</c>, <c>process.spawn {secrets}</c>).
+    /// </summary>
+    public (IReadOnlyList<SecretLease> Found, IReadOnlyList<string> Missing) Resolve(IEnumerable<string> names)
+    {
+        var held = Snapshot();
+        var found = new List<SecretLease>();
+        var missing = new List<string>();
+        foreach (var name in names.Distinct(StringComparer.Ordinal))
+        {
+            var lease = held.FirstOrDefault(l => l.Name == name) ?? held.FirstOrDefault(l => l.EnvName == name);
+            if (lease is null) missing.Add(name); else found.Add(lease);
+        }
+        return (found, missing);
+    }
+
     public IReadOnlyList<SecretLease> Snapshot()
     {
         lock (_gate)

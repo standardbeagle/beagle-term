@@ -1,0 +1,137 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL component; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(p: unknown) => void>>(),
+  sent: [] as { type: string; payload: unknown }[]
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  on: (type: string, fn: (p: unknown) => void) => {
+    if (!h.handlers.has(type)) h.handlers.set(type, new Set());
+    h.handlers.get(type)!.add(fn);
+    return () => h.handlers.get(type)?.delete(fn);
+  },
+  send: (type: string, payload: unknown) => h.sent.push({ type, payload }),
+  onConnectionChange: () => () => {},
+  discardQueued: () => {}
+}));
+
+import { mount, unmount, tick } from 'svelte';
+import SecretConsentDialog from './SecretConsentDialog.svelte';
+import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
+
+function emit(type: string, payload: unknown) {
+  for (const fn of h.handlers.get(type) ?? []) fn(payload);
+}
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+beforeEach(async () => {
+  h.handlers.clear();
+  h.sent = [];
+  secretConsentStore.reset();
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(SecretConsentDialog, { target: host } as never) as Record<string, unknown>;
+  await tick();
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+});
+
+const ask = (id = 'q1', names = ['OPENAI_API_KEY']) =>
+  emit('secret:consentRequested', { correlationId: id, connectionKey: 'beagle@buildhost3:22', names, timeoutMs: 60_000 });
+
+describe('SecretConsentDialog (SPEC §6.2)', () => {
+  it('asks for questions raised before it mounted', () => {
+    expect(h.sent.map((m) => m.type)).toContain('secret:consentPending');
+  });
+
+  it('says what goes where, in plain words', async () => {
+    ask();
+    await tick();
+    const text = host!.textContent ?? '';
+    expect(text).toContain('Use OPENAI_API_KEY on beagle@buildhost3?');
+    expect(text).toContain('beagle');
+    expect(text).toContain('including agents');
+    expect(text).toContain('forgotten after 12 hours');
+  });
+
+  it.each([
+    ['secret-consent-allow-host', 'allow-host'],
+    ['secret-consent-allow-once', 'allow-once'],
+    ['secret-consent-deny', 'deny'],
+    ['secret-consent-not-now', 'not-now']
+  ])('%s answers %s on the question id and takes it down', async (testId, answer) => {
+    ask();
+    await tick();
+    (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+    await tick();
+    expect(h.sent.filter((m) => m.type === 'secret:consent')).toEqual([{ type: 'secret:consent', payload: { correlationId: 'q1', answer } }]);
+    expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
+  });
+
+  it('Escape is not now, never deny', async () => {
+    ask();
+    await tick();
+    host!.querySelector('[data-testid="secret-consent-dialog"]')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 'q1', answer: 'not-now' });
+  });
+
+  it('a question closed by the backend goes without an answer', async () => {
+    ask();
+    await tick();
+    emit('secret:consentClosed', { correlationId: 'q1' });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
+    expect(h.sent.some((m) => m.type === 'secret:consent')).toBe(false);
+  });
+
+  it('questions queue, one at a time; a replay does not duplicate', async () => {
+    ask('q1');
+    ask('q2', ['A', 'B']);
+    ask('q1');
+    await tick();
+    expect(secretConsentStore.pending.map((q) => q.correlationId)).toEqual(['q1', 'q2']);
+    expect(host!.textContent).toContain('1 more question waiting');
+    (host!.querySelector('[data-testid="secret-consent-deny"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host!.textContent).toContain('Use A, B on beagle@buildhost3?');
+  });
+});
+
+describe('secretConsentStore', () => {
+  it('drops a question with no id or no names', () => {
+    secretConsentStore.reset();
+    secretConsentStore.request({ connectionKey: 'x', names: ['A'] });
+    secretConsentStore.request({ correlationId: 'q', connectionKey: 'x', names: [] });
+    expect(secretConsentStore.pending).toHaveLength(0);
+  });
+
+  it('expire removes it without sending', () => {
+    secretConsentStore.reset();
+    h.sent = [];
+    secretConsentStore.request({ correlationId: 'q', connectionKey: 'x', names: ['A'], timeoutMs: 5 }, 0);
+    expect(secretConsentStore.pending[0].deadline).toBe(5);
+    secretConsentStore.expire('q');
+    expect(secretConsentStore.pending).toHaveLength(0);
+    expect(h.sent).toHaveLength(0);
+  });
+});

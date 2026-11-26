@@ -74,6 +74,7 @@
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
+  import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import type {
     JobDiscoveredPayload,
     JobListPayload,
@@ -964,6 +965,8 @@
       onDismiss={() => serverReplacePromptStore.dismissAll()}
     />
   {/if}
+  <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
+  <SecretConsentDialog />
   {#if showAttachSessionDialog}
     <AttachSessionDialog
       onClose={() => { showAttachSessionDialog = false; }}

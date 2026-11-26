@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -110,5 +112,87 @@ func TestMergeEnvReplacesRatherThanDuplicates(t *testing.T) {
 	got := mergeEnv([]string{"PATH=/bin", "KEY=old"}, map[string]string{"KEY": "new"})
 	if strings.Join(got, ";") != "PATH=/bin;KEY=new" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestGitHelperAnswersAHeldHostAndStaysSilentOtherwise(t *testing.T) {
+	d := &fakeSecretDaemon{replies: map[string]string{
+		"secret.resolve": `{"values":[{"name":"GITHUB_TOKEN","envName":"GITHUB_TOKEN","value":"ghp_canary123456"}],"missing":[]}`,
+	}}
+	in := func(text string) func() (string, error) { return func() (string, error) { return text, nil } }
+	var out, errOut bytes.Buffer
+	if code := runGitHelper(d, []string{"get"}, in("protocol=https\nhost=github.com\n"), false, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if out.String() != "username=x-access-token\npassword=ghp_canary123456\n" {
+		t.Fatalf("answer %q", out.String())
+	}
+	out.Reset()
+	runGitHelper(d, []string{"get"}, in("protocol=https\nhost=example.com\n"), false, &out, &errOut)
+	if out.Len() != 0 {
+		t.Fatalf("answered for a host with no secret: %q", out.String())
+	}
+	if code := runGitHelper(d, []string{"get"}, in("protocol=https\nhost=github.com\n"), true, &out, &errOut); code != 1 || out.Len() != 0 {
+		t.Fatalf("printed to a terminal: exit %d %q", code, out.String())
+	}
+	if code := runGitHelper(d, []string{"store"}, in(""), false, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Fatalf("store: exit %d %q", code, out.String())
+	}
+}
+
+func TestAskpassModeOnlyWithoutABeaglectlCommand(t *testing.T) {
+	env := func(k string) string {
+		if k == askpassSecretVar {
+			return "SUDO_PW"
+		}
+		return ""
+	}
+	if !askpassMode([]string{"beaglectl", "[sudo] password for beagle: "}, env) {
+		t.Fatal("a prompt argument is askpass")
+	}
+	if askpassMode([]string{"beaglectl", "term", "list"}, env) {
+		t.Fatal("a beaglectl command inside secret run --askpass is still that command")
+	}
+	if askpassMode([]string{"beaglectl", "Password:"}, func(string) string { return "" }) {
+		t.Fatal("no askpass without the secret named")
+	}
+}
+
+func TestSecretRunAskpassSetsThePromptersNotTheValue(t *testing.T) {
+	d := &fakeSecretDaemon{replies: map[string]string{
+		"secret.resolve": `{"values":[{"name":"SUDO_PW","envName":"SUDO_PW","value":"canary-pw-12345"}],"missing":[]}`,
+	}}
+	var gotEnv map[string]string
+	run := func(_ []string, env map[string]string) (int, error) { gotEnv = env; return 0, nil }
+	var out, errOut bytes.Buffer
+	if code := runSecret(d, "run", []string{"--askpass", "SUDO_PW", "--", "sudo", "-A", "true"}, run, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if gotEnv[askpassSecretVar] != "SUDO_PW" || gotEnv["SUDO_ASKPASS"] == "" || gotEnv["SSH_ASKPASS_REQUIRE"] != "force" {
+		t.Fatalf("env %v", gotEnv)
+	}
+	for k, v := range gotEnv {
+		if strings.Contains(v, "canary") {
+			t.Fatalf("%s carries the value", k)
+		}
+	}
+}
+
+func TestKnownCommandsCoverEveryVerbMainDispatches(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`case "([a-z]+)"`).FindAllStringSubmatch(string(src), -1) {
+		if !knownCommands[m[1]] {
+			t.Errorf("main.go dispatches %q but askpassMode does not know it", m[1])
+		}
+	}
+}
+
+func TestOpStartTakesSecretNames(t *testing.T) {
+	o, err := parseStartArgs([]string{"--secret", "A", "--secret=B", "--", "make"})
+	if err != nil || strings.Join(o.secrets, ",") != "A,B" {
+		t.Fatalf("%v %v", o.secrets, err)
 	}
 }

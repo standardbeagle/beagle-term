@@ -46,6 +46,15 @@ internal static class SecretPolicy
         return false;
     }
 
+    /// <summary>
+    /// Whether the user named <paramref name="connectionKey"/> itself — <c>local</c>, or its own
+    /// <c>host:</c> scope — rather than reaching it only through <c>hosts:*</c>. A secret that reaches
+    /// a host only by the wildcard is lent there after the user is asked (SPEC §6.2); one the user
+    /// named a host for is already their decision.
+    /// </summary>
+    public static bool AllowsExplicitly(IEnumerable<string> scopes, string? connectionKey) =>
+        Allows(scopes.Where(s => s != AllHosts), connectionKey);
+
     /// <summary>The scope that names exactly one host.</summary>
     public static string ForHost(string connectionKey) =>
         string.Equals(connectionKey, LocalConnectionKey, StringComparison.OrdinalIgnoreCase)

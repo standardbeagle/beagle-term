@@ -409,7 +409,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // In the finally so a failed or cancelled command is still recalled — shells record
             // what you typed, not only what succeeded. Never let a history-file problem surface
             // as a command failure.
-            try { PowerShellHost.AppendToHistoryFile(command); }
+            // A line carrying a held secret's value is never written (SPEC §7.2).
+            try { if (!Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
             catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
 
             _execGate.Release();
@@ -940,7 +941,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
             var processId = Guid.NewGuid().ToString("N");
-            var env = BuildProcessEnvironment(cols, rows);
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -1319,10 +1320,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
-        // is running, and the store is exactly what that command's $env: sees.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay());
+        // is running, and the store is exactly what that command's $env: sees. A pipes process (an
+        // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets);
 
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what

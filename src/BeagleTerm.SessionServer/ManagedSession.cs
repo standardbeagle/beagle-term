@@ -106,6 +106,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
         _connection.ProcessExited += OnProcessExited;
+        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
     }
 
     public void StartReading()
@@ -356,6 +357,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {
         ServerLog.Log($"Session {Id} process exited with code {e.ExitCode}");
+        Secrets.SecretUsage.Process.Forget(Id);
         PendingExitCode = e.ExitCode;
         Volatile.Write(ref _isRunning, 0);
         // Don't fire Exited here — ReadOutputAsync will fire it after
@@ -371,6 +373,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        Secrets.SecretUsage.Process.Forget(Id);
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;

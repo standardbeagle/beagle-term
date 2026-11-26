@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, isValidSecretName, describeScope, hostScope } from './secrets.svelte';
+import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount } from './secrets.svelte';
 
 const listReply = {
   ok: true,
@@ -75,5 +75,53 @@ describe('secret helpers', () => {
     expect(describeScope('local')).toBe('This computer');
     expect(describeScope('hosts:*')).toBe('Every remote host');
     expect(describeScope(hostScope('beagle@buildhost3:22'))).toBe('beagle@buildhost3:22');
+  });
+});
+
+describe('secret usage (SPEC §5.5)', () => {
+  const secret = (name: string, rotatedAt?: string) =>
+    ({ name, envName: name, delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: '', updatedAt: '', rotatedAt }) as never;
+
+  it('groups every host by secret name', () => {
+    const usage = groupUsage({
+      usage: [
+        { connectionKey: 'local', name: 'A', processes: [{ processId: 'p1', startedAt: '2026-11-25T10:00:00Z' }] },
+        { connectionKey: 'beagle@buildhost3:22', name: 'A', processes: [{ processId: 'p2', startedAt: '2026-11-25T12:00:00Z' }] },
+        { name: 'B', processes: [{ processId: 'p3' }] },
+      ],
+    });
+    expect(usage.A.map((p) => `${p.connectionKey}/${p.processId}`)).toEqual(['local/p1', 'beagle@buildhost3:22/p2']);
+    expect(usage.B).toBeUndefined();
+  });
+
+  it('counts only processes started before the rotation as holding the previous value', () => {
+    const usage = groupUsage({
+      usage: [{ connectionKey: 'local', name: 'A', processes: [
+        { processId: 'old', startedAt: '2026-11-25T10:00:00Z' },
+        { processId: 'new', startedAt: '2026-11-25T12:00:00Z' },
+      ] }],
+    });
+    expect(staleProcesses(secret('A', '2026-11-25T11:00:00Z'), usage).map((p) => p.processId)).toEqual(['old']);
+    expect(staleProcesses(secret('A'), usage)).toEqual([]);
+    expect(processCount(1)).toBe('1 process');
+    expect(processCount(3)).toBe('3 processes');
+  });
+
+  it('lists a deleted secret that running processes still hold', () => {
+    const usage = groupUsage({ usage: [
+      { name: 'GONE', processes: [{ processId: 'p1', startedAt: '2026-11-25T10:00:00Z' }] },
+      { name: 'KEPT', processes: [{ processId: 'p2', startedAt: '2026-11-25T10:00:00Z' }] },
+    ] });
+    expect(orphanedUsage([secret('KEPT')], usage).map((g) => g.name)).toEqual(['GONE']);
+  });
+
+  it('refresh reads usage after the list', async () => {
+    mockTryRequest.mockReset();
+    mockTryRequest.mockResolvedValueOnce(listReply).mockResolvedValueOnce({
+      ok: true, value: { usage: [{ connectionKey: 'local', name: 'DEV_KEY', processes: [{ processId: 'p', startedAt: '2026-11-25T10:00:00Z' }] }] },
+    });
+    await secretsStore.refresh();
+    expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['secret:list', 'secret:usage']);
+    expect(secretsStore.usage.DEV_KEY).toHaveLength(1);
   });
 });

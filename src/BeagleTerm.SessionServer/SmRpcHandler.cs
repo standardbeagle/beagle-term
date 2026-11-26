@@ -969,7 +969,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
-                    console.AppendCommand(command, executionId);
+                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId);
 
                     // Output after the execution has been settled (abandoned by the cancel
                     // watchdog) is dropped: the client has closed that block, and the transcript
@@ -980,7 +980,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // delegate for every row of a listing.
                     await sm.ExecuteAsync(
                         effectiveCommand,
-                        output => record.TryReport((console, sm, sessionId, executionId, output), static s =>
+                        output => record.TryReport((console, sm, sessionId, executionId, output: Secrets.SecretText.Redact(output)), static s =>
                         {
                             s.console.AppendOutput(s.output, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
@@ -990,7 +990,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 s.output
                             }));
                         }),
-                        obj => record.TryReport((console, sm, sessionId, executionId, obj), static s =>
+                        obj => record.TryReport((console, sm, sessionId, executionId, obj: Secrets.SecretText.Redact(obj)), static s =>
                         {
                             s.console.AppendObject(s.obj, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
@@ -1000,7 +1000,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 data = s.obj
                             }));
                         }),
-                        error => record.TryReport((console, sm, sessionId, executionId, error), static s =>
+                        error => record.TryReport((console, sm, sessionId, executionId, error: Secrets.SecretText.Redact(error)), static s =>
                         {
                             s.console.AppendError(s.error, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
@@ -1380,6 +1380,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // under a lock that is never held across I/O, so this list answers at once even
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
+                secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
             });
         }
 

@@ -175,7 +175,8 @@ public sealed class MessageRouter : IDisposable
         _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
         // The vault is the local daemon's; leases reach remote hosts through the bridges this
         // backend holds (docs/design/secrets/SPEC.md §5.2).
-        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync);
+        _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
+        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
         _smHandler.BridgeConnected = _secretBroker.OnBridgeConnected;
         _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver);
         // Jobs and modules are a session manager's own state: ask the host that owns it.
@@ -210,7 +211,7 @@ public sealed class MessageRouter : IDisposable
         [
             _smHandler,
 
-            new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker),
+            new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
             _processHandler,
             new SurfaceMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
@@ -438,6 +439,7 @@ public sealed class MessageRouter : IDisposable
     private TerminalExecutionHandler _terminalHandler = null!;
     private SmHandler _smHandler = null!;
     private Secrets.SecretBroker? _secretBroker;
+    private Secrets.SecretConsentService? _secretConsent;
 
     /// <summary>The local daemon's bridge: where the secrets vault is.</summary>
     private Task<ISessionBridge> VaultBridgeAsync(CancellationToken ct) =>

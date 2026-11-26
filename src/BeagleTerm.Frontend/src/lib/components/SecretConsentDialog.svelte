@@ -1,0 +1,196 @@
+<script lang="ts">
+  /**
+   * "Use OPENAI_API_KEY on beagle@buildhost3?" (docs/design/secrets/SPEC.md §6.2) — asked by the GUI
+   * backend before a secret that reaches a host only through `hosts:*` is lent there. Self-mounting:
+   * it subscribes its own store and asks for questions raised before the page loaded, so App only
+   * places it.
+   *
+   * Escape and "Not now" answer `not-now` — lend nothing, ask on the next connect. Deny is only ever
+   * the Deny button: a dismissal must not be remembered as a refusal.
+   */
+  import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
+  import { focusTrap } from '$lib/utils/focus-trap';
+
+  let allowOnceRef: HTMLButtonElement | undefined = $state();
+  let now = $state(Date.now());
+
+  $effect(() => secretConsentStore.subscribe());
+
+  const current = $derived(secretConsentStore.current);
+  const more = $derived(Math.max(0, secretConsentStore.pending.length - 1));
+
+  $effect(() => {
+    if (!current) return;
+    const tick = setInterval(() => {
+      now = Date.now();
+      for (const q of secretConsentStore.pending) if (q.deadline <= now) secretConsentStore.expire(q.correlationId);
+    }, 1000);
+    return () => clearInterval(tick);
+  });
+
+  // Focus the middle choice — neither a standing grant nor a refusal — once per question.
+  $effect(() => {
+    if (current) allowOnceRef?.focus();
+  });
+
+  function answer(q: SecretConsentQuestion, a: SecretConsentAnswer) {
+    secretConsentStore.answer(q.correlationId, a);
+  }
+
+  function secondsLeft(q: SecretConsentQuestion): number {
+    return Math.max(0, Math.ceil((q.deadline - now) / 1000));
+  }
+
+  /** `beagle@buildhost3:22` reads as `beagle@buildhost3`; the user part is who can read it there. */
+  function hostOf(key: string): string {
+    return key.replace(/:\d+$/, '');
+  }
+  function userOf(key: string): string | null {
+    const at = key.indexOf('@');
+    return at > 0 ? key.slice(0, at) : null;
+  }
+  function namesOf(q: SecretConsentQuestion): string {
+    return q.names.length <= 3 ? q.names.join(', ') : `${q.names.slice(0, 3).join(', ')} and ${q.names.length - 3} more`;
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && current) {
+      event.preventDefault();
+      answer(current, 'not-now');
+    }
+  }
+</script>
+
+{#if current}
+  {@const q = current}
+  {@const user = userOf(q.connectionKey)}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="overlay" onkeydown={handleKeyDown} data-testid="secret-consent-dialog">
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap>
+      <h2 id="secret-consent-title">
+        Use {namesOf(q)} on <span class="host">{hostOf(q.connectionKey)}</span>?
+      </h2>
+      <p id="secret-consent-body" class="body">
+        Anything running as {#if user}<code>{user}</code>{:else}your user{/if} on that host, including agents,
+        will be able to read {q.names.length === 1 ? 'it' : 'them'} while {q.names.length === 1 ? 'it is' : 'they are'} there.
+        {q.names.length === 1 ? 'It is' : 'They are'} held in memory only and forgotten after 12 hours without this app.
+      </p>
+      {#if q.names.length > 3}
+        <ul class="names">
+          {#each q.names as name (name)}<li><code>{name}</code></li>{/each}
+        </ul>
+      {/if}
+      <p class="note">
+        Not answering lends nothing; you will be asked again on the next connect ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <button type="button" class="quiet" onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
+        <span class="spacer"></span>
+        <button type="button" class="plain" onclick={() => answer(q, 'deny')} data-testid="secret-consent-deny">Deny</button>
+        <button type="button" class="plain" bind:this={allowOnceRef} onclick={() => answer(q, 'allow-once')}
+          data-testid="secret-consent-allow-once">Allow once</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'allow-host')}
+          data-testid="secret-consent-allow-host">Allow on this host</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--scrim-overlay);
+  }
+
+  .card {
+    background-color: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 24px 32px;
+    max-width: 520px;
+    width: 90%;
+    max-height: 85vh;
+    overflow-y: auto;
+    box-shadow: 0 8px 32px var(--scrim-overlay);
+  }
+
+  h2 {
+    margin: 0 0 12px;
+    font-size: 1.1em;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .host, code {
+    font-family: var(--font-mono, monospace);
+  }
+
+  .body {
+    margin: 0 0 12px;
+    font-size: 0.85em;
+    color: var(--text-primary);
+    border-left: 3px solid var(--intent-warning);
+    padding-left: 10px;
+  }
+
+  .names {
+    margin: 0 0 12px;
+    padding-left: 18px;
+    font-size: 0.8em;
+    color: var(--text-primary);
+  }
+
+  .note {
+    margin: 0 0 12px;
+    font-size: 0.75em;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  button {
+    padding: 6px 14px;
+    border-radius: 4px;
+    font-size: 0.9em;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  button:hover {
+    background-color: var(--surface-hover);
+  }
+
+  .quiet {
+    border-color: transparent;
+  }
+
+  .primary {
+    background-color: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-on-accent);
+    font-weight: 500;
+  }
+
+  .primary:hover {
+    background-color: color-mix(in srgb, var(--accent) 85%, white);
+  }
+</style>

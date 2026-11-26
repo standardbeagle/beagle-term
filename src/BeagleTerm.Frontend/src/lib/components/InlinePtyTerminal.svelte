@@ -48,6 +48,7 @@
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
 
   interface Props {
@@ -81,6 +82,7 @@
   let wrapperRef: HTMLDivElement;
   let pty: PtyInstance | null = null;
   let processId: string | null = $state(null);
+  secretBadges.ensureSubscribed();
   let exited = $state(false);
   /** Set when the backend could not spawn this process at all (see process:error). */
   let spawnFailure = $state<string | null>(null);
@@ -974,6 +976,13 @@
   {#if processId}
     <PaneInterruptionMarker sessionId={processId} {sessionManagerId} />
   {/if}
+  <!-- SPEC §8.2: the secrets this process was started with (names only, from the daemon). -->
+  {#if secretBadges.namesFor(processId).length > 0}
+    {@const secretNames = secretBadges.namesFor(processId)}
+    <span class="secret-badge" role="img" data-testid="pty-secret-badge"
+      aria-label={`Started with secrets: ${secretNames.join(', ')}`}
+      title={`Started with ${secretNames.join(', ')}`}>🔑</span>
+  {/if}
   <div class="pty-container" bind:this={containerRef}></div>
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
@@ -990,6 +999,18 @@
 </div>
 
 <style>
+  .secret-badge {
+    position: absolute;
+    top: 2px;
+    right: 6px;
+    z-index: 6;
+    font-size: 11px;
+    line-height: 1;
+    opacity: 0.7;
+    cursor: default;
+    user-select: none;
+  }
+
   .pty-resize-handle {
     position: absolute;
     left: 0;

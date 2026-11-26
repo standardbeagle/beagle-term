@@ -29,6 +29,12 @@ const secretUsage = `beaglectl secret — use the keys the user stored in Beagle
   beaglectl secret run [<name>...] [--allow-missing] -- <cmd> [args]
                                                   run <cmd> with those secrets set (all held ones when none are named);
                                                   exits with <cmd>'s exit code, 2 if a named one is not held
+  beaglectl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]
+                                                  answer <cmd>'s ssh / sudo -A / git password prompts with <name>
+                                                  instead of putting it in the environment
+  beaglectl secret git-helper [--secret <name>] [--username <u>] get
+                                                  a git credential helper: git config credential.https://github.com.helper
+                                                  '!beaglectl secret git-helper --secret GITHUB_TOKEN'
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
 Every "secret" command takes --host wsl://… | ssh://… like "term", for listing another host.`
@@ -134,6 +140,9 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 		}
 		return 1
 
+	case "git-helper":
+		return runGitHelper(c, args, readStdin, stdoutIsTerminal(), out, errOut)
+
 	case "run":
 		names, argv := splitAtDoubleDash(args)
 		if argv == nil {
@@ -141,6 +150,8 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 		}
 		allowMissing := hasFlag(names, "--allow-missing")
 		names = dropFlag(names, "--allow-missing")
+		askpass, names := takeStringFlag(names, "--askpass")
+		askpassUser, names := takeStringFlag(names, "--askpass-user")
 		for _, n := range names {
 			if strings.HasPrefix(n, "-") {
 				return fail(1, "secret run: unknown flag %s", n)
@@ -149,6 +160,8 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 		params := map[string]any{}
 		if len(names) > 0 {
 			params["names"] = names
+		} else if askpass != "" {
+			params["names"] = []string{askpass} // checked now, so a missing one fails before the command runs
 		}
 		raw, err := c.Call("secret.resolve", params)
 		if err != nil {
@@ -163,6 +176,19 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 				strings.Join(res.Missing, ", "))
 		}
 		env := make(map[string]string, len(res.Values))
+		if askpass != "" {
+			// Asking only for the askpass secret must not hand the command every other one.
+			if len(names) == 0 {
+				res.Values = nil
+			}
+			self, err := os.Executable()
+			if err != nil {
+				return fail(1, "secret run --askpass: %v", err)
+			}
+			for k, v := range askpassEnv(self, askpass, askpassUser) {
+				env[k] = v
+			}
+		}
 		for _, v := range res.Values {
 			env[v.EnvName] = v.Value
 		}
@@ -243,3 +269,148 @@ func mergeEnv(base []string, add map[string]string) []string {
 }
 
 func pathListSeparatorIsWindows() bool { return os.PathListSeparator == ';' }
+
+// ---- askpass and the git credential helper -----------------------------------------------------
+//
+// Both hand a value to a program that asked for it over a pipe (ssh, sudo -A, git), which is their
+// whole point; both refuse to print to a terminal, so a person or an agent running one by hand does
+// not paint the value onto a screen and into its scrollback.
+
+const askpassSecretVar, askpassUserVar = "BEAGLE_ASKPASS_SECRET", "BEAGLE_ASKPASS_USERNAME"
+
+// askpassEnv points every askpass convention at this binary and names the secret it answers with.
+func askpassEnv(self, secret, user string) map[string]string {
+	env := map[string]string{
+		"SSH_ASKPASS":         self,
+		"SSH_ASKPASS_REQUIRE": "force",
+		"SUDO_ASKPASS":        self,
+		"GIT_ASKPASS":         self,
+		askpassSecretVar:      secret,
+	}
+	if user != "" {
+		env[askpassUserVar] = user
+	}
+	return env
+}
+
+// askpassMode: started with the secret named and no beaglectl command, i.e. as an askpass with its
+// prompt as the only argument. A beaglectl command run inside `secret run --askpass` is still that
+// command.
+func askpassMode(argv []string, getenv func(string) string) bool {
+	if getenv(askpassSecretVar) == "" {
+		return false
+	}
+	return len(argv) < 2 || !knownCommands[argv[1]]
+}
+
+var knownCommands = map[string]bool{
+	"open": true, "exec": true, "var": true, "list": true, "status": true, "widget": true, "report": true,
+	"send": true, "wait": true, "hooks": true, "skill": true, "plugin": true, "agents": true,
+	"activity": true, "op": true, "term": true, "browser": true, "mcp": true, "tmux": true, "msg": true,
+	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "version": true,
+	"help": true, "--help": true, "-h": true,
+}
+
+func cmdAskpass(args []string) int {
+	if stdoutIsTerminal() {
+		fmt.Fprintln(os.Stderr, "beaglectl: askpass answers a program's prompt over a pipe, never a terminal")
+		return 1
+	}
+	prompt := strings.Join(args, " ")
+	if user := os.Getenv(askpassUserVar); user != "" && strings.Contains(strings.ToLower(prompt), "username") {
+		fmt.Println(user)
+		return 0
+	}
+	c, err := ConnectDaemon()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "beaglectl askpass:", err)
+		return 1
+	}
+	defer c.Close()
+	value, ok, err := resolveOne(c, os.Getenv(askpassSecretVar))
+	if err != nil || !ok {
+		fmt.Fprintln(os.Stderr, "beaglectl askpass: the secret is not held on this host")
+		return 1
+	}
+	fmt.Println(value)
+	return 0
+}
+
+func resolveOne(c caller, name string) (string, bool, error) {
+	raw, err := c.Call("secret.resolve", map[string]any{"names": []string{name}})
+	if err != nil {
+		return "", false, err
+	}
+	var res resolvedSecrets
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", false, err
+	}
+	if len(res.Values) == 0 {
+		return "", false, nil
+	}
+	return res.Values[0].Value, true, nil
+}
+
+// defaultGitSecrets is which secret answers for a host when --secret is not given: the variables
+// those hosts' own CLIs read.
+var defaultGitSecrets = map[string][]string{
+	"github.com": {"GITHUB_TOKEN", "GH_TOKEN"},
+	"gitlab.com": {"GITLAB_TOKEN"},
+}
+
+// runGitHelper speaks git's credential-helper protocol (gitcredentials(7)): on `get`, read
+// key=value lines and answer username/password when the host's secret is held; say nothing
+// otherwise, so git moves on to the next helper or its prompt. `store` and `erase` are no-ops —
+// the vault, not git, owns the value.
+func runGitHelper(c caller, args []string, stdin func() (string, error), toTerminal bool, out, errOut io.Writer) int {
+	secret, rest := takeStringFlag(args, "--secret")
+	user, rest := takeStringFlag(rest, "--username")
+	if len(rest) != 1 {
+		fmt.Fprintln(errOut, "usage: beaglectl secret git-helper [--secret <name>] [--username <u>] get|store|erase")
+		return 1
+	}
+	if rest[0] != "get" {
+		return 0
+	}
+	if toTerminal {
+		fmt.Fprintln(errOut, "beaglectl: git-helper answers git over a pipe, never a terminal")
+		return 1
+	}
+	text, err := stdin()
+	if err != nil {
+		return 0
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
+			fields[k] = v
+		}
+	}
+	if fields["protocol"] != "" && fields["protocol"] != "https" {
+		return 0
+	}
+	candidates := defaultGitSecrets[strings.ToLower(fields["host"])]
+	if secret != "" {
+		candidates = []string{secret}
+	}
+	for _, name := range candidates {
+		value, ok, err := resolveOne(c, name)
+		if err != nil || !ok {
+			continue
+		}
+		if user == "" {
+			user = fields["username"]
+		}
+		if user == "" {
+			user = "x-access-token"
+		}
+		fmt.Fprintf(out, "username=%s\npassword=%s\n", user, value)
+		return 0
+	}
+	return 0
+}
+
+func stdoutIsTerminal() bool {
+	st, err := os.Stdout.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
