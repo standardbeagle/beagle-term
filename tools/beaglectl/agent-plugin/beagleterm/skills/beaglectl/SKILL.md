@@ -71,9 +71,11 @@ Inside BeagleTerm, also:
 - `tmux` in a BeagleTerm terminal is BeagleTerm: `TMUX` is set and new panes open as tiles, so
   agent teams spawn teammates into visible panes.
 - `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON.
+- `beaglectl secret run OPENAI_API_KEY -- <cmd>` runs a command with a key the user stored in
+  Settings > Secrets; `beaglectl secret list` says what this host holds. Never ask for a key.
 - `beaglectl agents setup --agent claude|codex|opencode|gemini|copilot` registers all of this
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations and
+beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets and
 beagleterm-widgets.

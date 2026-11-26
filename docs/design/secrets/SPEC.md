@@ -179,10 +179,14 @@ so a value never passes through the frontend, the recorded command line, or the 
 **on-request — fetched by the program that needs it.** For a secret the user does not want in
 every process's environment (a cloud admin key), nothing is injected. A program gets it by asking:
 
-- `beaglectl secret get NAME` — prints to stdout for `$(...)` use; refuses on a TTY unless
-  `--reveal`, so an accidental run does not paint it into a screen and its scrollback.
-- `beaglectl secret run --with NAME[,NAME] -- cmd args` — execs `cmd` with the variables set, and
-  nothing else gets them. This is the recommended form in scripts and docs.
+- `beaglectl secret run [NAME...] -- cmd args` — runs `cmd` with the variables set (every held
+  secret when none is named), and nothing else gets them; exit status is `cmd`'s, 2 when a named
+  secret is not held. This is the form scripts, docs and agents use (built: the daemon's
+  `secret.resolve`, by secret or variable name). `secret list` / `secret has NAME` say what the
+  host holds without values.
+- No `secret get`. A verb that prints the value is the one an agent would reach for, and its
+  output is the agent's transcript; `run` covers every case `$(...)` would, without the value ever
+  being text. Revisit only for a tool that cannot be wrapped and reads a value from stdin.
 - PowerShell: `Get-BeagleSecret NAME` returns a `SecureString`; `-AsPlainText` for the rest.
   A `$secret:NAME` provider drive (`Get-Item secret:GITHUB_TOKEN`) for use in a command line —
   the reference is what history records.
@@ -378,7 +382,10 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    ps-bash overlay, §5.4, a cross-repo change); pipe processes (`/claude`) get none, which matches
    the recommendation to exclude agents; no consent prompt (a secret goes wherever its scope says);
    no history scrubbing (§7.2); no Keychain / libsecret.
-2. **On-request delivery.** `beaglectl secret get/run`, `Get-BeagleSecret` and the `secret:`
+
+   **Built (1b):** `secret.resolve` and `beaglectl secret list|has|run`, taught to agents by the
+   plugin's `beagleterm-secrets` skill (which tells them never to ask for a key or print one).
+2. **On-request delivery.** `Get-BeagleSecret` and the `secret:`
    drive, the git credential helper and askpass, the ticket-by-lease change, rotation's
    "still running" list.
 3. **External backends and hardening.** Read-through to 1Password / Bitwarden / the OS store

@@ -1,0 +1,47 @@
+---
+name: beagleterm-secrets
+description: Use API keys and tokens the user stored in BeagleTerm (Settings > Secrets) without ever seeing, asking for or printing them - beaglectl secret list, has and run, which starts a script or command with the keys in its environment on the local machine or any WSL/SSH host they are allowed on. Use when a command needs a credential such as OPENAI_API_KEY, GITHUB_TOKEN or a database password, when an environment variable a script expects is missing, or before asking the user to paste a key.
+---
+
+# Secrets
+
+The user enters a key once, in BeagleTerm's Settings > Secrets, and chooses where it is allowed:
+this computer, every remote host, or named hosts. Each allowed host's session server holds it in
+memory. You never need the value, and you must never ask the user to paste one into the chat or a
+command line: send them to Settings > Secrets instead.
+
+## See what this host has
+
+    beaglectl secret list                 # NAME, VARIABLE, DELIVERY, EXPIRES - never a value
+    beaglectl secret list --json
+    beaglectl secret has OPENAI_API_KEY   # exit 0 held, 1 not (by secret name or variable name)
+
+Delivery `auto` means the variable is already set in every terminal started after the key reached
+this host. A terminal opened before that, and every `on-request` secret, needs `secret run`.
+
+## Run a command with them
+
+    beaglectl secret run OPENAI_API_KEY -- python eval.py --model small
+    beaglectl secret run GITHUB_TOKEN NPM_TOKEN -- npm publish
+    beaglectl secret run -- ./deploy.sh                 # every secret this host holds
+    beaglectl secret run DB_PASSWORD --allow-missing -- make test
+
+Everything after `--` is the command, run in the foreground with your terminal; the exit status is
+the command's. Name a secret by its name or by the variable it is set as. If a named one is not
+held here, nothing runs and the exit status is 2: tell the user which one and that it must be added
+or allowed for this host in Settings > Secrets.
+
+The value goes from the session server straight into that process's environment. It never appears
+in the command line, your shell, `ps`, or your transcript. There is deliberately no command that
+prints one. Do not work around that: no `secret run -- env`, `printenv`, or `echo $KEY`. Terminal
+output is masked anyway (`‹secret:NAME›`); a value under 8 characters is not.
+
+## Where it works
+
+`secret run` uses the secrets of the host it runs on, so run it where the command runs: in a WSL or
+SSH terminal it uses that host's leases. `beaglectl secret list --host ssh://user@host` checks
+another host (`--host` is refused for `run`). A remote host's lease expires within about 12 hours
+and is renewed while the BeagleTerm window is connected to it.
+
+The PowerShell command bar and `/claude` chats do not receive secrets yet; use a terminal, or
+`beaglectl secret run` from one.

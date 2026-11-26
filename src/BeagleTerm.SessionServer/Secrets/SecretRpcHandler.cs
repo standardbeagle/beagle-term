@@ -11,9 +11,13 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// leaves the vault by (to the GUI backend, which lends it on to a remote host's daemon). A daemon
 /// without a vault answers these with <c>reason: "no-vault"</c>.</item>
 /// <item><b>The lease cache</b> — every daemon: <c>secret.lease</c> takes values in memory,
-/// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values).</item>
+/// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values),
+/// and <c>secret.resolve</c> hands held values to a program on this host that asks by name
+/// (<c>beaglectl secret run</c> — SPEC §5.3 on-request delivery).</item>
 /// </list>
-/// No reply and no log line ever carries a value. Errors name the field, never echo the input.
+/// Only <c>secret.leasesFor</c> and <c>secret.resolve</c> reply with values; no log line ever carries
+/// one. Errors name the field, never echo the input. The daemon socket is owner-only, so a caller of
+/// either is a process of this user — the boundary SPEC §4.1 states, not a new one.
 /// </summary>
 internal sealed class SecretRpcHandler : RpcHandlerBase
 {
@@ -43,6 +47,7 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
         Register("secret.lease", HandleLease);
         Register("secret.revoke", HandleRevoke);
         Register("secret.status", HandleStatus);
+        Register("secret.resolve", HandleResolve);
 
         // The local daemon is a host like any other: its own terminals get what is allowed on `local`,
         // now and after every change this handler makes (it is the vault's only writer).
@@ -225,6 +230,40 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
                 delivery = l.Delivery,
                 expiresAt = l.ExpiresAt == DateTimeOffset.MaxValue ? (DateTimeOffset?)null : l.ExpiresAt,
             }),
+        }, ct);
+    }
+
+    /// <summary>
+    /// The values this daemon holds for the named secrets (every held one when none is named), by
+    /// lease, whatever their delivery — this is how an <c>on-request</c> secret is used, and how a
+    /// terminal started before a secret was added gets it. Names it does not hold are listed in
+    /// <c>missing</c>, never guessed at.
+    /// </summary>
+    private async Task HandleResolve(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var names = StringList(request, "names");
+        var held = _cache.Snapshot();
+        var byName = held.ToDictionary(l => l.Name, StringComparer.Ordinal);
+        var chosen = new List<SecretLease>();
+        var missing = new List<string>();
+        if (names is null || names.Count == 0)
+        {
+            chosen.AddRange(held);
+        }
+        else
+        {
+            foreach (var name in names.Distinct(StringComparer.Ordinal))
+            {
+                // A secret may be asked for by its name or by the variable it is set as.
+                var lease = byName.GetValueOrDefault(name) ?? held.FirstOrDefault(l => l.EnvName == name);
+                if (lease is null) missing.Add(name); else chosen.Add(lease);
+            }
+        }
+        ServerLog.Log($"[secrets] resolved {chosen.Count} secret(s) for a local caller ({missing.Count} not held)");
+        await client.ReplyAsync(request, new
+        {
+            values = chosen.Select(l => new { name = l.Name, envName = l.EnvName, value = l.Value }),
+            missing,
         }, ct);
     }
 

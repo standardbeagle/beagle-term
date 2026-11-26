@@ -72,6 +72,8 @@ func main() {
 		os.Exit(tmuxMain(args))
 	case "msg":
 		cmdMsg(args)
+	case "secret":
+		cmdSecret(args)
 	case "surface":
 		cmdSurface(args)
 	case "docs":
@@ -120,6 +122,8 @@ Usage:
   beaglectl plugin export|path [--dir <path>]   Write the plugin's marketplace out / print where it goes
   beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all> [--scope user|project] [--dry-run]
                                 Register the MCP server and skills with those agent CLIs (keeps your config, saves backups)
+  beaglectl secret list|has|run    Use keys the user stored in Settings > Secrets: "secret run [<name>...] -- <cmd>"
+                                runs <cmd> with them in its environment (values are never printed)
   beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
   beaglectl op get <id>             Read one operation: state, exit code, output tail
   beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code

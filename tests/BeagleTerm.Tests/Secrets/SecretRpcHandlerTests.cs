@@ -105,6 +105,30 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Resolve_ReturnsHeldValues_ByNameOrVariable_AndListsWhatIsNotHeld()
+    {
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(null, cache);
+        await Call(handler, "secret.lease", new
+        {
+            leases = new object[]
+            {
+                new { name = "DEV_KEY", envName = "OPENAI_API_KEY", value = Canary, delivery = "on-request" },
+                new { name = "OTHER", value = "other-value-123456" },
+            },
+        });
+
+        var reply = (await Call(handler, "secret.resolve", new { names = new[] { "OPENAI_API_KEY", "NOPE" } })).GetProperty("result");
+        var value = Assert.Single(reply.GetProperty("values").EnumerateArray().ToList());
+        Assert.Equal("DEV_KEY", value.GetProperty("name").GetString());
+        Assert.Equal(Canary, value.GetProperty("value").GetString());
+        Assert.Equal(["NOPE"], reply.GetProperty("missing").EnumerateArray().Select(e => e.GetString()));
+
+        var all = (await Call(handler, "secret.resolve", new { })).GetProperty("result");
+        Assert.Equal(2, all.GetProperty("values").GetArrayLength());
+    }
+
+    [Fact]
     public async Task Lease_AskingToOutliveTheCap_IsClamped()
     {
         var cache = new SecretLeaseCache();

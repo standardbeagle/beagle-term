@@ -131,7 +131,7 @@ func TestEverySkillHasAValidFrontMatterNamedForItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"beaglectl", "beagleterm-agent-teams", "beagleterm-browser", "beagleterm-messaging",
-		"beagleterm-operations", "beagleterm-surfaces", "beagleterm-terminals", "beagleterm-widgets"}
+		"beagleterm-operations", "beagleterm-secrets", "beagleterm-surfaces", "beagleterm-terminals", "beagleterm-widgets"}
 	var got []string
 	for _, s := range skills {
 		got = append(got, s.rel)
