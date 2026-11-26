@@ -15,6 +15,8 @@
  *  - `tree` — directory-tree / object-navigator keyboard navigation, dispatched
  *    locally by ObjectTable. Bare keys (arrows, Enter, Home/End) so they never
  *    collide with the modifier-driven global tier.
+ *  - `git` — a focused git status panel (GitStatusWidget). Bare keys, and never while a text
+ *    field inside the panel has focus (the commit message, a branch name), so typing is typing.
  *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
  *    row: App.svelte's capture listener yields to it, so a destructive global key (Ctrl+W) acts
  *    on the focused row's own type or does nothing — never on "the active desktop".
@@ -112,9 +114,27 @@ export type RailAction =
   | 'rail:filter'
   | 'rail:consume';
 
-export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail';
+/** A focused git status panel's keys (context: `git`). */
+export type GitAction =
+  | 'git:tab-changes'
+  | 'git:tab-log'
+  | 'git:tab-branches'
+  | 'git:tab-stash'
+  | 'git:tab-tags'
+  | 'git:tab-reflog'
+  | 'git:refresh'
+  | 'git:fetch'
+  | 'git:pull'
+  | 'git:push'
+  | 'git:stage-all'
+  | 'git:unstage-all'
+  | 'git:commit'
+  | 'git:stash'
+  | 'git:new-branch';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction> {
+export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
@@ -247,17 +267,41 @@ const RAIL_BINDINGS: KeyBinding<RailAction>[] = [
   { keys: 'Ctrl+Down', action: 'rail:consume', description: 'Does nothing in the rail', context: 'rail' },
 ];
 
+/**
+ * A focused git status panel. Letters and digits only act while focus is on the panel itself or
+ * one of its buttons, never in its commit-message or name fields (see `matchGitAction`).
+ */
+const GIT_BINDINGS: KeyBinding<GitAction>[] = [
+  { keys: '1', action: 'git:tab-changes', description: 'Changes tab', context: 'git' },
+  { keys: '2', action: 'git:tab-log', description: 'Log tab', context: 'git' },
+  { keys: '3', action: 'git:tab-branches', description: 'Branches tab', context: 'git' },
+  { keys: '4', action: 'git:tab-stash', description: 'Stash tab', context: 'git' },
+  { keys: '5', action: 'git:tab-tags', description: 'Tags tab', context: 'git' },
+  { keys: '6', action: 'git:tab-reflog', description: 'Reflog tab', context: 'git' },
+  { keys: 'R', action: 'git:refresh', description: 'Refresh status and the open tab', context: 'git' },
+  { keys: 'F', action: 'git:fetch', description: 'Fetch (prune)', context: 'git' },
+  { keys: 'L', action: 'git:pull', description: 'Pull', context: 'git' },
+  { keys: 'P', action: 'git:push', description: 'Push', context: 'git' },
+  { keys: 'A', action: 'git:stage-all', description: 'Stage everything', context: 'git' },
+  { keys: 'U', action: 'git:unstage-all', description: 'Unstage everything', context: 'git' },
+  { keys: 'C', action: 'git:commit', description: 'Go to the commit message', context: 'git' },
+  { keys: 'S', action: 'git:stash', description: 'Stash the working tree', context: 'git' },
+  { keys: 'B', action: 'git:new-branch', description: 'New branch', context: 'git' },
+];
+
 /** All bindings, by context. */
 export const KEYMAP: {
   global: KeyBinding<KeybindingAction>[];
   tree: KeyBinding<TreeAction>[];
   blocks: KeyBinding<BlockAction>[];
   rail: KeyBinding<RailAction>[];
+  git: KeyBinding<GitAction>[];
 } = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
   blocks: BLOCK_BINDINGS,
   rail: RAIL_BINDINGS,
+  git: GIT_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -320,12 +364,24 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   rail: new Map(RAIL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  git: new Map(GIT_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
 };
+
+/** Focus is somewhere typing goes: a key there is a character, never a command. */
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).tagName !== 'string') return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'textarea' || tag === 'select' || el.isContentEditable) return true;
+  if (tag !== 'input') return false;
+  const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+  return !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+}
 
 function createKeybindingsStore() {
   /** Match a keyboard event against the `global` context. */
@@ -352,6 +408,16 @@ function createKeybindingsStore() {
     const sig = event.key === '?' ? '?' : null;
     if (sig) return 'block:help';
     return (COMPILED.blocks.get(eventSignature(event)) as BlockAction) ?? null;
+  }
+
+  /** Match a keyboard event against the `git` context (a focused git status panel). */
+  function matchGitAction(event: KeyboardEvent): GitAction | null {
+    if (event.repeat || isTextEntry(event.target)) return null;
+    return (COMPILED.git.get(eventSignature(event)) as GitAction) ?? null;
+  }
+
+  function getGitBindings(): KeyBinding<GitAction>[] {
+    return GIT_BINDINGS;
   }
 
   function getBlockBindings(): KeyBinding<BlockAction>[] {
@@ -389,6 +455,8 @@ function createKeybindingsStore() {
     matchTreeAction,
     matchRailAction,
     matchBlockAction,
+    matchGitAction,
+    getGitBindings,
     getBlockBindings,
     getBindings,
     getBindingsByTier,

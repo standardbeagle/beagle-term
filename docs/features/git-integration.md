@@ -7,87 +7,149 @@ sidebar_position: 3
 
 # Git Integration
 
-BeagleTerm's git integration is a set of PowerShell functions that return typed objects instead
-of text. Some of those objects open interactive **panels** (status, commit graph, blame, bisect,
-conflicts); the rest render as rich tables you can pipe like any other PowerShell objects.
+BeagleTerm's shell has git commands that return objects, not text. Five of those objects open a
+**widget panel**: a live view next to your terminals that stays bound to the repository it came
+from and lets you act on that repository.
 
 Plain `git` is untouched: `git status`, `git log` and friends run the real git and print its
-text. To get the rich view, call the function — `Get-GitStatus`, not `git status`.
+text. To get an object or a panel, call the function — `Get-GitStatus`, not `git status`. The
+functions run in whichever session you type them into (local, WSL or SSH), on the host that owns
+the repository.
 
-The functions run in whichever session you type them into — local, WSL or SSH — against the
-repository in the current directory, on the host that owns it.
+## Commands that open a panel
 
-## Panels
+| Command | Panel | What it shows |
+|---|---|---|
+| `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags and Reflog tabs |
+| `Show-GitDag [-Count 50] [-All]` | Commit graph | The last `Count` commits of HEAD (or of every ref with `-All`) as a lane graph, with commit details and range selection |
+| `Get-GitBlame <path> [-StartLine n] [-EndLine m]` | Blame | Authorship line by line, with author totals |
+| `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus` | Bisect | The commit under test, progress, and good, bad and skip actions |
+| `Get-GitMergeState` | Conflicts | A merge, rebase or cherry-pick in progress, each conflicted file, and resolve, continue and abort actions |
 
-These five open an interactive panel. A panel is bound to the repository it was spawned from:
-`Get-GitStatus`, `cd ../other-repo`, `Get-GitStatus` gives two panels, each still reporting on its
-own repository. A panel survives a page reload (the status, bisect and conflict panels re-read
-their repository when they come back).
+The other commands return plain objects you can pipe, filter and format. They include
+`Get-GitLog`, `Get-GitBranch`, `New-GitBranch`, `Switch-GitBranch`, `Get-GitStash`, `Push-GitStash`,
+`Get-GitTag`, `New-GitTag`, `Get-GitReflog`, `Merge-Git` and `Start-GitRebase`.
 
-| Function | Panel |
+### A panel is bound to one repository
+
+A panel binds to the session and the **worktree root** it was produced in, and it stays there.
+Running the same command again in the same repository refreshes the existing panel. Running it
+after a `cd` into another repository opens a second panel. A panel never silently follows your
+working directory.
+
+There are two ways to stop a panel:
+
+- **Disconnect** freezes it. The view stays on screen but stops querying the repository.
+  Reconnect picks up where it left off.
+- **Close** removes it.
+
+## The git status panel
+
+The panel has six tabs. Number keys `1` to `6` switch between them when the panel has focus.
+
+- **Changes:**
+  - Stage or unstage a file, a single hunk, or everything.
+  - View the diff for a file.
+  - Write a commit message and commit.
+  - Fetch (with prune), pull and push from the header.
+- **Log:** the last 15 commits. Click one to expand it and see its files and statistics. Each
+  commit has three actions:
+  - **Cherry-pick** applies the commit to the current branch.
+  - **Tag…** opens the Tags tab set to tag this commit.
+  - **Branch here…** opens the new-branch form with this commit as its start point.
+- **Branches:**
+  - Local branches, plus remote ones when **Remote** is ticked.
+  - **+ New branch** creates a branch from HEAD or from any start point you type.
+  - Each branch other than the current one has **Merge** (merge it into the current branch) and
+    **Rebase onto** (rebase the current branch onto it).
+- **Stash:**
+  - Stash the working tree, with an optional message and optionally including untracked files.
+  - Each stash has **Pop**, **Apply** and **Drop**.
+- **Tags:**
+  - Create a tag at HEAD, or at the commit you picked from the Log. Adding a message makes it an
+    annotated tag.
+  - **Delete** a tag.
+- **Reflog:**
+  - The last 50 moves of HEAD.
+  - **Branch here** recovers a lost commit by creating a branch at it.
+
+Branch and tag names are checked as you type, against the same rules as `git check-ref-format`.
+
+### Confirmation
+
+Some actions change history or throw work away, so they need a second press. The first press
+changes the button to **Confirm …**, and a second press within four seconds runs the action.
+These actions are:
+
+- Merge
+- Rebase onto
+- Cherry-pick
+- Stash Drop
+- Tag Delete
+
+### Conflicts take over
+
+A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
+reloads the merge state, and the conflict view opens in a banner at the top of the panel. From
+there you resolve each file (ours, theirs, or edited) and then continue or abort.
+
+### Keys
+
+These keys work while the panel or one of its buttons has focus. They never fire inside the
+panel's text fields (the commit message, branch name and tag name), so typing there is just
+typing. They are also listed in the F1 help under **Git panel**.
+
+| Key | Action |
 |---|---|
-| `Get-GitStatus` | Working-tree status |
-| `Show-GitDag [-Count <n>] [-All]` | Commit graph |
-| `Get-GitBlame -Path <file> [-StartLine <n>] [-EndLine <n>]` | Line-by-line blame |
-| `Start-GitBisect` / `Step-GitBisect` / `Get-GitBisectStatus` | Bisect session |
-| `Get-GitMergeState` | Merge / rebase / cherry-pick conflicts |
+| `1`–`6` | Changes, Log, Branches, Stash, Tags, Reflog |
+| `R` | Refresh the status and the open tab |
+| `F` / `L` / `P` | Fetch / Pull / Push |
+| `A` / `U` | Stage everything / Unstage everything |
+| `C` | Go to the commit message |
+| `S` | Stash the working tree |
+| `B` | New branch |
 
-### Status — `Get-GitStatus`
+## Panels follow the repository
 
-Branch, ahead/behind counts, and staged, unstaged and untracked files. From the panel you can:
+An open panel refreshes itself when the repository changes, whatever made the change: the panel,
+a terminal, an editor or another agent. Each panel watches four directories:
 
-- stage and unstage files, or single hunks of a file's diff;
-- view a file's diff;
-- write and make a commit;
-- fetch, pull and push;
-- browse branches and recent commits, and open a commit's details.
+- the worktree root
+- `.git` (HEAD, the index, and MERGE_HEAD and its siblings)
+- `.git/refs/heads`
+- `.git/refs/tags`
 
-```powershell
-PS> Get-GitStatus
-```
+Refreshes are paced so they don't pile up:
 
-### Commit graph — `Show-GitDag`
+- A burst of changes, such as a commit, waits 300 ms and then causes one refresh.
+- Refreshes run at most once a second and never overlap.
+- Changes to `*.lock` files, `objects` and `logs` are ignored.
 
-The last `-Count` commits (default 50) of the current branch, or of every ref with `-All`, drawn
-as a graph with branch and tag labels. Click a commit for its details and changed files;
-shift-click a second commit to select the range between them and see its totals; collapse a
-merge's side branch to shorten the graph.
+What a refresh does depends on the panel:
 
-```powershell
-PS> Show-GitDag -Count 200 -All
-```
+- The status panel re-reads the status, the conflicts and whichever tab is open.
+- The graph, blame, bisect and conflict panels re-run the call that produced their contents.
 
-### Blame — `Get-GitBlame`
+The watches are not recursive. An edit to a file inside a subdirectory shows up once something
+under `.git` moves, for example when you stage it. In a linked worktree, `.git` is a file rather
+than a directory, so only the worktree root is watched and you refresh by hand with `R`.
 
-Who last changed each line of a file, optionally limited to a line range. Click a line's commit
-for its details.
+## Panels survive a restart
 
-```powershell
-PS> Get-GitBlame -Path src/App.ts -StartLine 40 -EndLine 80
-```
+A desktop's layout stores each panel's binding, and never its contents, because the contents
+would be out of date by the time anyone saw them again. When the layout is restored, each panel
+fetches its contents fresh:
 
-### Bisect — `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus`, `Stop-GitBisect`
+| Panel | Refilled by | Stored arguments |
+|---|---|---|
+| Status | `git:statusRefresh` | none |
+| Bisect | `git:bisect:status` | none |
+| Conflicts | `git:mergeState` | none |
+| Commit graph | `git:dag` | `count`, `all` |
+| Blame | `git:blame` | `path`, `startLine`, `endLine` |
 
-```powershell
-PS> Start-GitBisect -Bad HEAD -Good v1.2.0
-PS> Step-GitBisect -Good        # or -Bad, or -Skip
-PS> Get-GitBisectStatus         # reopen the panel for a bisect in progress
-PS> Stop-GitBisect              # git bisect reset
-```
-
-The panel shows the commit under test and how many steps remain, and has Good / Bad / Skip /
-Reset buttons that do the same as `Step-GitBisect` and `Stop-GitBisect`.
-
-### Conflicts — `Get-GitMergeState`
-
-Whether a merge, rebase or cherry-pick is in progress, and its conflicted files. From the panel you
-can view each conflicted file, take ours or theirs, mark a file resolved, and continue, skip or
-abort the operation (and edit the todo list of an interactive rebase).
-
-```powershell
-PS> Merge-Git -Branch feature/x
-PS> Get-GitMergeState
-```
+A blame object that names no file can't be refilled, so it is not stored. A panel you
+disconnected comes back disconnected.
 
 ## Functions that return tables
 
@@ -155,11 +217,35 @@ PS> New-GitCommit -Message "docs: refresh"
 | `Start-GitRebase` | `-Onto`, `-Interactive` |
 | `Continue-GitRebase` / `Skip-GitRebase` / `Abort-GitRebase` | |
 
-## How it works
+## How it fits together
 
-The functions are defined in `src/BeagleTerm.Core/PowerShell/Scripts/GitFunctions.ps1` and call
-the .NET git service (`src/BeagleTerm.Services/Git/`), which runs `git` and parses its porcelain
-output. Each object carries a `RepoPath` (the worktree root) and, for the five panel kinds, the
-widget it opens. A panel's own actions go back to the session server as `git:*` requests
-(`GitClient` in `src/BeagleTerm.Frontend/src/lib/stores/git.ts`), addressed to the session and
-repository the panel was spawned from — never to whichever session happens to be focused.
+```
+ PowerShell (GitFunctions.ps1)            Frontend (src/lib)
+ Get-GitStatus, Show-GitDag, ...  ──▶  object with RepoPath + widget kind
+                                         │
+                                         ▼
+                                  widget panel (stores/widget-panels)
+                                    GitClient bound to (session, repoPath)
+                                         │  git:* message
+                                         ▼
+ GUI  GitMessageHandler  ──JSON-RPC──▶  daemon GitRpcHandler (git.*)  ──▶  git
+```
+
+- **PowerShell objects:** `Resolve-BeagleGitRepoPath` sets each object's `RepoPath` to the
+  worktree root.
+- **Frontend calls:** every widget call goes through the panel's `GitClient`
+  (`stores/git.ts`). It adds `sessionId` and `cwd`, and it does nothing while the panel is
+  disconnected.
+- **GUI forwarding:** `GitMessageHandler` forwards each `git:*` message to the daemon method
+  `git.*` and replies with `<message>:result`. Two messages reply differently:
+  `git:commitDetail` replies with `git:commitDetailData`, and every `git:bisect:*` message replies
+  with `git:bisect:result`.
+- **Daemon checks:** the daemon resolves `cwd` to its worktree root and checks every path and
+  ref argument before git runs.
+- **Code:** the pure helpers have their own modules and tests:
+
+  | Module | Holds |
+  |---|---|
+  | `components/widgets/git-ops.ts` | reply parsing, ref-name checks, merge/rebase/cherry-pick outcomes, the two-press confirmation |
+  | `components/widgets/git-watch.ts` | auto-refresh |
+  | `stores/widget-refill.ts` | restore |

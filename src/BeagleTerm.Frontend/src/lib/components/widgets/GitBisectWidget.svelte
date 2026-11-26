@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { GitClient } from '$lib/stores/git';
   import { extractBisectState, getActionClass, formatLogHash } from './git-bisect';
+  import { refillOnChange } from './git-watch';
 
   interface Props {
     data: Record<string, unknown>;
@@ -10,9 +11,19 @@
     connected?: boolean;
     /** Hand the post-action bisect state back to the panel, which owns `data`. */
     onData?: (data: Record<string, unknown>) => void;
+    /** Re-derive on repository changes (off when another widget already watches). */
+    autoRefresh?: boolean;
   }
 
-  let { data, client, connected = true, onData }: Props = $props();
+  let { data, client, connected = true, onData, autoRefresh = true }: Props = $props();
+
+  // Follow the repository: re-derive this panel when HEAD, the index or a ref moves.
+  $effect(() => {
+    if (!connected || !autoRefresh || !onData) return;
+    const push = onData;
+    return refillOnChange('gitBisect', client, () => data, (next) => push(next));
+  });
+
 
   // One reader for every producer of `data` (the PowerShell object, the restore refill's nested
   // camelCase RPC reply, and this widget's own post-action write) — see extractBisectState.

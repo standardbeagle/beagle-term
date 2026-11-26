@@ -15,6 +15,7 @@ import { lazyModule, describeLoadError } from './lazy-module';
 type Render = (content: string) => string;
 
 let render = $state.raw<Render | null>(null);
+let renderSurface = $state.raw<Render | null>(null);
 let error = $state<string | null>(null);
 
 const load = lazyModule(() => import('./markdown'));
@@ -23,6 +24,10 @@ export const markdownRenderer = {
   /** Renders sanitized HTML once loaded; null until then, and after a failed load. */
   get render(): Render | null {
     return render;
+  },
+  /** The surfaces' stricter renderer (`renderSurfaceMarkdown`); null until loaded. */
+  get renderSurface(): Render | null {
+    return renderSurface;
   },
   /** Why the renderer could not be loaded, while that is the case. */
   get error(): string | null {
@@ -34,6 +39,7 @@ export const markdownRenderer = {
     return load().then(
       (module) => {
         render = module.renderMarkdown;
+        renderSurface = module.renderSurfaceMarkdown;
         error = null;
       },
       (cause: unknown) => {

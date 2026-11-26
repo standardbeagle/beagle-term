@@ -1,0 +1,434 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Surfaces;
+
+/// <summary>
+/// <c>surface.*</c> — programs asking BeagleTerm to show something richer than text, and the user's
+/// answers going back to them (docs/features/surfaces.md, docs/plans/2026-11-15-pluggable-surfaces.md).
+///
+/// <para>
+/// An emitter posts with <c>as</c> naming its own process (a pane id or process id, what
+/// <c>BEAGLE_PROCESS_ID</c> holds), the way <c>msg.recv</c> names a mailbox: the daemon checks only
+/// that it is live, and fills the emitter's name itself, so a surface always shows who posted it.
+/// GUIs subscribe with <c>surface.list {subscribe:true}</c> and receive <c>surface.changed</c> /
+/// <c>surface.removed</c>; they report what the user did with <c>surface.action</c>, which queues an
+/// event the emitter collects with <c>surface.waitEvent</c>.
+/// </para>
+/// <para>
+/// The daemon never acts on an <c>open</c> or <c>command</c> effect — those are the GUI's, and a
+/// <c>command</c> is only ever typed into the owner's terminal after the user presses a key.
+/// </para>
+/// </summary>
+internal sealed class SurfaceRpcHandler : RpcHandlerBase
+{
+    internal const int MaxIdChars = 64;
+    internal const int MaxTitleChars = 200;
+    internal const int MaxLabelChars = 80;
+    internal const int MaxTargetChars = 2048;
+    internal const int MaxCommandChars = 1024;
+    internal static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(10);
+
+    internal static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
+    {
+        "markdown", "table", "chart", "form", "list", "progress", "frame",
+    };
+
+    internal static readonly HashSet<string> Placements = new(StringComparer.Ordinal)
+    {
+        "inline", "pinned", "panel", "overlay",
+    };
+
+    private static readonly HashSet<string> States = new(StringComparer.Ordinal) { "fresh", "stale" };
+
+    /// <summary>The carriers a caller of the RPC may claim. <c>osc</c> is the daemon's own.</summary>
+    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc" };
+
+    private readonly Func<string, MessageRpcHandler.Peer?> _resolve;
+    private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
+
+    internal SurfaceStore Store { get; }
+
+    public SurfaceRpcHandler(Func<string, MessageRpcHandler.Peer?> resolve, SurfaceStore? store = null)
+    {
+        _resolve = resolve;
+        Store = store ?? new SurfaceStore();
+        Store.Changed = r => Broadcast("surface.changed", new { surface = Wire(r) });
+        Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        Register("surface.post", HandlePost);
+        Register("surface.update", HandleUpdate);
+        Register("surface.close", HandleClose);
+        Register("surface.list", HandleList);
+        Register("surface.action", HandleAction);
+        Register("surface.waitEvent", HandleWaitEvent);
+    }
+
+    /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
+    internal void OnProcessGone(string processId) => Store.OwnerGone(processId);
+
+    internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
+
+    private void Broadcast(string method, object payload)
+    {
+        if (_subscribers.IsEmpty) return;
+        var line = JsonRpcProtocol.SerializeNotification(method, payload);
+        foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
+    }
+
+    // ---- wire ---------------------------------------------------------------------------------
+
+    internal static object Wire(SurfaceRecord r) => new
+    {
+        id = r.Id,
+        ownerProcessId = r.OwnerProcessId,
+        emitter = new { processId = r.Emitter.ProcessId, name = r.Emitter.Name, paneId = r.Emitter.PaneId },
+        carrier = r.Carrier,
+        kind = r.Kind,
+        title = r.Title,
+        placement = r.Placement,
+        data = r.Data,
+        actions = r.Actions.Select(a => new
+        {
+            id = a.Id, label = a.Label, key = a.Key, style = a.Style,
+            effect = new { type = a.Effect.Type, target = a.Effect.Target, command = a.Effect.Command },
+        }).ToArray(),
+        state = r.State,
+        seq = r.Seq,
+        updatedAt = r.UpdatedAt.ToString("O"),
+    };
+
+    private static object EventWire(SurfaceEvent e) => new
+    {
+        eventId = e.EventId, surfaceId = e.SurfaceId, type = e.Type, actionId = e.ActionId, values = e.Values,
+        at = e.At.ToString("O"),
+    };
+
+    // ---- validation ---------------------------------------------------------------------------
+
+    internal sealed record Refusal(string Message, object Data);
+
+    private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, Refusal refusal, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message, refusal.Data, ct);
+
+    internal static bool IsCleanId(string? s) =>
+        s is { Length: > 0 and <= MaxIdChars } && s.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
+
+    private static string? CleanText(string? s, int max)
+    {
+        if (s is null) return null;
+        var t = new string(s.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return t.Length > max ? t[..max] : t;
+    }
+
+    /// <summary>Parses <c>actions</c>. Null actions is an empty list; anything malformed refuses.</summary>
+    internal static (List<SurfaceAction>? Actions, string? Error) ParseActions(JsonElement? el)
+    {
+        if (el is null || el.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return ([], null);
+        if (el.Value.ValueKind != JsonValueKind.Array) return (null, "'actions' must be an array");
+        if (el.Value.GetArrayLength() > SurfaceStore.MaxActions) return (null, "too many actions");
+        var list = new List<SurfaceAction>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var a in el.Value.EnumerateArray())
+        {
+            if (a.ValueKind != JsonValueKind.Object) return (null, "each action must be an object");
+            var id = Str(a, "id");
+            if (!IsCleanId(id) || !seen.Add(id!)) return (null, "each action needs a unique clean 'id'");
+            var label = CleanText(Str(a, "label"), MaxLabelChars);
+            if (string.IsNullOrEmpty(label)) return (null, $"action '{id}' needs a 'label'");
+            var key = Str(a, "key") is { Length: > 0 and <= 32 } k && !k.Any(char.IsControl) ? k : null;
+            var style = Str(a, "style") is "primary" or "danger" or "default" ? Str(a, "style") : null;
+
+            SurfaceEffect effect;
+            if (a.TryGetProperty("effect", out var e) && e.ValueKind == JsonValueKind.Object)
+            {
+                var type = Str(e, "type") ?? "event";
+                switch (type)
+                {
+                    case "event":
+                        effect = new("event", null, null);
+                        break;
+                    case "open":
+                        var target = Str(e, "target");
+                        if (string.IsNullOrEmpty(target) || target.Length > MaxTargetChars || target.Any(char.IsControl))
+                            return (null, $"action '{id}': 'open' needs a 'target'");
+                        effect = new("open", target, null);
+                        break;
+                    case "command":
+                        var command = Str(e, "command");
+                        if (string.IsNullOrEmpty(command) || command.Length > MaxCommandChars
+                            || command.Any(c => char.IsControl(c) && c != '\t'))
+                            return (null, $"action '{id}': 'command' needs a single-line 'command'");
+                        effect = new("command", null, command);
+                        break;
+                    default:
+                        return (null, $"action '{id}': effect type must be event, open or command");
+                }
+            }
+            else effect = new("event", null, null);
+            list.Add(new SurfaceAction(id!, label, key, effect, style));
+        }
+        return (list, null);
+    }
+
+    private static string? Str(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>Checks <c>data</c> against what a kind needs. Shape beyond this is the renderer's to tolerate.</summary>
+    internal static string? CheckData(string kind, JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return "'data' must be an object";
+        switch (kind)
+        {
+            case "markdown":
+                if (Str(data, "markdown") is null) return "markdown needs data.markdown";
+                break;
+            case "frame":
+                if (Str(data, "html") is null) return "frame needs data.html";
+                break;
+            case "table":
+                if (!data.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array)
+                    return "table needs data.rows";
+                break;
+            case "chart":
+                if (!data.TryGetProperty("series", out var series) || series.ValueKind != JsonValueKind.Array)
+                    return "chart needs data.series";
+                break;
+            case "form":
+                if (!data.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array)
+                    return "form needs data.fields";
+                break;
+            case "list":
+                if (!data.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                    return "list needs data.items";
+                break;
+        }
+        return null;
+    }
+
+    private static Refusal? PutRefusal(SurfaceStore.PutResult result) => result switch
+    {
+        SurfaceStore.PutResult.Ok => null,
+        SurfaceStore.PutResult.TooLarge => new("Surface is too large", new
+        {
+            reason = "too-large", maxBytes = SurfaceStore.MaxPayloadBytes, maxFrameBytes = SurfaceStore.MaxFrameBytes,
+        }),
+        SurfaceStore.PutResult.TooMany => new("Too many surfaces for this process",
+            new { reason = "too-many", max = SurfaceStore.MaxPerOwner }),
+        SurfaceStore.PutResult.RateLimited => new("Surfaces are being posted too fast",
+            new { reason = "rate-limited", perSecond = SurfaceStore.RatePerSecond }),
+        SurfaceStore.PutResult.Closed => new("The owner has exited", new { reason = "owner-gone" }),
+        _ => new("The surface store is full", new { reason = "store-full" }),
+    };
+
+    private async Task<MessageRpcHandler.Peer?> OwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var who = request.GetStringParam("as");
+        if (who is { Length: > 0 and <= MessageRpcHandler.MaxAddressChars } && !who.Any(char.IsControl)
+            && _resolve(who) is { } peer) return peer;
+        await RefuseAsync(client, request, new(string.IsNullOrEmpty(who) ? "Missing required 'as' parameter" : "Unknown process",
+            new { reason = "no-owner" }), ct);
+        return null;
+    }
+
+    // ---- surface.post / update ----------------------------------------------------------------
+
+    private async Task HandlePost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await OwnerAsync(client, request, ct) is not { } owner) return;
+        var carrier = request.GetStringParam("carrier") ?? "rpc";
+        if (!RpcCarriers.Contains(carrier))
+        {
+            await RefuseAsync(client, request, new("Unknown carrier", new { reason = "bad-carrier" }), ct);
+            return;
+        }
+        var outcome = Build(owner, carrier, request.GetStringParam("id"), request.GetStringParam("kind"),
+            request.GetStringParam("title"), request.GetStringParam("placement"), request.GetParam("data"),
+            request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""));
+        if (outcome.Refusal is { } bad)
+        {
+            await RefuseAsync(client, request, bad, ct);
+            return;
+        }
+        var put = Store.Put(outcome.Record!);
+        if (PutRefusal(put) is { } refusal)
+        {
+            await RefuseAsync(client, request, refusal, ct);
+            return;
+        }
+        ServerLog.Log($"surface.post: {owner.Id}/{outcome.Record!.Id} kind={outcome.Record.Kind} placement={outcome.Record.Placement} bytes={outcome.Record.Bytes}");
+        await client.ReplyAsync(request, new { surface = Wire(outcome.Record) }, ct);
+    }
+
+    /// <summary>
+    /// A partial update from the emitter: any of title, data, actions, state, placement. The kind
+    /// cannot change; post a new id for that.
+    /// </summary>
+    private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await OwnerAsync(client, request, ct) is not { } owner) return;
+        var id = request.GetStringParam("id");
+        if (!IsCleanId(id) || Store.Get(owner.Id, id!) is not { } prior)
+        {
+            await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+            return;
+        }
+        var outcome = Build(owner, prior.Carrier, id, prior.Kind,
+            request.GetStringParam("title") ?? prior.Title,
+            request.GetStringParam("placement") ?? prior.Placement,
+            request.GetParam("data") ?? prior.Data,
+            request.GetParam("actions") is { } a ? a : null,
+            request.GetStringParam("state") ?? prior.State,
+            prior,
+            keepActions: request.GetParam("actions") is null);
+        if (outcome.Refusal is { } bad)
+        {
+            await RefuseAsync(client, request, bad, ct);
+            return;
+        }
+        if (PutRefusal(Store.Put(outcome.Record!)) is { } refusal)
+        {
+            await RefuseAsync(client, request, refusal, ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { surface = Wire(outcome.Record!) }, ct);
+    }
+
+    internal (SurfaceRecord? Record, Refusal? Refusal) Build(MessageRpcHandler.Peer owner, string carrier,
+        string? id, string? kind, string? title, string? placement, JsonElement? data, JsonElement? actions,
+        string? state, SurfaceRecord? prior, bool keepActions = false)
+    {
+        if (!IsCleanId(id))
+            return (null, new("'id' must be 1-64 letters, digits, '-', '_', '.' or ':'", new { reason = "bad-id" }));
+        if (kind is null || !Kinds.Contains(kind))
+            return (null, new("Unknown surface kind", new { reason = "bad-kind", kinds = Kinds.Order().ToArray() }));
+        if (prior is not null && prior.Kind != kind)
+            return (null, new("A surface's kind cannot change; post a new id", new { reason = "kind-changed" }));
+        if (kind == "frame" && carrier == "osc")
+            return (null, new("A frame cannot come from an escape sequence", new { reason = "frame-not-allowed" }));
+        placement ??= "panel";
+        if (!Placements.Contains(placement))
+            return (null, new("Unknown placement", new { reason = "bad-placement" }));
+        state ??= "fresh";
+        if (!States.Contains(state))
+            return (null, new("'state' must be fresh or stale", new { reason = "bad-state" }));
+        if (data is not { } d)
+            return (null, new("Missing required 'data'", new { reason = "bad-data" }));
+        if (CheckData(kind, d) is { } dataError)
+            return (null, new(dataError, new { reason = "bad-data" }));
+
+        List<SurfaceAction> parsed;
+        if (keepActions && prior is not null) parsed = prior.Actions.ToList();
+        else
+        {
+            var (list, error) = ParseActions(actions);
+            if (error is not null) return (null, new(error, new { reason = "bad-actions" }));
+            parsed = list!;
+        }
+
+        var raw = d.GetRawText();
+        var bytes = raw.Length + (title?.Length ?? 0) + parsed.Sum(a => a.Label.Length + (a.Effect.Target?.Length ?? 0)
+            + (a.Effect.Command?.Length ?? 0) + 32);
+        var record = new SurfaceRecord(id!, owner.Id, new SurfaceEmitter(owner.Id, owner.Name, owner.PaneId), carrier,
+            kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes);
+        return (record, null);
+    }
+
+    // ---- surface.close / list -----------------------------------------------------------------
+
+    /// <summary>
+    /// Closes a surface. The emitter closes its own (<c>as</c>); a GUI closes on the user's behalf
+    /// (<c>ownerProcessId</c> + <c>by: "user"</c>), which also tells the emitter it was dismissed.
+    /// </summary>
+    private async Task HandleClose(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var id = request.GetStringParam("id");
+        var byUser = request.GetStringParam("by") == "user";
+        string? ownerId;
+        if (byUser) ownerId = request.GetStringParam("ownerProcessId");
+        else ownerId = (await OwnerAsync(client, request, ct))?.Id;
+        if (ownerId is null) return;
+        if (!IsCleanId(id) || !Store.Remove(ownerId, id!, byUser ? "dismissed" : "closed"))
+        {
+            await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+            return;
+        }
+        if (byUser) Store.Raise(ownerId, id!, "dismissed", null, null);
+        await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
+    }
+
+    private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True }) _subscribers[client.Id] = client;
+        await client.ReplyAsync(request, new
+        {
+            surfaces = Store.List().Select(Wire).ToArray(),
+            daemonInstanceId = SessionServer.InstanceId,
+        }, ct);
+    }
+
+    // ---- surface.action / waitEvent -----------------------------------------------------------
+
+    /// <summary>
+    /// The user pressed an action (or submitted a form, or a frame raised one). Only an <c>event</c>
+    /// effect reaches the emitter; the GUI carries out the others itself and does not report them.
+    /// A frame may raise an action it did not declare, under the reserved id <c>frame</c>.
+    /// </summary>
+    private async Task HandleAction(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var ownerId = request.GetStringParam("ownerProcessId");
+        var id = request.GetStringParam("id");
+        var actionId = request.GetStringParam("actionId");
+        if (ownerId is null || !IsCleanId(id) || Store.Get(ownerId, id!) is not { } surface)
+        {
+            await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+            return;
+        }
+        if (surface.State == "closed")
+        {
+            await RefuseAsync(client, request, new("The surface is closed", new { reason = "closed" }), ct);
+            return;
+        }
+        var declared = surface.Actions.FirstOrDefault(a => a.Id == actionId);
+        var frameRaised = surface.Kind == "frame" && IsCleanId(actionId);
+        if (declared is null && !frameRaised)
+        {
+            await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+            return;
+        }
+        if (declared is not null && declared.Effect.Type != "event")
+        {
+            await RefuseAsync(client, request, new("That action is not an event", new { reason = "not-an-event" }), ct);
+            return;
+        }
+        var values = request.GetParam("values");
+        if (values is { } v && v.GetRawText().Length > SurfaceStore.MaxValuesBytes)
+        {
+            await RefuseAsync(client, request, new("Values are too large",
+                new { reason = "too-large", maxBytes = SurfaceStore.MaxValuesBytes }), ct);
+            return;
+        }
+        if (!Store.Raise(ownerId, id!, "action", actionId, values))
+        {
+            await RefuseAsync(client, request, new("The emitter is not taking events", new { reason = "queue-full" }), ct);
+            return;
+        }
+        ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
+        await client.ReplyAsync(request, new { delivered = true }, ct);
+    }
+
+    private async Task HandleWaitEvent(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (await OwnerAsync(client, request, ct) is not { } owner) return;
+        var surfaceId = request.GetStringParam("surfaceId");
+        if (surfaceId is not null && !IsCleanId(surfaceId))
+        {
+            await RefuseAsync(client, request, new("Invalid surface id", new { reason = "bad-id" }), ct);
+            return;
+        }
+        var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
+        var events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
+        await client.WriteResponseAsync(request.Id, new { events = events.Select(EventWire).ToArray() }, ct);
+    }
+}

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
+  import { refillOnChange } from './git-watch';
   import {
     type BlameLine,
     extractCommitDates,
@@ -27,9 +28,21 @@
     client: GitClient;
     /** False while the hosting panel is frozen. */
     connected?: boolean;
+    /** Hand a refreshed payload back to the panel, which owns `data`. */
+    onData?: (data: Record<string, unknown>) => void;
+    /** Re-derive on repository changes (off when another widget already watches). */
+    autoRefresh?: boolean;
   }
 
-  let { data, client, connected = true }: Props = $props();
+  let { data, client, connected = true, onData, autoRefresh = true }: Props = $props();
+
+  // Follow the repository: re-derive this panel when HEAD, the index or a ref moves.
+  $effect(() => {
+    if (!connected || !autoRefresh || !onData) return;
+    const push = onData;
+    return refillOnChange('gitBlame', client, () => data, (next) => push(next));
+  });
+
 
   // Data from backend
   const filePath = $derived((data.Path as string) ?? '');

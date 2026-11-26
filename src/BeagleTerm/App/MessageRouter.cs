@@ -206,6 +206,11 @@ public sealed class MessageRouter : IDisposable
         [
             _smHandler,
             _processHandler,
+            new SurfaceMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(SurfaceMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId),
             new LayoutHandler(_dispatcher.Sender, desktopBackend,
                 stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
                     _sessionTransportRegistry,

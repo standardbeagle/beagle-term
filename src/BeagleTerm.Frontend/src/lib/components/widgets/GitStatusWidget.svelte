@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import type { RpcOutcome } from '$lib/stores/rpc';
   import {
@@ -17,6 +17,10 @@
   import GitDiffViewer from './GitDiffViewer.svelte';
   import GitStagingPanel from './GitStagingPanel.svelte';
   import GitCommitForm from './GitCommitForm.svelte';
+  import GitRefsPanel from './GitRefsPanel.svelte';
+  import { ConfirmGate, refNameProblem, readStartOutcome } from './git-ops';
+  import { keybindingsStore, type GitAction } from '$lib/stores/keybindings.svelte';
+  import { watchGitRepo } from './git-watch';
 
   interface Props {
     data: Record<string, unknown>;
@@ -45,7 +49,7 @@
   let mergeStateFailed = $state(false);
 
   // Active panel tab
-  type PanelTab = 'changes' | 'log' | 'branches';
+  type PanelTab = 'changes' | 'log' | 'branches' | 'stash' | 'tags' | 'reflog';
   let activeTab = $state<PanelTab>('changes');
 
   // Diff state (owned by parent, passed to children)
@@ -76,6 +80,36 @@
   let branches = $state<GitBranchEntry[]>([]);
   let branchesLoading = $state(false);
   let showRemoteBranches = $state(false);
+
+  // New-branch form (Branches tab). `newBranchBase` empty means HEAD.
+  let branchFormOpen = $state(false);
+  let newBranchName = $state('');
+  let newBranchBase = $state('');
+  const newBranchProblem = $derived(newBranchName ? refNameProblem(newBranchName) : null);
+  let branchNameInput = $state<HTMLInputElement | null>(null);
+
+  // A repository operation (merge / rebase / cherry-pick / branch create) is running.
+  let operating = $state(false);
+  /** A commit the Tags tab should tag instead of HEAD ("Tag this commit" from the log). */
+  let tagTarget = $state<string | null>(null);
+
+  let root = $state<HTMLDivElement | null>(null);
+  let refsPanel = $state<{ reload: () => Promise<void> } | null>(null);
+
+  // Two-step confirm for the acts that rewrite or merge history.
+  const gate = new ConfirmGate();
+  let armed = $state<string | null>(null);
+  let armTimer: ReturnType<typeof setTimeout> | null = null;
+  function confirmed(key: string): boolean {
+    if (gate.press(key, Date.now())) {
+      armed = null;
+      return true;
+    }
+    armed = key;
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = setTimeout(() => { armed = null; gate.disarm(); }, 4000);
+    return false;
+  }
 
   /**
    * Re-read the repository and hand the result to the panel.
@@ -263,7 +297,8 @@
   function switchTab(tab: PanelTab) {
     activeTab = tab;
     if (tab === 'log' && logEntries.length === 0) void loadLog();
-    if (tab === 'branches' && branches.length === 0) void loadBranches(true);
+    if (tab === 'branches' && branches.length === 0) void loadBranches(showRemoteBranches);
+    if (tab !== 'tags') tagTarget = null;
   }
 
   async function loadLog(): Promise<void> {
@@ -341,14 +376,162 @@
 
   onDestroy(() => {
     if (feedbackTimer) clearTimeout(feedbackTimer);
+    if (armTimer) clearTimeout(armTimer);
   });
+
+  /**
+   * Start a merge, rebase or cherry-pick. Whatever it reports, the status is re-read; on conflicts
+   * the merge state is re-loaded so the conflict view in the banner takes over at once.
+   */
+  async function startOperation(
+    kind: 'merge' | 'rebase' | 'cherry-pick',
+    method: string,
+    params: Record<string, unknown>,
+    target: string,
+  ): Promise<void> {
+    operating = true;
+    const outcome = await client.call(method, params);
+    operating = false;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    const result = readStartOutcome(kind, target, outcome.value);
+    showFeedback(result.message, result.ok ? 'success' : 'error');
+    mergeState = null;
+    mergeStateFailed = false;
+    await refreshStatus();
+    if (result.conflicts) await loadMergeState();
+    if (logEntries.length) void loadLog();
+    if (branches.length) refreshBranches();
+  }
+
+  function mergeBranch(name: string) {
+    if (!confirmed(`merge:${name}`)) return;
+    void startOperation('merge', 'git:merge', { branch: name, noFf: false, squash: false }, name);
+  }
+
+  function rebaseOnto(name: string) {
+    if (!confirmed(`rebase:${name}`)) return;
+    void startOperation('rebase', 'git:rebase', { onto: name, interactive: false }, name);
+  }
+
+  function cherryPick(hash: string, shortHash: string) {
+    if (!confirmed(`pick:${hash}`)) return;
+    void startOperation('cherry-pick', 'git:cherryPick', { hash }, shortHash);
+  }
+
+  async function openBranchForm(base = '') {
+    activeTab = 'branches';
+    if (branches.length === 0) void loadBranches(showRemoteBranches);
+    branchFormOpen = true;
+    newBranchBase = base;
+    await tick();
+    branchNameInput?.focus();
+  }
+
+  async function createBranch(): Promise<void> {
+    const name = newBranchName.trim();
+    if (!name || newBranchProblem) return;
+    operating = true;
+    const outcome = await client.call<{ success?: boolean; error?: string }>(
+      'git:branch:create',
+      { name, base: newBranchBase.trim() || undefined },
+    );
+    if (!outcome.ok) {
+      operating = false;
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    if (outcome.value.success === false) {
+      operating = false;
+      showFeedback(outcome.value.error ?? `Could not create ${name}`, 'error');
+      return;
+    }
+    showFeedback(`Created ${name}`, 'success');
+    operating = false;
+    newBranchName = '';
+    newBranchBase = '';
+    branchFormOpen = false;
+    await refreshStatus();
+    refreshBranches();
+  }
+
+  function tagCommit(hash: string) {
+    tagTarget = hash;
+    activeTab = 'tags';
+  }
+
+  const TAB_FOR: Partial<Record<GitAction, PanelTab>> = {
+    'git:tab-changes': 'changes',
+    'git:tab-log': 'log',
+    'git:tab-branches': 'branches',
+    'git:tab-stash': 'stash',
+    'git:tab-tags': 'tags',
+    'git:tab-reflog': 'reflog',
+  };
+
+  /**
+   * Follow the repository (git-watch.ts): a commit, checkout, stage or ref move from anywhere —
+   * this panel, a terminal, another tool — re-reads the status and whatever tab is open.
+   */
+  async function followRepository(): Promise<void> {
+    await refreshStatus();
+    if (hasConflicts) await loadMergeState();
+    if (activeTab === 'log') await loadLog();
+    else if (activeTab === 'branches') await loadBranches(showRemoteBranches);
+    else if (refsPanel) await refsPanel.reload();
+  }
+
+  $effect(() => {
+    if (!connected) return;
+    return watchGitRepo(client.target, followRepository);
+  });
+
+  /** The panel's keymap (KEYMAP.git in stores/keybindings.svelte.ts). */
+  function handleKeydown(event: KeyboardEvent) {
+    const action = keybindingsStore.matchGitAction(event);
+    if (!action || !connected) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const tab = TAB_FOR[action];
+    if (tab) {
+      switchTab(tab);
+      return;
+    }
+    switch (action) {
+      case 'git:refresh':
+        void refreshStatus();
+        if (activeTab === 'log') refreshLog();
+        else if (activeTab === 'branches') refreshBranches();
+        else if (refsPanel) void refsPanel.reload();
+        break;
+      case 'git:fetch': handleFetch(); break;
+      case 'git:pull': handlePull(); break;
+      case 'git:push': handlePush(); break;
+      case 'git:stage-all': stageAll(); break;
+      case 'git:unstage-all': unstageAll(); break;
+      case 'git:commit':
+        activeTab = 'changes';
+        void tick().then(() => root?.querySelector<HTMLTextAreaElement>('textarea')?.focus());
+        break;
+      case 'git:stash':
+        void mutate('git:stash:push', { includeUntracked: false }, 'Nothing to stash').then(() => {
+          if (refsPanel) void refsPanel.reload();
+        });
+        break;
+      case 'git:new-branch': void openBranchForm(); break;
+    }
+  }
 
   const localBranches = $derived(branches.filter(b => !b.isRemote));
   const remoteBranches = $derived(branches.filter(b => b.isRemote));
 
 </script>
 
-<div class="widget git-status-card">
+<!-- The panel's keymap: keys bubble up from its buttons; text fields are left alone. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="widget git-status-card" bind:this={root} role="region" aria-label="Git status" onkeydown={handleKeydown}>
   <!-- Header bar: branch + actions -->
   <div class="card-header">
     <div class="header-left">
@@ -414,6 +597,7 @@
         data={mergeState}
         {client}
         {connected}
+        autoRefresh={false}
         onData={(next) => { mergeState = next; }}
       />
     {/await}
@@ -458,6 +642,16 @@
     >
       Branches
     </button>
+    {#each [['stash', 'Stash'], ['tags', 'Tags'], ['reflog', 'Reflog']] as [tab, label] (tab)}
+      <button
+        type="button"
+        class="tab-btn"
+        class:active={activeTab === tab}
+        onclick={() => switchTab(tab as PanelTab)}
+      >
+        {label}
+      </button>
+    {/each}
   </div>
 
   <!-- Changes panel -->
@@ -559,6 +753,15 @@
                         {/each}
                       </div>
                     {/if}
+                    <div class="log-actions">
+                      <button type="button" class="row-btn" disabled={!connected || operating}
+                        onclick={() => cherryPick(commit.hash, commit.shortHash)}
+                        title="Apply this commit on top of the current branch">
+                        {armed === `pick:${commit.hash}` ? 'Confirm cherry-pick' : 'Cherry-pick'}
+                      </button>
+                      <button type="button" class="row-btn" disabled={!connected} onclick={() => tagCommit(commit.hash)}>Tag…</button>
+                      <button type="button" class="row-btn" disabled={!connected} onclick={() => openBranchForm(commit.hash)}>Branch here…</button>
+                    </div>
                     {#if detail.tags.length > 0 || detail.branches.length > 0}
                       <div class="log-refs">
                         {#each detail.tags as tag}
@@ -594,7 +797,20 @@
           />
           Remote
         </label>
+        <button type="button" class="toolbar-btn" onclick={() => (branchFormOpen ? (branchFormOpen = false) : openBranchForm())} disabled={!connected}>
+          + New branch
+        </button>
       </div>
+      {#if branchFormOpen}
+        <form class="branch-form" onsubmit={(e) => { e.preventDefault(); void createBranch(); }}>
+          <input type="text" bind:this={branchNameInput} bind:value={newBranchName} placeholder="Branch name"
+            aria-label="New branch name" aria-invalid={!!newBranchProblem} disabled={operating}
+            onkeydown={(e) => { if (e.key === 'Escape') branchFormOpen = false; }} />
+          <input type="text" bind:value={newBranchBase} placeholder="from HEAD" aria-label="Start point" disabled={operating} />
+          <button type="submit" class="toolbar-btn" disabled={operating || !newBranchName.trim() || !!newBranchProblem}>Create</button>
+        </form>
+        {#if newBranchProblem}<div class="field-problem">{newBranchProblem}</div>{/if}
+      {/if}
       {#if branchesLoading}
         <div class="panel-loading">Loading branches...</div>
       {:else}
@@ -617,6 +833,9 @@
                 {#if b.lastCommitSubject}
                   <span class="branch-commit-subject" title={b.lastCommitSubject}>{b.lastCommitSubject}</span>
                 {/if}
+                {#if !b.isCurrent}
+                  {@render branchActions(b.name)}
+                {/if}
               </div>
             {/each}
           </div>
@@ -631,6 +850,7 @@
                 {#if b.lastCommitSubject}
                   <span class="branch-commit-subject" title={b.lastCommitSubject}>{b.lastCommitSubject}</span>
                 {/if}
+                {@render branchActions(b.name)}
               </div>
             {/each}
           </div>
@@ -638,9 +858,92 @@
       {/if}
     </div>
   {/if}
+
+  {#if activeTab === 'stash' || activeTab === 'tags' || activeTab === 'reflog'}
+    {#key activeTab}
+      <GitRefsPanel
+        bind:this={refsPanel}
+        kind={activeTab}
+        {client}
+        {connected}
+        {tagTarget}
+        onChanged={refreshStatus}
+        onFeedback={showFeedback}
+        onBranchAt={(hash) => openBranchForm(hash)}
+      />
+    {/key}
+  {/if}
 </div>
 
+{#snippet branchActions(name: string)}
+  <span class="branch-actions">
+    <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => mergeBranch(name)}
+      title="Merge {name} into the current branch">
+      {armed === `merge:${name}` ? 'Confirm merge' : 'Merge'}
+    </button>
+    <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => rebaseOnto(name)}
+      title="Rebase the current branch onto {name}">
+      {armed === `rebase:${name}` ? 'Confirm rebase' : 'Rebase onto'}
+    </button>
+  </span>
+{/snippet}
+
 <style>
+  .branch-form {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 4px 0;
+  }
+  .branch-form input[type='text'] {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    font: inherit;
+    font-size: 11px;
+    padding: 2px 6px;
+  }
+  .branch-form input[aria-invalid='true'] {
+    border-color: var(--accent-red, #d66);
+  }
+  .field-problem {
+    color: var(--accent-red, #d66);
+    font-size: 11px;
+  }
+  .branch-actions,
+  .log-actions {
+    display: inline-flex;
+    gap: 4px;
+    margin-left: auto;
+    flex: 0 0 auto;
+  }
+  .log-actions {
+    margin: 4px 0;
+  }
+  .branch-actions {
+    visibility: hidden;
+  }
+  .branch-row:hover .branch-actions,
+  .branch-row:focus-within .branch-actions {
+    visibility: visible;
+  }
+  .row-btn {
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    font-size: 10px;
+    padding: 0 6px;
+    cursor: pointer;
+  }
+  .row-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
   .git-status-card {
     border: 1px solid var(--border-color);
     border-radius: 6px;

@@ -236,6 +236,10 @@ internal static class DispatchOrdering
         // holding it. Everything else is a read, a store operation that is already thread-safe, or a wait that
         // must never block another request.
         Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
+        // An emitter's posts apply in order; a wait never holds anything up.
+        Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
+            "surface.post", "surface.update", "surface.close");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
@@ -287,7 +291,7 @@ internal static class DispatchOrdering
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
-            G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus);
+            G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag);
 
         // Stateless capability reads.
         Add(Unordered,

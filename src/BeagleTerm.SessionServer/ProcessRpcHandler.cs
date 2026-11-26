@@ -79,6 +79,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action<ExitReport>? ExitReported { get; set; }
 
     /// <summary>
+    /// Raised once a process leaves the index, by exit (<see cref="OnProcessExited"/>) or by the
+    /// backstop (<see cref="PruneExitedProcesses"/>). Set by <see cref="Surfaces.SurfaceRpcHandler"/>:
+    /// its surfaces close with it.
+    /// </summary>
+    internal Action<string>? ProcessGone { get; set; }
+
+    private void RaiseProcessGone(string processId)
+    {
+        try { ProcessGone?.Invoke(processId); }
+        catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
     /// processId -> (parent, command line) for processes spawned with <see cref="ReportToEnvVar"/>.
     /// Only an agent's own hook ever read that variable (<c>beaglectl activity report</c>), so an
     /// operation that was a build or a test run — `op start --report-to self -- tman gate` — told its
@@ -419,9 +432,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             {
                 processId = m.Id,
                 sessionManagerId = m.SessionManagerId,
+                // The OS process on the daemon's host, so a tool there can read its resources
+                // (beaglectl top). Meaningless to a caller on another machine.
+                pid = m.Pid,
                 command = m.Command,
                 name = m.Name,
                 state = verdict?.State ?? ActivityClassifier.Unknown,
+                startedAt = m.StartedAt.ToString("O"),
                 evidence = verdict?.Evidence,
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
             });
@@ -1217,7 +1234,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
-        _processIndex.TryRemove(processId, out _);
+        if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
         _panes.Forget(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
@@ -1312,6 +1329,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             if (!_processIndex.TryRemove(new KeyValuePair<string, ManagedProcess>(processId, managed)))
                 continue;
             _processOwners.TryRemove(processId, out _);
+            RaiseProcessGone(processId);
             // The backstop must also retire what OnProcessExited would have: a process disposed
             // wholesale (its manager swept or stopped) never reaches it, so its operation record
             // stayed Running — which Reap never takes — and its suspension entry stayed forever.

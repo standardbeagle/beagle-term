@@ -1,0 +1,339 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// The surface MCP tools (docs/features/surfaces.md): an agent posts something richer than text —
+// markdown, a table, a chart, a form, a list, or a sandboxed HTML frame — beside its terminal or
+// chat, and collects what the user did with it. Identity is the terminal the agent runs in
+// (BEAGLE_PROCESS_ID / TMUX_PANE), exactly as for the messaging tools.
+
+const surfaceKinds = "markdown | table | chart | form | list | progress | frame"
+
+// objArg reads an object argument. Some agents send an object as a JSON string; that is accepted.
+func objArg(a map[string]any, k string) (any, bool, error) {
+	v, ok := a[k]
+	if !ok || v == nil {
+		return nil, false, nil
+	}
+	if s, isStr := v.(string); isStr {
+		var parsed any
+		if err := json.Unmarshal([]byte(s), &parsed); err != nil {
+			return nil, false, fmt.Errorf("%s must be JSON: %v", k, err)
+		}
+		return parsed, true, nil
+	}
+	return v, true, nil
+}
+
+func (s *mcpServer) surfaceSelf(a map[string]any) (string, error) {
+	self, err := s.msgSelf(a)
+	if err != nil {
+		return "", err
+	}
+	if self == "" {
+		return "", errors.New("not running inside a BeagleTerm terminal: pass as")
+	}
+	return self, nil
+}
+
+// surfaceParams copies the optional surface fields an agent passed into the RPC's params.
+func surfaceParams(a map[string]any, params map[string]any) error {
+	for _, k := range []string{"title", "placement", "state", "kind"} {
+		if v := strArg(a, k); v != "" {
+			params[k] = v
+		}
+	}
+	for _, k := range []string{"data", "actions"} {
+		v, ok, err := objArg(a, k)
+		if err != nil {
+			return err
+		}
+		if ok {
+			params[k] = v
+		}
+	}
+	return nil
+}
+
+func surfaceCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
+	return s.withClient(a, func(c *Client) (string, error) {
+		r, err := c.Call(method, params)
+		if err != nil {
+			return "", errors.New(msgRefusalText(err))
+		}
+		return string(r), nil
+	})
+}
+
+// defaultAskActions are the buttons surface_ask shows when the agent names none.
+var defaultAskActions = []any{
+	map[string]any{"id": "approve", "label": "Approve", "key": "a", "style": "primary"},
+	map[string]any{"id": "reject", "label": "Request changes", "key": "r"},
+}
+
+func surfaceMCPTools() []mcpTool {
+	asProp := str("Your own address (%N or processId). Only when not running inside a BeagleTerm terminal.")
+	actionsProp := map[string]any{
+		"type": "array",
+		"description": "Buttons: [{id, label, key?, style?: primary|danger, effect?}]. effect {type:\"event\"} (default) " +
+			"comes back to you through surface_wait_event; {type:\"open\", target:url-or-path} opens it for the user; " +
+			"{type:\"command\", command:\"…\"} proposes one command line the user must confirm before it is typed " +
+			"into your terminal. Nothing ever runs without the user pressing it.",
+		"items": map[string]any{"type": "object"},
+	}
+	dataProp := map[string]any{
+		"type": "object",
+		"description": "Shape by kind. markdown: {markdown}. table: {columns:[{key,label}], rows:[{…}]}. " +
+			"chart: {type: line|bar|area, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
+			"form: {fields:[{name, label, type: text|textarea|select|checkbox|number, options?, value?}], markdown?}. " +
+			"list: {items:[{id, label, detail?, badge?}]}. progress: {value, max?, label?}. " +
+			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only). " +
+			"From the page, window.beagle.action(id, values) raises an event back to you and " +
+			"window.beagle.onData(fn) receives the latest data on every surface_update.",
+	}
+	return []mcpTool{
+		{
+			Name: "surface_post",
+			Description: "Show something richer than text beside your terminal or chat: a plan or summary (markdown), a " +
+				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
+				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
+				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
+				"surface_wait_event — or use surface_ask to do both at once. Kinds: " + surfaceKinds + ".",
+			InputSchema: schema(map[string]map[string]any{
+				"id":        str("Your stable id for this surface (letters, digits, - _ . :; up to 64)."),
+				"kind":      str(surfaceKinds),
+				"title":     str("Shown in the surface's header."),
+				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"data":      dataProp,
+				"actions":   actionsProp,
+				"as":        asProp,
+			}, "id", "kind", "data"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"as": self, "id": id, "carrier": "mcp"}
+				if err := surfaceParams(a, params); err != nil {
+					return "", err
+				}
+				return surfaceCall(s, a, "surface.post", params)
+			},
+		},
+		{
+			Name: "surface_update",
+			Description: "Change part of a surface you posted: data, title, actions, placement, or state (fresh | stale). " +
+				"Only the fields you pass change. A frame receives new data through window.beagle.onData.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":        str("The surface's id."),
+				"title":     str("New title."),
+				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
+				"data":      dataProp,
+				"actions":   actionsProp,
+				"as":        asProp,
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"as": self, "id": id}
+				if err := surfaceParams(a, params); err != nil {
+					return "", err
+				}
+				delete(params, "kind")
+				return surfaceCall(s, a, "surface.update", params)
+			},
+		},
+		{
+			Name:        "surface_close",
+			Description: "Remove a surface you posted.",
+			InputSchema: schema(map[string]map[string]any{"id": str("The surface's id."), "as": asProp}, "id"),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				return surfaceCall(s, a, "surface.close", map[string]any{"as": self, "id": id})
+			},
+		},
+		{
+			Name: "note_pin",
+			Description: "Pin a short markdown note to the top of your terminal or chat — a progress summary that stays " +
+				"visible while the transcript scrolls. Calling it again with the same id replaces the note. It stays " +
+				"(read-only) after you exit until the user dismisses it.",
+			InputSchema: schema(map[string]map[string]any{
+				"markdown": str("The note. Keep it to a few lines."),
+				"title":    str("Optional heading."),
+				"id":       str("Default \"note\"; use another id for a second note."),
+				"as":       asProp,
+			}, "markdown"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				md, err := requireStr(a, "markdown")
+				if err != nil {
+					return "", err
+				}
+				id := strArg(a, "id")
+				if id == "" {
+					id = "note"
+				}
+				params := map[string]any{
+					"as": self, "id": id, "carrier": "mcp", "kind": "markdown", "placement": "pinned",
+					"data": map[string]any{"markdown": md},
+				}
+				if t := strArg(a, "title"); t != "" {
+					params["title"] = t
+				}
+				return surfaceCall(s, a, "surface.post", params)
+			},
+		},
+		{
+			Name: "surface_wait_event",
+			Description: "Wait for the user to act on one of your surfaces: a button press, a form submission, an " +
+				"action raised from a frame, or a dismissal (type \"dismissed\"). Returns the events with actionId and " +
+				"values (form fields by name). Use it instead of polling; wait_seconds up to 600.",
+			InputSchema: schema(map[string]map[string]any{
+				"surface_id":   str("Only events from this surface (others stay queued)."),
+				"wait_seconds": num("Wait this long for an event (0-600)."),
+				"as":           asProp,
+			}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"as": self}
+				if id := strArg(a, "surface_id"); id != "" {
+					params["surfaceId"] = id
+				}
+				if w := numArg(a, "wait_seconds", 0); w > 0 {
+					params["waitMs"] = int(w * 1000)
+				}
+				return surfaceCall(s, a, "surface.waitEvent", params)
+			},
+		},
+		{
+			Name: "surface_ask",
+			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
+				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
+				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan to approve, a question with " +
+				"choices (one action each), or a form to fill (kind form; the values come back by field name). " +
+				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":           str("Your stable id for this question."),
+				"title":        str("The question or the document's title."),
+				"markdown":     str("The body, for kind markdown (the default)."),
+				"kind":         str("markdown (default), form, table, chart, list or frame."),
+				"data":         dataProp,
+				"actions":      actionsProp,
+				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"wait_seconds": num("How long to wait for the answer (default 600)."),
+				"as":           asProp,
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				self, err := s.surfaceSelf(a)
+				if err != nil {
+					return "", err
+				}
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"as": self, "id": id, "carrier": "mcp", "kind": "markdown"}
+				if err := surfaceParams(a, params); err != nil {
+					return "", err
+				}
+				if _, has := params["data"]; !has {
+					md := strArg(a, "markdown")
+					if md == "" {
+						return "", errors.New("pass markdown, or data for the kind")
+					}
+					params["data"] = map[string]any{"markdown": md}
+				}
+				if _, has := params["actions"]; !has {
+					params["actions"] = defaultAskActions
+				}
+				wait := numArg(a, "wait_seconds", 600)
+				if wait <= 0 || wait > 600 {
+					wait = 600
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := askSurface(c, self, id, params, wait)
+					if err != nil {
+						return "", err
+					}
+					return askAnswer(r)
+				})
+			},
+		},
+	}
+}
+
+// askSurface posts a question and waits for its answer: it first drains what is already queued for
+// the id, so an old press cannot answer a new question. Returns the raw surface.waitEvent reply.
+func askSurface(c caller, self, id string, params map[string]any, waitSeconds float64) (json.RawMessage, error) {
+	if _, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id}); err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	if _, err := c.Call("surface.post", params); err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	r, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id, "waitMs": int(waitSeconds * 1000)})
+	if err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	return r, nil
+}
+
+// askAnswer turns a surface.waitEvent reply into surface_ask's {answer, values}.
+func askAnswer(raw json.RawMessage) (string, error) {
+	var reply struct {
+		Events []struct {
+			Type     string          `json:"type"`
+			ActionID *string         `json:"actionId"`
+			Values   json.RawMessage `json:"values"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return "", err
+	}
+	out := map[string]any{"answer": "timeout"}
+	if len(reply.Events) > 0 {
+		e := reply.Events[0]
+		switch {
+		case e.Type == "dismissed":
+			out["answer"] = "dismissed"
+		case e.ActionID != nil:
+			out["answer"] = *e.ActionID
+		}
+		if len(e.Values) > 0 && !strings.EqualFold(string(e.Values), "null") {
+			out["values"] = e.Values
+		}
+	}
+	b, err := json.Marshal(out)
+	return string(b), err
+}

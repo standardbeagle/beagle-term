@@ -1,0 +1,386 @@
+<script lang="ts">
+  /**
+   * One surface (docs/features/surfaces.md): its header, its body by kind, and its actions.
+   *
+   * Nothing here runs on the emitter's say-so. An `event` action is sent back to it only when the
+   * user presses it; an `open` action opens a web page through the app's own opener; a `command`
+   * action shows the exact line first and, when the user agrees, types it into the owner's
+   * terminal WITHOUT pressing Enter — the user still decides whether it runs.
+   */
+  import { untrack } from 'svelte';
+  import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
+  import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
+  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import { openPage } from '$lib/stores/browser-open';
+  import { processStore } from '$lib/stores/process.svelte';
+  import SurfaceChart from './SurfaceChart.svelte';
+  import SurfaceFrame from './SurfaceFrame.svelte';
+
+  interface Props {
+    surface: Surface;
+    /** Pinned surfaces start collapsed to their first line. */
+    compact?: boolean;
+  }
+
+  let { surface, compact = false }: Props = $props();
+
+  let expanded = $state(false);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let proposed = $state<SurfaceAction | null>(null);
+  let formValues = $state<Record<string, unknown>>({});
+
+  $effect(() => {
+    if (surface.kind === 'markdown' || surface.kind === 'form') void markdownRenderer.ensure();
+  });
+
+  const closed = $derived(surface.state === 'closed');
+  const md = $derived(typeof surface.data.markdown === 'string' ? surface.data.markdown : '');
+  const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
+  const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
+
+  type Row = Record<string, unknown>;
+  type Column = { key: string; label: string };
+  const rows = $derived<Row[]>(Array.isArray(surface.data.rows) ? (surface.data.rows as Row[]).slice(0, 500) : []);
+  const columns = $derived<Column[]>(
+    Array.isArray(surface.data.columns)
+      ? (surface.data.columns as Array<Column | string>).map((c) => (typeof c === 'string' ? { key: c, label: c } : c))
+      : rows.length ? Object.keys(rows[0]).map((k) => ({ key: k, label: k })) : []
+  );
+
+  type Item = { id?: string; label?: string; detail?: string; badge?: string };
+  const items = $derived<Item[]>(Array.isArray(surface.data.items) ? (surface.data.items as Item[]).slice(0, 500) : []);
+
+  type Field = { name: string; label?: string; type?: string; options?: string[]; value?: unknown };
+  const fields = $derived<Field[]>(
+    Array.isArray(surface.data.fields) ? (surface.data.fields as Field[]).filter((f) => typeof f?.name === 'string') : []
+  );
+  // A re-post keeps what the user already typed; a field the emitter added starts at its value.
+  $effect(() => {
+    const declared = fields;
+    untrack(() => {
+      const next: Record<string, unknown> = {};
+      for (const f of declared) next[f.name] = formValues[f.name] ?? f.value ?? (f.type === 'checkbox' ? false : '');
+      formValues = next;
+    });
+  });
+
+  const progress = $derived.by(() => {
+    const value = Number(surface.data.value);
+    const max = Number(surface.data.max ?? 100) || 100;
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value / max)) : 0;
+  });
+
+  function cell(v: unknown): string {
+    if (v === null || v === undefined) return '';
+    return typeof v === 'object' ? JSON.stringify(v) : String(v);
+  }
+
+  async function press(action: SurfaceAction) {
+    if (closed || busy) return;
+    error = null;
+    if (action.effect.type === 'open') {
+      const target = action.effect.target ?? '';
+      if (/^https?:\/\//i.test(target))
+        await openPage({ url: target, sessionManagerId: surface.sessionManagerId, processId: surface.ownerProcessId });
+      return;
+    }
+    if (action.effect.type === 'command') {
+      proposed = action;
+      return;
+    }
+    busy = true;
+    error = await surfaces.act(surface, action.id, surface.kind === 'form' ? { ...formValues } : undefined);
+    busy = false;
+  }
+
+  function typeProposed() {
+    const command = proposed?.effect.command;
+    proposed = null;
+    if (!command) return;
+    processStore.sendInput(surface.ownerProcessId, command, surface.sessionManagerId);
+  }
+
+  async function dismiss() {
+    error = await surfaces.dismiss(surface);
+  }
+</script>
+
+<section class="surface" data-kind={surface.kind} data-state={surface.state} data-testid="surface-{surface.id}"
+  aria-label={surface.title ?? surface.id}>
+  <header>
+    {#if compact}
+      <button class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
+        title={expanded ? 'Collapse' : 'Expand'}>{expanded ? '▾' : '▸'}</button>
+    {/if}
+    <span class="title">{surface.title || (compact && !expanded ? firstLine : '') || surface.id}</span>
+    {#if surface.emitter?.name}<span class="emitter">{surface.emitter.name}</span>{/if}
+    {#if surface.state === 'stale'}<span class="badge">stale</span>{/if}
+    {#if closed}<span class="badge">ended</span>{/if}
+    <button class="close" onclick={dismiss} title="Dismiss" aria-label="Dismiss">{'×'}</button>
+  </header>
+
+  {#if !compact || expanded}
+    <div class="body">
+      {#if surface.kind === 'markdown' || (surface.kind === 'form' && md)}
+        {#if html}
+          <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="md" onclick={(e) => handleMarkdownClick(e)}>{@html html}</div>
+        {:else}
+          <pre class="plain">{md}</pre>
+        {/if}
+      {/if}
+
+      {#if surface.kind === 'table'}
+        <div class="table-wrap">
+          <table>
+            <thead><tr>{#each columns as c (c.key)}<th>{c.label}</th>{/each}</tr></thead>
+            <tbody>
+              {#each rows as row, i (i)}
+                <tr>{#each columns as c (c.key)}<td>{cell(row[c.key])}</td>{/each}</tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if surface.kind === 'list'}
+        <ul class="items">
+          {#each items as item, i (item.id ?? i)}
+            <li>
+              <span class="label">{item.label ?? item.id}</span>
+              {#if item.badge}<span class="badge">{item.badge}</span>{/if}
+              {#if item.detail}<span class="detail">{item.detail}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {:else if surface.kind === 'progress'}
+        <div class="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={Math.round(progress * 100)}>
+          <div class="fill" style:width="{progress * 100}%"></div>
+        </div>
+        {#if typeof surface.data.label === 'string'}<div class="detail">{surface.data.label}</div>{/if}
+      {:else if surface.kind === 'form'}
+        <form class="fields" onsubmit={(e) => e.preventDefault()}>
+          {#each fields as f (f.name)}
+            <label>
+              <span>{f.label ?? f.name}</span>
+              {#if f.type === 'textarea'}
+                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed}></textarea>
+              {:else if f.type === 'select'}
+                <select bind:value={formValues[f.name]} disabled={closed}>
+                  {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
+                </select>
+              {:else if f.type === 'checkbox'}
+                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed} />
+              {:else if f.type === 'number'}
+                <input type="number" bind:value={formValues[f.name]} disabled={closed} />
+              {:else}
+                <input type="text" bind:value={formValues[f.name]} disabled={closed} />
+              {/if}
+            </label>
+          {/each}
+        </form>
+      {:else if surface.kind === 'chart'}
+        <SurfaceChart data={surface.data} />
+      {:else if surface.kind === 'frame'}
+        <SurfaceFrame {surface} />
+      {/if}
+    </div>
+
+    {#if proposed}
+      <div class="proposed" role="alertdialog" aria-label="Type this command?">
+        <span>Type into the terminal (you press Enter):</span>
+        <code>{proposed.effect.command}</code>
+        <button class="primary" onclick={typeProposed}>Type it</button>
+        <button onclick={() => (proposed = null)}>Cancel</button>
+      </div>
+    {/if}
+
+    {#if surface.actions.length && !closed}
+      <div class="actions">
+        {#each surface.actions as a (a.id)}
+          <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
+            onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
+            {a.label}{#if a.effect.type === 'command'}&hellip;{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if error}<div class="error" role="alert">{error}</div>{/if}
+  {/if}
+</section>
+
+<style>
+  .surface {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background-color: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--fg-primary);
+  }
+  .surface[data-state='stale'],
+  .surface[data-state='closed'] {
+    opacity: 0.75;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    min-width: 0;
+  }
+  .title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .emitter,
+  .detail {
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .badge {
+    padding: 0 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: var(--fg-muted);
+    font-size: 10px;
+  }
+  button {
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 1px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  button:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+  }
+  button.primary {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  button.danger {
+    border-color: var(--accent-red, #d66);
+    color: var(--accent-red, #d66);
+  }
+  .toggle,
+  .close {
+    border: none;
+    background: none;
+    padding: 0 4px;
+    color: var(--fg-muted);
+  }
+  .body {
+    padding: 4px 8px;
+    max-height: 40vh;
+    overflow: auto;
+  }
+  .md :global(p) {
+    margin: 0.3em 0;
+  }
+  .md :global(h1),
+  .md :global(h2),
+  .md :global(h3) {
+    margin: 0.4em 0 0.2em;
+    font-size: 1.1em;
+  }
+  .plain {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: var(--font-mono);
+  }
+  .table-wrap {
+    overflow: auto;
+  }
+  table {
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  th,
+  td {
+    padding: 2px 8px;
+    border-bottom: 1px solid var(--border-color);
+    text-align: left;
+    white-space: nowrap;
+  }
+  th {
+    color: var(--fg-muted);
+    font-weight: 600;
+  }
+  .items {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .items li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    padding: 1px 0;
+  }
+  .progress {
+    height: 6px;
+    background: var(--bg-secondary);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    background: var(--accent);
+  }
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fields input[type='text'],
+  .fields input[type='number'],
+  .fields textarea,
+  .fields select {
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    font: inherit;
+    padding: 2px 4px;
+  }
+  .actions,
+  .proposed {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 4px 8px 6px;
+  }
+  .proposed code {
+    font-family: var(--font-mono);
+    background: var(--bg-secondary);
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+  .error {
+    padding: 0 8px 4px;
+    color: var(--accent-red, #d66);
+    font-size: 11px;
+  }
+</style>
