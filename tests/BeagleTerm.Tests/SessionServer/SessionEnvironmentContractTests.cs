@@ -86,10 +86,12 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     private static Task RunAsync(SessionManagerInstance sm, string command)
         => sm.ExecuteAsync($"& {{ {command} }}", _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(60));
 
+    // By path on Unix: a bare `sh` / `cat` is ps-bash's own command (an alias), not a native child, and the session's
+    // environment reaches a native child through the program lookup that an alias never takes.
     /// <summary>A native child that prints <paramref name="name"/> from ITS environment, bracketed.</summary>
     private static string NativeEcho(string name) => OperatingSystem.IsWindows()
         ? $"((cmd /c \"echo [%{name}%]\") | Out-String).Trim()"
-        : $"((sh -c 'echo \"[${name}]\"') | Out-String).Trim()";
+        : $"((/bin/sh -c 'echo \"[${name}]\"') | Out-String).Trim()";
 
     /// <summary>What a native child prints for a variable it does not have.</summary>
     private static string Absent(string name) => OperatingSystem.IsWindows() ? $"[%{name}%]" : "[]";
@@ -228,10 +230,10 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         var (_, sm) = await ConnectAsync("b10-exitcode");
         await RunAsync(sm, "$env:BEAGLE_B10_EXIT = 'on'"); // the session now differs: natives go through the ticket
 
-        var exit = OperatingSystem.IsWindows() ? "cmd /c exit 4" : "sh -c 'exit 4'";
+        var exit = OperatingSystem.IsWindows() ? "cmd /c exit 4" : "/bin/sh -c 'exit 4'";
         Assert.Equal("4:False", await EvalAsync(sm, $"{exit}; \"$LASTEXITCODE`:$?\""));
 
-        var cat = OperatingSystem.IsWindows() ? "findstr x" : "cat";
+        var cat = OperatingSystem.IsWindows() ? "findstr x" : "/bin/cat";
         Assert.Equal("x-in", await EvalAsync(sm, $"(('x-in' | {cat}) | Out-String).Trim()"));
     }
 

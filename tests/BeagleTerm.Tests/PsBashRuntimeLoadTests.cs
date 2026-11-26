@@ -79,28 +79,31 @@ public class PsBashRuntimeLoadTests : IDisposable
     }
 
     [Fact]
-    public async Task Dispose_TearsDownTheBackgroundJobPool()
+    public async Task Dispose_StopsBackgroundJobs()
     {
-        // `cmd &` runs on a RunspacePool held in a variable of the session runspace; disposing the
-        // runspace does not dispose it, so it outlived every session that backgrounded anything.
+        // `cmd &` runs on a PowerShell instance ps-bash keeps in its module scope; disposing the
+        // session runspace does not stop it, so before PowerShellHost asked ps-bash to tear its job
+        // state down (Remove-BashBgState) every session that backgrounded anything left its jobs
+        // running for the life of the daemon. ps-bash 0.15 replaced the shared RunspacePool with a
+        // PowerShell per job (`$script:BashBgJobs`), so this checks the job, not the mechanism.
         var host = new PowerShellHost("PsBashBgPoolTest", noPsBashProfile: true);
-        RunspacePool? pool;
+        System.Management.Automation.PowerShell? job;
         try
         {
             var command = PowerShellHost.TranspileBashStatic("sleep 30 &")
                 ?? throw new InvalidOperationException("`sleep 30 &` did not transpile");
             await host.ExecuteAsync(command, _ => { }, _ => { }, _ => { })
                 .WaitAsync(TimeSpan.FromSeconds(60));
-            // The pool lives in the PsBash module's own script scope.
-            pool = Invoke<RunspacePool>(host.GetRunspace(), "& (Get-Module PsBash) { $script:BashBgPool }");
-            Assert.NotNull(pool);
-            Assert.Equal(RunspacePoolState.Opened, pool!.RunspacePoolStateInfo.State);
+            job = Invoke<System.Management.Automation.PowerShell>(host.GetRunspace(),
+                "& (Get-Module PsBash) { @($script:BashBgJobs)[0].PowerShell }");
+            Assert.NotNull(job);
+            Assert.Equal(PSInvocationState.Running, job!.InvocationStateInfo.State);
         }
         finally
         {
             host.Dispose();
         }
 
-        Assert.NotEqual(RunspacePoolState.Opened, pool.RunspacePoolStateInfo.State);
+        Assert.NotEqual(PSInvocationState.Running, job.InvocationStateInfo.State);
     }
 }
