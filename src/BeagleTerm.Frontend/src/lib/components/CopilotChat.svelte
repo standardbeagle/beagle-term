@@ -5,6 +5,7 @@
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
+  import { parseCopilotQuotas, type CopilotUsagePayload, type CopilotContextUsagePayload } from '$lib/utils/copilot-usage';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -606,7 +607,9 @@
     });
 
     const unsubToolStart = lifecycle.on<CopilotToolStartPayload>('copilot:toolStart', (payload) => {
-      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordToolStart(payload.toolName, payload.toolCallId);
+      if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
         helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
@@ -615,11 +618,36 @@
     });
 
     const unsubToolComplete = lifecycle.on<CopilotToolCompletePayload>('copilot:toolComplete', (payload) => {
-      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordToolEnd();
+      if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.updateStatus('Responding...', sess.lastResponse);
       });
+    });
+
+    // The stats strip (agent-stats.svelte.ts): each model call's tokens, premium-request
+    // multiplier and quota, and how full the context window is. Mutate, then flush (flush-sync).
+    const unsubUsage = lifecycle.on<CopilotUsagePayload>('copilot:usage', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordModel(payload.model);
+      sess.stats.recordUsage({
+        inputTokens: payload.inputTokens,
+        outputTokens: payload.outputTokens,
+        cacheReadTokens: payload.cacheReadTokens,
+        cacheWriteTokens: payload.cacheWriteTokens
+      });
+      sess.stats.recordPremiumRequests(payload.cost);
+      sess.stats.recordTurnDuration(payload.durationMs);
+      for (const q of parseCopilotQuotas(payload.quotaSnapshots)) sess.stats.recordQuota(q);
+      flushSync();
+    });
+
+    const unsubContextUsage = lifecycle.on<CopilotContextUsagePayload>('copilot:contextUsage', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordContext(payload.currentTokens, payload.tokenLimit);
+      flushSync();
     });
 
     const unsubReasoning = lifecycle.on<CopilotReasoningPayload>('copilot:reasoning', (payload) => {
@@ -769,6 +797,8 @@
       unsubDisplaced();
       unsubToolStart();
       unsubToolComplete();
+      unsubUsage();
+      unsubContextUsage();
       unsubReasoning();
       unsubCompactionStart();
       unsubCompactionComplete();

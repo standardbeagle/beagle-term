@@ -143,6 +143,21 @@ describe('agent chat reattach on restore', () => {
     expect(desktopStore.takePendingAgentRestores('d1')[0]).toMatchObject({ sessionId: 'chat', sessionManagerId: 'sm-owner' });
   });
 
+  it("hands the chat's recorded launch directory and host key back on restore (B2)", async () => {
+    mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-owner' });
+    emit('desktop:restored', { desktops: [{
+      id: 'd1', name: 'Launch', isActive: true,
+      processes: [{ id: 'owner', name: 'Remote', type: 'powershell', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: true }],
+      attachments: [{ id: 'chat-launch', kind: 'acp', ownerProcessId: 'owner', command: 'opencode',
+        payload: { launchCwd: '/home/u/app', hostKey: 'wsl:Ubuntu' } }]
+    }] });
+    await settle();
+    emit('acp:sessions', { sessionManagerId: 'sm-owner', sessions: [{ sessionId: 'chat-launch', exited: false }] });
+    expect(desktopStore.takePendingAgentRestores('d1')[0]).toMatchObject({
+      sessionId: 'chat-launch', launchCwd: '/home/u/app', launchHostKey: 'wsl:Ubuntu'
+    });
+  });
+
   it('queues a surviving agent for its desktop, bound to the session manager it runs on', async () => {
     restoreDesktopWithAgents([{ sessionId: 'a-1', kind: 'acp', command: 'opencode' }]);
     await settle();

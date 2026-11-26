@@ -124,6 +124,16 @@ export interface ClaudeContentBlock {
   text?: string;
   name?: string;
   input?: string | object;
+  /** A tool_use block's id — the same call is re-sent as the record streams. */
+  id?: string;
+}
+
+/** Token counts as the CLI reports them (an assistant record's, or a turn's on `result`). */
+export interface ClaudeUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
 }
 
 /** Body of an `assistant` stream message. */
@@ -131,6 +141,9 @@ export interface ClaudeAssistantBody {
   content: ClaudeContentBlock[];
   /** `null` while the assistant is still streaming; a string once it stops. */
   stop_reason?: string | null;
+  /** The record's model call: its input side is how full the context window is right now. */
+  usage?: ClaudeUsage;
+  model?: string;
 }
 
 export interface ClaudeSystemMessage {
@@ -193,7 +206,27 @@ export interface ClaudeUserMessage {
 export interface ClaudeResultMessage {
   type: 'result';
   total_cost_usd?: number;
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: ClaudeUsage;
+  /** The turn's wall time, as the CLI measured it (real even when the record is replayed). */
+  duration_ms?: number;
+  /** The largest context window among the models the turn used (`modelUsage[*].contextWindow`). */
+  contextWindow?: number;
+}
+
+/**
+ * The CLI's report on a subscription rate-limit window (`rate_limit_event`). Fields as the CLI
+ * names them; any may be missing, so the strip shows only what came.
+ */
+export interface ClaudeRateLimitMessage {
+  type: 'rate_limit';
+  /** five_hour, seven_day, seven_day_opus, ... */
+  rateLimitType?: string;
+  /** allowed, allowed_warning, rejected. */
+  status?: string;
+  /** Epoch ms. */
+  resetsAt?: number;
+  /** 0..1, how much of the window is used. */
+  utilization?: number;
 }
 
 /** Anything malformed or of an unrecognized `type` — handled, never thrown. */
@@ -217,6 +250,7 @@ export type ClaudeStreamMessage =
   | ClaudeControlResponseMessage
   | ClaudeUserMessage
   | ClaudeResultMessage
+  | ClaudeRateLimitMessage
   | ClaudeUnknownMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -231,6 +265,7 @@ function toContentBlock(raw: unknown): ClaudeContentBlock {
     text: typeof c.text === 'string' ? c.text : undefined,
     name: typeof c.name === 'string' ? c.name : undefined,
     input,
+    ...(typeof c.id === 'string' ? { id: c.id } : {}),
   };
 }
 
@@ -239,15 +274,60 @@ function parseAssistantBody(raw: unknown): ClaudeAssistantBody | null {
   const content = Array.isArray(raw.content) ? raw.content.map(toContentBlock) : [];
   const sr = raw.stop_reason;
   const stop_reason = typeof sr === 'string' ? sr : sr === null ? null : undefined;
-  return { content, stop_reason };
+  const usage = parseUsage(raw.usage);
+  return {
+    content,
+    stop_reason,
+    ...(usage ? { usage } : {}),
+    ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
+  };
 }
 
-function parseUsage(raw: unknown): { input_tokens?: number; output_tokens?: number } | undefined {
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+function parseUsage(raw: unknown): ClaudeUsage | undefined {
   if (!isRecord(raw)) return undefined;
-  return {
-    input_tokens: typeof raw.input_tokens === 'number' ? raw.input_tokens : undefined,
-    output_tokens: typeof raw.output_tokens === 'number' ? raw.output_tokens : undefined,
+  const u: ClaudeUsage = {
+    input_tokens: num(raw.input_tokens),
+    output_tokens: num(raw.output_tokens),
   };
+  const cr = num(raw.cache_read_input_tokens);
+  const cw = num(raw.cache_creation_input_tokens);
+  if (cr !== undefined) u.cache_read_input_tokens = cr;
+  if (cw !== undefined) u.cache_creation_input_tokens = cw;
+  return u;
+}
+
+function maxContextWindow(raw: unknown): number | undefined {
+  if (!isRecord(raw)) return undefined;
+  let max: number | undefined;
+  for (const m of Object.values(raw)) {
+    const w = isRecord(m) ? num(m.contextWindow) : undefined;
+    if (w !== undefined && (max === undefined || w > max)) max = w;
+  }
+  return max;
+}
+
+/** Seconds or milliseconds since the epoch, or an ISO string → epoch ms. */
+function toEpochMs(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === 'string') { const t = Date.parse(v); return Number.isNaN(t) ? undefined : t; }
+  return undefined;
+}
+
+function parseRateLimit(raw: Record<string, unknown>): ClaudeRateLimitMessage {
+  const info = isRecord(raw.rate_limit_info) ? raw.rate_limit_info : raw;
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  const msg: ClaudeRateLimitMessage = { type: 'rate_limit' };
+  const kind = str(info.rateLimitType) ?? str(info.rate_limit_type);
+  const status = str(info.status);
+  const resetsAt = toEpochMs(info.resetsAt ?? info.resets_at);
+  const utilization = num(info.utilization);
+  if (kind) msg.rateLimitType = kind;
+  if (status) msg.status = status;
+  if (resetsAt !== undefined) msg.resetsAt = resetsAt;
+  if (utilization !== undefined) msg.utilization = utilization;
+  return msg;
 }
 
 /**
@@ -312,7 +392,11 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         type: 'result',
         total_cost_usd: typeof raw.total_cost_usd === 'number' ? raw.total_cost_usd : undefined,
         usage: parseUsage(raw.usage),
+        ...(num(raw.duration_ms) !== undefined ? { duration_ms: num(raw.duration_ms) } : {}),
+        ...(maxContextWindow(raw.modelUsage) !== undefined ? { contextWindow: maxContextWindow(raw.modelUsage) } : {}),
       };
+    case 'rate_limit_event':
+      return parseRateLimit(raw);
     default:
       return { type: 'unknown', raw };
   }
@@ -535,3 +619,15 @@ export const buildSetPermissionModeRequest = (id: string, mode: string) =>
 /** `null` clears the session's level, so the CLI's own default applies. */
 export const buildSetEffortRequest = (id: string, effort: string | null) =>
   buildControlRequest(id, { subtype: 'apply_flag_settings', settings: { effortLevel: effort } });
+
+/** The strip's name for a Claude rate-limit window. */
+export function claudeRateLimitLabel(kind: string | undefined): string {
+  switch (kind) {
+    case 'five_hour': return '5h';
+    case 'seven_day': return 'week';
+    case 'seven_day_opus': return 'week (Opus)';
+    case 'seven_day_sonnet': return 'week (Sonnet)';
+    case undefined: case '': return 'limit';
+    default: return kind.replace(/_/g, ' ');
+  }
+}

@@ -10,10 +10,11 @@ const { send, desktopStore, getSessionManager } = vi.hoisted(() => ({
 vi.mock('./desktop.svelte', () => ({ desktopStore }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager } }));
 vi.mock('./messages', () => ({ send, discardQueued: vi.fn() }));
-import { recordAgentAttachment } from './agent-attachment';
+import { recordAgentAttachment, rememberAgentLaunch, resetAgentLaunches } from './agent-attachment';
 
 beforeEach(() => {
   send.mockClear();
+  resetAgentLaunches();
   getSessionManager.mockReturnValue({ connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', daemonInstanceId: 'daemon' });
 });
 
@@ -62,5 +63,43 @@ describe('agent attachment host', () => {
     expect(() => recordAgentAttachment('desktop', 'agent', 'copilot', 'gpt', undefined, undefined)).not.toThrow();
     expect(send).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+// B2: the chat's launch directory and host key ride in the attachment payload, so a restore can
+// tie the chat to where it started even after the session moved on.
+describe('agent launch payload', () => {
+  const manager = { connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', daemonInstanceId: 'daemon', connectionKey: 'wsl:Ubuntu', cwd: '/home/u/now' };
+
+  it("records the chat's own launch directory and the host's connection key", () => {
+    getSessionManager.mockReturnValue(manager);
+    recordAgentAttachment('desktop', 'a1', 'acp', 'opencode', 'owner', 'remote', '/home/u/app');
+    expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/home/u/app', hostKey: 'wsl:Ubuntu' });
+  });
+
+  it("falls back to the manager's cwd when the chat does not know its own", () => {
+    getSessionManager.mockReturnValue(manager);
+    recordAgentAttachment('desktop', 'a2', 'copilot', 'gpt', 'owner', 'remote');
+    expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/home/u/now', hostKey: 'wsl:Ubuntu' });
+  });
+
+  it('a re-record keeps the first launch directory, not where the session moved since', () => {
+    getSessionManager.mockReturnValue(manager);
+    recordAgentAttachment('desktop', 'a3', 'claude', 'claude', 'owner', 'remote', '/home/u/app');
+    getSessionManager.mockReturnValue({ ...manager, cwd: '/tmp' });
+    recordAgentAttachment('desktop', 'a3', 'claude', 'claude', 'owner', 'remote');
+    expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/home/u/app', hostKey: 'wsl:Ubuntu' });
+  });
+
+  it('a re-record after a reload sends back what restore handed over', () => {
+    rememberAgentLaunch('a4', { launchCwd: '/w/repo', hostKey: 'local' });
+    getSessionManager.mockReturnValue({ ...manager, cwd: '/elsewhere' });
+    recordAgentAttachment('desktop', 'a4', 'acp', 'opencode', 'owner', 'remote', '/elsewhere');
+    expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/w/repo', hostKey: 'local' });
+  });
+
+  it('sends no payload when nothing is known', () => {
+    recordAgentAttachment('desktop', 'a5', 'acp', 'opencode', 'owner', 'remote');
+    expect(send.mock.lastCall?.[1]).not.toHaveProperty('payload');
   });
 });

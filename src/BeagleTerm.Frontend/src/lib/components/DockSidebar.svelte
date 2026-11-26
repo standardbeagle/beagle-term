@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
    * The right rail: everything running out of the way. Docked processes as cards, then the
-   * desktop's tasks, backgrounded agent chats, background commands and PowerShell jobs, with the
-   * notification drawer on top. It replaced a second right-hand panel ("Background Tasks") that
-   * listed the same kind of thing under another name — see dock.svelte.ts.
+   * desktop's tasks, background commands and PowerShell jobs, with the notification drawer on top.
+   * An agent chat is a process, so a docked one is a card like any other. It replaced a second
+   * right-hand panel ("Background Tasks") that listed the same kind of thing under another name —
+   * see dock.svelte.ts.
    *
    * The background sections stay MOUNTED while the rail is hidden or collapsed: the job and
    * background-command lists hold their own subscriptions, and unmounting them would lose a job
@@ -32,9 +33,12 @@
   import BackgroundNotifications from './BackgroundNotifications.svelte';
   import BackgroundProcessList from './BackgroundProcessList.svelte';
   import BackgroundJobList from './BackgroundJobList.svelte';
-  import BackgroundChatIndicators from './BackgroundChatIndicators.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+
+  // The desktop's chats, for the cards of its agent processes.
+  const overlayManager = getOverlayManager();
 
   interface Props {
     desktop: Desktop;
@@ -48,7 +52,6 @@
 
   let processListRef: ReturnType<typeof BackgroundProcessList> | undefined;
   let jobListRef: ReturnType<typeof BackgroundJobList> | undefined;
-  let chatRef: ReturnType<typeof BackgroundChatIndicators> | undefined;
 
   /** Which background card is expanded; the lists share it so one opens at a time. */
   let expandedSection = $state<string | null>(null);
@@ -56,7 +59,6 @@
   let processTotal = $state(0);
   let jobRunning = $state(0);
   let jobTotal = $state(0);
-  let chatCount = $state(0);
 
   /** A docked card's × (process-clear.ts): a docked pane is never on screen, so its tombstones'
    * own Dismiss was unreachable and a "session lost" card could not be got rid of at all. */
@@ -87,8 +89,9 @@
     dockStore.reconcile(desktop.id, live);
   });
 
-  /** Background work that is not a docked process: commands, jobs, chats. */
-  const backgroundCount = $derived(processTotal + jobTotal + chatCount);
+  /** Background work that is not a docked process: commands and jobs. A docked agent chat is a
+   *  docked process, so it is a card above, not a background item. */
+  const backgroundCount = $derived(processTotal + jobTotal);
   /** Notifications are not counted: they have the bell, and they are not running work. */
   const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount);
 
@@ -102,12 +105,11 @@
     jobListRef?.stopAll();
   }
 
-  /** Clears finished background commands and jobs and closes backgrounded chats. Docked
-   *  processes are left alone — ending one stays its own deliberate act. */
+  /** Clears finished background commands and jobs. Docked processes — agent chats included —
+   *  are left alone: ending one stays its own deliberate act. */
   function clearAll() {
     processListRef?.clearAll();
     jobListRef?.clearAll();
-    chatRef?.closeAll();
   }
 
   function handleResizeStart(e: MouseEvent) {
@@ -171,7 +173,7 @@
         <span class="dock-title">Dock</span>
         {#if backgroundCount > 0}
           <button type="button" class="dock-action" onclick={clearAll}
-            title="Clear finished background commands and jobs, and close backgrounded chats">Clear</button>
+            title="Clear finished background commands and jobs">Clear</button>
           {#if processRunning > 0 || jobRunning > 0}
             <button type="button" class="dock-action" onclick={stopAll}
               title="Stop running background commands and jobs">Stop</button>
@@ -208,16 +210,13 @@
             onForeground(proc.id);
           }}
           {...clearFor(proc.id)}
+          chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
         />
       {/each}
 
       <!-- Background work: mounted always (the lists subscribe in onMount), folded away when
            the rail is collapsed to its card column. -->
       <div class="dock-section" class:folded={dockStore.collapsed}>
-        <BackgroundChatIndicators
-          bind:this={chatRef}
-          onCountChange={(n) => { chatCount = n; }}
-        />
         <BackgroundProcessList
           bind:this={processListRef}
           {expandedSection}

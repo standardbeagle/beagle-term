@@ -14,7 +14,8 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
-import type { DesktopProcess } from '$lib/types/desktop';
+import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
+import { agentProcesses } from './agent-processes.svelte';
 import type { DesktopContext } from './desktop-shared';
 import { isLastUserOfSessionManager, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -30,8 +31,10 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
+  /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
+  splitWith?(desktopId: string, processId: string): void;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -246,7 +249,17 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     command?: string,
     args?: string[],
     sessionManagerId?: string,
-    options?: { name?: string; source?: { kind: ConnectionKind; uri: string } },
+    options?: {
+      name?: string;
+      source?: { kind: ConnectionKind; uri: string };
+      /** The directory the shell starts in, on the tile's host. */
+      cwd?: string;
+      /**
+       * Open the tile BESIDE this process instead of in front of it: the process keeps the
+       * foreground (and the keyboard) and the tile takes the split — "Terminal here" from a chat.
+       */
+      beside?: string;
+    },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
     sessionKey?: string
@@ -298,6 +311,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // Only when this call chose the key. A caller-supplied session manager's key is unknown
       // here, and restore asking the wrong session for the PTY would read it as exited.
       ...(sessionKey ? { sessionKey } : {}),
+      ...(options?.cwd ? { startCwd: options.cwd } : {}),
       // The host, so restore reconnects the session on the same one (as for PowerShell tabs).
       ...(isRemoteSessionManager(sessionManagerId) && sm?.connectionUri
         ? { source: { kind: sm.connectionKind, uri: sm.connectionUri } }
@@ -306,7 +320,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
     // addProcess makes the tile the desktop's foreground process, so its terminal is on screen.
     ctx.addProcess(desktopId, process);
-    deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, { sessionManagerId });
+    const beside = options?.beside;
+    if (beside && ctx.getDesktops().find((d) => d.id === desktopId)?.processes.some((p) => p.id === beside)) {
+      ctx.setForeground(desktopId, beside);
+      deps.splitWith?.(desktopId, resolvedProcessId);
+    }
+    deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
+      sessionManagerId,
+      ...(options?.cwd ? { cwd: options.cwd } : {})
+    });
 
     return resolvedProcessId;
   }
@@ -383,7 +405,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // removed process, so no restore could claim it either.
     deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
 
-    if (proc.type === 'powershell') {
+    if (proc.type === 'agent') {
+      // The chat is what the process shows; ending it is the user's end of the agent. The overlay
+      // removes the process once its chat is closed — through this function again, which then
+      // finds nothing to close — so this call is done if that already happened.
+      agentProcesses.closeChat(desktopId, processId);
+      if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') return;
+    } else if (proc.type === 'powershell') {
       // sm:disconnect routes through the bridge registry keyed by sessionManagerId,
       // not the process .sessionId (a different id space on remote channels). Only
       // send it when no OTHER process still shares this sessionManagerId, or we'd
@@ -571,7 +599,54 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
   }
 
+  /**
+   * Adds the `agent` process that presents a chat. A chat the user just opened takes the front
+   * (`foreground`), as a new terminal tile does; one restore brings back beside the processes that
+   * were already there does not, so the foreground the desktop had survives the reload.
+   */
+  function addAgentProcess(
+    desktopId: string,
+    agent: { kind: AgentProcessKind; name: string; chatId?: string; foreground: boolean }
+  ): string | null {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return null;
+    const previous = desktop.foregroundProcessId;
+    const process: DesktopProcess = {
+      id: crypto.randomUUID(),
+      type: 'agent',
+      name: agent.name,
+      command: agent.kind,
+      agentKind: agent.kind,
+      ...(agent.chatId ? { agentChatId: agent.chatId } : {}),
+      state: agent.foreground ? 'running' : 'backgrounded',
+      startedAt: new Date().toISOString()
+    };
+    if (agent.foreground && previous) {
+      const currentFg = desktop.processes.find((p) => p.id === previous);
+      if (currentFg?.state === 'running') {
+        ctx.updateProcess(desktopId, currentFg.id, (p) => ({ ...p, state: 'backgrounded' }));
+      }
+    }
+    ctx.addProcess(desktopId, process);
+    if (!agent.foreground && previous) ctx.setForeground(desktopId, previous);
+    return process.id;
+  }
+
+  /**
+   * Records which chat an agent process presents, once the chat is bound (its session id, or for
+   * /claude its daemon process id). Persisted as the row's session key so a reload reopens the chat
+   * into this process.
+   */
+  function bindAgentChat(desktopId: string, processId: string, chatId: string): void {
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc || proc.type !== 'agent' || proc.agentChatId === chatId) return;
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, agentChatId: chatId }));
+    sendLayoutCommand('desktop:updateProcess', { processId, sessionKey: chatId });
+  }
+
   return {
+    addAgentProcess,
+    bindAgentChat,
     createPowerShellProcess,
     createAndConnectProcess,
     createPtyProcess,

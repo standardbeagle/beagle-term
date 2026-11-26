@@ -378,6 +378,9 @@
 
     if (proc.type === 'powershell') {
       tick().then(() => terminalRef?.focusInput());
+    } else if (proc.type === 'agent') {
+      // A chat in front takes the keyboard, as a shell does (its input focuses on the request).
+      overlayManager.overlayStates.get(desktopId)?.chatForProcess(processId)?.session.requestFocus();
     }
   }
 
@@ -594,8 +597,8 @@
         o?.editingFilePath != null ||
         o?.viewerFilePath != null ||
         o?.database != null ||
-        // Any kind's chat layer on screen (this missed /acp, so a click on an ACP chat's
-        // background handed the keyboard to the hidden terminal).
+        // A pane showing a chat (main or split): a click on the chat's background must not hand
+        // the keyboard to the terminal's input.
         o?.anyChatShown ||
         o?.iframeState != null;
       if (overlayActive) return;

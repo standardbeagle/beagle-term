@@ -11,13 +11,14 @@ import {
 import { installBackendSocketSeam, countAttachments, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
- * Two /acp chats on one desktop — the multi-chat model end to end.
+ * Two /acp chats on one desktop — agent chats as first-class desktop processes, end to end.
  *
  * A desktop used to hold one chat per kind: a second /acp reset the first (orphaning its running
- * agent), restore brought back only the first survivor, and a backgrounded /acp had no sidebar
- * card at all, so it was a running agent with no way back to it. Now each chat is its own slot
- * with its own session, shown one at a time behind a tab row (`.chat-switcher`), and every chat
- * the overlay cannot reach has a background card.
+ * agent), and restore brought back only the first survivor. Later each chat got its own slot but
+ * lived in a separate chat pane with its own tabs, cards and dock preference. Now every chat IS a
+ * desktop process (`type: 'agent'`), like an xterm tile: it has a tab in the process taskbar, it
+ * is the foreground or a split partner through the same paths a shell is, it docks as an ordinary
+ * dock card, and Escape hands the keyboard back to the shell.
  *
  * Runs LOCAL: the reload half depends on a local /acp living in the session server, not the GUI
  * (see acp-reconnect.spec.ts for why that is the case that used to fail).
@@ -29,21 +30,26 @@ const ACP_MOCK = process.env.BEAGLE_ACP_COMMAND;
 
 test.describe.configure({ mode: 'serial' });
 
-// The chat of the ACP layer that is on screen right now: the visible desktop, the ACP layer
-// when it is not hidden, and the slot that is not an inactive sibling. The fixture's
-// `acpChat()` matches every slot, which is a strict-mode violation with two chats open.
-const layer = (p: Page): Locator => p.locator('.desktop-content:not(.hidden) .acp-layer');
-const shown = (p: Page): Locator => p.locator('.desktop-content:not(.hidden) .acp-layer:not(.hidden) .chat-slot:not(.inactive)');
+// The taskbar and the dock show the ACTIVE desktop, so neither needs desktop scoping.
+const agentTabs = (p: Page): Locator =>
+  p.locator('.process-taskbar [data-testid="process-tab"][data-process-type="agent"]');
+const agentCards = (p: Page): Locator =>
+  sidebar(p).locator('[data-testid="dock-card"][data-process-type="agent"]');
+// Every chat on screen sits in an agent host (the main pane, or one side of a split).
+const shownChats = (p: Page): Locator =>
+  p.locator('.desktop-content:not(.hidden) [data-testid="agent-host"] .chat-slot.acp-layer');
+// The one chat on screen; strict, so a test that meant one and has two fails loudly.
+const shown = (p: Page): Locator => shownChats(p);
 const shownHeader = (p: Page) => shown(p).locator('.chat-header');
 const shownMessages = (p: Page) => shown(p).locator('.messages');
 const shownInput = (p: Page) => shown(p).locator('.input-area textarea');
-const chatTabs = (p: Page) => layer(p).locator('.chat-switcher .chat-tab');
-const acpCards = (p: Page) => sidebar(p).locator('.chat-card.acp-card');
 
 async function openAcp(p: Page): Promise<void> {
+  const before = await agentTabs(p).count();
   await textarea(p).fill('/acp');
   await textarea(p).press('Enter');
-  await expect(shown(p), 'ACP panel did not open').toBeVisible({ timeout: 8_000 });
+  await expect(agentTabs(p), '/acp did not add an agent process').toHaveCount(before + 1, { timeout: 8_000 });
+  await expect(shown(p), 'the new chat did not take the front').toBeVisible({ timeout: 8_000 });
   await expect(
     shownHeader(p),
     'ACP agent never left "Starting..." — the handshake did not complete'
@@ -59,32 +65,35 @@ async function say(p: Page, text: string): Promise<void> {
   await expect(shownMessages(p), `no response to "${text}"`).toContainText(`Echo: ${text}`, { timeout: 30_000 });
 }
 
-/** Click the tab whose chat holds `marker`; returns its index. Restore order is not asserted. */
-async function selectTabHolding(p: Page, marker: string): Promise<number> {
-  const count = await chatTabs(p).count();
+/** Bring the agent tab whose chat holds `marker` to the front; returns its process id. */
+async function frontChatHolding(p: Page, marker: string): Promise<string> {
+  const count = await agentTabs(p).count();
   const seen: string[] = [];
   for (let i = 0; i < count; i++) {
-    await chatTabs(p).nth(i).click();
-    await expect(chatTabs(p).nth(i)).toHaveAttribute('aria-selected', 'true');
+    const tab = agentTabs(p).nth(i);
+    await tab.click();
+    await expect(shown(p)).toBeVisible({ timeout: 5_000 });
     // A reattached chat replays its transcript asynchronously after the tab appears.
     try {
       await expect(shownMessages(p)).toContainText(marker, { timeout: 5_000 });
-      return i;
+      return (await tab.getAttribute('data-process-id'))!;
     } catch {
       seen.push(`tab ${i}: ${(await shownMessages(p).innerText()).slice(0, 200).replace(/\s+/g, ' ')}`);
     }
   }
-  throw new Error(`no chat tab holds "${marker}"\n${seen.join('\n')}`);
+  throw new Error(`no agent tab holds "${marker}"\n${seen.join('\n')}`);
 }
+
+const tabOf = (p: Page, pid: string) => agentTabs(p).and(p.locator(`[data-process-id="${pid}"]`));
 
 test.describe('two /acp chats on one desktop', () => {
   test.skip(!ACP_MOCK, 'ACP mock not wired (set BEAGLE_ACP_COMMAND on the backend)');
 
-  // Two handshakes, four turns, a second desktop, two reloads with restore and reattach behind
+  // Two handshakes, several turns, a second desktop, two reloads with restore and reattach behind
   // each. Every step has its own tight timeout; this only bounds the sum.
   test.setTimeout(300_000);
 
-  test('each chat streams its own conversation, switches, survives reload, and closes alone', async ({ browser }) => {
+  test('each chat is its own process: front, split, dock, survives reload, closes alone', async ({ browser }) => {
     await closeAllSessions();
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
@@ -95,105 +104,137 @@ test.describe('two /acp chats on one desktop', () => {
 
     try {
       await waitForSession(page, '/?auto-session');
+      const shellTab = page.locator('.process-taskbar [data-testid="process-tab"][data-process-type="powershell"]');
 
-      // ── Chat A ────────────────────────────────────────────────────────────────────────
+      // ── Chat A: a process in front, covering the shell like a tile would ──────────────
       await openAcp(page);
       await say(page, markerA);
-      // One chat of the kind: no switcher.
-      await expect(chatTabs(page)).toHaveCount(0);
+      await expect(textarea(page), 'a chat in front left the command input showing').not.toBeVisible();
+      await expect(shellTab).toHaveCount(1);
 
-      // Background it: it must get a card (ACP had none), and the card must bring it back.
-      await shown(page).locator('.background-btn').click();
-      await expect(textarea(page)).toBeVisible({ timeout: 5_000 });
-      await expect(acpCards(page), 'a backgrounded /acp chat has no sidebar card').toHaveCount(1, { timeout: 5_000 });
-      await acpCards(page).locator('.foreground-btn').click();
+      // Escape hands the keyboard (and the front) back to the shell; the chat's tab stays.
+      await shownInput(page).press('Escape');
+      await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
+      await expect(shownChats(page)).toHaveCount(0);
+      await expect(agentTabs(page)).toHaveCount(1);
+
+      // Its tab brings it back, with the keyboard.
+      await agentTabs(page).click();
       await expect(shownMessages(page)).toContainText(markerA, { timeout: 5_000 });
-      await expect(shownInput(page), 'Foreground did not hand the chat the keyboard').toBeFocused({ timeout: 5_000 });
-      await expect(acpCards(page)).toHaveCount(0);
+      await expect(shownInput(page), 'foregrounding a chat did not hand it the keyboard').toBeFocused({ timeout: 5_000 });
+
+      // ── Split: the chat beside the shell, through the desktop's own split ─────────────
+      // The command bar follows the focused pane, as it does for a tile in a split: the chat has
+      // the keyboard, so the bar is away until the shell's pane takes it.
+      const split = page.locator('.desktop-content:not(.hidden) .output-container.split');
+      await shown(page).getByTestId('chat-pane-mode').click();
+      await expect(split, 'split did not put the shell beside the chat').toBeVisible({ timeout: 5_000 });
+      await expect(shown(page)).toBeVisible();
+      // Escape in a split moves to the other pane and leaves the chat on screen.
+      await shownInput(page).press('Escape');
+      await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
+      await expect(shown(page)).toBeVisible();
+      await shown(page).getByTestId('chat-pane-mode').click();
+      await expect(split, 'unsplit left the shell showing beside the chat').toHaveCount(0, { timeout: 5_000 });
+      await expect(shownInput(page), 'unsplit did not leave the chat in front').toBeFocused({ timeout: 5_000 });
+
+      // ── Dock: an ordinary dock card, and the card brings it back ──────────────────────
+      await shown(page).getByTestId('chat-background').click();
+      await expect(shownChats(page)).toHaveCount(0, { timeout: 5_000 });
+      await expect(agentCards(page), 'a docked chat has no dock card').toHaveCount(1, { timeout: 5_000 });
+      await expect(agentTabs(page), 'docking removed the taskbar tab').toHaveCount(1);
+      await agentCards(page).click();
+      await expect(shownMessages(page)).toContainText(markerA, { timeout: 5_000 });
+      await expect(shownInput(page)).toBeFocused({ timeout: 5_000 });
+      // Restore it from the dock (double-click undocks), so only B is docked for the reload.
+      await agentCards(page).dblclick();
+      await expect(agentCards(page)).toHaveCount(0, { timeout: 5_000 });
 
       // ── Chat B, opened beside A — never replacing it ──────────────────────────────────
-      await shown(page).locator('.background-btn').click();
-      await expect(textarea(page)).toBeVisible({ timeout: 5_000 });
+      await shownInput(page).press('Escape');
+      await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
       await openAcp(page);
-      await expect(chatTabs(page), 'a second /acp did not add a second tab').toHaveCount(2, { timeout: 5_000 });
-      // A is reachable from its tab now, so it has no card of its own.
-      await expect(acpCards(page)).toHaveCount(0);
-
+      await expect(agentTabs(page), 'a second /acp did not add a second agent tab').toHaveCount(2);
       await say(page, markerB);
       await expect(shownMessages(page), 'chat B shows chat A\'s conversation').not.toContainText(markerA);
 
-      // ── Switching shows the right transcript and moves the keyboard ───────────────────
-      await chatTabs(page).nth(0).click();
-      await expect(shownMessages(page)).toContainText(markerA, { timeout: 5_000 });
+      // ── Switching tabs shows the right transcript; both agents stay live ──────────────
+      const pidA = await frontChatHolding(page, markerA);
       await expect(shownMessages(page)).not.toContainText(markerB);
-      await expect(shownInput(page), 'switching tabs did not focus the chat input').toBeFocused({ timeout: 5_000 });
-
-      await chatTabs(page).nth(1).click();
-      await expect(shownMessages(page)).toContainText(markerB, { timeout: 5_000 });
-      await expect(shownMessages(page)).not.toContainText(markerA);
-      await expect(shownInput(page)).toBeFocused({ timeout: 5_000 });
-
-      // Both agents are still live: each answers a second turn in its own transcript.
-      await say(page, `${markerB}-2`);
-      await chatTabs(page).nth(0).click();
       await say(page, `${markerA}-2`);
-      await expect(shownMessages(page)).not.toContainText(`${markerB}-2`);
+      const pidB = await frontChatHolding(page, markerB);
+      await expect(shownMessages(page)).not.toContainText(markerA);
+      await say(page, `${markerB}-2`);
+      expect(pidA).not.toBe(pidB);
 
       // ── A second desktop sees neither chat ────────────────────────────────────────────
       await addDesktop(page, 'local');
       await expect(tabs(page)).toHaveCount(2);
-      await expect(shown(page), 'the chats followed the user to another desktop').toHaveCount(0);
-      await expect(acpCards(page)).toHaveCount(0);
+      await expect(shownChats(page), 'the chats followed the user to another desktop').toHaveCount(0);
+      await expect(agentTabs(page), 'the first desktop\'s chats are on this desktop\'s taskbar').toHaveCount(0);
+      await expect(agentCards(page)).toHaveCount(0);
       await tabs(page).nth(0).click();
-      await expect(chatTabs(page)).toHaveCount(2, { timeout: 5_000 });
+      await expect(agentTabs(page), 'the chats did not come back with their desktop').toHaveCount(2, { timeout: 5_000 });
 
-      // ── Reload: BOTH chats come back, each with its own transcript ────────────────────
+      // Dock B before the reload: it must come back docked.
+      await tabOf(page, pidB).click();
+      await expect(shownMessages(page)).toContainText(markerB, { timeout: 5_000 });
+      await shown(page).getByTestId('chat-background').click();
+      await expect(agentCards(page)).toHaveCount(1, { timeout: 5_000 });
+      await waitForLayoutPersisted(page);
+
+      // ── Reload: BOTH chats come back as the same processes, each with its own transcript
       await page.goto('/');
-      await expect(textarea(page).or(shown(page)).first()).toBeVisible({ timeout: 30_000 });
       await expect(tabs(page)).toHaveCount(2, { timeout: 30_000 });
       await expect(
-        chatTabs(page),
+        agentTabs(page),
         'restore brought back fewer than two chats — only the first survivor of a kind was reopened'
       ).toHaveCount(2, { timeout: 30_000 });
-
-      const tabA = await selectTabHolding(page, markerA);
-      await expect(shownMessages(page)).not.toContainText(markerB);
-      const tabB = await selectTabHolding(page, markerB);
-      await expect(shownMessages(page)).not.toContainText(markerA);
-      expect(tabA).not.toBe(tabB);
+      await waitForRestoreSettled(page);
+      await expect(tabOf(page, pidA), 'chat A came back as a different process').toHaveCount(1);
+      await expect(tabOf(page, pidB), 'chat B came back as a different process').toHaveCount(1);
+      await expect(agentCards(page), 'the docked chat did not come back docked').toHaveCount(1, { timeout: 10_000 });
+      await expect(page.locator('[data-testid="agent-missing"]'), 'a restored chat did not reattach').toHaveCount(0);
 
       // Reattached, not just rendered: each answers after the reload.
-      await say(page, `${markerB}-after`);
-      await chatTabs(page).nth(tabA).click();
+      await tabOf(page, pidA).click();
+      await expect(shownMessages(page)).toContainText(markerA, { timeout: 10_000 });
+      await expect(shownMessages(page)).not.toContainText(markerB);
       await say(page, `${markerA}-after`);
+      await tabOf(page, pidB).click();
+      await expect(shownMessages(page)).toContainText(markerB, { timeout: 10_000 });
+      await expect(shownMessages(page)).not.toContainText(markerA);
+      await say(page, `${markerB}-after`);
 
       // Still only on its own desktop after restore.
       await tabs(page).nth(1).click();
-      await expect(shown(page)).toHaveCount(0);
-      await expect(layer(page).locator('.chat-slot')).toHaveCount(0);
+      await expect(agentTabs(page)).toHaveCount(0);
+      await expect(shownChats(page)).toHaveCount(0);
       await tabs(page).nth(0).click();
-      await expect(chatTabs(page)).toHaveCount(2, { timeout: 5_000 });
+      await expect(agentTabs(page)).toHaveCount(2, { timeout: 5_000 });
 
       // ── Closing one leaves the other ──────────────────────────────────────────────────
-      await chatTabs(page).nth(tabB).click();
+      await tabOf(page, pidB).click();
       await expect(shownMessages(page)).toContainText(markerB);
       const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
       await shown(page).locator('.ai-chat .close-btn').click();
 
-      await expect(chatTabs(page), 'the switcher should go once one chat is left').toHaveCount(0, { timeout: 5_000 });
-      await expect(shownMessages(page), 'closing B took A with it').toContainText(markerA, { timeout: 5_000 });
+      await expect(agentTabs(page), 'closing the chat left its process behind').toHaveCount(1, { timeout: 5_000 });
+      await expect(tabOf(page, pidA), 'closing B took A with it').toHaveCount(1);
+      await expect(agentCards(page), 'the closed chat left its dock card behind').toHaveCount(0);
+      await tabOf(page, pidA).click();
       await say(page, `${markerA}-survivor`);
       // B's close was confirmed: only that forgets its record (agent-close.ts).
       await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
 
       // ...and the closed one stays closed across another reload, while A comes back.
       await page.goto('/');
-      await expect(shown(page), 'the surviving chat did not come back').toBeVisible({ timeout: 30_000 });
-      await expect(shownMessages(page)).toContainText(`${markerA}-survivor`, { timeout: 30_000 });
-      // Restore's chat verification is done before the flag settles (was a 5s sleep).
+      await expect(agentTabs(page), 'the surviving chat did not come back').toHaveCount(1, { timeout: 30_000 });
       await waitForRestoreSettled(page);
-      await expect(layer(page).locator('.chat-slot'), 'the closed chat was restored').toHaveCount(1);
-      await expect(page.locator('.acp-layer')).not.toContainText(markerB);
+      await agentTabs(page).click();
+      await expect(shownMessages(page)).toContainText(`${markerA}-survivor`, { timeout: 30_000 });
+      await expect(page.locator('.chat-slot.acp-layer'), 'the closed chat was restored').toHaveCount(1);
+      await expect(page.locator('.chat-slot.acp-layer')).not.toContainText(markerB);
     } finally {
       await ctx.close();
     }

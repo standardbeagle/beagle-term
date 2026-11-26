@@ -57,6 +57,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ["copilot.reasoning"] = "copilot:reasoning",
             ["copilot.compactionStart"] = "copilot:compactionStart",
             ["copilot.compactionComplete"] = "copilot:compactionComplete",
+            // Tokens / cost / quota per model call, and the context window's fill (stats strip).
+            ["copilot.usage"] = "copilot:usage",
+            ["copilot.contextUsage"] = "copilot:contextUsage",
             ["copilot.inputRequest"] = "copilot:inputRequest",
             // A tool the agent wants to run, waiting for the user (copilot:permissionResponse),
             // and the decision that settled it — the user's, or a release when the session ended.

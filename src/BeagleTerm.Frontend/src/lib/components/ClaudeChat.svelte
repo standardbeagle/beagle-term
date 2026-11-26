@@ -24,6 +24,7 @@
     currentModelChoice,
     autoModeForCliMode,
     CLAUDE_PERMISSION_MODES,
+    claudeRateLimitLabel,
   } from '$lib/utils/claude-messages';
   import type {
     ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion, ClaudePermissionMode,
@@ -105,6 +106,8 @@
    * daemon upgrade), and `--resume` looks for the conversation under THAT project.
    */
   let claudeCwd: string | null = null;
+  // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
+  $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
 
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -194,7 +197,7 @@
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
-    if (result?.cwd) claudeCwd = result.cwd;
+    if (result?.cwd) { claudeCwd = result.cwd; session.agentCwd = result.cwd; }
     if (!outcome.ok || !result?.found) {
       flushSync(() => {
         sess.isConnected = false;
@@ -468,7 +471,7 @@
      * subscribes. The remount binds it (`takeAnswered`).
      */
     recordUnmountedBinding(pid) {
-      if (desktopId) recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId);
+      if (desktopId) recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId, claudeCwd || cwd);
     }
   }, {
     onSilent(kind, retry) {
@@ -732,6 +735,7 @@
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
           if (msg.model) runningModel = msg.model;
+          session.stats.recordModel(msg.model);
           onLiveInit?.();
           session.isConnected = true;
           session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
@@ -764,6 +768,13 @@
         if (msg.message) {
           const blocks = msg.message.content;
           const toolUses = blocks.filter((c) => c.type === 'tool_use');
+          for (const t of toolUses) session.stats.recordToolStart(t.name, t.id);
+          session.stats.recordModel(msg.message.model);
+          // A model call's input side is the whole conversation it was sent: the context fill.
+          const u = msg.message.usage;
+          if (u?.input_tokens !== undefined) {
+            session.stats.recordContext(u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0));
+          }
           if (toolUses.length > 0) {
             const lastTool = toolUses[toolUses.length - 1];
             const toolName = lastTool.name || 'tool';
@@ -840,6 +851,16 @@
 
       case 'user':
         settleReplayedPrompts(msg.toolResultIds);
+        for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
+        break;
+
+      case 'rate_limit':
+        session.stats.recordQuota({
+          label: claudeRateLimitLabel(msg.rateLimitType),
+          remainingPct: msg.utilization !== undefined ? Math.max(0, (1 - msg.utilization) * 100) : undefined,
+          resetsAt: msg.resetsAt,
+          status: msg.status
+        });
         break;
 
       case 'control_response': {
@@ -869,6 +890,18 @@
 
         if (msg.total_cost_usd) {
           session.totalCost = msg.total_cost_usd;
+        }
+        // The CLI's cost is the process's running total; its usage is this turn's.
+        session.stats.recordCost(msg.total_cost_usd, 'total');
+        session.stats.recordTurnDuration(msg.duration_ms);
+        session.stats.recordContext(undefined, msg.contextWindow);
+        if (msg.usage) {
+          session.stats.recordUsage({
+            inputTokens: msg.usage.input_tokens,
+            outputTokens: msg.usage.output_tokens,
+            cacheReadTokens: msg.usage.cache_read_input_tokens,
+            cacheWriteTokens: msg.usage.cache_creation_input_tokens
+          });
         }
 
         if (msg.usage) {
@@ -920,7 +953,7 @@
       // verifies it against the session manager's process list.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId);
+        recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId, claudeCwd || cwd);
       }
 
       // One parser per bound stream (live and ring replay arrive on the same callback).
@@ -1203,7 +1236,7 @@
         if (!claudeCwd && interruptedId) {
           void tryRequest<{ result?: { cwd?: string } }>(
             'process:transcript', { processId: interruptedId, sessionManagerId }, { timeoutMs: 20_000 }
-          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) claudeCwd = o.value.result.cwd; });
+          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; } });
         }
       });
 

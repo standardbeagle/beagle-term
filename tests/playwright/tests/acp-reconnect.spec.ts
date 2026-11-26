@@ -75,12 +75,10 @@ test.describe('/acp survives a reload', () => {
       // Reload via the base URL (no ?auto-session) so the app RESTORES the persisted desktop
       // rather than creating a fresh one — the same path local-session-reattach.spec.ts uses.
       await page.goto('/');
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-        timeout: 30_000,
-      });
 
-      // The chat reopens by itself: restore found the recorded session, confirmed with the host
-      // that it is still alive, and reattached.
+      // The chat reopens by itself, in front where it was left: restore found the recorded
+      // session, confirmed with the host that it is still alive, and reattached. (A chat in front
+      // has its own input, so the shell's placeholder is not what to wait for.)
       await expect(
         acpChat(page),
         'the ACP panel did not reopen — the agent was killed by the reload, or the desktop -> '
@@ -141,7 +139,6 @@ test.describe('/acp survives a reload', () => {
       await expect(allow()).toBeVisible({ timeout: 30_000 });
 
       await page.goto('/');
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
       await expect(acpChat(page), 'the chat did not reopen').toBeVisible({ timeout: 30_000 });
 
       // Exactly one live prompt: the open one. The answered one is in the transcript, not a dialog.

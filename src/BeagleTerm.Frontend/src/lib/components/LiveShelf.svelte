@@ -39,7 +39,7 @@
     scroller: () => HTMLElement | undefined;
     /** The daemon process id of a block's live inline terminal, when it has one. */
     liveSessionOf: (executionId: string) => string | undefined;
-    overlay?: Pick<DesktopOverlayState, 'allChats' | 'chatsOf' | 'isKindShown' | 'activeChat' | 'selectChat'>;
+    overlay?: Pick<DesktopOverlayState, 'allChats' | 'chatsOf' | 'isChatShown' | 'selectChat'>;
     /**
      * False while the terminal is not on screen: its desktop is a background one, or an editor,
      * viewer or chat covers it. The shelf then lists nothing, so it polls nothing and holds no clock.
@@ -87,7 +87,7 @@
         id: slot.id,
         ownerProcessId: slot.ownerProcessId,
         state: chatActivityState(slot.session, now),
-        shown: overlay.isKindShown(slot.kind) && overlay.activeChat(slot.kind)?.id === slot.id
+        shown: overlay.isChatShown(slot.id)
       }));
       for (const c of liveChatsForPane(candidates, paneProcessId, foregroundProcessId)) {
         const index = Math.max(0, overlay.chatsOf(c.slot.kind).findIndex((s) => s.id === c.slot.id));

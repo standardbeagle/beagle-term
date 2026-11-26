@@ -45,8 +45,10 @@ import type {
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence, endExecution, type EndReason } from './desktop-shared';
+import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { mergeRules, planTileRestart, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { agentProcesses } from './agent-processes.svelte';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -423,6 +425,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (d.isActive) activeId = d.id;
 
         let foregroundId: string | null = null;
+        let agentFront: string | null = null;
         const processes = d.processes
           .filter((p: any) => {
             if (seenProcessIds.has(p.id)) return false;
@@ -439,6 +442,22 @@ export function createDesktopRestore(deps: RestoreDeps) {
             // inert detached tile — "could not verify" is not "gone", and deleting it on every
             // reload was a failed reattach deleting state. The user's close removes that row.
             const isPty = p.type === 'pty';
+            // An agent process is the view of a chat: nothing to connect, verify or spawn. It is
+            // running from the start, and the chat restore reopens INTO it by `agentChatId`
+            // (overlay-manager applyAgentRestore) — until then its pane says the chat is not
+            // attached. It never takes the foreground here: the foreground is restore's anchor for
+            // agent records nobody else can claim, and a chat connects no session to claim them with.
+            if (p.type === 'agent') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'agent' as const,
+                name: p.name, command: p.command, state: 'running' as const,
+                startedAt: new Date().toISOString(),
+                ...(p.command === 'acp' || p.command === 'copilot' || p.command === 'claude'
+                  ? { agentKind: p.command as 'acp' | 'copilot' | 'claude' } : {}),
+                ...(p.sessionKey ? { agentChatId: p.sessionKey as string } : {})
+              } satisfies DesktopProcess;
+            }
             // A PTY tile the daemon can be asked about keeps the foreground it had: it is about
             // to be verified and, if alive, reattached in place. So does one created but never
             // spawned (args recorded, no daemon process yet): it is about to be spawned. Only an
@@ -480,6 +499,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Prefer a process that will actually connect; an unverifiable PTY tile is foreground
         // only when it is all the desktop has.
         if (!foregroundId) foregroundId = fallbackForegroundProcessId(live);
+        // The chat comes back to the front once it is reopened into its row (overlay-manager).
+        if (agentFront) agentProcesses.noteRestoredFront(d.id, agentFront, foregroundId);
 
         return {
           id: d.id, name: d.name,
@@ -665,7 +686,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
   ): Promise<string | null> {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     const p = desktop?.processes.find((x) => x.id === processId);
-    if (!desktop || !p) return Promise.resolve(null);
+    // An agent process (a chat) has no session to connect; its chat rides its owner's.
+    if (!desktop || !p || p.type === 'agent') return Promise.resolve(null);
 
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
@@ -979,6 +1001,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           bringBackDesktopPty(desktop.id, p.id);
           continue;
         }
+        // An agent process has no session of its own; its chat's link is its owner's.
+        if (p.type === 'agent') continue;
         // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
         void rebindProcessOnce(desktop.id, p.id, transcriptClaimed);
       }
@@ -1063,13 +1087,23 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function agentRecordsOf(attachments: DesktopAttachmentWire[]): RecordedAgentSession[] {
     return attachments
       .filter((a) => a.kind === 'acp' || a.kind === 'copilot' || a.kind === 'claude')
-      .map((a) => ({
-        sessionId: a.id,
-        kind: a.kind,
-        command: a.command ?? '',
-        ownerProcessId: a.ownerProcessId,
-        daemonInstanceId: a.daemonInstanceId
-      })) as RecordedAgentSession[];
+      .map((a) => {
+        // Where the chat was launched (B2). Kept for the chat's re-record too, so a reattach
+        // does not replace the launch directory with wherever the session has moved since.
+        const payload = a.payload ?? {};
+        const launchCwd = typeof payload.launchCwd === 'string' && payload.launchCwd ? payload.launchCwd : undefined;
+        const launchHostKey = typeof payload.hostKey === 'string' && payload.hostKey ? payload.hostKey : undefined;
+        rememberAgentLaunch(a.id, { launchCwd, hostKey: launchHostKey });
+        return {
+          sessionId: a.id,
+          kind: a.kind,
+          command: a.command ?? '',
+          ownerProcessId: a.ownerProcessId,
+          daemonInstanceId: a.daemonInstanceId,
+          ...(launchCwd ? { launchCwd } : {}),
+          ...(launchHostKey ? { launchHostKey } : {})
+        };
+      }) as RecordedAgentSession[];
   }
 
   /**
@@ -1106,6 +1140,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * verify or args to spawn — a legacy pre-linkage tile has no session to ask.
    */
   function processRestoresAgents(p: DesktopProcess): boolean {
+    if (p.type === 'agent') return false;
     return p.type !== 'pty' || !!p.daemonProcessId || Array.isArray(p.args);
   }
 
@@ -1332,7 +1367,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
         command: r.command || undefined,
         sessionManagerId,
         ownerProcessId: r.ownerProcessId ?? ownerProcessId,
-        ...(isRecovered ? { recovered: true } : {})
+        ...(isRecovered ? { recovered: true } : {}),
+        ...(r.launchCwd ? { launchCwd: r.launchCwd } : {}),
+        ...(r.launchHostKey ? { launchHostKey: r.launchHostKey } : {})
       };
       ctx.setPendingAgentRestore(desktopId, restore);
     }
@@ -1883,8 +1920,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
   function ptyAnchorOf(desktop: Desktop): string | null {
     const fg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
-    if (fg && fg.type !== 'pty') return fg.id;
-    return desktop.processes.find((p) => p.type !== 'pty')?.id ?? null;
+    if (fg && fg.type === 'powershell') return fg.id;
+    return desktop.processes.find((p) => p.type === 'powershell')?.id ?? null;
   }
 
   /**

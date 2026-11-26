@@ -314,8 +314,8 @@ test.describe('persistence across reload', () => {
       ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
       await waitForLayoutSave(page);
 
+      // No wait for the shell's prompt: a chat left in front comes back in front, over it.
       await page.goto('/');
-      await waitForRestoredSession(page);
 
       // The chat reopens by itself: restore found the recorded process, confirmed with the
       // daemon that it is still running, and reattached.
@@ -381,8 +381,8 @@ test.describe('persistence across reload', () => {
       ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
       await waitForLayoutSave(page);
 
+      // No wait for the shell's prompt: a chat left in front comes back in front, over it.
       await page.goto('/');
-      await waitForRestoredSession(page);
 
       await expect(
         copilotChat(page),

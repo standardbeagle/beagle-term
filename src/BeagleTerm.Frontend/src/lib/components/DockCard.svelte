@@ -19,6 +19,10 @@
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
+  import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+  import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import AgentStatsStrip from './AgentStatsStrip.svelte';
 
   interface Props {
     process: DesktopProcess;
@@ -42,6 +46,11 @@
     onClear?: () => void;
     /** What `onClear` does, for its tooltip. */
     clearLabel?: string;
+    /**
+     * The chat an `agent` process presents. Its state is the chat's own (the ring the chat shows),
+     * and its glance is the agent's latest words rather than a screen: a chat has no terminal.
+     */
+    chat?: AgentChatSlot;
   }
 
   let {
@@ -54,8 +63,24 @@
     onActivate,
     onContextMenu,
     onClear,
-    clearLabel = 'Close'
+    clearLabel = 'Close',
+    chat
   }: Props = $props();
+
+  // A chat's ring can turn stalled with time, so hold the clock while it is mid-turn.
+  $effect(() => {
+    if (!chat || !chatNeedsClock(chat.session)) return;
+    return activityClock.acquire();
+  });
+
+  const AGENT_GLYPH: Record<string, string> = { claude: 'C', copilot: 'P', acp: 'A' };
+
+  /** The agent's latest words, last lines first-to-last: the chat's equivalent of a screen tail. */
+  const chatLines = $derived.by(() => {
+    if (!chat) return [];
+    const text = (chat.session.lastResponse || '').trim();
+    return text ? text.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '').slice(-3) : [];
+  });
 
   /**
    * `lastActivityAt` is only consulted while busy, and a process carries no per-output
@@ -126,12 +151,18 @@
     };
   });
   $effect(() => {
-    if (!showPreview) return;
+    // A chat has no daemon screen to poll.
+    if (!showPreview || process.type === 'agent') return;
     return processPreview.watch(previewId, process.sessionManagerId);
   });
 
   const state = $derived(
-    interrupted === 'daemon-restarted'
+    chat
+      ? chatActivityState(chat.session, activityClock.now)
+      : process.type === 'agent'
+        // An agent process whose chat is not attached (not restored yet, or could not be).
+        ? 'disconnected'
+        : interrupted === 'daemon-restarted'
       // The pane's session is gone; the only act is to dismiss it. Disconnected, like a dead
       // transport, because that is what it is from the user's side.
       ? 'disconnected'
@@ -164,7 +195,7 @@
   };
 
   const title = $derived(
-    `${process.name}${process.command ? ` — ${process.command}` : ''}` +
+    `${process.name}${process.command && process.type !== 'agent' ? ` — ${process.command}` : ''}` +
       `\n${ACTIVITY_STATE_LABEL[state]}` +
       (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
       (suspended ? ' — suspended (Ctrl+Z); restore to resume' : '') +
@@ -177,6 +208,9 @@
 
 <div
   class="dock-card"
+  data-testid="dock-card"
+  data-process-type={process.type}
+  data-process-id={process.id}
   class:foreground={isForeground}
   class:collapsed
   class:has-error={hasError}
@@ -198,12 +232,25 @@
 >
   <StateRing {state} announce={false} />
 
-  <span class="dock-source" data-kind={sourceKind}>{SOURCE_GLYPH[sourceKind] ?? '■'}</span>
+  {#if process.type === 'agent'}
+    <span class="dock-source" data-kind="agent">{AGENT_GLYPH[process.agentKind ?? ''] ?? '◆'}</span>
+  {:else}
+    <span class="dock-source" data-kind={sourceKind}>{SOURCE_GLYPH[sourceKind] ?? '■'}</span>
+  {/if}
 
   {#if !collapsed}
     <span class="dock-body">
       <span class="dock-name">{process.name}</span>
-      {#if interrupted}
+      {#if process.type === 'agent'}
+        {#if !chat}
+          <span class="dock-detail interrupted">chat not attached</span>
+        {:else if chat.session.status}
+          <span class="dock-detail status" title={chat.session.status}>{chat.session.status}</span>
+        {/if}
+        {#if chat}
+          <AgentStatsStrip stats={chat.session.stats} compact />
+        {/if}
+      {:else if interrupted}
         <span class="dock-detail interrupted">{INTERRUPTION_LABEL[interrupted] ?? interrupted}</span>
       {:else if waitingOnUser && daemonActivity?.evidence}
         <span class="dock-detail waiting" title={daemonActivity.evidence}>{daemonActivity.evidence}</span>
@@ -264,7 +311,9 @@
     </div>
   {/if}
 
-  {#if showPreview && preview && preview.lines.some((l) => l.trim() !== '')}
+  {#if showPreview && chatLines.length > 0}
+    <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{chatLines.join('\n')}</pre>
+  {:else if showPreview && process.type !== 'agent' && preview && preview.lines.some((l) => l.trim() !== '')}
     {#if miniature}
       <!--
         A miniature of the full panel: the SAME cols x rows, scaled down. The box takes the

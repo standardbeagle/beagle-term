@@ -9,6 +9,7 @@
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
+  import { recordAcpUsage } from '$lib/utils/acp-usage';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -67,6 +68,9 @@
         attachSessionId, resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
+
+  // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
+  $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
 
   // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
@@ -296,7 +300,7 @@
      * remount binds it (`takeAnswered`) — the same gap /claude had.
      */
     recordUnmountedBinding(sessionId) {
-      if (desktopId) recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
+      if (desktopId) recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId, cwd);
     }
   }, {
     onSilent(kind, retry) {
@@ -350,7 +354,7 @@
       // daemon it then reaches: without it a daemon restart is indistinguishable from the agent
       // having exited, and the record is deleted instead of reported.
       if (desktopId) {
-        recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
+        recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId, cwd);
       }
       // A session this page created has begun no turns (B11). Never on an attach: the `acp:created`
       // an attach synthesizes is not a snapshot — its baseline is `acp:attached`, after the replay.
@@ -568,6 +572,13 @@
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
+        // The agent's own account of the context window and the session's cost (ACP
+        // `usage_update`): the stats strip's numbers, never a sign of work.
+        if (payload.kind === 'usage_update') {
+          recordAcpUsage(sess, payload.update ?? {});
+          flushSync();
+          return;
+        }
         // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
         if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
         // Streamed tool output is output: the session's own silence clock (what the state ring
@@ -661,8 +672,10 @@
       });
     });
 
-    const unsubToolStart = lifecycle.on<{ sessionId: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
-      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
+    const unsubToolStart = lifecycle.on<{ sessionId: string; toolCallId?: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordToolStart(payload.toolName, payload.toolCallId);
+      if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
         helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
@@ -671,7 +684,9 @@
     });
 
     const unsubToolComplete = lifecycle.on<{ sessionId: string }>('acp:toolComplete', (payload) => {
-      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
+      if (payload.sessionId !== sess.sessionId) return;
+      sess.stats.recordToolEnd();
+      if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.updateStatus('Responding...', sess.lastResponse);

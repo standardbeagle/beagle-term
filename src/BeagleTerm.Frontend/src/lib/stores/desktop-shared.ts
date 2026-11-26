@@ -115,7 +115,9 @@ export function backgroundExecution(e: Execution): void {
 
 /**
  * The process a desktop falls back to when it has no foreground: a PowerShell process first,
- * because it is the one that takes typed commands, else whatever the desktop has.
+ * because it is the one that takes typed commands, then a terminal tile, and an agent chat only
+ * when it is all the desktop has. A chat is never restore's anchor for agent records while any
+ * other process could be (desktop-restore `agentsForProcess`): it connects no session of its own.
  *
  * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
  * foreground process (a tile found exited, a killed process). Leaving a desktop with processes but
@@ -124,7 +126,9 @@ export function backgroundExecution(e: Execution): void {
 export function fallbackForegroundProcessId(
   processes: readonly Pick<DesktopProcess, 'id' | 'type'>[]
 ): string | null {
-  return (processes.find((p) => p.type !== 'pty') ?? processes[0])?.id ?? null;
+  return (processes.find((p) => p.type === 'powershell')
+    ?? processes.find((p) => p.type !== 'agent')
+    ?? processes[0])?.id ?? null;
 }
 
 /**
@@ -236,6 +240,13 @@ export interface RecordedAgentSession {
    * restart casualty. Same contract as {@link RecordedPtySession}.
    */
   daemonInstanceId?: string | null;
+  /**
+   * The directory the chat was launched in (`attachments[].payload.launchCwd`), on its own host.
+   * Undefined for a record written before it was kept, or when nothing knew it.
+   */
+  launchCwd?: string;
+  /** The connection key of the host the chat was launched on (`payload.hostKey`). */
+  launchHostKey?: string;
 }
 
 /**
@@ -258,6 +269,10 @@ export interface PendingAgentRestore {
    * stays attributed to the process it was opened from.
    */
   ownerProcessId?: string;
+  /** Where the chat was launched, from its record ({@link RecordedAgentSession.launchCwd}). */
+  launchCwd?: string;
+  /** The launch host's connection key ({@link RecordedAgentSession.launchHostKey}). */
+  launchHostKey?: string;
 }
 
 /**

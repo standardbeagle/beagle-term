@@ -10,6 +10,7 @@
  */
 
 import { tick } from 'svelte';
+import { AgentStats } from './agent-stats.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
 
@@ -98,10 +99,22 @@ export interface AiChatSession {
    * desktop switch unmounts the chat while the agent runs on. Cleared by `open()` and `close()`.
    */
   providerState: unknown;
+  /**
+   * The directory the agent runs in, ON ITS HOST, once the provider knows it (Claude reports it on
+   * its process, ACP from its init); null until then. What a relative path in the agent's output is
+   * resolved against, and where "Terminal here" opens. Cleared by open() and close().
+   */
+  agentCwd: string | null;
   /** Saved scroll position for approximate restoration. */
   scrollTop: number;
   /** Total cost (Claude-specific, 0 for Copilot). */
   totalCost: number;
+  /**
+   * Runtime, turns, time blocked on the user, tool calls, tokens, cost, context fill and quota —
+   * what the chat's stats strip and its dock card show (agent-stats.svelte.ts). The clocks follow
+   * this session's own `isProcessing` / `blockedOnUser`; the counts are recorded by the provider.
+   */
+  readonly stats: AgentStats;
 
   /** Pending Claude permission request (Claude-specific). */
   pendingPermission: ClaudePermissionRequest | null;
@@ -352,6 +365,7 @@ export function createAiChatSession(
   let _isProcessing = $state(false);
   let _initialPromptSent = $state(false);
   let _scrollTop = $state(0);
+  let _agentCwd: string | null = $state(null);
   let _totalCost = $state(0);
 
   let _pendingPermission: ClaudePermissionRequest | null = $state(null);
@@ -363,6 +377,12 @@ export function createAiChatSession(
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
+  const _stats = new AgentStats();
+  /** Every write to processing or to a pending prompt goes past here, so the clocks follow it. */
+  function syncStats() {
+    _stats.observe(_isProcessing, _providerNeedsInput || _pendingInputRequest != null ||
+      _pendingPermission != null || _pendingQuestion != null);
+  }
 
   function reset() {
     _pendingStart = null;
@@ -381,6 +401,7 @@ export function createAiChatSession(
     _isProcessing = false;
     _initialPromptSent = false;
     _scrollTop = 0;
+    _agentCwd = null;
     _totalCost = 0;
     _pendingPermission = null;
     _pendingQuestion = null;
@@ -388,6 +409,7 @@ export function createAiChatSession(
     _providerNeedsInput = false;
     _lastActivityAt = Date.now();
     _bridgeFailure = null;
+    _stats.reset();
   }
 
   return {
@@ -412,7 +434,7 @@ export function createAiChatSession(
     get isConnected() { return _isConnected; },
     set isConnected(v) { _isConnected = v; },
     get isProcessing() { return _isProcessing; },
-    set isProcessing(v) { _isProcessing = v; },
+    set isProcessing(v) { _isProcessing = v; syncStats(); },
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
@@ -423,18 +445,21 @@ export function createAiChatSession(
     set providerState(v) { _providerState = v; },
     get scrollTop() { return _scrollTop; },
     set scrollTop(v) { _scrollTop = v; },
+    get agentCwd() { return _agentCwd; },
+    set agentCwd(v) { _agentCwd = v; },
     get totalCost() { return _totalCost; },
     set totalCost(v) { _totalCost = v; },
+    get stats() { return _stats; },
 
     get pendingPermission() { return _pendingPermission; },
-    set pendingPermission(v) { _pendingPermission = v; },
+    set pendingPermission(v) { _pendingPermission = v; syncStats(); },
     get pendingQuestion() { return _pendingQuestion; },
-    set pendingQuestion(v) { _pendingQuestion = v; },
+    set pendingQuestion(v) { _pendingQuestion = v; syncStats(); },
     get pendingInputRequest() { return _pendingInputRequest; },
     get lastActivityAt() { return _lastActivityAt; },
-    set pendingInputRequest(v) { _pendingInputRequest = v; },
+    set pendingInputRequest(v) { _pendingInputRequest = v; syncStats(); },
     get providerNeedsInput() { return _providerNeedsInput; },
-    set providerNeedsInput(v) { _providerNeedsInput = v; },
+    set providerNeedsInput(v) { _providerNeedsInput = v; syncStats(); },
     get blockedOnUser() {
       return _providerNeedsInput || _pendingInputRequest != null ||
         _pendingPermission != null || _pendingQuestion != null;
@@ -452,6 +477,7 @@ export function createAiChatSession(
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _turnAbandoned = true;
+      syncStats();
       setMessages([
         ..._messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
         { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
@@ -484,12 +510,14 @@ export function createAiChatSession(
       _isProcessing = false;
       _initialPromptSent = false;
       _scrollTop = 0;
+      _agentCwd = null;
       _totalCost = 0;
       _pendingPermission = null;
       _pendingQuestion = null;
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _bridgeFailure = null;
+      _stats.reset();
     },
 
     get closing() { return _closing; },

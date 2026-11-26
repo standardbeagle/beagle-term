@@ -1,10 +1,14 @@
 <script lang="ts">
+  import { getChatPaneControls } from './chat-pane-context';
   import { onMount, tick, untrack, flushSync } from 'svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import { linkifyPaths, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
+  import type { Attachment } from 'svelte/attachments';
   // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
+  import AgentStatsStrip from '$lib/components/AgentStatsStrip.svelte';
   import { demandsAttention } from '$lib/utils/activity-state';
   import { attentionReason } from '$lib/utils/attention-message';
   import { resolveChatEscapeAction } from '$lib/utils/chat-escape';
@@ -122,6 +126,9 @@
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
+  // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
+  const pane = getChatPaneControls();
+
   let inputRef: HTMLTextAreaElement;
   let messagesRef: HTMLDivElement;
 
@@ -154,7 +161,7 @@
   );
 
   // Genuine side-effect: mirror the derived preview into the shared session store,
-  // which BackgroundChatIndicators (and every updateStatus caller) reads via
+  // which the dock's chat card (DockChatCard) (and every updateStatus caller) reads via
   // session.lastResponse. The store lives outside this component, so a $derived
   // alone cannot keep it in sync.
   $effect(() => {
@@ -332,8 +339,23 @@
     untrack(() => { if (stopping || disposeStopWait) clearStopWait(); });
   });
 
+  /**
+   * Commands the SHELL answers, never sent to the agent. Exact matches only, so an agent's own
+   * slash command that merely starts the same way still reaches it.
+   */
+  function runLocalCommand(content: string): boolean {
+    if (!pane) return false;
+    if (/^\/term(inal)?-?here$|^\/term$/i.test(content)) {
+      session.inputValue = '';
+      pane.openTerminalBeside();
+      return true;
+    }
+    return false;
+  }
+
   async function sendMessage() {
     const content = session.inputValue.trim();
+    if (content && runLocalCommand(content)) return;
     if (!content || !session.sessionId) return;
     if (session.isProcessing && !inputEnabledDuringProcessing) return;
 
@@ -369,10 +391,14 @@
           stop();
           break;
         case 'background':
-          onBackground?.();
+          if (pane) pane.leave();
+          else onBackground?.();
           break;
         default:
-          onClose?.();
+          // A chat on a pane never ends its agent on Escape: it leaves for the terminal (the other
+          // pane, or the process it came from). Closing stays the ✕'s deliberate act.
+          if (pane) pane.leave();
+          else onClose?.();
       }
     }
   }
@@ -384,7 +410,24 @@
     }
   }
 
+  /**
+   * File paths in a reply become links (agent-path-links.ts). Re-run whenever the rendered HTML
+   * can have changed — the text grew while streaming, or the renderer finished loading — so the
+   * links are derived from what is on screen, never kept anywhere.
+   */
+  function pathLinks(_content: string, _renderer: unknown): Attachment<HTMLElement> {
+    // After the flush that painted the HTML: the attachment and the {@html} beneath it re-run on
+    // the same change, in an order that is not ours to rely on.
+    return (el) => { if (pane) queueMicrotask(() => { if (el.isConnected) linkifyPaths(el); }); };
+  }
+
   function onContentClick(event: MouseEvent) {
+    const link = pathLinkFromEvent(event);
+    if (link && pane) {
+      event.preventDefault();
+      pane.openPath(resolveAgentPath(link.path, pane.cwd));
+      return;
+    }
     const result = handleMarkdownClick(event);
     if (!result) return;
     if (result.action === 'copy') {
@@ -500,9 +543,6 @@
       <span class="status" class:connected={session.isConnected}>{session.status}</span>
     </div>
     <div class="header-right">
-      {#if session.totalCost > 0}
-        <span class="cost">${session.totalCost.toFixed(4)}</span>
-      {/if}
       {#if headerRightExtra}
         {@render headerRightExtra()}
       {/if}
@@ -515,16 +555,38 @@
           title={stopping ? 'Waiting for the agent to stop — click again to stop waiting now' : 'Stop response (Escape)'}
         >{stopping ? 'Stopping…' : 'Stop'}</button>
       {/if}
-      <button type="button" class="background-btn" data-testid="chat-background" onclick={() => onBackground?.()} title="Background this session">
-        Background
-      </button>
+      {#if pane}
+        <button
+          type="button"
+          class="pane-mode-btn"
+          data-testid="chat-pane-mode"
+          aria-pressed={pane.split}
+          onclick={() => pane.toggleSplit()}
+          title={pane.split ? 'Show this chat alone' : 'Show this chat beside its terminal'}
+        >{pane.split ? 'Unsplit' : 'Split'}</button>
+        <button
+          type="button"
+          class="background-btn"
+          data-testid="chat-terminal-here"
+          onclick={() => pane.openTerminalBeside()}
+          title={`Open a terminal beside this chat${pane.cwd ? ` in ${pane.cwd}` : ''} (or type /term)`}
+        >Terminal</button>
+        <button type="button" class="background-btn" data-testid="chat-background" onclick={() => pane.dock()} title="Dock this chat: a card on the right, still running">
+          Dock
+        </button>
+      {:else}
+        <button type="button" class="background-btn" data-testid="chat-background" onclick={() => onBackground?.()} title="Background this session">
+          Background
+        </button>
+      {/if}
       <!-- Always present and never waits on the host: the overlay goes at once, and the close
            itself is confirmed in the background (agent-close), with a toast when it is not. -->
-      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title="Close (Escape)">
+      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title={pane ? 'Close (ends the agent)' : 'Close (Escape)'}>
         ✕
       </button>
     </div>
   </div>
+  <AgentStatsStrip stats={session.stats} />
 
   {#if markdownRenderer.error}
     <div class="markdown-error" role="status" data-testid="markdown-error">
@@ -556,7 +618,11 @@
         </div>
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="message-content" onclick={message.role === 'assistant' ? onContentClick : undefined}>
+        <div
+          class="message-content"
+          onclick={message.role === 'assistant' ? onContentClick : undefined}
+          {@attach message.role === 'assistant' ? pathLinks(message.content, markdownRenderer.render) : undefined}
+        >
           {#if message.role === 'assistant'}
             {#if markdownRenderer.render}
               {@html markdownRenderer.render(message.content)}
@@ -769,12 +835,6 @@
     gap: var(--spacing-sm);
   }
 
-  .cost {
-    font-size: 0.8em;
-    color: var(--fg-muted);
-    font-family: var(--font-mono);
-  }
-
   .abort-btn {
     padding: 4px 12px;
     background-color: var(--intent-error);
@@ -809,6 +869,26 @@
 
   .background-btn:active {
     transform: scale(0.98);
+  }
+
+  .pane-mode-btn {
+    padding: 4px 10px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font-size: 0.8em;
+    cursor: pointer;
+  }
+
+  .pane-mode-btn:hover {
+    color: var(--fg-primary);
+  }
+
+  .pane-mode-btn:focus-visible,
+  .background-btn:focus-visible {
+    outline: 2px solid var(--accent, var(--fg-secondary));
+    outline-offset: 1px;
   }
 
   .close-btn {
@@ -1006,6 +1086,13 @@
   .message-content :global(a) {
     color: var(--accent-blue);
     text-decoration: underline;
+  }
+
+  /* A file path the agent named: opens in the viewer. Dotted, so it reads as "a file" not "a URL". */
+  .message-content :global(a.path-link) {
+    text-decoration-style: dotted;
+    text-underline-offset: 2px;
+    cursor: pointer;
   }
 
   .message-content :global(hr) {

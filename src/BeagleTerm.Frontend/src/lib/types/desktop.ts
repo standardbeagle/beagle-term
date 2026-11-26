@@ -1,7 +1,16 @@
 // Desktop session model types
 // Each tab is a "desktop" that hosts multiple processes with a unified output stream.
 
-export type ProcessType = 'powershell' | 'pty';
+
+/**
+ * `agent` is an agent chat (/claude, /pilot, /acp) presented as a desktop process: it is a tab,
+ * a pane, a split partner and a dock card exactly like a terminal. What it shows is the chat
+ * (DesktopOverlayState's slot whose `processId` is this process); what runs is the agent, in the
+ * session server — the process row is the view of it, never its lifetime.
+ */
+export type ProcessType = 'powershell' | 'pty' | 'agent';
+/** The agent chat providers an `agent` process can present. */
+export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
 export type ProcessState = 'running' | 'backgrounded' | 'suspended' | 'detached' | 'exited';
 export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker';
 
@@ -56,6 +65,15 @@ export interface DesktopProcess {
    * existed, which restart from `command` alone (see `tileArgv`).
    */
   args?: string[];
+  /** Agent process only: the chat provider it presents. Persisted as the row's `command`. */
+  agentKind?: AgentProcessKind;
+  /**
+   * Agent process only: the chat it presents, by the id a restore record names it by (the session
+   * id for /acp and /copilot, the daemon process id for /claude). Absent until the chat binds.
+   * Persisted as the row's `sessionKey`, so a reload reopens the chat INTO this process — its
+   * tab position, foreground, split and dock state come back with it.
+   */
+  agentChatId?: string;
 }
 
 export type OutputBlockType = 'rich' | 'xterm-snapshot' | 'system';

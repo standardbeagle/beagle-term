@@ -8,6 +8,17 @@
   import { clearActionFor } from '$lib/stores/process-clear';
   import ContextMenu from './ContextMenu.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
+  import StateRing from './StateRing.svelte';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { AGENT_CHAT_KIND_NAME } from '$lib/stores/desktop-overlay.svelte';
+  import { chatActivityState } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+
+  // An agent process's tab shows its chat's ring, the one the chat itself shows.
+  const overlayManager = getOverlayManager();
+  function chatOf(processId: string) {
+    return overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(processId);
+  }
 
   interface Props {
     desktop: Desktop;
@@ -127,7 +138,8 @@
     // deadline with nothing on screen to stop it. Closing a connecting tab abandons its connect:
     // the stub goes now, and a session that lands later is released (createAndConnectProcess).
     items.push({
-      label: proc.connectionStatus === 'Connecting...' ? 'Cancel connection and close' : 'Close',
+      label: proc.type === 'agent' ? 'Close (ends the agent)'
+        : proc.connectionStatus === 'Connecting...' ? 'Cancel connection and close' : 'Close',
       action: () => onKill(processId)
     });
 
@@ -159,8 +171,16 @@
       onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); onKill(process.id); }}}
       oncontextmenu={(e) => handleProcessContextMenu(e, process.id)}
       title={isDisconnected ? 'Disconnected' : 'Double-click to rename'}
+      data-testid="process-tab"
+      data-process-type={process.type}
+      data-process-id={process.id}
     >
-      <span class="state-indicator">{stateIcon(process.state)}</span>
+      {#if process.type === 'agent'}
+        {@const chat = chatOf(process.id)}
+        <StateRing state={chat ? chatActivityState(chat.session, activityClock.now) : 'disconnected'} announce={false} />
+      {:else}
+        <span class="state-indicator">{stateIcon(process.state)}</span>
+      {/if}
       {#if renamingProcessId === process.id}
         <input
           class="process-rename-input"
@@ -174,7 +194,9 @@
       {:else}
         <span class="process-name">{process.name}</span>
       {/if}
-      {#if procKind && procKind !== 'local' && procHostname}
+      {#if process.type === 'agent' && process.agentKind}
+        <span class="process-source">{AGENT_CHAT_KIND_NAME[process.agentKind]}</span>
+      {:else if procKind && procKind !== 'local' && procHostname}
         <span class="process-source">@{procHostname}</span>
       {/if}
       <span class="process-duration">{formatDuration(process.startedAt)}</span>

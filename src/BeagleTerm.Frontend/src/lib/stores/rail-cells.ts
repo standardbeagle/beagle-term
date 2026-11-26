@@ -127,7 +127,9 @@ export function projectStructure(
     name: desktop.name,
     foregroundProcessId: desktop.foregroundProcessId ?? null,
     splitProcessId: desktop.splitProcessId ?? null,
-    processes: desktop.processes.map((p) => {
+    // An agent process is the view of a chat the rail already lists as a chat (railSources'
+    // chat registration); listing it again as a process would show every chat twice.
+    processes: desktop.processes.filter((p) => p.type !== 'agent').map((p) => {
       const host = hostOf(p);
       return {
         id: p.id,

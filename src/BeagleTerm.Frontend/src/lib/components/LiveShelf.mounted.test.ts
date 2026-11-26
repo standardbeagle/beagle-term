@@ -297,8 +297,7 @@ describe('LiveShelf', () => {
       overlay: {
         allChats: () => slots,
         chatsOf: (kind: string) => slots.filter((s) => s.kind === kind),
-        isKindShown: () => false,
-        activeChat: () => null,
+        isChatShown: () => false,
         selectChat: select
       }
     });

@@ -1017,6 +1017,14 @@ export async function resetAppState(page: Page): Promise<void> {
     }
   }
 
+  // A chat is a desktop process now: a docked one is off screen but still a tab, and would ride
+  // into the next spec on this shared page. Middle-click ends a tab's process (and its chat).
+  const agentTabs = page.locator('.process-taskbar [data-testid="process-tab"][data-process-type="agent"]');
+  for (let n = await agentTabs.count(); n > 0; n--) {
+    await agentTabs.first().click({ button: "middle" });
+    await expect(agentTabs).toHaveCount(n - 1, { timeout: 5_000 });
+  }
+
   // Close status panels
   if (await page.locator(".env-panel").isVisible().catch(() => false))
     await page.locator(".status-btn.env-btn").click();

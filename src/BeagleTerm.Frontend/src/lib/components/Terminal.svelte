@@ -16,6 +16,7 @@
   import ExecutionBlock from './ExecutionBlock.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
+  import AgentHost from './AgentHost.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
@@ -940,6 +941,11 @@ import type { Execution } from '$lib/types';
   // Panes are positional: the process earlier in the desktop's order is on the left.
   const mainPaneProcessId = $derived(splitPair?.main ?? null);
   const splitPaneProcessId = $derived(splitPair?.split ?? null);
+  // An agent process (a chat) has no executions: its pane is the chat itself (AgentHost).
+  const agentIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'agent').map((p) => p.id)));
+  const isAgent = (processId: string | null) => !!processId && agentIds.has(processId);
+  const agentInFront = $derived(!splitActive && isAgent(foregroundId));
   const splitRatio = $derived(desktopId ? desktopStore.splitRatio(desktopId) : 0.5);
   let panesEl: HTMLDivElement | undefined = $state();
   let mainPaneEl: HTMLDivElement | undefined = $state();
@@ -1101,7 +1107,8 @@ import type { Execution } from '$lib/types';
     // Don't steal focus from interactive elements, xterm terminals, text
     // selections, or anything explicitly focusable (e.g. object-navigator tree
     // rows carry a tabindex so keyboard navigation can keep focus on them).
-    if (target.closest('button, a, input, textarea, select, [contenteditable], [tabindex], .inline-pty')) return;
+    // A chat's pane is the chat's own: a click in it is never a click on empty terminal space.
+    if (target.closest('button, a, input, textarea, select, [contenteditable], [tabindex], .inline-pty, .agent-host')) return;
     if (window.getSelection()?.toString()) return;
     commandInputRef?.focus();
   }
@@ -1187,7 +1194,9 @@ import type { Execution } from '$lib/types';
       ? desktopStore.desktops.find((d) => d.id === desktopId)
       : desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
     const fg = desktop?.foregroundProcessId ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId) : null;
-    return frontKindOf(fg) === 'terminal';
+    // A tile and a chat each take their own keys (a chat has its own composer).
+    const front = frontKindOf(fg);
+    return front === 'terminal' || front === 'chat';
   });
   // The terminal gains (or gives back) the bar's height: refit it.
   let lastInputHidden: boolean | undefined;
@@ -1394,23 +1403,32 @@ import type { Execution } from '$lib/types';
     return getDropZoneLabel(hostname, cwd);
   });
 
+  /** A drop on a chat's pane is the chat's (or nothing): files never upload to the shell from it. */
+  function inAgentHost(event: Event): boolean {
+    return !!(event.target as HTMLElement | null)?.closest?.('.agent-host');
+  }
+
   function handleDragEnter(event: DragEvent) {
+    if (inAgentHost(event)) return;
     if (!event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     dragOverCount++;
   }
 
   function handleDragOver(event: DragEvent) {
+    if (inAgentHost(event)) return;
     if (!event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   }
 
-  function handleDragLeave(_event: DragEvent) {
+  function handleDragLeave(event: DragEvent) {
+    if (inAgentHost(event)) return;
     dragOverCount = Math.max(0, dragOverCount - 1);
   }
 
   function handleDrop(event: DragEvent) {
+    if (inAgentHost(event)) return;
     event.preventDefault();
     dragOverCount = 0;
 
@@ -1477,6 +1495,7 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
+    class:agent={agentInFront}
     bind:this={outputContainer}
     onscroll={trackFollow}
     onkeydown={handleBlockKeyDown}
@@ -1522,6 +1541,7 @@ import type { Execution } from '$lib/types';
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
             bind:this={mainPaneEl} onscroll={trackFollow}>
+            {#if isAgent(mainPaneProcessId)}<AgentHost processId={mainPaneProcessId!} {desktopId} {overlay} />{/if}
             {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
           </div>
         </div>
@@ -1544,12 +1564,14 @@ import type { Execution } from '$lib/types';
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
             bind:this={splitPaneEl} onscroll={trackFollow}>
+            {#if isAgent(splitPaneProcessId)}<AgentHost processId={splitPaneProcessId!} {desktopId} {overlay} />{/if}
             {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
           </div>
         </div>
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
       </div>
     {:else}
+      {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#each renderedExecutions as { execution, parked } (execution.id)}{@render execSlot(execution, parked)}{/each}
     {/if}
 
@@ -1628,6 +1650,9 @@ import type { Execution } from '$lib/types';
   .exec-slot.parked { display: none; }
 
   .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
+  /* A chat in front fills the area and scrolls itself; parked blocks beside it take no room. */
+  .output-container.agent { display: flex; flex-direction: column; overflow: hidden; }
+  .pane:has(> :global(.agent-host)) { display: flex; flex-direction: column; overflow: hidden; }
   .panes { flex: 1; display: flex; gap: var(--spacing-sm); min-height: 0; }
   .split-handle { flex: 0 0 6px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0.5; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 1; }

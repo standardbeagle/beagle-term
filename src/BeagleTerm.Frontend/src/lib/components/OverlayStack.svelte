@@ -16,13 +16,12 @@
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { tick, untrack } from 'svelte';
   import { onMount } from 'svelte';
-  import StateRing from '$lib/components/StateRing.svelte';
-  import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
-  import { activityClock } from '$lib/stores/activity-clock.svelte';
-  import {
-    AGENT_CHAT_KINDS, AGENT_CHAT_KIND_NAME, agentChatLabel,
-    type AgentChatKind, type AgentChatSlot
-  } from '$lib/stores/desktop-overlay.svelte';
+  import type { Attachment } from 'svelte/attachments';
+  import { type AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+  import { agentProcesses } from '$lib/stores/agent-processes.svelte';
+  import { successorForegroundProcessId } from '$lib/stores/desktop-shared';
+  import ChatPaneSlot from './ChatPaneSlot.svelte';
+  import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -141,7 +140,6 @@
     overlay.editingFilePath != null ||
     overlay.viewerFilePath != null ||
     overlay.database != null ||
-    overlay.anyChatShown ||
     overlay.iframeState != null
   );
 
@@ -196,70 +194,146 @@
     else sessionManagerStore.cancelReconnect(smId);
   }
 
-  // --- Agent chat switcher -----------------------------------------------------------------
-  // A desktop can hold several chats of one kind; each is a slot in the overlay store with its
-  // own session. The overlay shows the active one, and a switcher (only when there is more than
-  // one) picks between them. Everything it reads is store state — no DOM state.
+  // --- Agent chats ------------------------------------------------------------------------
+  // Each chat is an `agent` desktop process (agent-processes.svelte.ts). Its component is mounted
+  // HERE, keyed by slot, so it survives every pane change — a remount would re-attach the agent and
+  // replay its transcript — and its body is moved into whichever pane hosts its process (Terminal's
+  // main or split pane). With no host (another tab in front, or docked) it waits in the park,
+  // mounted and listening, as a backgrounded chat always did.
 
-  const CHAT_KIND_NAME = AGENT_CHAT_KIND_NAME;
-  const chatLabel = agentChatLabel;
-
-  // Tab rings read the same clock and the same state function as the chat's own ring (AiChat),
-  // so a tab turns stalled on the same tick the chat does. The clock is held only while some
-  // switcher tab could move with time — a switcher exists (>1 chat of a kind) and one of its
-  // chats is mid-turn and not waiting on the user.
-  $effect(() => {
-    const ticking = AGENT_CHAT_KINDS.some((kind) => {
-      const chats = overlay.chatsOf(kind);
-      return chats.length > 1 && chats.some((slot) => chatNeedsClock(slot.session));
-    });
-    if (!ticking) return;
-    return activityClock.acquire();
-  });
-
-  function chatState(slot: AgentChatSlot) {
-    return chatActivityState(slot.session, activityClock.now);
+  /**
+   * Moves the chat's body into its process's host while there is one, and home again when there
+   * is not. The attachment re-runs when the host changes, because `hostOf` reads the registry.
+   */
+  function hostedIn(slot: AgentChatSlot): Attachment<HTMLElement> {
+    return (el) => {
+      const home = el.parentElement;
+      const host = agentProcesses.hostOf(slot.processId);
+      if (!host || !home) return;
+      host.appendChild(el);
+      return () => {
+        if (home.isConnected) home.appendChild(el);
+        else el.remove();
+      };
+    };
   }
 
-  function backgroundChat(slot: AgentChatSlot) {
-    slot.session.background(() => overlay.terminalRef?.focusInput());
+  function desktopOf() {
+    return desktopStore.desktops.find((d) => d.id === desktopId);
+  }
+
+  /** The process a chat steps aside for: the one it was opened from, else the desktop's fallback. */
+  function returnTarget(slot: AgentChatSlot): string | null {
+    const d = desktopOf();
+    if (!d || !slot.processId) return null;
+    if (slot.ownerProcessId && slot.ownerProcessId !== slot.processId
+        && d.processes.some((p) => p.id === slot.ownerProcessId)) return slot.ownerProcessId;
+    const next = successorForegroundProcessId(d.processes, slot.processId);
+    return next !== slot.processId ? next : null;
+  }
+
+  function splitOther(slot: AgentChatSlot): string | null {
+    if (!desktopId || !slot.processId) return null;
+    const pair = desktopStore.splitPairFor(desktopId);
+    if (!pair) return null;
+    if (pair.main === slot.processId) return pair.split;
+    if (pair.split === slot.processId) return pair.main;
+    return null;
+  }
+
+  function focusTerminalSoon() {
+    void tick().then(() => overlay.terminalRef?.focusInput());
+  }
+
+  /** The controls a terminal process has, for a chat: split, dock, step aside. */
+  function controlsFor(slot: AgentChatSlot): ChatPaneControls {
+    return {
+      get split() { return splitOther(slot) !== null; },
+      toggleSplit() {
+        const pid = slot.processId;
+        if (!desktopId || !pid) return;
+        if (splitOther(slot)) {
+          desktopStore.closeSplit(desktopId);
+          desktopStore.foregroundProcess(desktopId, pid);
+        } else {
+          const partner = returnTarget(slot);
+          desktopStore.foregroundProcess(desktopId, pid);
+          if (partner) desktopStore.splitWith(desktopId, partner);
+        }
+        // The button was clicked from the chat, so the chat keeps the keyboard either way.
+        slot.session.requestFocus();
+      },
+      dock() {
+        if (desktopId && slot.processId) desktopStore.backgroundProcess(desktopId, slot.processId);
+        focusTerminalSoon();
+      },
+      leave() {
+        if (!desktopId) return;
+        const other = splitOther(slot);
+        if (other) desktopStore.focusSplitPane(desktopId, other);
+        else {
+          const target = returnTarget(slot);
+          if (target) desktopStore.foregroundProcess(desktopId, target);
+        }
+        focusTerminalSoon();
+      },
+      get cwd() { return chatCwd(slot); },
+      openPath(path: string) {
+        // Owned by the process the agent was opened from: its session is the agent's host, so
+        // the viewer reads the file there (and its Edit button opens the editor there too).
+        overlayManager.openViewer(overlay, path, { ownerProcessId: slot.ownerProcessId ?? undefined });
+      },
+      openTerminalBeside() {
+        openTerminalBeside(slot);
+      }
+    };
+  }
+
+  /** The chat's session manager: the one it was started on, else its owner process's. */
+  function chatSessionManagerId(slot: AgentChatSlot): string | null {
+    const fromInit = slot.session.init?.sessionManagerId as string | undefined;
+    if (fromInit) return fromInit;
+    const d = desktopStore.desktops.find((x) => x.id === desktopId);
+    return d?.processes.find((p) => p.id === slot.ownerProcessId)?.sessionManagerId ?? null;
+  }
+
+  function chatCwd(slot: AgentChatSlot): string | null {
+    return slot.session.agentCwd
+      ?? (slot.session.init?.cwd as string | undefined)
+      ?? sessionManagerStore.getCwd(chatSessionManagerId(slot))
+      ?? null;
   }
 
   /**
-   * "Insert" from a chat: the command goes to the terminal input and THIS chat steps aside so
-   * the user can see and edit it. Per slot � the handler used to background whichever Copilot
-   * chat was active, whatever chat the command came from.
+   * "Terminal here": a shell tile on the agent's host, in the agent's directory, split beside the
+   * chat. Its own session on that host (the tile's own key, so it restores like any `/tile`), never
+   * the agent's session — closing the shell must not disturb the agent.
+   */
+  function openTerminalBeside(slot: AgentChatSlot) {
+    if (!desktopId) return;
+    const smId = chatSessionManagerId(slot);
+    const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
+      ? { kind: sm.connectionKind, uri: sm.connectionUri }
+      : undefined;
+    const cwd = chatCwd(slot);
+    if (slot.processId) desktopStore.foregroundProcess(desktopId, slot.processId);
+    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, {
+      ...(source ? { source } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(slot.processId ? { beside: slot.processId } : {})
+    });
+  }
+
+  /**
+   * "Insert" from a chat: the command goes to the terminal input and THIS chat steps aside so the
+   * user can see and edit it.
    */
   function insertCommand(slot: AgentChatSlot, command: string) {
     onInsertCommand(command);
-    if (!slot.session.backgrounded) backgroundChat(slot);
-    else void tick().then(() => overlay.terminalRef?.focusInput());
+    controlsFor(slot).leave();
   }
 </script>
-
-{#snippet chatSwitcher(kind: AgentChatKind)}
-  {@const chats = overlay.chatsOf(kind)}
-  {#if chats.length > 1}
-    <div class="chat-switcher" role="tablist" aria-label="{CHAT_KIND_NAME[kind]} chats">
-      {#each chats as slot, i (slot.id)}
-        {@const selected = slot.id === overlay.activeChatId(kind)}
-        <button
-          type="button"
-          role="tab"
-          class="chat-tab"
-          class:selected
-          aria-selected={selected}
-          title={typeof slot.session.init?.initialPrompt === 'string' ? slot.session.init.initialPrompt : chatLabel(slot, i)}
-          onclick={() => overlay.selectChat(kind, slot.id)}
-        >
-          <StateRing state={chatState(slot)} announce={false} />
-          <span class="chat-tab-label">{chatLabel(slot, i)}</span>
-          {#if slot.session.init?.recovered}<span class="chat-tab-note">recovered</span>{/if}
-        </button>
-      {/each}
-    </div>
-  {/if}
-{/snippet}
 
 <!-- View switching: CSS-based hiding preserves state and avoids jarring transitions -->
 {#if isEmptyDesktop && !hasOverlay}
@@ -473,7 +547,7 @@
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
-      topmost={!overlay.database && !overlay.anyChatShown && !overlay.iframeState}
+      topmost={!overlay.database && !overlay.iframeState}
       onClose={() => overlayManager.closeViewer(overlay)}
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
@@ -501,18 +575,17 @@
 {/if}
 
 <!--
-  Agent chat overlays (/claude, /pilot, /acp). One layer per kind, holding every open chat of
-  that kind; only the active one is visible, the rest stay mounted (hidden) so their streams keep
-  flowing, exactly as a backgrounded chat does. Keyed by the slot id, which never changes, so a
-  chat binding its session does not remount it. Each chat mounts only while its session is
+  Agent chats (/claude, /pilot, /acp): the park. Every open chat is mounted here, keyed by its slot
+  id (which never changes, so binding its session does not remount it), and its body is moved into
+  its process's pane while one hosts it (hostedIn). Each chat mounts only while its session is
   active: a restart closes, ticks, and reopens, and the unmount between is what re-runs setup.
 -->
-{#if overlay.chatsOf('claude').length > 0}
-  <div class="overlay-layer claude-layer" class:hidden={!overlay.claude.isForeground}>
-    {@render chatSwitcher('claude')}
-    {#each overlay.chatsOf('claude') as slot (slot.id)}
-      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('claude')}>
+<div class="chat-park" aria-hidden="true">
+  {#each overlay.chatsOf('claude') as slot (slot.id)}
+    <div class="chat-home">
+      <div class="chat-slot claude-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
+          <ChatPaneSlot controls={controlsFor(slot)}>
           <ClaudeChat
             session={slot.session}
             args={slot.session.init?.args as string[] ?? []}
@@ -532,21 +605,20 @@
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('claude', slot.id)}
-            onBackground={() => backgroundChat(slot)}
+            onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />
+          </ChatPaneSlot>
         {/if}
       </div>
-    {/each}
-  </div>
-{/if}
+    </div>
+  {/each}
 
-{#if overlay.chatsOf('copilot').length > 0}
-  <div class="overlay-layer copilot-layer" class:hidden={!overlay.copilot.isForeground}>
-    {@render chatSwitcher('copilot')}
-    {#each overlay.chatsOf('copilot') as slot (slot.id)}
-      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('copilot')}>
+  {#each overlay.chatsOf('copilot') as slot (slot.id)}
+    <div class="chat-home">
+      <div class="chat-slot copilot-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
+          <ChatPaneSlot controls={controlsFor(slot)}>
           <CopilotChat
             session={slot.session}
             initialPrompt={slot.session.init?.initialPrompt}
@@ -562,21 +634,20 @@
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
-            onBackground={() => backgroundChat(slot)}
+            onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />
+          </ChatPaneSlot>
         {/if}
       </div>
-    {/each}
-  </div>
-{/if}
+    </div>
+  {/each}
 
-{#if overlay.chatsOf('acp').length > 0}
-  <div class="overlay-layer acp-layer" class:hidden={!overlay.acp.isForeground}>
-    {@render chatSwitcher('acp')}
-    {#each overlay.chatsOf('acp') as slot (slot.id)}
-      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('acp')}>
+  {#each overlay.chatsOf('acp') as slot (slot.id)}
+    <div class="chat-home">
+      <div class="chat-slot acp-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
+          <ChatPaneSlot controls={controlsFor(slot)}>
           <AcpChat
             session={slot.session}
             command={slot.session.init?.command as string | undefined}
@@ -594,14 +665,15 @@
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('acp', slot.id)}
-            onBackground={() => backgroundChat(slot)}
+            onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />
+          </ChatPaneSlot>
         {/if}
       </div>
-    {/each}
-  </div>
-{/if}
+    </div>
+  {/each}
+</div>
 
 <!-- Iframe overlay (from terminal socket API) -->
 {#if overlay.iframeState}
@@ -641,77 +713,24 @@
     z-index: 1;
   }
 
-  .claude-layer {
-    z-index: 3;
-    display: flex;
-    flex-direction: column;
-    transition: none;
-    opacity: 1;
+  /* Where every chat waits while no pane hosts its process: mounted, listening, out of layout. */
+  .chat-park {
+    display: none;
   }
 
-  .copilot-layer {
-    z-index: 4;
-    display: flex;
-    flex-direction: column;
-    transition: none;
-    opacity: 1;
+  .chat-home {
+    display: contents;
   }
 
-  /* One chat of a kind: fills the layer below the switcher. Inactive siblings stay mounted but
-     out of sight and out of the hit-test, the same way a backgrounded chat is kept alive. */
+  /* One chat's body. In a pane it fills the host; the class names its kind for tests and themes. */
   .chat-slot {
     flex: 1;
     min-height: 0;
+    width: 100%;
+    height: 100%;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-  }
-
-  .chat-slot.inactive {
-    position: absolute;
-    inset: 0;
-    visibility: hidden;
-    pointer-events: none;
-  }
-
-  .chat-switcher {
-    display: flex;
-    gap: 4px;
-    padding: 4px 8px;
-    flex-shrink: 0;
-    overflow-x: auto;
-    border-bottom: 1px solid var(--border-color);
-    background-color: var(--bg-secondary);
-  }
-
-  .chat-tab {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 10px;
-    border: none;
-    border-radius: 4px;
-    background: var(--bg-tertiary);
-    color: var(--fg-secondary);
-    font-size: 0.8em;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .chat-tab:hover {
-    color: var(--fg-primary);
-  }
-
-  .chat-tab.selected {
-    background: var(--bg-primary);
-    color: var(--fg-primary);
-    font-weight: 600;
-  }
-
-  .chat-tab-note {
-    font-style: italic;
-    opacity: 0.7;
   }
 
   .iframe-layer {

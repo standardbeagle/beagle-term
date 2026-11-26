@@ -7,7 +7,7 @@
 
 import { getContext, setContext, tick } from 'svelte';
 import {
-  AGENT_CHAT_KINDS, createDesktopOverlayState,
+  AGENT_CHAT_KINDS, agentChatLabel, createDesktopOverlayState,
   type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore } from './desktop-shared';
@@ -15,7 +15,9 @@ import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
 import { sendLayoutCommand } from './layout-commands';
 import { railSources } from './rail-sources';
+import { agentProcesses } from './agent-processes.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
+import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
@@ -51,7 +53,7 @@ const nullAiChatSession: AiChatSession = {
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
   isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
-  providerState: null, scrollTop: 0, totalCost: 0,
+  providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,
@@ -185,17 +187,14 @@ export function overlaysToRelease(
  * was not applied.
  *
  * Restore publishes EVERY survivor of a kind, newest live first, and each gets a slot: a desktop
- * holds as many chats of a kind as were running on it. The first one of a kind becomes the
- * shown chat; the rest open behind it, reachable from the overlay's switcher. A chat the user
- * opened while restore was still verifying stays the shown one — restore adds beside it and
- * never calls `open()` on it (that reset the session, orphaning its in-flight create and leaving
- * the agent running with nothing bound to it). A session already open in a slot (a reattach
- * re-publishing it) is not opened twice.
+ * holds as many chats of a kind as were running on it. A chat the user opened while restore was
+ * still verifying is left alone — restore adds beside it and never calls `open()` on it (that reset
+ * the session, orphaning its in-flight create and leaving the agent running with nothing bound to
+ * it). A session already open in a slot (a reattach re-publishing it) is not opened twice.
  *
- * Opened in the FOREGROUND. Every chat the overlay does not show — any kind — now has a
- * background card (BackgroundChatIndicators via `overlay.hiddenChats()`), so this is no longer
- * the only way back to a restored chat; it stays because a restored chat on screen is what the
- * user left.
+ * The slot comes back unlinked; the overlay manager links it to its `agent` process
+ * (`linkRestoredChat`), which is where it is shown — as a tab, a pane or a dock card, wherever the
+ * user left it.
  */
 export function applyAgentRestore(
   overlay: DesktopOverlayState, restore: PendingAgentRestore
@@ -204,10 +203,7 @@ export function applyAgentRestore(
   if (!AGENT_CHAT_KINDS.includes(kind)) return null;
   if (overlay.findChat(kind, restore.sessionId)) return null;
 
-  const opts = {
-    ownerProcessId: restore.ownerProcessId ?? null,
-    activate: overlay.chatsOf(kind).length === 0
-  };
+  const opts = { ownerProcessId: restore.ownerProcessId ?? null };
   if (kind === 'acp') {
     return overlay.openChat('acp', {
       command: restore.command,
@@ -263,6 +259,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function addOverlay(desktopId: string): DesktopOverlayState {
     const overlay = createDesktopOverlayState(onBackground);
+    overlay.processHooks = {
+      select: (processId) => desktopStore.foregroundProcess(desktopId, processId),
+      // killProcess of an agent process asks the overlay to close its chat first; by the time
+      // this runs that chat is gone, so the kill just removes the process.
+      closed: (processId) => desktopStore.killProcess(desktopId, processId)
+    };
     overlayStates.set(desktopId, overlay);
     railChatRegistrations.get(desktopId)?.();
     railChatRegistrations.set(desktopId, railSources.registerChats(desktopId, () => overlay.allChats()));
@@ -361,7 +363,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       // entries, so each chat is reopened once even though this effect reruns on every desktop
       // change. Every survivor gets its own slot — see applyAgentRestore.
       for (const restore of desktopStore.takePendingAgentRestores(desktop.id)) {
-        applyAgentRestore(overlayStates.get(desktop.id)!, restore);
+        const overlay = overlayStates.get(desktop.id)!;
+        const slot = applyAgentRestore(overlay, restore);
+        if (slot) linkRestoredChat(desktop.id, overlay, slot, restore.sessionId);
       }
 
       // Reopen recorded editor/viewer overlays. Bindings, so there was nothing to verify —
@@ -414,6 +418,72 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }
   });
 
+  /**
+   * Gives a chat the `agent` process that presents it. A new chat gets a new process in front, as
+   * a new terminal does.
+   */
+  function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot): void {
+    if (!desktopId) return;
+    const index = Math.max(0, overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id));
+    const processId = desktopStore.addAgentProcess(desktopId, {
+      kind: slot.kind, name: agentChatLabel(slot, index), foreground: true
+    });
+    if (processId) overlay.setChatProcess(slot.id, processId);
+  }
+
+  /**
+   * A restored chat goes back INTO the agent process that presented it — the row restore brought
+   * back, found by the chat id it recorded — so its tab position, foreground, split and dock state
+   * are what the user left. A chat with no such row (recorded before chats were processes, or its
+   * row was lost) gets a new process behind the current foreground.
+   */
+  function linkRestoredChat(
+    desktopId: string, overlay: DesktopOverlayState, slot: AgentChatSlot, chatId: string
+  ): void {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    const unclaimed = (desktop?.processes ?? []).filter((p) =>
+      p.type === 'agent' && !overlay.chatForProcess(p.id));
+    // Its own row by chat id; else a row of its kind that never learned its chat id (the GUI went
+    // away before the bind was recorded) — reusing that beats a second tab for the same chat.
+    const row = unclaimed.find((p) => p.agentChatId === chatId)
+      ?? unclaimed.find((p) => !p.agentChatId && p.agentKind === slot.kind);
+    if (row) {
+      overlay.setChatProcess(slot.id, row.id);
+      if (agentProcesses.takeRestoredFront(desktopId, row.id, desktop?.foregroundProcessId ?? null)) {
+        desktopStore.foregroundProcess(desktopId, row.id);
+      }
+      return;
+    }
+    const index = Math.max(0, overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id));
+    const processId = desktopStore.addAgentProcess(desktopId, {
+      kind: slot.kind, name: agentChatLabel(slot, index), chatId, foreground: false
+    });
+    if (processId) overlay.setChatProcess(slot.id, processId);
+  }
+
+  // Ending an agent process (its tab's ×, a kill) ends its chat.
+  $effect(() => agentProcesses.registerCloser((desktopId, processId) => {
+    const overlay = overlayStates.get(desktopId);
+    const slot = overlay?.chatForProcess(processId);
+    if (overlay && slot) overlay.closeChat(slot.kind, slot.id);
+  }));
+
+  // A chat's id is known once it binds (`*:created`, or the /claude spawn); its process records it
+  // so a reload reopens the chat into the same process. Driven by the (reactive) desktop list, not
+  // by `overlayStates`: that is a plain Map, so an effect whose first run found it empty tracked
+  // nothing and never ran again — no chat id was ever recorded, and every reload duplicated the
+  // agent processes. bindAgentChat is idempotent, so re-running on a process change is harmless.
+  $effect(() => {
+    for (const desktop of desktopStore.desktops) {
+      const overlay = overlayStates.get(desktop.id);
+      if (!overlay) continue;
+      for (const slot of overlay.allChats()) {
+        const chatId = slot.session.sessionId;
+        if (slot.processId && chatId) desktopStore.bindAgentChat(desktop.id, slot.processId, chatId);
+      }
+    }
+  });
+
   function handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent): void {
     if (event.type === 'edit') {
       if (event.args.length > 0) {
@@ -430,23 +500,25 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       const ownerProcessId = (event.sessionManagerId
         ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
         : desktop?.foregroundProcessId) ?? null;
+      let slot: AgentChatSlot;
       if (event.type === 'claude') {
-        overlay.openChat('claude',
+        slot = overlay.openChat('claude',
           { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
           { ownerProcessId });
       } else if (event.type === 'pilot') {
-        overlay.openChat('copilot',
+        slot = overlay.openChat('copilot',
           { initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
         // silently ran the default agent no matter which one the user named.
-        overlay.openChat('acp', {
+        slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
           sessionManagerId: event.sessionManagerId
         }, { ownerProcessId });
       }
+      linkNewChat(desktop?.id, overlay, slot);
     }
   }
 

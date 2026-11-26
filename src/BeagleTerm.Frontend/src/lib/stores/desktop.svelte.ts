@@ -357,7 +357,9 @@ function createDesktopStore() {
       id: p.id,
       name: p.name,
       type: p.type,
-      command: p.command,
+      // An agent process's row carries its provider and chat in the two columns it has no other
+      // use for, so the layout needs no column that is null for every other process.
+      command: p.type === 'agent' ? p.agentKind ?? p.command : p.command,
       connectionProfileId: p.connectionProfileId,
       sourceKind: p.source?.kind,
       sourceUri: p.source?.uri,
@@ -370,7 +372,7 @@ function createDesktopStore() {
       // never erase what the backend already holds — LayoutService.AddProcess keeps the prior.
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
-      sessionKey: p.sessionKey,
+      sessionKey: p.type === 'agent' ? p.agentChatId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
       args: p.args
     };
@@ -702,6 +704,7 @@ function createDesktopStore() {
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    splitWith,
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
@@ -1457,7 +1460,8 @@ function createDesktopStore() {
           flushSync(() => {
             for (const desktop of desktops) {
               for (const p of desktop.processes) {
-                if (p.state !== 'exited' && processConnectionKey(p) === payload.connectionKey) {
+                // An agent process is a chat's view; its chat reports its own link.
+                if (p.type !== 'agent' && p.state !== 'exited' && processConnectionKey(p) === payload.connectionKey) {
                   updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'detached' }));
                 }
               }
@@ -1817,6 +1821,8 @@ function createDesktopStore() {
     backgroundProcess: proc.backgroundProcess,
     foregroundProcess: proc.foregroundProcess,
     killProcess: proc.killProcess,
+    addAgentProcess: proc.addAgentProcess,
+    bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
     dismissProcess: proc.dismissProcess,
     closePtySession: proc.closePtySession,

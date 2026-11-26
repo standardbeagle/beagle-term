@@ -938,6 +938,35 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     SendToOwner(sessionId, "copilot.compactionComplete", new { sessionId });
                     break;
 
+                // One model call's tokens, cost and time (the chat's stats strip sums them), and
+                // the account's quota as of that call — where a premium-request reset date lives.
+                // Through the journal like every other notification, so a reattach rebuilds the
+                // totals from the replay.
+                case AssistantUsageEvent usage:
+                    SendToOwner(sessionId, "copilot.usage", new
+                    {
+                        sessionId,
+                        model = usage.Data.Model,
+                        inputTokens = usage.Data.InputTokens,
+                        outputTokens = usage.Data.OutputTokens,
+                        cacheReadTokens = usage.Data.CacheReadTokens,
+                        cacheWriteTokens = usage.Data.CacheWriteTokens,
+                        cost = usage.Data.Cost,
+                        durationMs = usage.Data.Duration,
+                        quotaSnapshots = usage.Data.QuotaSnapshots,
+                    });
+                    break;
+
+                // How full the context window is.
+                case SessionUsageInfoEvent info:
+                    SendToOwner(sessionId, "copilot.contextUsage", new
+                    {
+                        sessionId,
+                        tokenLimit = info.Data.TokenLimit,
+                        currentTokens = info.Data.CurrentTokens,
+                    });
+                    break;
+
                 case SessionIdleEvent:
                     wrapper.TurnInFlight = false;
                     // B11: ends the open turn ('failed' if an error was reported against it), and

@@ -1,0 +1,43 @@
+/**
+ * What a chat can do about where it sits, now that it is a desktop process (an `agent` process,
+ * agent-processes.svelte.ts). Handed to the shared chat shell (AiChat) by the OverlayStack slot that
+ * mounts it (ChatPaneSlot) rather than threaded as props through each provider (ClaudeChat,
+ * CopilotChat, AcpChat), which have nothing to add to it. Each control is the one a terminal
+ * process has — the split toggle, Dock, and leaving for the process beside it — reached from the
+ * chat's own header and keyboard.
+ */
+import { getContext, setContext } from 'svelte';
+
+export interface ChatPaneControls {
+  /** True when the chat is one side of the desktop's split. */
+  readonly split: boolean;
+  /** Show the chat beside its terminal, or alone again. */
+  toggleSplit(): void;
+  /** Dock the chat's process: a card on the dock, still running. */
+  dock(): void;
+  /**
+   * Escape with nothing to stop: leave the chat for the terminal. Split, the other pane takes the
+   * keyboard and the chat stays on screen; alone, the process it was opened from comes to the
+   * front and the chat stays a tab. Never ends the agent — that is the ✕'s deliberate act.
+   */
+  leave(): void;
+  /**
+   * The agent's directory on its host — its own when the provider reported one, else the session
+   * it runs on — or null. Relative paths in its replies are resolved against it.
+   */
+  readonly cwd: string | null;
+  /** Open a file (absolute on the agent's host) in the viewer, whose Edit button switches to the editor. */
+  openPath(path: string): void;
+  /** Open a shell on the agent's host, in {@link cwd}, split beside the chat. */
+  openTerminalBeside(): void;
+}
+
+const KEY = Symbol('chat-pane-controls');
+
+export function setChatPaneControls(controls: ChatPaneControls): void {
+  setContext(KEY, controls);
+}
+
+export function getChatPaneControls(): ChatPaneControls | undefined {
+  return getContext<ChatPaneControls | undefined>(KEY);
+}
