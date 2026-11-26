@@ -75,6 +75,14 @@ public static class BeagleTermPaths
     /// </summary>
     public static string DataDirectory => DataDirectoryFor(InstanceName);
 
+    /// <summary>
+    /// This instance's secrets vault (<c>docs/design/secrets/SPEC.md</c> §4.2): under the data
+    /// directory, so it is per instance exactly as the database is — an E2E or dev instance never
+    /// opens the installed app's vault. Only the LOCAL daemon ever uses it; a remote daemon keeps
+    /// leases in memory and writes nothing here.
+    /// </summary>
+    public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
+
     public static string DataDirectoryFor(string? instance)
     {
         var name = Normalize(instance);

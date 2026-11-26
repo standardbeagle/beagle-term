@@ -90,7 +90,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _desktopHandler, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _processHandler, _operationHandler, _desktopHandler, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste,
         ];
@@ -127,6 +127,7 @@ public sealed class SessionServer : IAsyncDisposable
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
+    private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
 #pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
     private readonly SessionRegistry _registry;
@@ -200,6 +201,8 @@ public sealed class SessionServer : IAsyncDisposable
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
+        // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
+        _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
     }
@@ -263,6 +266,17 @@ public sealed class SessionServer : IAsyncDisposable
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
+        // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
+        // an in-process test daemon (nonzero seed) must never open the real one, and has nothing to lend.
+        if (port == 0)
+        {
+            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, Secrets.SecretKeyProtectors.ForPlatform());
+            _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem);
+        }
+        else
+        {
+            _secretHandler = new Secrets.SecretRpcHandler(null, new Secrets.SecretLeaseCache());
+        }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
     }
@@ -1297,6 +1311,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("net."):
                     await _netHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("secret."):
+                    await _secretHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 default:
                     if (!request.IsNotification)

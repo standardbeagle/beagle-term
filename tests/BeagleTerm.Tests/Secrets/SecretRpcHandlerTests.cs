@@ -1,0 +1,118 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Secrets;
+
+/// <summary>
+/// <c>secret.*</c> over the wire. The canary rule (SPEC §9): the value appears in exactly one reply —
+/// <c>secret.leasesFor</c>'s — and in no other reply, error, or the local daemon's own status.
+/// </summary>
+public sealed class SecretRpcHandlerTests : IAsyncDisposable
+{
+    private const string Canary = "canary-value-55aa77bb99cc";
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-rpc-tests", Guid.NewGuid().ToString("N"));
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private long _id;
+
+    public SecretRpcHandlerTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _client.DisposeAsync();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private async Task<JsonElement> Call(SecretRpcHandler handler, string method, object args)
+    {
+        var start = _output.Length;
+        await handler.HandleAsync(method, _client,
+            new JsonRpcRequest(++_id, method, JsonSerializer.SerializeToElement(args)), CancellationToken.None).WaitAsync(Bound);
+        var text = Encoding.UTF8.GetString(_output.ToArray(), (int)start, (int)(_output.Length - start)).Trim();
+        return JsonDocument.Parse(text.Split('\n')[^1]).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Value_LeavesOnlyBy_LeasesFor()
+    {
+        var cache = new SecretLeaseCache();
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        var handler = new SecretRpcHandler(vault, cache);
+
+        var put = await Call(handler, "secret.put", new { name = "DEV_KEY", value = Canary, scopes = new[] { "local", "hosts:*" } });
+        var list = await Call(handler, "secret.list", new { });
+        var status = await Call(handler, "secret.status", new { });
+        var update = await Call(handler, "secret.update", new { name = "DEV_KEY", description = "d" });
+        foreach (var reply in new[] { put, list, status, update })
+        {
+            Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+            Assert.DoesNotContain(Canary, reply.GetRawText());
+        }
+
+        // The local daemon lent itself its own `local` secrets as the vault changed.
+        Assert.Equal(Canary, cache.AutoEnvironment()["DEV_KEY"]);
+
+        var leases = await Call(handler, "secret.leasesFor", new { connectionKey = "beagle@buildhost3:22" });
+        var lease = Assert.Single(leases.GetProperty("result").GetProperty("leases").EnumerateArray().ToList());
+        Assert.Equal(Canary, lease.GetProperty("value").GetString());
+
+        await Call(handler, "secret.delete", new { name = "DEV_KEY" });
+        Assert.Empty(cache.AutoEnvironment());
+    }
+
+    [Fact]
+    public async Task BadInput_IsRefused_WithoutEchoingIt()
+    {
+        var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), new SecretLeaseCache());
+        var reply = await Call(handler, "secret.put", new { name = "bad name", value = Canary });
+        Assert.Equal("bad-request", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.DoesNotContain(Canary, reply.GetRawText());
+    }
+
+    [Fact]
+    public async Task RemoteDaemon_HasNoVault_ButHoldsLeasesUntilRevoked()
+    {
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(null, cache);
+
+        var list = await Call(handler, "secret.list", new { });
+        Assert.Equal("no-vault", list.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        var lease = await Call(handler, "secret.lease", new
+        {
+            leases = new[] { new { name = "DEV_KEY", envName = "DEV_KEY", value = Canary, delivery = "auto" } },
+            replace = true,
+        });
+        Assert.DoesNotContain(Canary, lease.GetRawText());
+        Assert.Equal(Canary, cache.AutoEnvironment()["DEV_KEY"]);
+
+        var status = await Call(handler, "secret.status", new { });
+        Assert.DoesNotContain(Canary, status.GetRawText());
+        Assert.Equal("DEV_KEY", status.GetProperty("result").GetProperty("held")[0].GetProperty("name").GetString());
+
+        await Call(handler, "secret.revoke", new { all = true });
+        Assert.Empty(cache.AutoEnvironment());
+    }
+
+    [Fact]
+    public async Task Lease_AskingToOutliveTheCap_IsClamped()
+    {
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(null, cache);
+        await Call(handler, "secret.lease", new
+        {
+            leases = new[] { new { name = "K", value = Canary, expiresAt = DateTimeOffset.UtcNow.AddYears(5).ToString("O") } },
+        });
+        Assert.True(Assert.Single(cache.Snapshot()).ExpiresAt <= DateTimeOffset.UtcNow + SecretRpcHandler.MaxLeaseLifetime);
+    }
+}

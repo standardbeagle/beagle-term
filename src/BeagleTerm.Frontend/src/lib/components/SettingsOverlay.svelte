@@ -7,6 +7,7 @@
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
+  import SecretsSettings from './settings/SecretsSettings.svelte';
   import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { importThemeText, removeCustomTheme } from '$lib/theme/custom-themes';
   import {
@@ -28,6 +29,8 @@
     { id: 'general', label: 'General', icon: '⚙' },
     { id: 'appearance', label: 'Appearance', icon: '◐' },
     { id: 'privacy', label: 'Privacy', icon: '⛨' },
+    // Keys entered once and lent to every host (docs/design/secrets/SPEC.md §8.1).
+    { id: 'secrets', label: 'Secrets', icon: '⚿' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
@@ -398,6 +401,8 @@
             </div>
             {@render segmented('Programs reading the clipboard', clipboardChoices, settingsStore.clipboardRead, (v) => settingsStore.setClipboardRead(v as ClipboardPolicy))}
           </section>
+        {:else if active === 'secrets'}
+          <SecretsSettings />
         {:else if active === 'shell'}
           <section class="field">
             <div class="field-label">Default <code>.psbashrc</code></div>

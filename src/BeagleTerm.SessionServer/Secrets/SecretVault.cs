@@ -1,0 +1,283 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace BeagleTerm.SessionServer.Secrets;
+
+/// <summary>
+/// The user's secrets, at rest, on THIS computer (SPEC §4). Only the local daemon opens one: a
+/// remote daemon is the source of truth for its host's sessions, not a keeper of the user's keys.
+/// </summary>
+/// <remarks>
+/// <para>
+/// One file, <c>vault.json</c>: names and metadata in the clear (so the UI can list what exists
+/// without decrypting), each value sealed with AES-256-GCM under the vault key, the secret's name as
+/// associated data (a ciphertext cannot be moved to another name). The vault key itself is wrapped by
+/// <see cref="ISecretKeyProtector"/>. Writes replace-rename, so a crash never leaves half a vault.
+/// </para>
+/// <para>
+/// Thread-safe: every member takes one lock. Values are decrypted only on the paths that hand one out
+/// (<see cref="LeasesFor"/>), never to list.
+/// </para>
+/// </remarks>
+internal sealed class SecretVault
+{
+    private const string FileName = "vault.json";
+    private const int FormatVersion = 1;
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = true,
+    };
+
+    private readonly object _gate = new();
+    private readonly string _directory;
+    private readonly string _path;
+    private readonly byte[] _key;
+    private readonly TimeProvider _time;
+    private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+
+    public ISecretKeyProtector Protector { get; }
+
+    private SecretVault(string directory, ISecretKeyProtector protector, byte[] key, TimeProvider time)
+    {
+        _directory = directory;
+        _path = Path.Combine(directory, FileName);
+        Protector = protector;
+        _key = key;
+        _time = time;
+    }
+
+    /// <summary>Opens (or creates) the vault in <paramref name="directory"/>, owner-only.</summary>
+    public static SecretVault Open(string directory, ISecretKeyProtector protector, TimeProvider? time = null)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory);
+        }
+        else
+        {
+            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(directory, ownerOnly);
+            // CreateDirectory leaves an existing directory's mode alone.
+            File.SetUnixFileMode(directory, ownerOnly);
+        }
+        var vault = new SecretVault(directory, protector, protector.LoadOrCreateKey(directory), time ?? TimeProvider.System);
+        vault.Load();
+        return vault;
+    }
+
+    public IReadOnlyList<SecretMetadata> List()
+    {
+        lock (_gate) return _entries.Values.OrderBy(e => e.Name, StringComparer.Ordinal).Select(e => e.ToMetadata()).ToList();
+    }
+
+    public SecretMetadata? Get(string name)
+    {
+        lock (_gate) return _entries.TryGetValue(name, out var e) ? e.ToMetadata() : null;
+    }
+
+    /// <summary>
+    /// Creates a secret, or replaces an existing one's value (a rotation) and any metadata given.
+    /// Throws <see cref="ArgumentException"/> for input the rules refuse; the message names the field.
+    /// </summary>
+    public SecretMetadata Put(string name, string value, string? envName = null, string? description = null,
+        string? delivery = null, IReadOnlyList<string>? scopes = null)
+    {
+        if (!SecretRules.IsValidName(name)) throw new ArgumentException("name must be a valid environment variable name");
+        if (SecretRules.ValueProblem(value) is { } problem) throw new ArgumentException(problem);
+        Validate(envName, description, delivery, scopes);
+
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            if (_entries.TryGetValue(name, out var existing))
+            {
+                existing.Seal(_key, value);
+                existing.UpdatedAt = now;
+                existing.RotatedAt = now;
+                Apply(existing, envName, description, delivery, scopes);
+            }
+            else
+            {
+                var entry = new Entry
+                {
+                    Name = name,
+                    EnvName = envName ?? name,
+                    Description = string.IsNullOrWhiteSpace(description) ? null : description,
+                    Delivery = delivery ?? SecretDelivery.Auto,
+                    Scopes = (scopes ?? [SecretPolicy.Local]).Distinct(StringComparer.Ordinal).ToList(),
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                };
+                entry.Seal(_key, value);
+                _entries[name] = entry;
+            }
+            SaveLocked();
+            var result = _entries[name].ToMetadata();
+            return result;
+        }
+    }
+
+    /// <summary>Changes metadata only. Null leaves a field as it is; the value is untouched.</summary>
+    public SecretMetadata? Update(string name, string? envName = null, string? description = null,
+        string? delivery = null, IReadOnlyList<string>? scopes = null)
+    {
+        Validate(envName, description, delivery, scopes);
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(name, out var entry)) return null;
+            Apply(entry, envName, description, delivery, scopes);
+            entry.UpdatedAt = _time.GetUtcNow();
+            SaveLocked();
+            var result = entry.ToMetadata();
+            return result;
+        }
+    }
+
+    public bool Delete(string name)
+    {
+        lock (_gate)
+        {
+            if (!_entries.Remove(name)) return false;
+            SaveLocked();
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The secrets <paramref name="connectionKey"/> may have, decrypted, as leases that expire at
+    /// <paramref name="expiresAt"/> — and records the delivery in <c>lastUsed</c> (SPEC §4.3).
+    /// The one path a value leaves the vault by.
+    /// </summary>
+    public IReadOnlyList<SecretLease> LeasesFor(string connectionKey, DateTimeOffset expiresAt)
+    {
+        lock (_gate)
+        {
+            var leases = new List<SecretLease>();
+            var now = _time.GetUtcNow();
+            foreach (var entry in _entries.Values.OrderBy(e => e.Name, StringComparer.Ordinal))
+            {
+                if (!SecretPolicy.Allows(entry.Scopes, connectionKey)) continue;
+                leases.Add(new SecretLease(entry.Name, entry.EnvName, entry.Open(_key), entry.Delivery, expiresAt));
+                entry.LastUsed[connectionKey] = now;
+            }
+            if (leases.Count > 0) TrySaveLocked();
+            return leases;
+        }
+    }
+
+    private static void Validate(string? envName, string? description, string? delivery, IReadOnlyList<string>? scopes)
+    {
+        if (envName is not null && !SecretRules.IsValidName(envName)) throw new ArgumentException("envName must be a valid environment variable name");
+        if (description is { Length: > SecretRules.MaxDescriptionChars }) throw new ArgumentException("description is too long");
+        if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
+        if (scopes is not null)
+        {
+            if (scopes.Count > SecretRules.MaxScopes) throw new ArgumentException("too many scopes");
+            foreach (var s in scopes)
+                if (!SecretPolicy.IsValidScope(s)) throw new ArgumentException("scopes must be 'local', 'hosts:*' or 'host:<connection key>'");
+        }
+    }
+
+    private static void Apply(Entry entry, string? envName, string? description, string? delivery, IReadOnlyList<string>? scopes)
+    {
+        if (envName is not null) entry.EnvName = envName;
+        if (description is not null) entry.Description = string.IsNullOrWhiteSpace(description) ? null : description;
+        if (delivery is not null) entry.Delivery = delivery;
+        if (scopes is not null) entry.Scopes = scopes.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private void Load()
+    {
+        if (!File.Exists(_path)) return;
+        var file = JsonSerializer.Deserialize<VaultFile>(File.ReadAllBytes(_path), Json)
+            ?? throw new InvalidDataException("vault file is empty");
+        if (file.Version != FormatVersion) throw new InvalidDataException($"vault format {file.Version} is not supported");
+        foreach (var entry in file.Secrets ?? [])
+            if (SecretRules.IsValidName(entry.Name)) _entries[entry.Name] = entry;
+    }
+
+    private void SaveLocked()
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new VaultFile { Version = FormatVersion, Protection = Protector.Kind, Secrets = [.. _entries.Values] }, Json);
+        SecretKeyProtectors.WriteAtomically(_path, bytes);
+    }
+
+    /// <summary>Bookkeeping only (<c>lastUsed</c>): a failed write must not fail the delivery it records.</summary>
+    private void TrySaveLocked()
+    {
+        try { SaveLocked(); }
+        catch (Exception ex) { ServerLog.Log($"[secrets] could not record last use: {ex.GetType().Name}"); }
+    }
+
+    private sealed class VaultFile
+    {
+        public int Version { get; set; }
+        public string? Protection { get; set; }
+        public List<Entry>? Secrets { get; set; }
+    }
+
+    /// <summary>One persisted secret. The value exists here only as ciphertext.</summary>
+    private sealed class Entry
+    {
+        public string Name { get; set; } = "";
+        public string EnvName { get; set; } = "";
+        public string? Description { get; set; }
+        public string Delivery { get; set; } = SecretDelivery.Auto;
+        public List<string> Scopes { get; set; } = [];
+        public DateTimeOffset CreatedAt { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
+        public DateTimeOffset? RotatedAt { get; set; }
+        public Dictionary<string, DateTimeOffset> LastUsed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public string Nonce { get; set; } = "";
+        public string Cipher { get; set; } = "";
+        public string Tag { get; set; } = "";
+        public int ValueLength { get; set; }
+
+        public void Seal(byte[] key, string value)
+        {
+            var plain = Encoding.UTF8.GetBytes(value);
+            try
+            {
+                var nonce = RandomNumberGenerator.GetBytes(AesGcm.NonceByteSizes.MaxSize);
+                var cipher = new byte[plain.Length];
+                var tag = new byte[AesGcm.TagByteSizes.MaxSize];
+                using var aes = new AesGcm(key, tag.Length);
+                aes.Encrypt(nonce, plain, cipher, tag, Encoding.UTF8.GetBytes(Name));
+                Nonce = Convert.ToBase64String(nonce);
+                Cipher = Convert.ToBase64String(cipher);
+                Tag = Convert.ToBase64String(tag);
+                ValueLength = value.Length;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+
+        public string Open(byte[] key)
+        {
+            var cipher = Convert.FromBase64String(Cipher);
+            var tag = Convert.FromBase64String(Tag);
+            var plain = new byte[cipher.Length];
+            try
+            {
+                using var aes = new AesGcm(key, tag.Length);
+                aes.Decrypt(Convert.FromBase64String(Nonce), cipher, tag, plain, Encoding.UTF8.GetBytes(Name));
+                return Encoding.UTF8.GetString(plain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+
+        public SecretMetadata ToMetadata() => new(Name, EnvName, Description, Delivery, Scopes.ToList(),
+            CreatedAt, UpdatedAt, RotatedAt, new Dictionary<string, DateTimeOffset>(LastUsed), ValueLength);
+    }
+}

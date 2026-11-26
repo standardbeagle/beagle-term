@@ -1,0 +1,54 @@
+namespace BeagleTerm.SessionServer.Secrets;
+
+/// <summary>
+/// The one decision of where a secret may go (SPEC §5.1, §6.1). Nothing else decides — not the GUI,
+/// not a remote daemon, not the frontend. It is keyed on a session's connection key, the transport
+/// identity the GUI's <c>TransportConfig.ConnectionKey</c> owns (<c>"local"</c> for this computer),
+/// and never re-derives a host from a URI.
+/// </summary>
+/// <remarks>
+/// A scope is one of:
+/// <list type="bullet">
+/// <item><c>local</c> — this computer's own daemon.</item>
+/// <item><c>host:&lt;connectionKey&gt;</c> — exactly one host, e.g. <c>host:beagle@buildhost3:22</c>.</item>
+/// <item><c>hosts:*</c> — every remote host the user connects to (not <c>local</c>; say both to mean both).</item>
+/// </list>
+/// Connection keys are compared case-insensitively: a host name is, and the key's other parts
+/// (user, distro) come from the GUI already normalised.
+/// </remarks>
+internal static class SecretPolicy
+{
+    public const string Local = "local";
+    public const string AllHosts = "hosts:*";
+    public const string HostPrefix = "host:";
+
+    /// <summary>The connection key the GUI uses for this computer's own daemon.</summary>
+    public const string LocalConnectionKey = "local";
+
+    public static bool IsValidScope(string? scope) =>
+        scope is Local or AllHosts
+        || (scope is not null && scope.StartsWith(HostPrefix, StringComparison.Ordinal)
+            && scope.Length > HostPrefix.Length && scope.Length <= 512 && !scope.Contains('\0'));
+
+    /// <summary>Whether a secret with <paramref name="scopes"/> may be delivered to <paramref name="connectionKey"/>.</summary>
+    public static bool Allows(IEnumerable<string> scopes, string? connectionKey)
+    {
+        if (string.IsNullOrEmpty(connectionKey)) return false;
+        var isLocal = string.Equals(connectionKey, LocalConnectionKey, StringComparison.OrdinalIgnoreCase);
+        foreach (var scope in scopes)
+        {
+            if (scope == Local) { if (isLocal) return true; continue; }
+            if (scope == AllHosts) { if (!isLocal) return true; continue; }
+            if (scope.StartsWith(HostPrefix, StringComparison.Ordinal)
+                && string.Equals(scope[HostPrefix.Length..], connectionKey, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>The scope that names exactly one host.</summary>
+    public static string ForHost(string connectionKey) =>
+        string.Equals(connectionKey, LocalConnectionKey, StringComparison.OrdinalIgnoreCase)
+            ? Local
+            : HostPrefix + connectionKey;
+}

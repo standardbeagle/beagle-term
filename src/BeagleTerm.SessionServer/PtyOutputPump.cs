@@ -467,8 +467,57 @@ internal sealed class PtyOutputPump
         long seq;
         lock (_lock)
         {
-            _ring.Append(buffer.AsSpan(0, count));
+            // Secrets this daemon holds are replaced before the ring, the screen and any transcript
+            // see the bytes (docs/design/secrets/SPEC.md §7.1). With nothing held this is one
+            // reference read and the chunk passes through untouched.
+            ReadOnlySpan<byte> bytes = buffer.AsSpan(0, count);
+            var redaction = Secrets.SecretLeaseCache.Process.Redaction;
+            if (!redaction.IsEmpty || _redactor.HasHeld)
+            {
+                bytes = _redactor.Process(redaction, bytes);
+                if (_redactor.HasHeld) ScheduleRedactorFlushLocked();
+                if (bytes.Length == 0) return _ring.NewestSeq;
+            }
+            AppendLocked(bytes);
             seq = _ring.NewestSeq;
+        }
+        // Stamped AFTER the feed: the activity classifier caches its screen read against this value,
+        // so a stamp that led the feed let a poll in between pair the new time with the old screen
+        // and keep that wrong verdict until the next chunk.
+        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+        return seq;
+    }
+
+    private readonly Secrets.SecretRedactor _redactor = new();
+    private Timer? _redactorFlush;
+
+    /// <summary>
+    /// A held tail (the possible start of a secret) is released if no next chunk arrives soon: an echo
+    /// that happens to begin like a value must not sit unseen. Under <see cref="_lock"/>.
+    /// </summary>
+    private void ScheduleRedactorFlushLocked()
+    {
+        _redactorFlush ??= new Timer(_ => FlushRedactor(), null, Timeout.Infinite, Timeout.Infinite);
+        _redactorFlush.Change(150, Timeout.Infinite);
+    }
+
+    private void FlushRedactor()
+    {
+        lock (_lock)
+        {
+            if (!_redactor.HasHeld) return;
+            var bytes = _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction);
+            if (bytes.Length > 0) AppendLocked(bytes);
+        }
+        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+        _ = DeliverAsync();
+    }
+
+    /// <summary>One chunk into the ring and (in screen mode) the emulator. Under <see cref="_lock"/>.</summary>
+    private void AppendLocked(ReadOnlySpan<byte> bytes)
+    {
+        {
+            _ring.Append(bytes);
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
             //
@@ -480,13 +529,8 @@ internal sealed class PtyOutputPump
             // emulator's bulk ASCII path, ~40-90 MB/s after). If live throughput is ever capped here
             // again, measure the delivery path beside it before decoupling — the snapshot contract
             // is the cost of doing so.
-            if (_hasScreen) _screen.Feed(buffer.AsSpan(0, count));
+            if (_hasScreen) _screen.Feed(bytes);
         }
-        // Stamped AFTER the feed: the activity classifier caches its screen read against this value,
-        // so a stamp that led the feed let a poll in between pair the new time with the old screen
-        // and keep that wrong verdict until the next chunk.
-        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
-        return seq;
     }
 
     /// <summary>

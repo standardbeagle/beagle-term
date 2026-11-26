@@ -72,10 +72,21 @@ still the source of truth — but **the local one**, the daemon on the user's ow
 daemon is the source of truth for that host's sessions; it is not trusted to keep the user's keys,
 and it never stores one.
 
-Why the local daemon and not the GUI: the vault must answer a remote daemon's request while the GUI
-is reloading or gone (a long-running job that asks for a token at minute 40, §5.3), and the local
-daemon is what outlives the GUI. Why not each remote daemon: that is the N-copies problem this
-exists to remove.
+Why the local daemon and not the GUI: the vault must outlive the GUI, and the local daemon is what
+outlives it. Why not each remote daemon: that is the N-copies problem this exists to remove.
+
+**The carrier is the GUI backend (as built).** The bridges to remote daemons (`WorkspaceConnection`,
+`WslConnection`) live in the GUI backend, not in the local daemon, so a lease travels
+local daemon → GUI backend (`App/Secrets/SecretBroker`) → remote daemon. The broker decides nothing:
+it asks the vault `secret.leasesFor {connectionKey}` (policy applied there) and forwards the answer
+as `secret.lease`. The consequence: while the GUI is gone nothing is renewed, and a remote host
+lives on what it holds until the lease expires. That is the intended "ownership is not lifetime"
+behaviour, and it means an on-request fetch at minute 40 of a GUI-less job (§5.3) waits for phase 2.
+
+**Same-uid is inside the boundary.** The local daemon's socket is owner-only, which is the whole
+of its authentication — any process running as the user, an agent included, can call
+`secret.leasesFor`. That is no wider than the vault key file (or the DPAPI scope) already is; it is
+stated so nobody mistakes the vault for protection against the user's own processes.
 
 New code: `BeagleTerm.SessionServer/Secrets/` — `SecretVault` (storage), `SecretPolicy` (who may
 have what), `SecretRpcHandler` (`secret.*`), plus `SecretLeaseCache` on the remote side (§5.2).
@@ -125,13 +136,20 @@ remote daemon, not the frontend.
 
 ### 5.2 The lease
 
-When a session that is allowed a secret needs it, the local daemon sends the value to that host's
-daemon over the existing bridge as a **lease**:
+When a bridge to a host comes up, the GUI backend gets the leases that host may have from the local
+daemon and sends them over that bridge (§4.1):
 
 ```
-secret.lease { name, envName, value, leaseId, expiresAt }      local daemon -> remote daemon
-secret.revoke { names[] | all }                                local daemon -> remote daemon
+secret.leasesFor { connectionKey, leaseSeconds? } -> { leases[] }   GUI backend -> local daemon
+secret.lease { leases[{name, envName, value, delivery, expiresAt}], replace }
+                                                                    GUI backend -> remote daemon
+secret.revoke { names[] | all }                                     GUI backend -> remote daemon
+secret.status -> { hasVault, held[{name, envName, delivery, expiresAt}] }   any daemon, no values
 ```
+
+Every send is the host's whole answer (`replace: true`), so a narrowed scope or a delete is
+forgotten by the same message that renews the rest; the broker re-sends to every connected host
+after each vault change and every 4h. The local daemon leases its own `local` secrets to itself.
 
 The remote daemon keeps it in `SecretLeaseCache` — memory only, pinned (no swap where the OS
 allows it), zeroed on expiry. Leases expire (default 12h, per-secret setting) and are renewed while
@@ -352,6 +370,14 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    delivery to new terminals on local, WSL and SSH, including ps-bash's secret overlay and
    `ApplyTo` hook (§5.4); leases with expiry; consent prompts in the
    Inbox; output redaction; the leak tests. This alone delivers "enter once, use everywhere".
+
+   **Built so far (1a):** the vault (DPAPI on Windows; an owner-only key file elsewhere, shown as
+   such), `secret.*`, the lease cache, the broker, injection into every PTY terminal
+   (`PtyEnvironment.Build`, both id-spaces), output redaction in `PtyOutputPump`, and Settings →
+   Secrets. **Not yet:** commands run in the command bar's runspace do not see secrets (that is the
+   ps-bash overlay, §5.4, a cross-repo change); pipe processes (`/claude`) get none, which matches
+   the recommendation to exclude agents; no consent prompt (a secret goes wherever its scope says);
+   no history scrubbing (§7.2); no Keychain / libsecret.
 2. **On-request delivery.** `beaglectl secret get/run`, `Get-BeagleSecret` and the `secret:`
    drive, the git credential helper and askpass, the ticket-by-lease change, rotation's
    "still running" list.

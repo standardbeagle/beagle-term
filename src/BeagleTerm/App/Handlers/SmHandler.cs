@@ -80,7 +80,15 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
-        Action<ISessionBridge, string?> wire = (bridge, sessionManagerId) => WireIfNeeded(bridge, sessionManagerId);
+        Action<ISessionBridge, string?> wire = (bridge, sessionManagerId) =>
+        {
+            WireIfNeeded(bridge, sessionManagerId);
+            // Every connect, reconnect and re-acquired bridge passes here with its session manager
+            // already registered, so this is where a host learns its secrets (SecretBroker).
+            if (BridgeConnected is { } connected && sessionManagerId is not null
+                && _registry.TryGet(sessionManagerId, out var config))
+                connected(bridge, config);
+        };
         _pipeline = new BridgeRequestPipeline(routes, wire, nameof(SmHandler));
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
         _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
@@ -450,6 +458,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// is known so that DESIGN-1a correlation tuple injection fires on every notification.
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge) => _notificationRouter.WireIfNeeded(bridge, sessionManagerId: null);
+
+    /// <summary>
+    /// Told of every bridge a session manager is served by, with its config, once it is wired
+    /// (docs/design/secrets/SPEC.md §5.2 — the secret broker). Set once, at composition.
+    /// </summary>
+    public Action<ISessionBridge, TransportConfig>? BridgeConnected { get; set; }
 
     /// <summary>How many bridges this handler forwards notifications from (diagnostics).</summary>
     internal int WiredBridgeCount => _notificationRouter.WiredBridgeCount;
