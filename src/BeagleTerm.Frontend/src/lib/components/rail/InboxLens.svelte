@@ -173,7 +173,8 @@
   function kindIconOf(entry: InboxEntry): RailIconName {
     const it = entry.item;
     switch (it.kind) {
-      case 'thread': {
+      case 'thread':
+      case 'outcome': {
         const n = it.node;
         if (n.kind === 'agent') return 'agent';
         if (n.kind === 'task') return 'task';

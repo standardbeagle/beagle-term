@@ -10,6 +10,7 @@
 import { connectionStore } from '$lib/stores/connection.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
+import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { performHostAct } from './connection-summary';
@@ -34,6 +35,8 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
     case 'open':
     case 'go-terminal':
     case 'answer-in-chat':
+      // An ended turn's row is read by being opened.
+      if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
       if (!ctx.stay) ctx.focusWork?.();
       return;

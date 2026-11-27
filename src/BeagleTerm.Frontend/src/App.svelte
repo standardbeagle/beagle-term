@@ -8,6 +8,7 @@
   // Self-starting: records process:message (beaglectl msg send) for the window's processes.
   import '$lib/stores/process-messages.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
+  import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
   import { createBrowserOpen, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { request } from '$lib/stores/rpc';
@@ -531,7 +532,13 @@
       locate: (id) => desktopStore.locateDaemonProcess(id),
       request: attentionStore.request,
       clear: attentionStore.clear,
-      subscribe: processActivity.subscribe
+      subscribe: processActivity.subscribe,
+      outcomes: turnOutcomes,
+      watching: (id) => {
+        const pane = desktopStore.locateDaemonProcessPane(id);
+        if (!pane || !document.hasFocus() || desktopStore.activeDesktopId !== pane.desktopId) return false;
+        return desktopStore.desktops.find((d) => d.id === pane.desktopId)?.foregroundProcessId === pane.processId;
+      }
     });
     terminalAttention.start();
     // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when

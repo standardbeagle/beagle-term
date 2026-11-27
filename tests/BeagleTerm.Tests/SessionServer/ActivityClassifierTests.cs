@@ -585,6 +585,27 @@ public class ActivityClassifierTests
     }
 
     [Fact]
+    public void AReplyEndingOnAQuestion_SaysTheQuestion_NotItsFirstLine()
+    {
+        var screen = """
+            ● Committed as 1d83545 and all tests pass.
+              The tablet deploy is the next step.
+
+              Want me to push it to the tablet now?
+
+            ✻ Cooked for 2m 51s
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ? for shortcuts
+            """;
+        var verdict = Decide("claude", screen, TimeSpan.FromSeconds(10));
+        Assert.Equal(ActivityClassifier.Idle, verdict.State);
+        Assert.Equal("Want me to push it to the tablet now?", verdict.Evidence);
+    }
+
+    [Fact]
     public void APermissionPrompt_KeepsItsOwnQuestion_BesideTheLooseRule()
         => Assert.Equal("Do you want to proceed?", Decide("claude", ClaudePrompt, Quiet).Evidence);
 }

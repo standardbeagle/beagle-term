@@ -4,8 +4,8 @@
  * cursor `Ctrl+Alt+J` and the pulse walk from. Kept here, not in a component, so it survives the
  * rail being collapsed or on another lens (§2.4).
  *
- * Read-only in 2a: nothing writes a mark, nothing is settled or snoozed (2b). To review holds
- * interruptions and notices only.
+ * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
+ * (`turn-outcomes.svelte.ts`), which opening settles.
  */
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
@@ -15,6 +15,7 @@ import { interruptions } from './interruptions.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { railClock, railGraph } from './rail.svelte';
+import { turnOutcomes } from './turn-outcomes.svelte';
 import {
   buildInbox,
   eligibleOf,
@@ -69,6 +70,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     hosts,
     unowned,
     daemonStops,
+    outcomes: turnOutcomes.all,
     returnedAt,
     now: railClock.now
   };

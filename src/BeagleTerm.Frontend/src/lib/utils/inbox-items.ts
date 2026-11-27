@@ -3,9 +3,9 @@
  * the store (`inbox.svelte.ts`) hands it the open desktops' nodes, the questions the backend is
  * asking, the hosts and the interruptions no node claimed, and gets back three ordered sections.
  *
- * Phase 2a is read-only. Nothing here writes a mark: an ended turn files no row yet (2b-ii), a
- * row cannot be settled or snoozed (2b-i / 2b-ii), so "eligible" is "blocked". To review holds
- * only interruptions and notices until 2b.
+ * Phase 2a is read-only: a row cannot be snoozed (2b-ii), so "eligible" is "blocked". To review
+ * holds interruptions, notices, and ended turns (`turn-outcomes.svelte.ts`): an agent terminal
+ * that finished, or finished on a question, while nobody was reading it. Opening one settles it.
  *
  * One fact, one row:
  *   - a node an interruption overrides is that node's row, never a second "lost" row beside it;
@@ -29,13 +29,14 @@ export type InboxItem =
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
-  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[] };
+  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[] }
+  | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode };
 
 export type InboxSection = 'needs' | 'review' | 'working';
 
 /** What a card's or row's one button does. Answering is never one of them in 2a (§3.6). */
 export type InboxAct =
-  | { act: 'open'; ref: ActivateRef }
+  | { act: 'open'; ref: ActivateRef; /** An ended turn's row, which opening it reads (`turn-outcomes`). */ settles?: string }
   | { act: 'go-terminal'; ref: ActivateRef }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
@@ -126,6 +127,19 @@ export interface InboxHost {
   inUse: boolean;
 }
 
+/** An agent terminal's ended turn (`TurnOutcome`), as the Inbox reads it. */
+export interface InboxOutcome {
+  daemonProcessId: string;
+  desktopId: string;
+  kind: 'finished' | 'asked';
+  about: string | null;
+  said: string | null;
+  at: number;
+}
+
+/** The longest reply line a review row carries; the rest is in the terminal. */
+const OUTCOME_SAID_MAX = 140;
+
 export interface InboxSources {
   /** Open desktops, in the user's order. */
   desktops: readonly InboxDesktop[];
@@ -139,6 +153,8 @@ export interface InboxSources {
   hosts: readonly InboxHost[];
   unowned: readonly InboxUnowned[];
   daemonStops: readonly InboxDaemonStop[];
+  /** Ended agent turns nobody has opened yet (`turn-outcomes.svelte.ts`). */
+  outcomes?: readonly InboxOutcome[];
   /** When a review row first appeared: its order key, set once (§3.2). */
   returnedAt(key: string, fallback: number): number;
   now: number;
@@ -291,6 +307,35 @@ export function buildInbox(src: InboxSources): InboxLists {
         });
       }
     }
+  }
+
+  // --- Ended turns: an agent that finished, or finished on a question, unread -------------------
+
+  const desktopById = new Map(src.desktops.map((d) => [d.id, d]));
+  for (const o of src.outcomes ?? []) {
+    const d = desktopById.get(o.desktopId);
+    if (!d) continue;
+    const node = src.nodesOf(d.id).find(
+      (n) => (n.kind === 'process' || n.kind === 'terminal') && n.activityId === o.daemonProcessId);
+    // Gone from its desktop, or already back to work / asking (listed above as itself).
+    if (!node || node.status === 'needs' || node.status === 'working' || node.status === 'disconnected') continue;
+    const key = `outcome:${o.daemonProcessId}`;
+    const host = node.hostKey && node.hostKey !== 'local' ? labelOf(node.hostKey, node.hostLabel) : null;
+    const said = o.said && o.said.length > OUTCOME_SAID_MAX ? `${o.said.slice(0, OUTCOME_SAID_MAX - 1)}…` : o.said;
+    const open: InboxAct = { act: 'open', ref: node.activate, settles: o.daemonProcessId };
+    review.push({
+      key,
+      item: { kind: 'outcome', key, daemonProcessId: o.daemonProcessId, outcome: o.kind, node },
+      section: 'review',
+      title: o.about ? `${node.title} (${o.about})` : node.title,
+      // A question is the user's move even though nothing blocks: it takes the needs orb.
+      orb: o.kind === 'asked' ? 'needs' : 'done',
+      phrases: [o.kind === 'asked' ? 'asked' : 'finished', ...(said ? [said] : [])],
+      where: [d.name, ...(host ? [host] : [])],
+      since: o.at,
+      act: open,
+      open
+    });
   }
 
   // --- Requests (§3.6): each has a dialog, which is the only place it is answered -----------------

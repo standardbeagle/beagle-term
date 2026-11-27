@@ -11,6 +11,7 @@
  */
 import type { ProcessActivity, ProcessActivityListener, ProcessNotification } from './process-activity.svelte';
 import type { AttentionOptions } from './attention.svelte';
+import { outcomeKindOf, type TurnOutcome } from './turn-outcomes.svelte';
 import { attentionReason } from '$lib/utils/attention-message';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 
@@ -28,6 +29,13 @@ export interface ProcessAttentionDeps {
   clear(desktopId: string, source: string): void;
   subscribe(listener: ProcessActivityListener): () => void;
   now?: () => number;
+  /** The Inbox's record of an ended turn (`turn-outcomes.svelte.ts`), which outlives the tab's light. */
+  outcomes?: {
+    file(outcome: TurnOutcome): void;
+    retract(daemonProcessId: string): void;
+  };
+  /** The user is looking at this process right now: its ended turn was read off the screen. */
+  watching?(daemonProcessId: string): boolean;
 }
 
 /**
@@ -64,6 +72,9 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     else if (!next) titles.delete(id);
     if (state !== 'needs-input') lower(id);
 
+    // A new turn, or a question it is blocked on, supersedes the outcome of the last one.
+    if (state === 'working' || state === 'needs-input') deps.outcomes?.retract(id);
+
     if (state === 'working') {
       if (!workingSince.has(id)) workingSince.set(id, now());
       return;
@@ -86,6 +97,16 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     if (state === 'idle' && began !== undefined && now() - began >= MIN_TURN_MS) {
       const where = deps.locate(id);
       if (!where) return;
+      const said = next?.evidence?.trim() || null;
+      if (!deps.watching?.(id)) deps.outcomes?.file({
+        daemonProcessId: id,
+        desktopId: where.desktopId,
+        kind: outcomeKindOf(said),
+        label: where.label,
+        about: about(id, where.label),
+        said,
+        at: now()
+      });
       // Non-durable: looking at it is the only acknowledgement "it finished" ever gets. The evidence
       // of an idle agent is the first line of its last reply — what it finished WITH.
       deps.request(where.desktopId, `process-done:${id}`,

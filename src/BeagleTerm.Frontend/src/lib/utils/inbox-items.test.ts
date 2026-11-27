@@ -362,3 +362,41 @@ describe('eligibility and the cursor', () => {
     expect(nextEligible(buildInbox(sources()), null)).toBeUndefined();
   });
 });
+
+describe('ended turns in To review', () => {
+  const claude = (over: Partial<RailNode> = {}) =>
+    node({ key: 'process:p1', kind: 'process', title: 'claude', activityId: 'dp-1', ...over } as Partial<RailNode> & { key: string; kind: 'process' });
+  const outcome = (over: Partial<NonNullable<InboxSources['outcomes']>[number]> = {}) => ({
+    daemonProcessId: 'dp-1', desktopId: 'd1', kind: 'finished' as const, about: null, said: 'Done. All 14 tests pass.', at: NOW - 5_000, ...over
+  });
+
+  it('lists a finished agent with what it said, and opening it settles it', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome()] }));
+    expect(lists.review).toHaveLength(1);
+    const e = lists.review[0];
+    expect(e.title).toBe('claude');
+    expect(e.orb).toBe('done');
+    expect(e.phrases).toEqual(['finished', 'Done. All 14 tests pass.']);
+    expect(e.where).toEqual(['api-server']);
+    expect(e.open).toEqual({ act: 'open', ref: claude().activate, settles: 'dp-1' });
+    // Read, not blocked: it never counts toward the pulse.
+    expect(eligibleOf(lists)).toEqual([]);
+  });
+
+  it('says asked, with the needs orb, when the turn ended on a question', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude()] },
+      outcomes: [outcome({ kind: 'asked', said: 'Want me to push it?', about: 'Inbox views' })]
+    }));
+    expect(lists.review[0].title).toBe('claude (Inbox views)');
+    expect(lists.review[0].orb).toBe('needs');
+    expect(lists.review[0].phrases).toEqual(['asked', 'Want me to push it?']);
+  });
+
+  it('drops an outcome whose terminal is gone, or is working or asking again', () => {
+    expect(buildInbox(sources({ nodes: { d1: [] }, outcomes: [outcome()] })).review).toEqual([]);
+    expect(buildInbox(sources({ nodes: { d1: [claude({ status: 'working' })] }, outcomes: [outcome()] })).review).toEqual([]);
+    expect(buildInbox(sources({ nodes: { d1: [claude({ status: 'needs' })] }, outcomes: [outcome()] })).review).toEqual([]);
+    expect(buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome({ desktopId: 'gone' })] })).review).toEqual([]);
+  });
+});

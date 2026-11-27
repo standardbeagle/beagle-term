@@ -291,7 +291,11 @@ internal static class ActivityClassifier
     private static string QuestionText(Match m) =>
         (m.Groups.Count > 1 && m.Groups[1].Success ? m.Groups[1].Value : m.Value).Trim();
 
-    /// <summary>The first line of the agent's last message above its input box, or null.</summary>
+    /// <summary>
+    /// What the agent's last message above its input box ended with: its closing question when the
+    /// message ends on one ("Want me to commit it?" — the user's move, though no dialog is up), else
+    /// its first line. Null when there is no message.
+    /// </summary>
     private static string? LastReply(string program, string[] live, int chromeFrom)
     {
         if (!ReplyMarkers.TryGetValue(program, out var marker)) return null;
@@ -300,11 +304,30 @@ internal static class ActivityClassifier
         if (end < 0) end = live.Length;
         for (var i = end - 1; i >= 0; i--)
         {
-            if (marker.Match(live[i]) is { Success: true } m)
-                return OscSignals.Clean(m.Groups[1].Value, OscSignals.MaxTextChars) is { Length: > 0 } said ? said : null;
+            if (marker.Match(live[i]) is not { Success: true } m) continue;
+            var closing = ClosingQuestion(live, i + 1, end);
+            return OscSignals.Clean(closing ?? m.Groups[1].Value, OscSignals.MaxTextChars) is { Length: > 0 } said ? said : null;
         }
         return null;
     }
+
+    /// <summary>
+    /// The message's last line of text (rows <paramref name="from"/>..<paramref name="end"/>, after its
+    /// bullet) when it is a question. The turn's own footer ("✻ Worked for 2m") is not the message.
+    /// </summary>
+    private static string? ClosingQuestion(string[] live, int from, int end)
+    {
+        for (var j = end - 1; j >= from; j--)
+        {
+            var line = live[j].Trim();
+            if (line.Length == 0 || TurnFooter.IsMatch(line)) continue;
+            return line.EndsWith('?') ? line : null;
+        }
+        return null;
+    }
+
+    /// <summary>Claude Code's line under a finished turn: "✻ Cooked for 2m 51s", "※ recap: …".</summary>
+    private static readonly Regex TurnFooter = R(@"^[✻✽✶✳✢·※]\s");
 
     private static int LastIndex(string[] lines, Func<string, bool> predicate)
     {

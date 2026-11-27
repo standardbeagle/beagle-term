@@ -150,3 +150,57 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
     expect(clear).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1');
   });
 });
+
+describe('ended turns for the Inbox', () => {
+  const file = vi.fn();
+  const retract = vi.fn();
+  let watched = false;
+
+  function makeWithOutcomes() {
+    const watcher = createProcessAttention({
+      locate: (id) => where.get(id),
+      request,
+      clear,
+      subscribe: (l) => {
+        listener = l;
+        return () => { listener = {}; };
+      },
+      now: () => clock,
+      outcomes: { file, retract },
+      watching: () => watched
+    });
+    watcher.start();
+    return watcher;
+  }
+
+  beforeEach(() => {
+    file.mockClear();
+    retract.mockClear();
+    watched = false;
+  });
+
+  it('files a finished turn, and a question it ended on as asked', () => {
+    makeWithOutcomes();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle', evidence: 'Want me to push it?' });
+    expect(file).toHaveBeenCalledExactlyOnceWith({
+      daemonProcessId: 'dp-1', desktopId: 'd2', kind: 'asked', label: 'claude', about: null,
+      said: 'Want me to push it?', at: MIN_TURN_MS
+    });
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle', evidence: 'Done.' });
+    expect(file.mock.calls[1][0].kind).toBe('finished');
+  });
+
+  it('retracts it when the next turn starts, and files nothing the user watched end', () => {
+    makeWithOutcomes();
+    act('dp-1', { state: 'working' });
+    expect(retract).toHaveBeenCalledWith('dp-1');
+    watched = true;
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle', evidence: 'Done.' });
+    expect(file).not.toHaveBeenCalled();
+  });
+});
