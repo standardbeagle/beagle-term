@@ -10,6 +10,7 @@
    * that module: the three agent chats and the widget panels each grew their own notion of
    * busy/stale/stuck before it existed, and they disagreed.
    */
+  import { processTitle } from '$lib/stores/process-title';
   import type { DesktopProcess } from '$lib/types/desktop';
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { isBlockedBy } from '$lib/utils/rail-nodes';
@@ -66,6 +67,9 @@
     clearLabel = 'Close',
     chat
   }: Props = $props();
+
+  /** The one process-name rule: a shell named only after its host shows the host's name now. */
+  const displayName = $derived(processTitle(process));
 
   // A chat's ring can turn stalled with time, so hold the clock while it is mid-turn.
   $effect(() => {
@@ -195,7 +199,7 @@
   };
 
   const title = $derived(
-    `${process.name}${process.command && process.type !== 'agent' ? ` — ${process.command}` : ''}` +
+    `${displayName}${process.command && process.type !== 'agent' ? ` — ${process.command}` : ''}` +
       `\n${ACTIVITY_STATE_LABEL[state]}` +
       (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
       (suspended ? ' — suspended (Ctrl+Z); restore to resume' : '') +
@@ -240,7 +244,7 @@
 
   {#if !collapsed}
     <span class="dock-body">
-      <span class="dock-name">{process.name}</span>
+      <span class="dock-name">{displayName}</span>
       {#if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>
@@ -275,7 +279,7 @@
       class="dock-restore"
       class:suspended
       title={suspended ? 'Resume (fg) and restore to desktop' : 'Restore to desktop'}
-      aria-label={suspended ? `Resume ${process.name}` : `Restore ${process.name} to desktop`}
+      aria-label={suspended ? `Resume ${displayName}` : `Restore ${displayName} to desktop`}
       onclick={(e) => {
         e.stopPropagation();
         onRestore();
@@ -287,7 +291,7 @@
         class="dock-clear"
         data-testid="dock-clear"
         title={clearLabel}
-        aria-label={`${clearLabel}: ${process.name}`}
+        aria-label={`${clearLabel}: ${displayName}`}
         onclick={(e) => {
           e.stopPropagation();
           onClear();
@@ -302,7 +306,7 @@
       class:error={progressState === 'error'}
       class:indeterminate={progressState === 'indeterminate' || progress === undefined}
       role="progressbar"
-      aria-label={`${process.name} progress`}
+      aria-label={`${displayName} progress`}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={progress}
@@ -340,7 +344,7 @@
     {/if}
   {/if}
 
-  <span class="sr-only" role="status">{process.name}: {ACTIVITY_STATE_LABEL[state]}</span>
+  <span class="sr-only" role="status">{displayName}: {ACTIVITY_STATE_LABEL[state]}</span>
 </div>
 
 <style>

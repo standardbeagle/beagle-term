@@ -18,25 +18,14 @@ import {
   connectionStore,
   formatFailureReason,
   processConnectionKey,
-  LOCAL_CONNECTION_KEY,
   type ConnectionFailureReason,
   type ConnectionStateName
 } from '$lib/stores/connection.svelte';
 
 // --- Names ---------------------------------------------------------------------------------------
 
-/**
- * The host as a person names it. The backend's label when there is one; else the host part of an
- * SSH key (`user@host:22` → `host`), the distro of a WSL key, and "This PC" for local.
- */
-export function hostLabelOf(key: string, label?: string | null): string {
-  if (key === LOCAL_CONNECTION_KEY) return 'This PC';
-  if (label) return label;
-  const ssh = key.match(/^[^@]*@(.+?)(?::\d+)?$/);
-  if (ssh) return ssh[1];
-  if (key === 'default') return 'WSL';
-  return key;
-}
+import { hostLabelOf } from './host-name';
+export { hostLabelOf };
 
 // --- Sentences -----------------------------------------------------------------------------------
 
@@ -181,6 +170,8 @@ export interface StripHost {
   label: string;
   /** Undefined for a host nothing has reported on (local, before any event): counted as up. */
   state: ConnectionStateName | undefined;
+  /** Sessions on this host still being brought back after a loss (host-recovery.svelte.ts). */
+  recovering?: number;
 }
 
 const SEVERITY: Record<ConnectionStateName, number> = { connected: 0, connecting: 1, reconnecting: 2, disconnected: 3, failed: 4 };
@@ -196,16 +187,36 @@ const STATE_WORD: Record<ConnectionStateName, string> = {
  * One phrase with nothing wrong ("4 hosts connected": one fact, no separator); the worst host and
  * its state otherwise (["prod-db", "reconnecting"]).
  */
-export function stripSummary(hosts: readonly StripHost[]): { phrases: string[]; worst: StripHost | null } {
+export function stripSummary(hosts: readonly StripHost[]): {
+  phrases: string[];
+  worst: StripHost | null;
+  /** A connected host whose sessions are still coming back, when no host is worse off. */
+  restoring: StripHost | null;
+} {
   let worst: StripHost | null = null;
+  let restoring: StripHost | null = null;
   for (const h of hosts) {
     const s = h.state ?? 'connected';
-    if (s === 'connected') continue;
+    if (s === 'connected') {
+      if ((h.recovering ?? 0) > (restoring?.recovering ?? 0)) restoring = h;
+      continue;
+    }
     if (!worst || SEVERITY[s] > SEVERITY[worst.state ?? 'connected']) worst = h;
   }
-  if (worst) return { phrases: [worst.label, STATE_WORD[worst.state!]], worst };
+  const sessions = (n: number) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
+  if (worst) {
+    // The sessions waiting on it are the reason the state matters: "buildhost2 · reconnecting ·
+    // 6 sessions waiting" says what comes back when it does.
+    const waiting = worst.recovering ?? 0;
+    return {
+      phrases: [worst.label, STATE_WORD[worst.state!], ...(waiting > 0 ? [`${sessions(waiting)} waiting`] : [])],
+      worst,
+      restoring: null
+    };
+  }
+  if (restoring) return { phrases: [restoring.label, `restoring ${sessions(restoring.recovering!)}`], worst: null, restoring };
   const n = hosts.length;
-  return { phrases: [`${n} ${n === 1 ? 'host' : 'hosts'} connected`], worst: null };
+  return { phrases: [`${n} ${n === 1 ? 'host' : 'hosts'} connected`], worst: null, restoring: null };
 }
 
 // --- The reconnect act ---------------------------------------------------------------------------

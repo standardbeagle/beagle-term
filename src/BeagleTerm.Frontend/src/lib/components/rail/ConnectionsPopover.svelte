@@ -13,6 +13,7 @@
   import type { HostRow } from '$lib/utils/host-rows';
   import StateOrb, { type OrbState } from './StateOrb.svelte';
   import RailIcon from './rail-icons.svelte';
+  import { hostNames, hostRename, MAX_HOST_NAME } from '$lib/stores/host-names.svelte';
 
   interface Props {
     rows: HostRow[];
@@ -71,6 +72,41 @@
     });
   });
 
+  /**
+   * Renaming a host: the user's own name for it, kept across restarts and used everywhere the
+   * host is named (`hostNames`). A blank name gives the host back its own name.
+   */
+  let renamingKey = $state<string | null>(null);
+  let draft = $state('');
+  function startRename(row: HostRow) {
+    renamingKey = row.key;
+    draft = hostRename(row.key) ?? row.label;
+    void tick().then(() => {
+      const input = popEl?.querySelector<HTMLInputElement>('[data-testid="host-rename-input"]');
+      input?.focus();
+      input?.select();
+    });
+  }
+  function commitRename() {
+    if (renamingKey === null) return;
+    const key = renamingKey;
+    renamingKey = null;
+    hostNames.rename(key, draft);
+    actedKey = key;
+  }
+  function onRenameKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitRename();
+    } else if (e.key === 'Escape') {
+      // Cancels the rename, not the popover.
+      e.preventDefault();
+      e.stopPropagation();
+      actedKey = renamingKey;
+      renamingKey = null;
+    }
+  }
+
   onMount(() => {
     void tick().then(() => popEl?.querySelector<HTMLElement>('button:not([disabled])')?.focus());
     const outside = (e: PointerEvent) => {
@@ -100,12 +136,34 @@
     <div class="hrow" data-testid="host-row" data-connection-key={row.key} data-state={row.state}>
       <span class="lead"><StateOrb state={orbOf(row)} /></span>
       <span class="tx">
-        <span class="t">{row.label}</span>
+        {#if renamingKey === row.key}
+          <input
+            class="rename"
+            data-testid="host-rename-input"
+            aria-label={`Name for ${row.key}`}
+            placeholder="Its own name"
+            maxlength={MAX_HOST_NAME}
+            bind:value={draft}
+            onkeydown={onRenameKeydown}
+            onblur={commitRename}
+          />
+        {:else}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <span class="t" title={row.key === 'local' ? row.label : row.key} ondblclick={() => startRename(row)}>{row.label}</span>
+        {/if}
         <span class="mm">
           {#each row.phrases as p, i (i)}<span class="ph">{p}</span>{/each}
           {#if row.status}<span class="ph" data-testid="host-status">{row.status}</span>{/if}
         </span>
       </span>
+      <button
+        type="button"
+        class="add"
+        data-testid="host-rename"
+        aria-label={`Rename ${row.label}`}
+        title={hostRename(row.key) ? `Rename ${row.label} (clear the name to go back to ${row.key})` : `Rename ${row.label}`}
+        onclick={() => startRename(row)}
+      ><RailIcon name="pencil" size={12} /></button>
       {#each row.acts as a (a.act)}
         <button
           type="button"
@@ -132,6 +190,18 @@
 </div>
 
 <style>
+  .rename {
+    width: 100%;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    background: var(--bg-primary, transparent);
+    border: 1px solid var(--accent, currentColor);
+    border-radius: 3px;
+    padding: 0 4px;
+    box-sizing: border-box;
+  }
+
   .pop {
     position: fixed;
     z-index: 10000;

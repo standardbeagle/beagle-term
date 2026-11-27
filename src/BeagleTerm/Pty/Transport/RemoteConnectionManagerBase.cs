@@ -700,12 +700,51 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         inFlight.TryAdd(inProgressCts, 0);
         try
         {
+            if (await TryJoinReconnectAsync(key, config, inProgressCts.Token).ConfigureAwait(false) is { } joined)
+                return joined;
             return await ConnectUnderLockAsync(key, config, inProgressCts, ct, progress).ConfigureAwait(false);
         }
         finally
         {
             inFlight.TryRemove(inProgressCts, out _);
         }
+    }
+
+    /// <summary>
+    /// A host in its reconnect loop is already being brought back. A connect that arrives during
+    /// the backoff used to take the free connect lock and run its own bootstrap — and with six
+    /// sessions on the host, six requests queued on the lock each re-ran it after the previous
+    /// one failed, probing and deploying the host over and over beside the loop. Instead the
+    /// caller waits for the loop's next attempt: when it publishes, the caller gets that
+    /// connection; when it fails, the caller gets that failure (the host is down — a bootstrap of
+    /// its own would have failed the same way). A loop that is finishing, or ends without a
+    /// connection (cancelled, superseded), is not joined: the caller connects as before, which is
+    /// also what keeps an explicit "connect" working after the user cancels a reconnect.
+    /// </summary>
+    /// <returns>The loop's connection, or null when there is no loop to join.</returns>
+    private async Task<TConn?> TryJoinReconnectAsync(string key, TConfig config, CancellationToken ct)
+    {
+        if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
+        if (_finishingReconnects.ContainsKey(key)) return null;
+        if (!_nextAttempt.TryGetValue(key, out var next)) return null;
+
+        Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
+        // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
+        // still one of the loop's attempts and counts toward its ceiling, which is why a loop is
+        // woken ONCE (the loop removes its waker after using it): callers arriving every few
+        // seconds against a host that stays down would otherwise spend all thirty attempts in a
+        // minute and report the host failed long before the backoff would have.
+        if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
+        var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+
+        if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
+        {
+            ThrowIfReuseConflicts(connection, config);
+            return connection;
+        }
+        if (failure is not null)
+            throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
+        return null;
     }
 
     private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
@@ -1098,6 +1137,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
 
     /// <summary>
+    /// The outcome of each live reconnect loop's NEXT attempt, per key: null when it published a
+    /// connection (or the loop ended without one), the attempt's failure otherwise. A connect that
+    /// arrives while a loop is running joins this instead of bootstrapping the host beside it —
+    /// see <see cref="TryJoinReconnectAsync"/>.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<Exception?>> _nextAttempt = new();
+
+    /// <summary>Wakes a live loop's backoff so the attempt a joiner waits on runs now.</summary>
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _backoffWake = new();
+
+    /// <summary>
     /// Starts a reconnect loop for the key unless one is already running — or, with
     /// <paramref name="supersede"/>, in place of the one that is ("Reconnect now"). The ONE way a
     /// reconnect loop comes to exist: SSH's manual restart used to call <see cref="ReconnectAsync"/>
@@ -1215,12 +1265,22 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     {
         var ct = cts.Token;
         Exception lastException = new IOException(ReconnectFailedMessage);
+        TaskCompletionSource<Exception?>? next = null;
+        var wokenOnce = false;
+        TaskCompletionSource? armedWake = null;
+        // Settles the attempt joiners are waiting on (TryJoinReconnectAsync). Null: look at the
+        // registry (a published connection, or none because the loop ended).
+        void SettleAttempt(Exception? failure) => next?.TrySetResult(failure);
 
         try
         {
             for (var attempt = 1; attempt <= MaxReconnectAttempts; attempt++)
             {
                 if (ct.IsCancellationRequested) break;
+
+                SettleAttempt(null);
+                next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _nextAttempt[key] = next;
 
                 OnReconnectAttemptStarting(key, attempt);
 
@@ -1232,8 +1292,22 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 Console.Error.WriteLine(
                     $"[{LogPrefix}] Reconnect attempt {attempt} for {key} in {delayMs}ms");
 
-                try { await Task.Delay(TimeSpan.FromMilliseconds(delayMs), BackoffTime, ct); }
-                catch (OperationCanceledException) { break; }
+                // One wake per loop (TryJoinReconnectAsync): armed until a joiner uses it.
+                var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!wokenOnce) _backoffWake[key] = armedWake = wake;
+                using (var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var delay = Task.Delay(TimeSpan.FromMilliseconds(delayMs), BackoffTime, delayCts.Token);
+                    await Task.WhenAny(delay, wake.Task).ConfigureAwait(false);
+                    delayCts.Cancel();
+                    // Observe the delay so a cancelled one is never an unobserved fault.
+                    try { await delay.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                }
+                ((ICollection<KeyValuePair<string, TaskCompletionSource>>)_backoffWake)
+                    .Remove(new KeyValuePair<string, TaskCompletionSource>(key, wake));
+                if (wake.Task.IsCompleted) wokenOnce = true;
+                if (wake.Task.IsCompleted && !ct.IsCancellationRequested)
+                    Console.Error.WriteLine($"[{LogPrefix}] Reconnect attempt {attempt} for {key} woken by a waiting connect");
 
                 if (ct.IsCancellationRequested) break;
 
@@ -1250,12 +1324,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 catch (Exception ex)
                 {
                     var recorded = ClassifyAttemptFailure(key, attempt, ex);
+                    SettleAttempt(recorded ?? ex);
                     if (recorded is null) break;
                     lastException = recorded;
                     continue;
                 }
 
-                if (reconnected is null) continue;
+                if (reconnected is null)
+                {
+                    SettleAttempt(new IOException($"Reconnect attempt {attempt} for {key} did not connect"));
+                    continue;
+                }
 
                 Console.Error.WriteLine(
                     $"[{LogPrefix}] Reconnected to {key} on attempt {attempt}");
@@ -1288,6 +1367,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     break;
                 }
 
+                // Joiners take the published connection now, beside the Connected below.
+                SettleAttempt(null);
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                     key, ConnectionStateKind.Connected));
                 ReportOlderServer(key, reconnected);
@@ -1342,6 +1423,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         finally
         {
             _finishingReconnects.TryRemove(key, out _);
+            // Release anyone still waiting on an attempt this loop will never make. By value: a
+            // successor loop may already have registered its own.
+            if (next is not null)
+            {
+                ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
+                    .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, next));
+                SettleAttempt(null);
+            }
+            if (armedWake is not null)
+                ((ICollection<KeyValuePair<string, TaskCompletionSource>>)_backoffWake)
+                    .Remove(new KeyValuePair<string, TaskCompletionSource>(key, armedWake));
             OnReconnectLoopEnded(key, cts);
         }
     }

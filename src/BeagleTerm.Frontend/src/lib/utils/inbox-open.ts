@@ -46,6 +46,10 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
     case 'replace-now':
       connectionStore.replaceOlderServer(act.hostKey);
       return;
+    case 'replace-all':
+      for (const hostKey of act.hostKeys) connectionStore.replaceOlderServer(hostKey);
+      ctx.say?.(`Replacing the server on ${act.hostKeys.length} hosts.`);
+      return;
     case 'retry': {
       const i = interruptions.interruptions.find((x) => x.id === act.interruptionId);
       if (i?.retry) i.retry();

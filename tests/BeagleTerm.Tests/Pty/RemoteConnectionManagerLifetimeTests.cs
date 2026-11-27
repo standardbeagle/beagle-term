@@ -777,4 +777,74 @@ public class RemoteConnectionManagerLifetimeTests
         Assert.Equal(1, Volatile.Read(ref loser.DisposeCount));
         Assert.Equal(0, SubscriberCount(loser, "Disconnected"));
     }
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition()) await Task.Delay(5, cts.Token);
+    }
+
+    [Fact]
+    public async Task Connect_DuringAReconnectLoop_TakesTheLoopsConnection_InsteadOfBootstrappingBesideIt()
+    {
+        // Six sessions on one host each asked for a connection while its reconnect loop sat in
+        // backoff; each took the free connect lock and bootstrapped the host itself. A caller now
+        // joins the loop's next attempt — and wakes it, so it does not wait out the backoff.
+        using var manager = new FakeManager();
+        manager.BackoffTime = TimeProvider.System;   // a real 1s first backoff the joiner must cut short
+        var boots = 0;
+        manager.Bootstrap = _ => { Interlocked.Increment(ref boots); return Task.CompletedTask; };
+        FakeConnection? published = null;
+        manager.ReconnectAttempt = _ =>
+        {
+            published = new FakeConnection("host");
+            manager.Publish("host", published);
+            return published;
+        };
+
+        Assert.True(manager.Restart("host"));
+        await UntilAsync(() => manager.Raised(ConnectionStateKind.Reconnecting));
+        var loop = manager.LoopFor("host")!;   // the loop unpublishes itself when it ends
+
+        var joined = await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Same(published, joined);
+        Assert.Equal(0, boots);
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(manager.Raised(ConnectionStateKind.Connected));
+    }
+
+    [Fact]
+    public async Task Connect_DuringAReconnectLoop_GetsTheAttemptsFailure_AndTheLoopCarriesOn()
+    {
+        // A host that is down answers the joiner with the loop's own failure: a bootstrap of the
+        // caller's would have failed the same way, and run the host's deploy beside the loop.
+        using var manager = new FakeManager();
+        var boots = 0;
+        manager.Bootstrap = _ => { Interlocked.Increment(ref boots); return Task.CompletedTask; };
+        manager.ReconnectAttempt = _ => null;
+
+        Assert.True(manager.Restart("host"));
+        await UntilAsync(() => manager.Raised(ConnectionStateKind.Reconnecting));
+
+        var ex = await Assert.ThrowsAsync<IOException>(
+            () => manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Contains("reconnecting", ex.Message);
+        Assert.Equal(0, boots);
+        Assert.False(manager.LoopFor("host")!.IsCompleted);
+        manager.Disconnect("host");
+    }
+
+    [Fact]
+    public async Task Connect_WithNoReconnectLoop_BootstrapsAsBefore()
+    {
+        using var manager = new FakeManager();
+        var boots = 0;
+        manager.Bootstrap = _ => { Interlocked.Increment(ref boots); return Task.CompletedTask; };
+
+        await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, boots);
+    }
 }

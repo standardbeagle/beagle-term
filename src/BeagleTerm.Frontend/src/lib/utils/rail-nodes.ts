@@ -14,6 +14,7 @@
  *   - an interruption overrides the status of the node it is about (by session id, else by owner
  *     process) — there is no casualty node.
  */
+import { hostLabelOf } from './host-name';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
 import type {
@@ -218,7 +219,7 @@ export function buildDesktopNodes(
   // §4.1: each child carries its host only when the desktop spans more than one.
   const multiHost = hostKeys.size > 1;
   const labelOf = (key: string, label: string | null): string | null =>
-    multiHost ? (label ?? (key === 'local' ? 'local' : key)) : null;
+    multiHost ? hostLabelOf(key, label) : null;
   const hostLabelByKey = new Map(processes.map((p) => [p.hostKey, p.hostLabel]));
 
   const turnsByWorkKey = new Map<string, TurnFacts>();

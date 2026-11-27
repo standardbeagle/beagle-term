@@ -5,6 +5,7 @@
    * a stop). The taskbar's × is not enough on its own: the taskbar is hidden on a desktop with a
    * single process, which is exactly where a dead one used to be impossible to remove.
    */
+  import { processTitle } from '$lib/stores/process-title';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { ClearAction } from '$lib/stores/process-clear';
 
@@ -23,7 +24,7 @@
 </script>
 
 <div class="ended-bar" data-testid="ended-process-bar" role="status">
-  <span class="label"><span class="name">{process.name}</span> {what}</span>
+  <span class="label"><span class="name">{processTitle(process)}</span> {what}</span>
   <button type="button" class="close-btn" data-testid="ended-process-close" title={action.label} onclick={action.run}>
     Close
   </button>

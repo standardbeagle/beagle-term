@@ -509,8 +509,16 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// name the lost holder in takeover, handle disposed / refused / exited-while-gone / deferred
     /// close" is two places for those four cases to drift apart.
     /// </summary>
-    private Task ReattachSessionAsync(ISessionBridge newBridge)
-        => AttachToBridgeAsync(newBridge, CancellationToken.None, automatic: true);
+    private async Task ReattachSessionAsync(ISessionBridge newBridge)
+    {
+        // Every terminal on the host subscribes to the same BridgeReconnected, so a host with a
+        // dozen terminals was sent a dozen session.attach requests in one instant — each one a
+        // screen snapshot to serialize — on a daemon that had just been reached again. They take
+        // turns per host instead (HostReattachGate); the order does not matter, the burst did.
+        using var turn = await HostReattachGate.EnterAsync(_connectionKey).ConfigureAwait(false);
+        if (_disposed == 1 || Volatile.Read(ref _displaced) == 1) return;
+        await AttachToBridgeAsync(newBridge, CancellationToken.None, automatic: true).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Re-runs <c>session.attach</c> for this session against <paramref name="newBridge"/>.

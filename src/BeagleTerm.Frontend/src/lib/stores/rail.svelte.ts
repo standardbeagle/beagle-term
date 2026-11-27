@@ -6,6 +6,7 @@
  * None of this is in the DOM (no-dom-state): the Sessions lens can unmount when another lens is
  * selected and the rail can be collapsed, and expansion and the last focused row survive both.
  */
+import { hostLabelOf } from '$lib/utils/host-name';
 import { SvelteSet } from 'svelte/reactivity';
 import { flushSync } from 'svelte';
 import { connectRailGraph, createRailGraph, type RailGraph, type RailGraphSources } from './rail-graph.svelte';
@@ -58,9 +59,8 @@ export function appRailSources(): RailGraphSources {
     hostOf: (p) => {
       const proc = p as DesktopProcess;
       const key = processConnectionKey(proc);
-      if (key === 'local') return { key, label: null };
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
-      return { key, label: sm?.hostLabel ?? proc.source?.hostname ?? null };
+      return { key, label: hostLabelOf(key, sm?.hostLabel ?? proc.source?.hostname ?? null) };
     },
     tasksByDesktop: () => taskStore.byDesktop,
     panelsByDesktop: () => widgetPanelStore.byDesktop,

@@ -10,6 +10,7 @@
       case 'show-dialog': return 'Show dialog';
       case 'reconnect': return 'Reconnect';
       case 'replace-now': return 'Replace now';
+      case 'replace-all': return 'Replace all';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
     }

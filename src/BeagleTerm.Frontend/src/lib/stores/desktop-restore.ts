@@ -29,6 +29,7 @@ import { interruptions, describeLostSession } from '$lib/stores/interruptions.sv
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { ptyReattach } from '$lib/stores/pty-reattach';
+import { hostRecovery } from '$lib/stores/host-recovery.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
@@ -979,6 +980,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function rebindAfterReconnect(connectionKey: string | null) {
     const transcriptClaimed = new Set<string>();
     const lossAt = connectionKey !== null ? reconnectTracker.lossBehindRecovery(connectionKey) : undefined;
+    /**
+     * Each process's connect goes through its host's recovery gate (host-recovery.svelte.ts): a
+     * host that just came back is not sent every session's `sm:connect` in one tick, each able to
+     * start its own bootstrap beside the one that just finished, and a host that drops again
+     * mid-pass holds the rest until it is back instead of failing them one by one. The host's
+     * indicator counts them until each has its session.
+     */
+    const throughHost = (p: DesktopProcess, work: () => Promise<unknown> | undefined) => {
+      const host = processConnectionKey(p);
+      const release = hostRecovery.track(host);
+      void hostRecovery.run(host, () => work()).finally(release);
+    };
     for (const desktop of ctx.getDesktops()) {
       for (const p of desktop.processes) {
         if (connectionKey !== null && processConnectionKey(p) !== connectionKey) continue;
@@ -999,13 +1012,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // is rebound, not doubled), an unspawned one keeps the spawn block it already has, and
         // one restored from a legacy record has nothing behind it.
         if (p.type === 'pty') {
-          bringBackDesktopPty(desktop.id, p.id);
+          throughHost(p, () => bringBackDesktopPty(desktop.id, p.id));
           continue;
         }
         // An agent process has no session of its own; its chat's link is its owner's.
         if (p.type === 'agent') continue;
         // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
-        void rebindProcessOnce(desktop.id, p.id, transcriptClaimed);
+        throughHost(p, () => rebindProcessOnce(desktop.id, p.id, transcriptClaimed));
       }
     }
   }
@@ -2002,10 +2015,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
    *   - args but no daemon id    -> created and never spawned: spawned now (spawnUnstartedDesktopPty);
    *   - neither (null args)      -> a legacy pre-linkage row: an inert detached tile, as before.
    */
-  function bringBackDesktopPty(desktopId: string, processId: string) {
+  function bringBackDesktopPty(desktopId: string, processId: string): Promise<unknown> | undefined {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty') return;
-    if (p.daemonProcessId) verifyDesktopPty(desktopId, processId);
+    if (p.daemonProcessId) return verifyDesktopPty(desktopId, processId);
     else if (Array.isArray(p.args)) spawnUnstartedDesktopPty(desktopId, processId);
   }
 
@@ -2086,7 +2099,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * tile's own id, which is what createPtyProcess keys it on), because `process.*` ids are per
    * session manager — asking any other session would report the PTY missing.
    */
-  function verifyDesktopPty(desktopId: string, processId: string) {
+  /** Resolves once the tile's session is connected (or failed); its verify answers on its own. */
+  function verifyDesktopPty(desktopId: string, processId: string): Promise<unknown> | undefined {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
@@ -2099,7 +2113,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+    return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       // The tile may have gone while the connect was out — the same check every other connect
       // path makes. Killed: the session connected for it belongs to nothing, so it is released.

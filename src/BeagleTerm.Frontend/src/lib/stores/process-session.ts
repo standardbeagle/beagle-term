@@ -19,7 +19,7 @@
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
-import { remoteConnectionKey } from '$lib/stores/connection.svelte';
+import { remoteConnectionKey, processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -130,6 +130,8 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     };
     interruptions.report({
       sessionManagerId: proc.sessionManagerId ?? '',
+      // A failed connect has no session manager to name its host: the record's source does.
+      connectionKey: processConnectionKey(proc),
       sessionIds: [reportedAs],
       reason: 'unverified',
       what: 'session',

@@ -1,3 +1,4 @@
+import { hostLabelOf } from '$lib/utils/host-name';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
@@ -121,7 +122,7 @@ const defaultHostOf: HostOf = (sessionManagerId) => {
 
 /** How a task's host is named to the user. */
 export function hostDisplayName(task: Pick<Task, 'hostKey' | 'hostLabel'>): string {
-  return task.hostKey === LOCAL_HOST_KEY ? 'this PC' : task.hostLabel || task.hostKey;
+  return hostLabelOf(task.hostKey, task.hostLabel);
 }
 
 /** The daemon process a worker key names, for a terminal worker. */

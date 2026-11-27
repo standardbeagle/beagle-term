@@ -33,9 +33,11 @@ function emit(type: string, payload: unknown) {
 
 import { interruptions, describeInterruption, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { hostRecovery } from './host-recovery.svelte';
 
 beforeEach(() => {
   interruptions.reset();
+  hostRecovery.reset();
 });
 
 describe('reporting', () => {
@@ -422,6 +424,61 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(interruptions.interruptions).toHaveLength(1);
   });
 
+  it('does not spend its attempts while the host is still reconnecting', async () => {
+    // Six sessions on one host used to burn their three attempts in ~9s of the host's reconnect
+    // backoff, then surface together just before the host came back.
+    hostRecovery.observe('me@buildhost2:22', 'reconnecting');
+    const retry = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', connectionKey: 'me@buildhost2:22', sessionIds: ['s1'],
+      reason: 'unverified', ownerProcessId: 'p1', retry, recoverQuietly: true
+    });
+    expect(hostRecovery.recoveringOn('me@buildhost2:22')).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(total * 10);
+    expect(retry).not.toHaveBeenCalled();
+    expect(interruptions.reasonFor('s1')).toBeUndefined();
+
+    hostRecovery.observe('me@buildhost2:22', 'connected');
+    await vi.advanceTimersByTimeAsync(total);
+    expect(retry).toHaveBeenCalledTimes(QUIET_RETRY_DELAYS_MS.length);
+    expect(interruptions.reasonFor('s1')).toBe('unverified');
+    expect(hostRecovery.recoveringOn('me@buildhost2:22')).toBe(0);
+  });
+
+  it("surfaces at once when the host's reconnect gives up", async () => {
+    hostRecovery.observe('me@buildhost2:22', 'reconnecting');
+    const retry = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', connectionKey: 'me@buildhost2:22', sessionIds: ['s1'],
+      reason: 'unverified', ownerProcessId: 'p1', retry, recoverQuietly: true
+    });
+    await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS[0]);
+    hostRecovery.observe('me@buildhost2:22', 'failed');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry).not.toHaveBeenCalled();
+    expect(interruptions.reasonFor('s1')).toBe('unverified');
+  });
+
+  it('a dismissal during the host wait releases the host count', async () => {
+    hostRecovery.observe('me@buildhost2:22', 'reconnecting');
+    interruptions.report({
+      sessionManagerId: 'sm-1', connectionKey: 'me@buildhost2:22', sessionIds: ['s1'],
+      reason: 'unverified', ownerProcessId: 'p1', retry: vi.fn(), recoverQuietly: true
+    });
+    await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS[0]);
+    interruptions.dismissSession('s1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hostRecovery.recoveringOn('me@buildhost2:22')).toBe(0);
+  });
+
+  it("groups the casualty toasts of one host, and keeps another host's apart", async () => {
+    interruptions.report({ sessionManagerId: 'a', connectionKey: 'h1', sessionIds: ['s1'], reason: 'daemon-restarted' });
+    interruptions.report({ sessionManagerId: 'b', connectionKey: 'h2', sessionIds: ['s2'], reason: 'daemon-restarted' });
+    const keys = vi.mocked(notificationStore.showToast).mock.calls.map((c) => (c[3] as { groupKey?: string }).groupKey);
+    expect(keys).toEqual(['sessions:interrupted:h1', 'sessions:interrupted:h2']);
+  });
+
   it('stays hidden once dismissed during the window', async () => {
     const onSurface = quietReport(vi.fn());
     interruptions.dismissSession('s1');
@@ -441,3 +498,34 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(interruptions.reasonFor('s3')).toBe('held-elsewhere');
   });
 });
+
+describe('a host whose daemon restarted', () => {
+  it('is announced once for the host, and its casualties mark their panes without a toast each', () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+
+    emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
+    emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast.mock.calls[0][1]).toContain('buildhost2');
+
+    for (const id of ['p-1', 'p-2', 'p-3']) {
+      interruptions.report({
+        sessionManagerId: 'sm-1', sessionIds: [id], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22'
+      });
+    }
+    expect(interruptions.reasonFor('p-3')).toBe('daemon-restarted');
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not quiet the casualties of a different host', () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
+    interruptions.report({
+      sessionManagerId: 'sm-9', sessionIds: ['q-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost3:22'
+    });
+    expect(toast.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+

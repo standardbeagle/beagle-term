@@ -205,7 +205,7 @@ describe('buildDesktopNodes', () => {
     expect(one.nodes[0]).toMatchObject({ status: 'disconnected', hostLabel: null });
 
     const two = buildDesktopNodes(input({ structure: structure(proc('a'), proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) }));
-    expect(two.nodes.map((n) => n.hostLabel)).toEqual(['local', 'Ubuntu']);
+    expect(two.nodes.map((n) => n.hostLabel)).toEqual(['This PC', 'Ubuntu']);
   });
 
   it("carries a shell's last failed command until the next one starts", () => {

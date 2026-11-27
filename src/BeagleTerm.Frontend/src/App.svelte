@@ -66,6 +66,9 @@
   import { routeRailKey } from '$lib/utils/rail-keys';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
+  import { hostRecovery } from '$lib/stores/host-recovery.svelte';
+  import { hostNames, PREF_KEY_HOST_NAMES } from '$lib/stores/host-names.svelte';
+  import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -485,6 +488,17 @@
   onMount(() => {
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => terminalRef?.focusInput());
+    // Per-host recovery state, before anything that recovers against a host subscribes.
+    const stopHostRecovery = hostRecovery.init({ lookupManager: (id) => sessionManagerStore.getSessionManager(id) });
+    // The user's names for their hosts: loaded before anything is named, saved on each rename.
+    const hostNamesLoad = new AbortController();
+    const stopHostNames = hostNames.init({
+      load: (apply) => {
+        void loadUiPrefs([PREF_KEY_HOST_NAMES], (_k, value) => apply(value),
+          { signal: hostNamesLoad.signal, label: 'host-names' });
+      },
+      save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_NAMES, value })
+    });
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
@@ -657,6 +671,9 @@
       unsubs.forEach((u) => u());
       ptyStore.cleanup();
       desktopStore.cleanup();
+      stopHostRecovery();
+      hostNamesLoad.abort();
+      stopHostNames();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();

@@ -12,10 +12,12 @@
  * specific ones are visible where the user is already looking.
  */
 
+import { hostLabelOf } from '$lib/utils/host-name';
 import type { RestartResult } from '$lib/utils/process-resume';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager } from '$lib/stores/host-recovery.svelte';
 
 /**
  * Why live state went away.
@@ -185,6 +187,11 @@ export interface ReportInput {
   sessionManagerId: string;
   sessionIds: string[];
   reason: InterruptionReason;
+  /**
+   * The host the sessions live on, when the reporter knows it better than the session manager
+   * does (a manager this page never connected). Otherwise resolved from `sessionManagerId`.
+   */
+  connectionKey?: string;
   what?: string;
   holderClientId?: string;
   detail?: string;
@@ -210,22 +217,43 @@ function createInterruptionStore() {
   /** Session ids currently marked lost, so a pane can ask about itself in O(1). */
   let lostSessions = $state<Map<string, InterruptionReason>>(new Map());
 
-  interface QuietEntry { input: ReportInput; cancelled: boolean }
+  interface QuietEntry { input: ReportInput; cancelled: boolean; abort: AbortController }
+  function cancelQuiet(entry: QuietEntry) {
+    entry.cancelled = true;
+    entry.abort.abort();
+  }
   /** Casualties being recovered quietly, keyed like the dedupe (reason + owner + sessions). */
   const quiet = new Map<string, QuietEntry>();
   const quietKey = (i: { reason: InterruptionReason; ownerProcessId?: string; sessionIds: string[] }) =>
     `${i.reason}|${i.ownerProcessId ?? ''}|${[...i.sessionIds].sort().join(',')}`;
 
   async function recoverQuietly(key: string, entry: QuietEntry) {
-    for (const delay of QUIET_RETRY_DELAYS_MS) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      if (entry.cancelled) return;
-      try {
-        await entry.input.retry?.();
-      } catch {
-        // A thrown retry is a failed attempt like any other: the next one, or the marker, follows.
+    // The host the casualty lives on. Its attempts are spent only while that host can answer:
+    // a retry against a host still in its reconnect backoff proves nothing, and spending all
+    // three there is how six sessions on one host surfaced together seconds into a reconnect
+    // that then succeeded. While it is down the window waits for it (host-recovery.svelte.ts),
+    // and each attempt takes one of the host's few recovery slots.
+    const host = entry.input.connectionKey ?? hostKeyOfSessionManager(entry.input.sessionManagerId);
+    const release = hostRecovery.track(host);
+    try {
+      for (const delay of QUIET_RETRY_DELAYS_MS) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (entry.cancelled) return;
+        const outcome = await hostRecovery.run(host, async () => {
+          if (entry.cancelled) return;
+          try {
+            await entry.input.retry?.();
+          } catch {
+            // A thrown retry is a failed attempt like any other: the next one, or the marker, follows.
+          }
+        }, { signal: entry.abort.signal });
+        if (entry.cancelled) return;
+        // The host is not coming back on its own (its reconnect gave up, or it was disconnected):
+        // further attempts cannot succeed, so the casualty is shown now.
+        if (outcome !== 'up') break;
       }
-      if (entry.cancelled) return;
+    } finally {
+      release();
     }
     quiet.delete(key);
     store.report({ ...entry.input, recoverQuietly: false });
@@ -239,11 +267,22 @@ function createInterruptionStore() {
       if (!entry.input.sessionIds.includes(sessionId)) continue;
       entry.input = { ...entry.input, sessionIds: entry.input.sessionIds.filter((s) => s !== sessionId) };
       if (entry.input.sessionIds.length === 0) {
-        entry.cancelled = true;
+        cancelQuiet(entry);
         quiet.delete(key);
       }
     }
   }
+
+  /**
+   * Hosts whose daemon was just seen to restart (`connection:daemonRestarted`), with when. The
+   * host's restart is toasted once, by {@link store.noticeDaemonRestarted}; the casualties each
+   * process then finds on that host mark their panes and do not toast again.
+   */
+  const hostRestarts = new Map<string, number>();
+  const hostRestartDaemons = new Map<string, string>();
+  const HOST_RESTART_WINDOW_MS = 120_000;
+  const hostOf = (i: { connectionKey?: string; sessionManagerId: string }) =>
+    i.connectionKey ?? hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId;
 
   /** Appends within the bound. Shared by every reporter so the cap has one implementation. */
   function append(entry: Interruption) {
@@ -307,7 +346,7 @@ function createInterruptionStore() {
           // A repeat while recovering (a failed attempt re-reports) refreshes the closures and
           // keeps the schedule: restarting it would let a flapping link stay hidden forever.
           if (pending) { pending.input = { ...input, sessionIds: pending.input.sessionIds }; return; }
-          const entry: QuietEntry = { input: { ...input, sessionIds: [...input.sessionIds] }, cancelled: false };
+          const entry: QuietEntry = { input: { ...input, sessionIds: [...input.sessionIds] }, cancelled: false, abort: new AbortController() };
           quiet.set(key, entry);
           void recoverQuietly(key, entry);
           return;
@@ -359,6 +398,12 @@ function createInterruptionStore() {
       append(entry);
       input.onSurface?.();
 
+      // The host's restart was already announced once: this pane is one of its casualties, and
+      // its marker, dock card and Inbox row say so without a toast per process.
+      const restartedAt = hostRestarts.get(hostOf(input));
+      if (entry.reason === 'daemon-restarted' && restartedAt !== undefined
+        && Date.now() - restartedAt < HOST_RESTART_WINDOW_MS) return;
+
       // The banner rides the app's existing notification surface rather than a parallel one, so
       // it lands where the user already looks for things that went wrong. `warning`, not `error`:
       // nothing failed, state was interrupted, and the scrollback is still there.
@@ -369,7 +414,9 @@ function createInterruptionStore() {
         // Decide: the panes are dead and only the user can say whether that work should be
         // restarted. A five-second toast for it was how an interruption went unnoticed until
         // someone typed into a terminal that no longer existed.
-        { demand: 'Decide', groupKey: 'sessions:interrupted',
+        // Grouped per host: six casualties of one daemon restart are one event, and a second
+        // host's losses are a different one the user must not see folded into the first.
+        { demand: 'Decide', groupKey: `sessions:interrupted:${hostOf(input)}`,
           // The pane that holds the casualties, when the reporter named it: "Go to source" lands
           // on the tombstones, where Restart and Dismiss are.
           ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) }
@@ -403,9 +450,13 @@ function createInterruptionStore() {
       // (.claude/rules/correlation-ids.md).
       if (!input.sessionManagerId) return;
 
+      // Once per HOST: the daemon's `server.shuttingDown` reaches every session manager wired on
+      // its bridge, so six managers on one host heard one death six times. A manager whose host
+      // this page cannot name is its own host, as before.
+      const host = hostKeyOfSessionManager(input.sessionManagerId) ?? input.sessionManagerId;
       const already = interruptions.some(
         (i) => i.reason === 'daemon-stopped'
-          && i.sessionManagerId === input.sessionManagerId
+          && (hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId) === host
           && i.daemonInstanceId === input.daemonInstanceId
       );
       if (already) return;
@@ -430,6 +481,27 @@ function createInterruptionStore() {
         describeInterruption(entry),
         'warning',
         { demand: 'Decide', groupKey: 'sessions:daemon-stopped' }
+      );
+    },
+
+    /**
+     * The daemon on one host was replaced while this page was away from it (the backend saw a
+     * different instance answer the reconnected bridge). Said ONCE for the host: every session
+     * it held is gone, and each process's re-verify will mark its own panes without repeating
+     * the news. A repeat for the same host and daemon is ignored.
+     */
+    noticeDaemonRestarted(input: { connectionKey: string; daemonInstanceId?: string; what?: string; sessionManagers?: number }) {
+      if (!input.connectionKey) return;
+      const seen = hostRestartDaemons.get(input.connectionKey);
+      if (seen !== undefined && seen === (input.daemonInstanceId ?? '')) return;
+      hostRestartDaemons.set(input.connectionKey, input.daemonInstanceId ?? '');
+      hostRestarts.set(input.connectionKey, Date.now());
+      const host = input.what ?? input.connectionKey;
+      notificationStore.showToast(
+        'Session daemon restarted',
+        `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`,
+        'warning',
+        { demand: 'Decide', groupKey: `sessions:interrupted:${input.connectionKey}` }
       );
     },
 
@@ -493,17 +565,19 @@ function createInterruptionStore() {
       const pending = [...quiet.values()];
       quiet.clear();
       for (const entry of pending) {
-        entry.cancelled = true;
+        cancelQuiet(entry);
         store.report({ ...entry.input, recoverQuietly: false });
       }
     },
 
     /** Test seam. */
     reset() {
-      for (const entry of quiet.values()) entry.cancelled = true;
+      for (const entry of quiet.values()) cancelQuiet(entry);
       quiet.clear();
       interruptions = [];
       lostSessions = new Map();
+      hostRestarts.clear();
+      hostRestartDaemons.clear();
     }
   };
   return store;
@@ -538,7 +612,9 @@ try {
     interruptions.noticeDaemonStopped({
       sessionManagerId,
       detail: typeof payload?.reason === 'string' ? payload.reason : undefined,
-      daemonInstanceId: typeof payload?.instanceId === 'string' ? payload.instanceId : undefined
+      daemonInstanceId: typeof payload?.instanceId === 'string' ? payload.instanceId : undefined,
+      // Name the host, not the manager: the banner said "The session daemon on 3f9c… was stopped".
+      what: hostLabelOfSessionManager(sessionManagerId)
     });
     // Mutating $state from a WebSocket callback: outside Svelte's event handling nothing flushes
     // on its own, and the banner would appear only on the user's next click
@@ -553,6 +629,26 @@ try {
   // swallowed: silence here reads exactly like a daemon that never announced its stop.
   // eslint-disable-next-line no-console
   console.warn('[interruptions] could not subscribe to sm:daemon-stopped', err);
+}
+
+/**
+ * `connection:daemonRestarted` — the backend asked a reconnected host's daemon who it is, and it
+ * was not the daemon that answered before (EventBridge.ReportDaemonOnReconnectAsync). One per
+ * host, however many sessions it held.
+ */
+try {
+  on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonRestarted', (payload) => {
+    if (!payload?.connectionKey) return;
+    interruptions.noticeDaemonRestarted({
+      connectionKey: payload.connectionKey,
+      daemonInstanceId: payload.daemonInstanceId,
+      what: hostLabelOf(payload.connectionKey)
+    });
+    flushSync();
+  });
+} catch (err) {
+  // eslint-disable-next-line no-console
+  console.warn('[interruptions] could not subscribe to connection:daemonRestarted', err);
 }
 
 /**

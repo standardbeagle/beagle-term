@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { onMount, flushSync } from 'svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { remoteConnectionKey } from '$lib/stores/connection.svelte';
@@ -55,7 +56,7 @@
       // One entry per connection: several tabs on a host each hold a manager on the same link.
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      results.push({ id, label: sm.hostLabel ?? key, connectionKey: key });
+      results.push({ id, label: hostLabelOf(key, sm.hostLabel), connectionKey: key });
     }
     return results;
   });
@@ -273,7 +274,7 @@
           Attach Remote Session
         {:else}
           {@const sm = selectedSessionManagerId ? sessionManagerStore.getSessionManager(selectedSessionManagerId) : undefined}
-          Sessions on {sm?.hostLabel ?? selectedConnectionKey ?? selectedSessionManagerId}
+          Sessions on {selectedConnectionKey ? hostLabelOf(selectedConnectionKey, sm?.hostLabel) : (sm?.hostLabel ?? selectedSessionManagerId)}
         {/if}
       </h2>
       {#if step === 'select-session'}

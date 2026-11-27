@@ -9,6 +9,7 @@
  * field. Keys that are gone are deleted there and nowhere else: the splitter is the one owner that
  * deletes cells.
  */
+import { processDisplayName } from '$lib/utils/process-name';
 import type { ProcessState, ProcessType } from '$lib/types/desktop';
 
 // --- Cell shapes -------------------------------------------------------------------------------
@@ -134,7 +135,8 @@ export function projectStructure(
       return {
         id: p.id,
         type: p.type,
-        name: p.name,
+        // The one process-name rule: a shell named only after its host follows the host's name.
+        name: processDisplayName(p, host),
         command: p.command,
         state: p.state,
         tile: p.type === 'pty',

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { processTitle } from '$lib/stores/process-title';
   import type { Snippet } from 'svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -106,7 +107,7 @@
   const processLabel = $derived(() => {
     const proc = foregroundProcess;
     if (!proc) return '';
-    const typeLabel = proc.type === 'pty' ? `${proc.command} (PTY)` : proc.name;
+    const typeLabel = proc.type === 'pty' ? `${proc.command} (PTY)` : processTitle(proc);
     if (processCount <= 1) return typeLabel;
     return `${typeLabel} \u00B7 ${processCount} procs`;
   });

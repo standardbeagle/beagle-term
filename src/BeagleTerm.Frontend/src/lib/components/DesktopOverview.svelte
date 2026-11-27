@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { processTitle } from '$lib/stores/process-title';
   import type { Desktop, ProcessState } from '$lib/types/desktop';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -159,7 +160,7 @@
               >
                 <span class="card-process-fg">{process.id === desktop.foregroundProcessId ? '*' : ' '}</span>
                 <span class="card-process-state">{stateIcon(process.state)}</span>
-                <span class="card-process-name">{process.name}</span>
+                <span class="card-process-name">{processTitle(process)}</span>
                 {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
                   <span class="card-process-source">{getHostname(process.sessionManagerId)}</span>
                 {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { processTitle } from '$lib/stores/process-title';
   import type { Desktop, ProcessState } from '$lib/types/desktop';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
 
@@ -144,7 +145,7 @@
             {process.id === desktop.foregroundProcessId ? '>' : ' '}
           </span>
           <span class="picker-state">{stateIcon(process.state)}</span>
-          <span class="picker-name">{process.name}</span>
+          <span class="picker-name">{processTitle(process)}</span>
           {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
             <span class="picker-source">{getHostname(process.sessionManagerId)}</span>
           {/if}

@@ -8,6 +8,7 @@
    * Escape and "Not now" answer `not-now` — lend nothing, ask on the next connect. Deny is only ever
    * the Deny button: a dismissal must not be remembered as a refusal.
    */
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -56,9 +57,14 @@
     return Math.max(0, Math.ceil((q.deadline - now) / 1000));
   }
 
-  /** `beagle@buildhost3:22` reads as `beagle@buildhost3`; the user part is who can read it there. */
+  /**
+   * `beagle@buildhost3:22` reads as `beagle@buildhost3`: the host by its one name (a rename included),
+   * with the user part kept — that is who can read the secret there.
+   */
   function hostOf(key: string): string {
-    return key.replace(/:\d+$/, '');
+    const user = userOf(key);
+    const host = hostLabelOf(key);
+    return user ? `${user}@${host}` : host;
   }
   function userOf(key: string): string | null {
     const at = key.indexOf('@');

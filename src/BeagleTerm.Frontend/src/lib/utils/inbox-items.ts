@@ -29,7 +29,7 @@ export type InboxItem =
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
-  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null };
+  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[] };
 
 export type InboxSection = 'needs' | 'review' | 'working';
 
@@ -41,6 +41,7 @@ export type InboxAct =
   | { act: 'show-dialog'; requestId: string }
   | { act: 'reconnect'; hostKey: string }
   | { act: 'replace-now'; hostKey: string }
+  | { act: 'replace-all'; hostKeys: string[] }
   | { act: 'retry'; interruptionId: string }
   | { act: 'restart'; interruptionId: string };
 
@@ -437,23 +438,46 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
-  for (const h of src.hosts) {
-    if (!h.cell.olderServer || hostsWithQuestion.has(h.key)) continue;
+  // Hosts that kept an older server after an upgrade. One host is one row named by the host —
+  // the title IS the host, so the meta line does not repeat it. Two or more are ONE row with
+  // Replace all: an upgrade lands on every host at once, and a row per host made the user
+  // answer the same question once per machine.
+  const older = src.hosts.filter((h) => h.cell.olderServer && !hostsWithQuestion.has(h.key));
+  if (older.length === 1) {
+    const h = older[0];
     const label = labelOf(h.key, h.label) ?? h.key;
     const key = `notice:older-server:${h.key}`;
     review.push({
       key,
       item: { kind: 'notice', key, notice: 'older-server', hostKey: h.key },
       section: 'review',
-      title: `${label} kept its older server`,
+      title: label,
       // Not 'exit': the hollow square means an exited process, and this host's server is up and
       // serving. The ring + ? is the rail's "check this, nothing is broken" (warn tone).
       orb: 'unv',
-      phrases: ['older server'],
-      where: [label],
+      phrases: ['kept its older server'],
+      where: [],
       since: src.returnedAt(key, src.now),
       act: { act: 'replace-now', hostKey: h.key },
       open: { act: 'replace-now', hostKey: h.key }
+    });
+  } else if (older.length > 1) {
+    const hostKeys = older.map((h) => h.key).sort(cmp);
+    const labels = older.map((h) => labelOf(h.key, h.label) ?? h.key).sort(cmp);
+    // One key for the group, whatever hosts are in it: the row keeps its place as hosts join or
+    // leave, instead of being re-filed as a new item each time.
+    const key = 'notice:older-server:*';
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'older-server', hostKey: null, hostKeys },
+      section: 'review',
+      title: `${older.length} hosts kept older servers`,
+      orb: 'unv',
+      phrases: [labels.join(', ')],
+      where: [],
+      since: src.returnedAt(key, src.now),
+      act: { act: 'replace-all', hostKeys },
+      open: { act: 'replace-all', hostKeys }
     });
   }
 

@@ -339,6 +339,56 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.OlderServerAttached += onOlder,
                 () => manager.OlderServerAttached -= onOlder);
+
+            // Which daemon answers on the bridge that came back. A different one than before
+            // means every session on the host died with the old daemon — a fact about the HOST,
+            // said once here, instead of being rediscovered by each process's re-verify.
+            // The daemon that answered BEFORE is read now, synchronously: the frontend's rebind
+            // sends sm:connect on the Connected raised just before this event, and that connect
+            // records the new daemon in the same ledger — read after the health round trip, the
+            // "before" could already be the "after".
+            EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
+                _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key));
+            _tracker.Track(
+                () => manager.BridgeReconnected += onReconnected,
+                () => manager.BridgeReconnected -= onReconnected);
+        }
+    }
+
+    /// <summary>
+    /// Asks the reconnected bridge's daemon who it is and, when it is not the daemon that last
+    /// answered for this host, sends <c>connection:daemonRestarted</c>. Best effort: a health
+    /// call that fails proves nothing, and the per-session verdicts still decide every pane.
+    /// </summary>
+    private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before)
+    {
+        if (_registry is null || _disposed) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var response = await bridge.SendRequestAsync("health", null, cts.Token).ConfigureAwait(false);
+            if (response.IsError || response.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } result) return;
+            if (!result.TryGetProperty("instanceId", out var idEl)
+                || idEl.ValueKind != System.Text.Json.JsonValueKind.String) return;
+            var instanceId = idEl.GetString();
+            _registry.Daemons.Note(connectionKey, instanceId);
+            // Unknown on either side proves nothing (the reconcile rule): only two known, different
+            // daemons are a restart.
+            if (string.IsNullOrEmpty(before) || string.IsNullOrEmpty(instanceId)
+                || string.Equals(before, instanceId, StringComparison.Ordinal) || _disposed) return;
+            var previous = before;
+            DiagnosticLog.Log($"[EventBridge] Daemon on {connectionKey} restarted ({previous} -> {instanceId})");
+            _sender.Send("connection:daemonRestarted", new
+            {
+                connectionKey,
+                daemonInstanceId = instanceId,
+                previousDaemonInstanceId = previous,
+                sessionManagers = _registry.GetSessionManagerIdsForConnectionKey(connectionKey).Count
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[EventBridge] Could not ask {connectionKey}'s daemon who it is: {ex.Message}");
         }
     }
 

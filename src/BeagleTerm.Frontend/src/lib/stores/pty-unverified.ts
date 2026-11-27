@@ -23,6 +23,7 @@ import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
 import type { DesktopContext } from './desktop-shared';
 
 export interface PtyUnverifiedPayload {
@@ -111,6 +112,7 @@ export function createPtyUnverified(ctx: DesktopContext) {
 
     interruptions.report({
       sessionManagerId: match.proc.sessionManagerId ?? '',
+      connectionKey: processConnectionKey(match.proc),
       sessionIds: [sessionId],
       reason: 'unverified',
       what: match.proc.type === 'pty' ? 'terminal' : 'session',

@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { hostLabelOf } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView } from '$lib/utils/rail-projects';
 
   export type ProjectRow =
@@ -134,8 +135,9 @@
     return !!rootEl?.contains(document.activeElement);
   }
 
-  function hostLabelOfKey(key: string | null): string {
-    return key ?? 'this PC';
+  /** A pin's host by the one host-name rule; a pin with no host is this PC. */
+  function pinHost(key: string | null | undefined, label?: string | null): string {
+    return hostLabelOf(key ?? 'local', label);
   }
 
   async function newSessionHere(group: ProjectGroup) {
@@ -143,7 +145,7 @@
     if (!pin) return;
     const uri = pin.hostKey ? (pin.uri ?? hostUriOf(pin.hostKey) ?? null) : null;
     if (pin.hostKey && !uri) {
-      starting = { ...starting, [group.key]: { failed: `no way to reach ${pin.hostLabel ?? pin.hostKey}` } };
+      starting = { ...starting, [group.key]: { failed: `no way to reach ${pinHost(pin.hostKey, pin.hostLabel)}` } };
       return;
     }
     starting = { ...starting, [group.key]: 'connecting' };
@@ -153,7 +155,7 @@
       starting = rest;
       onFocusWork?.();
     } else {
-      const host = pin.hostLabel ?? (pin.hostKey ? pin.hostKey : 'this PC');
+      const host = pinHost(pin.hostKey, pin.hostLabel);
       starting = { ...starting, [group.key]: { failed: `couldn't reach ${host}` } };
       railStore.say(`Couldn't reach ${host}: ${outcome.reason}.`);
     }
@@ -266,7 +268,7 @@
 
   function projectName(g: ProjectGroup): string {
     const state = starting[g.key];
-    const where = g.pin ? [g.pin.hostLabel ? `on ${g.pin.hostLabel}` : 'on this PC', g.pin.path] : [];
+    const where = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
     if (isEmptyPinned(g)) {
       const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'no sessions. Enter starts a session here.';
       return [g.name, 'pinned project', ...where, tail].join(', ');
@@ -357,7 +359,7 @@
                   <span class="m">
                     {#if emptyPin}
                       {#if st === 'connecting'}
-                        connecting {row.group.pin?.hostLabel ?? 'this PC'}…
+                        connecting {pinHost(row.group.pin?.hostKey, row.group.pin?.hostLabel)}…
                       {:else if st}
                         <span class="err">{st.failed}</span>
                       {:else}
@@ -377,7 +379,7 @@
                   {/if}
                 {:else}
                   <span class="l1">
-                    {#if row.folder.hostKey}<HostTag label={row.folder.hostLabel ?? hostLabelOfKey(row.folder.hostKey)} title={`on ${row.folder.hostLabel ?? row.folder.hostKey}`} />{/if}
+                    {#if row.folder.hostKey}<HostTag label={pinHost(row.folder.hostKey, row.folder.hostLabel)} title={`on ${pinHost(row.folder.hostKey, row.folder.hostLabel)}`} />{/if}
                     <span class="t" title={row.folder.path ?? ''}>{row.folder.path ?? 'unknown folder'}</span>
                   </span>
                 {/if}

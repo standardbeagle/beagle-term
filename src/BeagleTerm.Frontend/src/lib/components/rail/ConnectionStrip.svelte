@@ -7,6 +7,7 @@
   import { stripSummary } from '$lib/utils/connection-summary';
   import type { HostRow } from '$lib/utils/host-rows';
   import StateOrb, { type OrbState } from './StateOrb.svelte';
+  import { hostRecovery } from '$lib/stores/host-recovery.svelte';
 
   interface Props {
     rows: HostRow[];
@@ -18,9 +19,11 @@
 
   let { rows, open, collapsed, onToggle, el = $bindable() }: Props = $props();
 
-  const summary = $derived(stripSummary(rows.map((r) => ({ key: r.key, label: r.label, state: r.state }))));
+  const summary = $derived(stripSummary(rows.map((r) => ({
+    key: r.key, label: r.label, state: r.state, recovering: hostRecovery.recoveringOn(r.key)
+  }))));
   const orb = $derived<OrbState>(
-    !summary.worst ? 'done'
+    !summary.worst ? (summary.restoring ? 'working' : 'done')
       : summary.worst.state === 'disconnected' || summary.worst.state === 'failed' ? 'off'
       : 'stalled'
   );
@@ -35,7 +38,7 @@
   class:bad={!!summary.worst}
   class:collapsed
   data-testid="connection-strip"
-  data-state={summary.worst?.state ?? 'connected'}
+  data-state={summary.worst?.state ?? (summary.restoring ? 'restoring' : 'connected')}
   aria-haspopup="dialog"
   aria-expanded={open}
   aria-label={name}

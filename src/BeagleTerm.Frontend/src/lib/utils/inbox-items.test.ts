@@ -147,21 +147,21 @@ describe('buildInbox', () => {
   it('folds threads on an unreachable host under one host card', () => {
     const lists = buildInbox(sources({
       nodes: {
-        d1: [node({ key: 'agent:x', kind: 'agent', hostKey: 'u@prod:22', status: 'disconnected', facts: { chatBlockedOnUser: true } })],
-        d2: [node({ key: 'process:q', kind: 'process', hostKey: 'u@prod:22', status: 'disconnected', desktopId: 'd2' })]
+        d1: [node({ key: 'agent:x', kind: 'agent', hostKey: 'u@prod-db:22', status: 'disconnected', facts: { chatBlockedOnUser: true } })],
+        d2: [node({ key: 'process:q', kind: 'process', hostKey: 'u@prod-db:22', status: 'disconnected', desktopId: 'd2' })]
       },
-      hosts: [{ key: 'u@prod:22', label: 'prod-db', cell: host('disconnected'), inUse: true }]
+      hosts: [{ key: 'u@prod-db:22', label: 'prod-db', cell: host('disconnected'), inUse: true }]
     }));
     expect(lists.needs).toEqual([]);
     expect(lists.review).toHaveLength(1);
-    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod:22', title: 'prod-db unreachable', foldedNeeds: 1 });
-    expect(lists.review[0].act).toEqual({ act: 'reconnect', hostKey: 'u@prod:22' });
+    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod-db:22', title: 'prod-db unreachable', foldedNeeds: 1 });
+    expect(lists.review[0].act).toEqual({ act: 'reconnect', hostKey: 'u@prod-db:22' });
   });
 
   it('lists a reconnecting host in Working, and ignores hosts no open desktop uses', () => {
     const lists = buildInbox(sources({
       hosts: [
-        { key: 'u@prod:22', label: 'prod-db', cell: host('reconnecting', { attempt: 3, maxAttempts: 5 }), inUse: true },
+        { key: 'u@prod-db:22', label: 'prod-db', cell: host('reconnecting', { attempt: 3, maxAttempts: 5 }), inUse: true },
         { key: 'u@idle:22', label: 'idle', cell: host('failed'), inUse: false }
       ]
     }));
@@ -220,7 +220,7 @@ describe('buildInbox', () => {
     }));
     expect(lists.review.map((e) => e.title).sort()).toEqual([
       'The session server on devbox was stopped',
-      'staging kept its older server'
+      'staging'
     ]);
     expect(lists.review.find((e) => e.key.startsWith('notice:older'))?.act).toEqual({ act: 'replace-now', hostKey: 'u@staging:22' });
   });
@@ -301,6 +301,29 @@ describe('the state table', () => {
       credentials: [{ requestId: 'c1', prompt: '[sudo] password for andy:' }, { requestId: 'c2', prompt: '' }]
     }));
     expect(lists.needs.map((e) => e.phrases)).toEqual([['[sudo] password for andy:'], ['password']]);
+  });
+
+  it('folds two or more older servers into one row with Replace all', () => {
+    const lists = buildInbox(sources({
+      hosts: [
+        { key: 'u@buildhost2:22', label: 'buildhost2', cell: host('connected', { olderServer: true }), inUse: true },
+        { key: 'u@ab:22', label: 'ab', cell: host('connected', { olderServer: true }), inUse: true },
+        { key: 'u@c:22', label: 'c', cell: host('connected'), inUse: true }
+      ]
+    }));
+    const rows = lists.review.filter((e) => e.key.startsWith('notice:older'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe('2 hosts kept older servers');
+    expect(rows[0].phrases).toEqual(['ab, buildhost2']);
+    expect(rows[0].act).toEqual({ act: 'replace-all', hostKeys: ['u@ab:22', 'u@buildhost2:22'] });
+  });
+
+  it('names a single older server once: the title is the host, the meta line does not repeat it', () => {
+    const lists = buildInbox(sources({
+      hosts: [{ key: 'k', label: '100.64.0.10', cell: host('connected', { olderServer: true }), inUse: true }]
+    }));
+    expect(lists.review[0].title).toBe('100.64.0.10');
+    expect(lists.review[0].where).toEqual([]);
   });
 
   it('draws an older-server notice as a check-this ring, not as an exited process', () => {

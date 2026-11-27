@@ -1,3 +1,4 @@
+import { hostNames } from '$lib/stores/host-names.svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionManagerState } from '$lib/types/session-models';
 import type { ConnectionStateName } from '$lib/stores/connection.svelte';
@@ -19,8 +20,22 @@ describe('hostLabelOf', () => {
     expect(hostLabelOf('default')).toBe('WSL');
   });
 
-  it('prefers the backend label', () => {
+  it('prefers a label that is a name over an address in the key', () => {
     expect(hostLabelOf('u@10.0.0.5:22', 'prod-db')).toBe('prod-db');
+  });
+
+  it('keeps the alias the user connected by over the address it resolved to', () => {
+    expect(hostLabelOf('me@box:22', '100.64.0.10')).toBe('box');
+  });
+
+  it("puts the user's own name for a host before every other rule", () => {
+    hostNames.rename('me@box:22', '  Build   Box ');
+    hostNames.rename('local', 'Desk');
+    expect(hostLabelOf('me@box:22', '100.64.0.10')).toBe('Build Box');
+    expect(hostLabelOf('local')).toBe('Desk');
+    hostNames.rename('me@box:22', '');
+    expect(hostLabelOf('me@box:22')).toBe('box');
+    hostNames.reset();
   });
 });
 
@@ -110,6 +125,33 @@ describe('stripSummary', () => {
       { key: 'b', label: 'prod-db', state: 'reconnecting' },
       { key: 'd', label: 'staging', state: 'failed' }
     ]).phrases).toEqual(['staging', 'unreachable']);
+  });
+});
+
+describe('stripSummary while sessions come back', () => {
+  it('names a connected host still restoring its sessions', () => {
+    const s = stripSummary([
+      { key: 'local', label: 'This PC', state: undefined },
+      { key: 'b', label: 'buildhost2', state: 'connected', recovering: 6 }
+    ]);
+    expect(s.phrases).toEqual(['buildhost2', 'restoring 6 sessions']);
+    expect(s.restoring?.key).toBe('b');
+    expect(s.worst).toBeNull();
+  });
+
+  it('says how many sessions wait on a host that is down', () => {
+    expect(stripSummary([
+      { key: 'b', label: 'buildhost2', state: 'reconnecting', recovering: 1 }
+    ]).phrases).toEqual(['buildhost2', 'reconnecting', '1 session waiting']);
+  });
+
+  it('a host that is down outranks one that is restoring', () => {
+    const s = stripSummary([
+      { key: 'a', label: 'buildhost2', state: 'connected', recovering: 6 },
+      { key: 'b', label: 'prod-db', state: 'reconnecting' }
+    ]);
+    expect(s.phrases).toEqual(['prod-db', 'reconnecting']);
+    expect(s.restoring).toBeNull();
   });
 });
 
