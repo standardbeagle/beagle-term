@@ -6,10 +6,23 @@ const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
 const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
 
+/**
+ * What the production bundle is minified for. The page only ever runs in WebView2 (evergreen
+ * Chromium) and Playwright's Chromium, so nothing older is owed. It must NOT be Vite's default
+ * es2020-era baseline: that lowers `||=`, and esbuild's minifier, lowering xterm 6.0.0's
+ * `let r; (P => …)(r ||= {})` in `requestMode`, drops the declaration and keeps the assignment to an
+ * undeclared name. Every DECRQM query (`ESC[?2026$p` — agy asks it at startup) then threw
+ * ReferenceError inside xterm's parse, and a throw there wedges the terminal's write queue for good:
+ * nothing after the query was ever drawn, not even a repaint. The dev server does not minify, so no
+ * E2E could see it. `xterm-bundle.test.ts` minifies xterm with this target and sends it a DECRQM.
+ */
+export const BUILD_TARGET = 'es2022';
+
 export default defineConfig({
   plugins: [svelte()],
   base: './',
   build: {
+    target: BUILD_TARGET,
     outDir: '../BeagleTerm/wwwroot',
     // Keep prior content-hashed assets available while concurrent MSBuild project-reference
     // passes finish copying the filenames they enumerated before this rebuild. Vite overwrites
