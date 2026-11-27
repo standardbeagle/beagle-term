@@ -13,6 +13,9 @@ const config = {
   // Disable broken link check for now
   onBrokenLinks: 'ignore',
   markdown: {
+    // `.md` files are plain CommonMark, `.mdx` files are MDX. docs/ is written for the repo's
+    // readers first, and MDX refuses the `<`, `{` and HTML fragments plain Markdown allows.
+    format: 'detect',
     hooks: {
       onBrokenMarkdownLinks: 'ignore',
     },
@@ -23,14 +26,14 @@ const config = {
       'classic',
       {
         docs: {
-          path: '../docs',
+          path: '../../docs',
           sidebarPath: './sidebars.ts',
-          editUrl: 'https://github.com/standardbeagle/beagle-term/tree/main/',
+          editUrl: 'https://github.com/standardbeagle/beagle-term/tree/main/site/devdocs/',
           routeBasePath: 'docs',
           // Design records (specs, review rounds, change logs) live beside the docs for the repo's
           // readers, not the site's: they are plain Markdown with `<`, `{` and HTML fragments that
           // MDX refuses, and they describe work in progress rather than the shipped product.
-          exclude: ['design/**'],
+          exclude: ['design/**', 'README.md'],
         },
         theme: {
           customCss: './src/css/custom.css',

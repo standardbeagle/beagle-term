@@ -5,7 +5,8 @@ database) behave identically on local Windows, WSL, and SSH without any
 channel-specific branching in feature code. It realizes the tmux-architecture rule:
 the session server is the source of truth; the GUI is a thin renderer.
 
-Design spec: [`docs/superpowers/specs/2026-06-02-capability-plane-design.md`](../superpowers/specs/2026-06-02-capability-plane-design.md).
+This page is the reference. The 2026-06-02 design spec it was built from has landed and was removed
+(`git log --diff-filter=D -- docs/superpowers/specs/2026-06-02-capability-plane-design.md` recovers it).
 
 ## Shape
 

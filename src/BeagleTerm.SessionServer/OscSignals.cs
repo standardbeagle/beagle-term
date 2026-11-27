@@ -15,7 +15,7 @@ namespace BeagleTerm.SessionServer;
 /// self-report, so an agent already written for kitty, cmux or herdr lights up here unmodified.
 /// Only <c>OSC 1337;BeagleState=…</c> and <c>BeagleStatus=…</c> are ours. Everything is length-bounded
 /// and control-stripped here, because the payload is whatever a program (or the file it is
-/// <c>cat</c>-ing) chose to print — see docs/plans/2026-11-03-docked-app-surface.md.
+/// <c>cat</c>-ing) chose to print — see docs/guides/ai-cli-hooks.md.
 /// </para>
 /// </summary>
 internal static class OscSignals

@@ -8,8 +8,8 @@ namespace BeagleTerm.PowerShell;
 /// <remarks>
 /// Pure domain state moved into BeagleTerm.Core (OPknmZKPZ61q) so the GUI manager and the
 /// future server-side BackgroundExecutionService can share one contract. The GUI's
-/// <c>BackgroundProcessManager</c> (event routing) stays in BeagleTerm.App. See
-/// docs/superpowers/specs/2026-06-02-background-process-migration.md.
+/// <c>BackgroundProcessManager</c> (event routing) stays in BeagleTerm.App. The rule behind the
+/// move is .claude/rules/tmux-architecture.md: session state lives on the session server.
 /// </remarks>
 public sealed class BackgroundProcess
 {

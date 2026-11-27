@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'website/**'
+      - 'site/devdocs/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -37,15 +37,15 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
-          cache-dependency-path: website/package-lock.json
+          cache-dependency-path: site/devdocs/package-lock.json
 
       - name: Install dependencies
         run: npm ci
-        working-directory: website
+        working-directory: site/devdocs
 
       - name: Build Docusaurus
         run: npm run build
-        working-directory: website
+        working-directory: site/devdocs
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
@@ -53,7 +53,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: website/build
+          path: site/devdocs/build
 
       - name: Deploy to GitHub Pages
         id: deployment

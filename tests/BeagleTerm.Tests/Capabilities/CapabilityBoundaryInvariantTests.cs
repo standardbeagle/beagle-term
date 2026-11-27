@@ -4,8 +4,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Capabilities;
 
 /// <summary>
-/// Enforces the capability-plane boundary invariant from the epic design spec
-/// (docs/superpowers/specs/2026-06-02-capability-plane-design.md): feature code in
+/// Enforces the capability-plane boundary invariant (docs/architecture/capability-plane.md): feature code in
 /// the capability plane — the GUI proxies and the SessionServer RPC handlers — never
 /// references a concrete channel bridge (LocalSessionBridge / WslConnection /
 /// WorkspaceConnection). Channel-specific code lives only in the bridges themselves.

@@ -54,9 +54,11 @@ demo-results/
 
 # Docusaurus
 .docusaurus/
-website/.docusaurus
-website/build/
-website/node_modules/
+site/devdocs/.docusaurus
+site/devdocs/build/
+site/guide/dist/
+site/guide/.astro/
+site/devdocs/node_modules/
 
 # Misc build tools
 tools/beaglectl/beaglectl
