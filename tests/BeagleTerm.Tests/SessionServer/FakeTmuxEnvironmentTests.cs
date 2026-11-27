@@ -53,6 +53,28 @@ public sealed class FakeTmuxEnvironmentTests : IDisposable
     }
 
     [Fact]
+    public void APane_SaysItRendersHyperlinks()
+    {
+        // TMUX alone makes agy (and other supports-hyperlinks users) print raw, hard-wrapped URLs.
+        var env = Env();
+        FakeTmuxEnvironment.Apply(env, null, "%1", _dir);
+        Assert.Equal("1", env[FakeTmuxEnvironment.ForceHyperlinkVar]);
+    }
+
+    [Fact]
+    public void AHyperlinkChoiceTheUserMade_Stays()
+    {
+        var inherited = Env((FakeTmuxEnvironment.ForceHyperlinkVar, "0"));
+        FakeTmuxEnvironment.Apply(inherited, null, "%1", _dir);
+        Assert.Equal("0", inherited[FakeTmuxEnvironment.ForceHyperlinkVar]);
+
+        var session = Env();
+        var overlay = new Dictionary<string, string?> { [FakeTmuxEnvironment.ForceHyperlinkVar] = "0" };
+        FakeTmuxEnvironment.Apply(session, overlay, "%1", _dir);
+        Assert.False(session.ContainsKey(FakeTmuxEnvironment.ForceHyperlinkVar));
+    }
+
+    [Fact]
     public void TheDaemonsOwnPid_IsTheDefault()
     {
         var env = Env();
