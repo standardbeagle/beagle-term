@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget,
+  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -267,5 +267,60 @@ describe('createBrowserOpen', () => {
     expect(d.subscribe).toHaveBeenCalledTimes(1);
     opener.stop();
     expect(unsub).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('installWindowOpenGuard', () => {
+  function fakeWindow() {
+    const native = vi.fn(() => ({} as Window));
+    return { win: { open: native } as unknown as Window, native };
+  }
+
+  it('a web address handed to window.open goes to the opener and opens no WebView window', async () => {
+    const { d, calls } = deps();
+    d.defaultTarget = () => 'system';
+    const opener = createBrowserOpen(d);
+    opener.start();
+    const { win, native } = fakeWindow();
+    const uninstall = installWindowOpenGuard(win);
+    try {
+      const result = win.open('https://accounts.example.com/auth?x=1', '_blank');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(result).toBeNull();
+      expect(native).not.toHaveBeenCalled();
+      expect(calls.external).toEqual(['https://accounts.example.com/auth?x=1']);
+    } finally {
+      uninstall();
+      opener.stop();
+    }
+  });
+
+  it('the setting still decides: panel when the user chose the BeagleTerm browser', async () => {
+    const { d, calls } = deps();
+    d.defaultTarget = () => 'panel';
+    const opener = createBrowserOpen(d);
+    opener.start();
+    const { win } = fakeWindow();
+    const uninstall = installWindowOpenGuard(win);
+    try {
+      win.open('https://example.com/');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(calls.panels).toEqual([['d1', 'https://example.com/']]);
+      expect(calls.external).toEqual([]);
+    } finally {
+      uninstall();
+      opener.stop();
+    }
+  });
+
+  it('anything that is not a web address still reaches the WebView, and uninstall restores it', () => {
+    const { win, native } = fakeWindow();
+    const uninstall = installWindowOpenGuard(win);
+    win.open('about:blank', '_blank');
+    expect(native).toHaveBeenCalledWith('about:blank', '_blank', undefined);
+    uninstall();
+    expect(win.open).toBe(native);
   });
 });

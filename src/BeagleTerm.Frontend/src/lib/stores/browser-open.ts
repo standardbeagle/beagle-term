@@ -214,6 +214,35 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
  */
 export function openPage(request: UrlRequestedPayload): Promise<void> {
   if (active) return handleUrlRequested(request, active);
-  if (typeof request.url === 'string' && isWebUrl(parse(request.url))) window.open(request.url, '_blank', 'noopener');
+  if (typeof request.url === 'string' && isWebUrl(parse(request.url))) (nativeOpen ?? window.open)(request.url, '_blank', 'noopener');
   return Promise.resolve();
+}
+
+/** `window.open` as the WebView had it, before `installWindowOpenGuard` replaced it. */
+let nativeOpen: typeof window.open | null = null;
+
+/**
+ * Nothing in the window may open a page behind the opener's back. `window.open` in the desktop
+ * window is a bare WebView popup — none of the user's sign-ins, no forwarded port, no choice of
+ * browser — and it is what any library (xterm's own OSC 8 default, a renderer's link) reaches for.
+ * This routes every web address handed to it through `openPage`, like any other link with no
+ * origin, and returns null (no window object, as for a blocked popup). Anything else — `about:blank`
+ * for a print view, a blob — still goes to the WebView. Returns the uninstaller.
+ */
+export function installWindowOpenGuard(win: Window = window): () => void {
+  const original = win.open;
+  nativeOpen = original.bind(win);
+  const guarded = (url?: string | URL, target?: string, features?: string): Window | null => {
+    const href = url === undefined ? '' : String(url);
+    if (isWebUrl(parse(href))) {
+      void openPage({ url: href });
+      return null;
+    }
+    return original.call(win, url, target, features);
+  };
+  win.open = guarded as typeof window.open;
+  return () => {
+    if (win.open === guarded) win.open = original;
+    nativeOpen = null;
+  };
 }

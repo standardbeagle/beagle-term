@@ -9,7 +9,7 @@
   import '$lib/stores/process-messages.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
   import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
-  import { createBrowserOpen, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
+  import { createBrowserOpen, installWindowOpenGuard, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { request } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
@@ -561,6 +561,8 @@
     browserOpen.start();
     // Every HTML link in the window: click, modifiers, middle click, right click, Menu key.
     const uninstallLinks = installLinkHandling(document);
+    // And every window.open: a library's own link handling is routed the same way.
+    const uninstallOpenGuard = installWindowOpenGuard(window);
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -676,6 +678,7 @@
       terminalAttention.stop();
       browserOpen.stop();
       uninstallLinks();
+      uninstallOpenGuard();
       unsubs.forEach((u) => u());
       ptyStore.cleanup();
       desktopStore.cleanup();

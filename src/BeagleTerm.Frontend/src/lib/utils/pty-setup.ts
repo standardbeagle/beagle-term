@@ -110,6 +110,15 @@ export interface PtyContextListener {
   onImagePaste?: (image: File) => void;
 }
 
+function isWebUri(uri: string): boolean {
+  try {
+    const u = new URL(uri);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function createPtyInstance(
   xterm: XtermModule,
   container: HTMLElement,
@@ -123,6 +132,9 @@ export function createPtyInstance(
   gpu = true
 ): PtyInstance {
   const { Terminal, Unicode11Addon, UnicodeGraphemesAddon, WebLinksAddon, SerializeAddon, ImageAddon } = xterm;
+  // The link under the pointer — a printed URL or an OSC 8 hyperlink — for a right click on it
+  // (both report hover, not context menus).
+  let hoveredLink: string | null = null;
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
@@ -136,7 +148,17 @@ export function createPtyInstance(
     convertEol: false,
     rescaleOverlappingGlyphs: true,
     theme: themeStore.getXtermTheme(),
-    allowProposedApi: true
+    allowProposedApi: true,
+    // OSC 8 hyperlinks ("Click here to authenticate" in a sign-in flow) are not the web-links
+    // addon's: without a handler xterm runs its own confirm() + window.open(), which in the desktop
+    // window is a bare WebView popup with none of the user's sign-ins and no choice of browser. They
+    // go to the same owner callbacks as a printed URL, so one place decides where every link opens.
+    linkHandler: {
+      activate: (event, uri) => { if (isWebUri(uri)) context?.onLink?.(uri, event); },
+      hover: (_event, uri) => { hoveredLink = isWebUri(uri) ? uri : null; },
+      leave: () => { hoveredLink = null; },
+      allowNonHttpProtocols: false
+    }
   });
 
   const unicode11Addon = new Unicode11Addon();
@@ -147,8 +169,6 @@ export function createPtyInstance(
   terminal.loadAddon(unicodeGraphemesAddon);
 
   const onLink = context?.onLink;
-  // The link under the pointer, for a right click on it (the addon reports hover, not context menus).
-  let hoveredLink: string | null = null;
   const webLinksAddon = onLink
     ? new WebLinksAddon((event, uri) => onLink(uri, event), {
         hover: (_event, text) => { hoveredLink = text; },
