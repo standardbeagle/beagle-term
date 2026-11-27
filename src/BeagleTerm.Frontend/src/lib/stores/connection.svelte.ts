@@ -7,6 +7,7 @@ import {
   type BridgeConnectionStatus
 } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { interruptions } from '$lib/stores/interruptions.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import {
@@ -331,6 +332,8 @@ function createConnectionStore() {
    * holds. The outcome arrives as ordinary connection state.
    */
   function replaceOlderServer(connectionKey: string): void {
+    // Asked for: what the replace ends restarts on its own, without a toast for each part of it.
+    interruptions.expectReplacement([connectionKey]);
     send('connection:replaceServer', { connectionKey });
     forgetOlderServer(connectionKey);
     flushSync();

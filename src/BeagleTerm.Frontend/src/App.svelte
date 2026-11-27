@@ -39,7 +39,8 @@
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
-  import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
+  import { serverReplacePromptStore, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
@@ -990,8 +991,18 @@
     <ConfirmReplaceServerDialog
       prompts={serverReplacePromptStore.pending}
       attachedTo={(key) => desktopsOnConnection(desktopStore.desktops, key)}
-      onAnswer={(id, credential) => serverReplacePromptStore.answerOne(id, credential)}
-      onAnswerAll={(credential) => serverReplacePromptStore.answerAll(credential)}
+      onAnswer={(id, credential) => {
+        // Approved: what this replace ends restarts on its own, without a toast per part of it.
+        const asked = serverReplacePromptStore.pending.find((p) => p.requestId === id);
+        if (asked && credential === REPLACE_ANSWER_YES) interruptions.expectReplacement([asked.connectionKey]);
+        serverReplacePromptStore.answerOne(id, credential);
+      }}
+      onAnswerAll={(credential) => {
+        if (credential === REPLACE_ANSWER_YES) {
+          interruptions.expectReplacement(serverReplacePromptStore.pending.map((p) => p.connectionKey));
+        }
+        serverReplacePromptStore.answerAll(credential);
+      }}
       onExpire={(id) => serverReplacePromptStore.dismissOne(id)}
       onPutOff={() => serverReplacePromptStore.putOff()}
     />

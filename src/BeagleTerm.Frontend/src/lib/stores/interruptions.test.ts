@@ -529,3 +529,61 @@ describe('a host whose daemon restarted', () => {
   });
 });
 
+
+describe('a replace the user asked for', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it('says nothing about the restart, and restarts each casualty in place', async () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    const settled: string[] = [];
+    interruptions.setLostSessionSettler((id) => { settled.push(id); interruptions.dismissSession(id); });
+    interruptions.expectReplacement(['me@buildhost2:22']);
+
+    emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-3' });
+    const restart = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
+      connectionKey: 'me@buildhost2:22', restart
+    });
+    await settle();
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1', 'p-2']);
+    expect(settled).toEqual(['p-1', 'p-2']);
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+  });
+
+  it('says a restart that was refused, once, and leaves its marker', async () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.expectReplacement(['me@buildhost2:22']);
+
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart: () => ({ ok: false, message: 'no directory recorded' })
+    });
+    await settle();
+
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast.mock.calls[0][1]).toContain('no directory recorded');
+    expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
+  });
+
+  it('is only that host: another host losing sessions is still news', async () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    interruptions.expectReplacement(['me@buildhost2:22']);
+    const restart = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-9', sessionIds: ['q-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost3:22', restart
+    });
+    await settle();
+
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(interruptions.isReplacing('me@buildhost3:22')).toBe(false);
+    expect(interruptions.isReplacing('me@buildhost2:22')).toBe(true);
+  });
+});

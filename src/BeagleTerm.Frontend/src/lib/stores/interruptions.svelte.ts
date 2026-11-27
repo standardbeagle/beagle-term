@@ -127,6 +127,13 @@ export interface Interruption {
 const MAX_INTERRUPTIONS = 50;
 
 /**
+ * How long a replace the user asked for counts as expected. A replace deploys the new server,
+ * starts it and reconnects before restore finds what it ended, which takes minutes on a slow
+ * host. Past this, a loss on that host is news again.
+ */
+const EXPECTED_REPLACEMENT_MS = 10 * 60_000;
+
+/**
  * Quiet recovery for an `unverified` casualty whose reporter opted in (`recoverQuietly`).
  *
  * Most "could not verify" moments are a blip: a bridge drops and comes back, an attach lands
@@ -284,6 +291,60 @@ function createInterruptionStore() {
   const hostOf = (i: { connectionKey?: string; sessionManagerId: string }) =>
     i.connectionKey ?? hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId;
 
+  /**
+   * Hosts whose server the user just chose to replace (Replace now, Replace all, or Replace in the
+   * replace dialog), with when. A replace ends every session that host's daemon holds, and the
+   * user knows it, because they asked for it. So for this window the daemon's stop, its restart
+   * and each pane's casualty are not news: no toast, and every lost session with a Restart is
+   * restarted at once. Only a restart that is refused, or that fails, is said.
+   */
+  const expectedReplacements = new Map<string, number>();
+  const expectingReplacement = (host: string | undefined): boolean => {
+    if (!host) return false;
+    const at = expectedReplacements.get(host);
+    if (at === undefined) return false;
+    if (Date.now() - at < EXPECTED_REPLACEMENT_MS) return true;
+    expectedReplacements.delete(host);
+    return false;
+  };
+
+  /** What a successful auto-restart settles, like the marker's own Restart (removes the tombstone). */
+  let settleLost: (sessionId: string) => void = (sessionId) => store.dismissSession(sessionId);
+
+  /**
+   * Restarts each lost session of an expected replacement, after the reporter's own flow has drawn
+   * its tombstones (the marker's Restart runs later than the report, and so does this).
+   */
+  function autoRestart(entry: Interruption, host: string) {
+    const run = entry.restart;
+    if (!run) return;
+    setTimeout(() => {
+      void (async () => {
+        const refused: string[] = [];
+        for (const sessionId of [...entry.sessionIds]) {
+          if (lostSessions.get(sessionId) !== 'daemon-restarted') continue;
+          try {
+            const result = await run(sessionId);
+            if (result.ok) settleLost(sessionId);
+            else refused.push(result.message);
+          } catch (err) {
+            refused.push(err instanceof Error ? err.message : String(err));
+          }
+        }
+        if (refused.length > 0) {
+          notificationStore.showToast(
+            'Not restarted after the replace',
+            `${refused.length === 1 ? 'A pane' : `${refused.length} panes`} on ${hostLabelOf(host)} could not be restarted: ${refused[0]}`,
+            'warning',
+            { demand: 'Decide', groupKey: `sessions:replace-restart:${host}`,
+              ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) }
+          );
+        }
+        flushSync();
+      })();
+    }, 0);
+  }
+
   /** Appends within the bound. Shared by every reporter so the cap has one implementation. */
   function append(entry: Interruption) {
     const appended = [...interruptions, entry];
@@ -398,6 +459,13 @@ function createInterruptionStore() {
       append(entry);
       input.onSurface?.();
 
+      // A replace the user asked for: its casualties are expected, so they restart instead of
+      // waiting for a click, and nothing is toasted.
+      if (entry.reason === 'daemon-restarted' && expectingReplacement(hostOf(input))) {
+        autoRestart(entry, hostOf(input));
+        return;
+      }
+
       // The host's restart was already announced once: this pane is one of its casualties, and
       // its marker, dock card and Inbox row say so without a toast per process.
       const restartedAt = hostRestarts.get(hostOf(input));
@@ -473,6 +541,9 @@ function createInterruptionStore() {
       };
       append(entry);
 
+      // Stopped because the user replaced it: they already know.
+      if (expectingReplacement(host)) return;
+
       // Its own groupKey: collapsing it into the casualty toast would replace "somebody stopped
       // this daemon" with "N sessions could not be reattached", which is the symptom, not the
       // cause — and the cause is the only half the user can act on.
@@ -496,6 +567,7 @@ function createInterruptionStore() {
       if (seen !== undefined && seen === (input.daemonInstanceId ?? '')) return;
       hostRestartDaemons.set(input.connectionKey, input.daemonInstanceId ?? '');
       hostRestarts.set(input.connectionKey, Date.now());
+      if (expectingReplacement(input.connectionKey)) return;
       const host = input.what ?? input.connectionKey;
       notificationStore.showToast(
         'Session daemon restarted',
@@ -503,6 +575,29 @@ function createInterruptionStore() {
         'warning',
         { demand: 'Decide', groupKey: `sessions:interrupted:${input.connectionKey}` }
       );
+    },
+
+    /**
+     * The user chose to replace these hosts' servers: what that ends is expected, so it is
+     * restarted rather than reported (see {@link expectedReplacements}).
+     */
+    expectReplacement(hostKeys: readonly string[]) {
+      const now = Date.now();
+      for (const key of hostKeys) if (key) expectedReplacements.set(key, now);
+    },
+
+    /** True while a replace the user asked for is still landing on this host. */
+    isReplacing(hostKey: string): boolean {
+      return expectingReplacement(hostKey);
+    },
+
+    /**
+     * What a successful automatic restart does with the lost session, installed by the execution
+     * actions (they own the tombstone block, which this store cannot reach). Defaults to dismissing
+     * the marker alone.
+     */
+    setLostSessionSettler(fn: (sessionId: string) => void) {
+      settleLost = fn;
     },
 
     /** The interruption that claimed this session, for a pane marker's actions. */
@@ -578,6 +673,7 @@ function createInterruptionStore() {
       lostSessions = new Map();
       hostRestarts.clear();
       hostRestartDaemons.clear();
+      expectedReplacements.clear();
     }
   };
   return store;

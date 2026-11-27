@@ -38,7 +38,7 @@ vi.mock('$lib/stores/process-preview.svelte', () => ({
 vi.mock('$lib/stores/attention.svelte', () => ({
   attentionStore: { request: (...a: unknown[]) => h.request(...a), clear: (...a: unknown[]) => h.clear(...a) }
 }));
-vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined } }));
+vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 
 import { mount, unmount, tick } from 'svelte';
 import DockCard from './DockCard.svelte';

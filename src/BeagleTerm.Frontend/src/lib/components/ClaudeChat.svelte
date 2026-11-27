@@ -2,6 +2,8 @@
   import { flushSync } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
   import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -1233,10 +1235,20 @@
         // The directory this CLI was started in is on the host, in the transcript the daemon kept
         // for it. Read in the background: the restart button reads `claudeCwd` when clicked.
         const interruptedId = processId;
-        if (!claudeCwd && interruptedId) {
-          void tryRequest<{ result?: { cwd?: string } }>(
+        const cwdKnown = !claudeCwd && interruptedId
+          ? tryRequest<{ result?: { cwd?: string } }>(
             'process:transcript', { processId: interruptedId, sessionManagerId }, { timeoutMs: 20_000 }
-          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; } });
+          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; } })
+          : Promise.resolve();
+        // The user replaced this host's server: they know the CLI ended, so it resumes on its own,
+        // in its own directory, as Resume would. Only a resumable one, with its directory known:
+        // a fresh CLI in the host's home would be a different conversation in a different project.
+        const host = payload.sessionManagerId ?? sessionManagerId;
+        if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
+          void cwdKnown.then(() => {
+            if (!claudeSessionId || !claudeCwd || !recoveredNotice?.onRestart) return;
+            recoveredNotice.onRestart();
+          });
         }
       });
 

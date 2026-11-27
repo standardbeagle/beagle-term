@@ -802,6 +802,9 @@ export function createExecutionActions(ctx: DesktopContext) {
     }
     interruptions.dismissSession(lostSessionId);
   }
+  // A replace the user asked for restarts its casualties itself; a restart that started settles
+  // its tombstone exactly as the marker's Restart does.
+  interruptions.setLostSessionSettler(dismissLostSession);
 
   /**
    * A terminal block ended: its process exited (`pty-exit`), or the daemon that owned it is gone
