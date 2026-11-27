@@ -26,6 +26,9 @@
   import AgentSummary from '$lib/components/AgentSummary.svelte';
   import { buildGotoEntries, nextNeedingInput, type GotoState } from '$lib/utils/goto-entries';
   import { gotoLookups } from '$lib/utils/goto-lookups';
+  import { currentCodeProject } from '$lib/utils/code-project';
+  import { activateSearchHit } from '$lib/utils/search-activate';
+  import { ensureBuiltinSearchSources } from '$lib/utils/code-search-source';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -932,6 +935,8 @@
       initialQuery={gotoQuery}
       onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showGoto = false; }}
       onClose={() => { showGoto = false; }}
+      resolveProject={() => { ensureBuiltinSearchSources(); return currentCodeProject(); }}
+      onActivate={(activate, project) => activateSearchHit(activate, project, overlayManager)}
     />
   {/if}
   {#if showDesktopOverview}

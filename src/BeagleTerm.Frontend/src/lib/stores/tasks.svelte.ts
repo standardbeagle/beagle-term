@@ -1,6 +1,6 @@
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
-import { createGitClient, type GitTarget } from '$lib/stores/git';
+import { createGitClient, repoLocationFrom, type GitTarget } from '$lib/stores/git';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
 /** Attachment kind for a task. Mirrors `DesktopAttachmentKinds.Task`. */
@@ -324,8 +324,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   ): Promise<{ task: Task } | { error: string }> {
     if (!hostOf(sessionManagerId)) return { error: 'This session is not connected to a host yet' };
     const listed = await call({ sessionManagerId, repoPath: cwd }, 'git:worktree:list', {});
-    const trees = (listed?.worktrees as { path: string; branch?: string | null; isMain?: boolean }[] | undefined) ?? [];
-    const main = trees.find((w) => w.isMain);
+    const main = repoLocationFrom(listed, cwd)?.main;
     if (!main) return { error: 'Not inside a git repository on this host' };
     const task = await start(
       desktopId, { sessionManagerId, repoPath: main.path }, title, base ?? main.branch ?? 'HEAD', ownerProcessId);

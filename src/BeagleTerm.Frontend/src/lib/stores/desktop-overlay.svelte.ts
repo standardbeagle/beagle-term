@@ -84,6 +84,12 @@ export interface DesktopOverlayState {
   editorIdentity: EditorFileIdentity | null;
   // Bumped to remount the editor on the same (owner, path) key — a clean relative reopen.
   editorGeneration: number;
+  /**
+   * Where the editor should put the cursor: set by an open that names a line (a code search hit,
+   * a summary's entry point), consumed by the editor. `seq` makes a second jump to the same line
+   * a new request. Not persisted — a reload reopens the file, not the jump.
+   */
+  editorJump: { line: number; column?: number; seq: number } | null;
   // File viewer overlay (/view command)
   viewerFilePath: string | null;
   // The desktop process the viewer was opened from: its durable owner, resolved to a session at use
@@ -244,6 +250,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _editorDirty = $state(false);
   let _editorIdentity = $state<EditorFileIdentity | null>(null);
   let _editorGeneration = $state(0);
+  let _editorJump = $state<{ line: number; column?: number; seq: number } | null>(null);
   let _viewerFilePath = $state<string | null>(null);
   let _viewerOwnerProcessId = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
@@ -403,6 +410,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set editorIdentity(v) { _editorIdentity = v; },
     get editorGeneration() { return _editorGeneration; },
     set editorGeneration(v) { _editorGeneration = v; },
+    get editorJump() { return _editorJump; },
+    set editorJump(v) { _editorJump = v; },
     get viewerFilePath() { return _viewerFilePath; },
     set viewerFilePath(v) { _viewerFilePath = v; },
     get viewerOwnerProcessId() { return _viewerOwnerProcessId; },

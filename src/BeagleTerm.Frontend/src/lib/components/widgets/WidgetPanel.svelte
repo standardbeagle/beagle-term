@@ -2,6 +2,7 @@
   import WidgetRenderer from './WidgetRenderer.svelte';
   import { repoLabel, type WidgetPanel } from '$lib/stores/widget-panels.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { panelKinds, type PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
 
   interface Props {
     panel: WidgetPanel;
@@ -10,9 +11,15 @@
     onClose: (panelId: string) => void;
     /** Applies a payload the widget fetched itself. The panel owns `data`, not the widget. */
     onData: (panelId: string, data: Record<string, unknown>) => void;
+    /** Open a file on the panel's host, through its owner process. */
+    onOpen?: (panelId: string, path: string, line?: number) => void;
+    /** Open another panel on the same binding. */
+    onSpawn?: (panelId: string, kind: string, args: PanelArgs | null) => void;
   }
 
-  let { panel, onDisconnect, onReconnect, onClose, onData }: Props = $props();
+  let { panel, onDisconnect, onReconnect, onClose, onData, onOpen, onSpawn }: Props = $props();
+
+  const kindLabel = $derived(panelKinds.titleOf(panel.kind));
 
   const repo = $derived(repoLabel(panel.target.repoPath));
 
@@ -38,7 +45,7 @@
 >
   <header class="panel-header">
     <div class="panel-identity" title={boundTo}>
-      <span class="panel-kind">{panel.kind}</span>
+      <span class="panel-kind">{kindLabel}</span>
       <span class="panel-repo">{repo}</span>
       {#if host}<span class="panel-host">{host}</span>{/if}
     </div>
@@ -101,6 +108,8 @@
       client={panel.client}
       connected={panel.connected}
       onData={(data) => onData(panel.id, data)}
+      onOpen={onOpen ? (path, line) => onOpen(panel.id, path, line) : undefined}
+      onSpawn={onSpawn ? (kind, args) => onSpawn(panel.id, kind, args) : undefined}
     />
   </div>
 </section>

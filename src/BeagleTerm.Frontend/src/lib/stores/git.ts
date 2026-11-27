@@ -113,3 +113,71 @@ export function createGitClient(target: GitTarget): GitClient {
     }
   };
 }
+
+/** One working tree as `git:worktree:list` reports it. */
+export interface WorktreeEntry {
+  path: string;
+  branch?: string | null;
+  isMain?: boolean;
+}
+
+/**
+ * Where a directory sits in its repository: the working tree that CONTAINS it (`root` — a task
+ * worktree is its own project) and the repository's main checkout (`main`).
+ */
+export interface RepoLocation {
+  root: string;
+  main: WorktreeEntry | null;
+  branch: string | null;
+}
+
+function normRepoPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Read a `git:worktree:list` reply against the directory it was asked about. Pure, and the ONE
+ * reading of that reply: the task store takes `main` from it to cut a worktree, code intelligence
+ * takes `root` as the project. The deepest containing tree wins, so a task worktree nested under
+ * the main checkout's directory is its own project. Comparison ignores case and separators
+ * (Windows paths come back either way); the returned paths are the host's own spelling.
+ */
+export function repoLocationFrom(reply: unknown, cwd: string): RepoLocation | null {
+  const raw = reply && typeof reply === 'object' ? (reply as { worktrees?: unknown }).worktrees : null;
+  const trees = (Array.isArray(raw) ? raw : []).filter(
+    (w): w is WorktreeEntry =>
+      !!w && typeof w === 'object' && typeof (w as WorktreeEntry).path === 'string' && !!(w as WorktreeEntry).path
+  );
+  if (trees.length === 0) return null;
+  const main = trees.find((w) => w.isMain) ?? null;
+  const dir = normRepoPath(cwd);
+  let best: WorktreeEntry | null = null;
+  for (const t of trees) {
+    const root = normRepoPath(t.path);
+    if (dir === root || dir.startsWith(root + '/')) {
+      if (!best || root.length > normRepoPath(best.path).length) best = t;
+    }
+  }
+  // git answered for this cwd, so it IS inside the repository even when no listed tree prefixes
+  // it textually (a symlinked or 8.3 spelling): fall back to the main checkout.
+  const at = best ?? main;
+  if (!at) return null;
+  return { root: at.path, main, branch: at.branch ?? null };
+}
+
+/**
+ * The repository a session's directory belongs to, asked of that session's host. Null when the
+ * directory is not in a repository, or the host could not say.
+ */
+export async function resolveRepo(
+  sessionManagerId: string,
+  cwd: string,
+  signal?: AbortSignal
+): Promise<RepoLocation | null> {
+  const outcome = await tryRequest<Record<string, unknown>>(
+    'git:worktree:list',
+    { sessionId: sessionManagerId, cwd },
+    { resultTypes: [gitResultEvent('git:worktree:list')], signal }
+  );
+  return outcome.ok ? repoLocationFrom(outcome.value, cwd) : null;
+}

@@ -1,5 +1,5 @@
 import type { PluginManifest, PluginAPI } from '$lib/plugins/types';
-import { createPluginAPI } from '$lib/plugins/api';
+import { createPluginAPI, disposePluginResources } from '$lib/plugins/api';
 import { flushSync, type Component } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 
@@ -68,6 +68,7 @@ function createPluginRegistry() {
     const manifest = plugins.get(name);
     if (!manifest) return;
     bumpGeneration(name);
+    disposePluginResources(name);
 
     const newWidgets = new Map(widgets);
     for (const kind of Object.keys(manifest.widgets)) {
@@ -117,6 +118,7 @@ function createPluginRegistry() {
     if (!manifest) return;
     bumpGeneration(name);
 
+    disposePluginResources(name);
     const updated = { ...manifest, enabled: false };
     plugins = new Map(plugins).set(name, updated);
 

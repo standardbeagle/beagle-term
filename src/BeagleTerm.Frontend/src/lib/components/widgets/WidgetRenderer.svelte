@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { WidgetData } from '$lib/types';
-  import type { GitClient } from '$lib/stores/git';
+  import { panelKinds, type PanelArgs, type PanelClient, type PanelWidgetComponent } from '$lib/stores/widget-panel-kinds.svelte';
   import type { Component } from 'svelte';
   import ErrorBoundary from '$lib/components/ErrorBoundary.svelte';
   import PluginWidgetWrapper from './PluginWidgetWrapper.svelte';
@@ -10,21 +10,12 @@
   type PlainWidget = Component<{ data: Record<string, unknown> }>;
 
   /**
-   * A widget that also *acts* on a repository — staging, committing, fetching more of it. It takes
-   * the panel's `GitClient`, which carries the binding, so the widget never chooses a session
-   * itself. `connected` is the panel's frozen state; `onData` hands a refreshed payload back to
-   * the panel, which owns `data`.
-   */
-  type SessionBoundWidget = Component<{
-    data: Record<string, unknown>;
-    client: GitClient;
-    connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
-  }>;
-
-  /**
-   * Two maps rather than one loose type: the split is the contract. A widget in the second map
-   * cannot render without a repository binding, and a widget in the first can never acquire one.
+   * Two sources rather than one loose type: the split is the contract. A plain widget can never
+   * acquire a binding. A PANEL kind — registered in `widget-panel-kinds` by built-ins (git, code
+   * intelligence) and plugins alike — acts on what it is bound to (staging, committing, searching
+   * a project) through the panel's client, so the widget never chooses a session itself, and it
+   * cannot render without one. `connected` is the panel's frozen state; `onData` hands a refreshed
+   * payload back to the panel, which owns `data`.
    */
   const plainWidgetLoaders: Record<string, () => Promise<{ default: PlainWidget }>> = {
     serverReady: () => import('./ServerReadyWidget.svelte'),
@@ -44,17 +35,8 @@
     transferProgress: () => import('./TransferProgressWidget.svelte'),
   };
 
-  const sessionBoundWidgetLoaders: Record<string, () => Promise<{ default: SessionBoundWidget }>> = {
-    gitStatus: () => import('./GitStatusWidget.svelte'),
-    gitDag: () => import('./GitDagWidget.svelte'),
-    gitBlame: () => import('./GitBlameWidget.svelte'),
-    gitBisect: () => import('./GitBisectWidget.svelte'),
-    gitConflict: () => import('./GitConflictWidget.svelte'),
-  };
-
-  /** Promise cache: each widget kind is imported at most once. */
+  /** Promise cache: each widget kind is imported at most once. (Panel kinds cache in the registry.) */
   const plainCache = new Map<string, Promise<PlainWidget>>();
-  const sessionBoundCache = new Map<string, Promise<SessionBoundWidget>>();
 
   function load<T>(
     kind: string,
@@ -76,20 +58,22 @@
      * Repository binding, supplied when this widget is hosted in a panel. Absent for the
      * render-only hosts (background process output), where there is no repository to act on.
      */
-    client?: GitClient;
+    client?: PanelClient;
     /** False while the hosting panel is frozen: the widget must not issue or apply anything. */
     connected?: boolean;
     onData?: (data: Record<string, unknown>) => void;
+    onOpen?: (path: string, line?: number) => void;
+    onSpawn?: (kind: string, args: PanelArgs | null) => void;
   }
 
-  let { widget, client, connected = true, onData }: Props = $props();
+  let { widget, client, connected = true, onData, onOpen, onSpawn }: Props = $props();
 
   const plainComponent = $derived(load(widget.kind, plainWidgetLoaders, plainCache));
-  const sessionBoundComponent = $derived(
-    client ? load(widget.kind, sessionBoundWidgetLoaders, sessionBoundCache) : null
+  const sessionBoundComponent = $derived<Promise<PanelWidgetComponent> | null>(
+    client ? panelKinds.loadComponent(widget.kind) : null
   );
-  /** A session-bound kind rendered without a binding: it has no repository, so it cannot render. */
-  const unbound = $derived(!client && widget.kind in sessionBoundWidgetLoaders);
+  /** A panel kind rendered without a binding: it has nothing to act on, so it cannot render. */
+  const unbound = $derived(!client && panelKinds.has(widget.kind));
 
   const pluginWidget = $derived(pluginRegistry.getWidget(widget.kind));
   const pluginAPI = $derived(
@@ -137,7 +121,7 @@
       </div>
     {:then WidgetComp}
       <ErrorBoundary fallback={renderError}>
-        <WidgetComp data={widget.data} client={client!} {connected} {onData} />
+        <WidgetComp data={widget.data} client={client!} {connected} {onData} {onOpen} {onSpawn} />
       </ErrorBoundary>
     {:catch err}
       <div class="widget-load-error">
@@ -165,7 +149,7 @@
     <!-- A repository view with no repository. Rendering the payload alone would look like a
          working panel that silently does nothing when clicked. -->
     <div class="unbound-widget">
-      <span class="unknown-label">{widget.kind} needs a repository — open it as a panel.</span>
+      <span class="unknown-label">{widget.kind} needs a repository or project — open it as a panel.</span>
     </div>
   {:else if pluginWidget?.component && pluginAPI}
     <PluginWidgetWrapper
