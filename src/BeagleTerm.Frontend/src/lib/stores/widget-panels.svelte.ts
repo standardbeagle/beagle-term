@@ -1,10 +1,9 @@
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import type { WidgetKind } from '$lib/types';
-import { createGitClient, sameGitTarget, type GitClient, type GitTarget } from '$lib/stores/git';
-import {
-  isRefillableKind, panelArgs, refillRequest, normalizeRefill, type PanelArgs
-} from '$lib/stores/widget-refill';
+import { sameGitTarget, type GitTarget } from '$lib/stores/git';
+import type { PanelArgs } from '$lib/stores/widget-refill';
+import { panelKinds, type PanelClient } from '$lib/stores/widget-panel-kinds.svelte';
 
 /** Attachment kind for a widget panel. Mirrors `DesktopAttachmentKinds.Widget`. */
 const WIDGET_ATTACHMENT_KIND = 'widget';
@@ -19,7 +18,8 @@ const WIDGET_ATTACHMENT_KIND = 'widget';
  * (`WidgetPanel.args`); a blame panel whose object named no file has none, and is not persisted.
  */
 export function isPersistablePanelKind(kind: WidgetKind): boolean {
-  return isRefillableKind(kind);
+  // Asked of the kind registry: git and code kinds are built in, plugins may register more.
+  return panelKinds.isPersistable(kind);
 }
 
 /** The shape stored in the attachment payload. Read back by `restore`. */
@@ -120,7 +120,7 @@ export interface WidgetPanel {
    * Bound to `target`, shared with the widget so its own calls are frozen too. Replaced (not
    * mutated) when a restored panel is re-bound to a new session — the client captures its target.
    */
-  client: GitClient;
+  client: PanelClient;
 }
 
 /** Short repo label for a panel title: the last path segment, or the whole path if there is none. */
@@ -167,7 +167,7 @@ function createWidgetPanelStore() {
    * to whatever session manager that process ends up with.
    */
   function persist(desktopId: string, panel: WidgetPanel): void {
-    if (!refillRequest(panel.kind, panel.args)) return;
+    if (!panelKinds.refillRequest(panel.kind, panel.args)) return;
     send('desktop:recordAttachment', {
       desktopId,
       id: panel.id,
@@ -208,7 +208,7 @@ function createWidgetPanelStore() {
     );
 
     if (existing) {
-      const args = panelArgs(kind, data);
+      const args = panelKinds.argsOf(kind, data);
       const argsChanged = existing.connected && !!args && JSON.stringify(args) !== JSON.stringify(existing.args);
       flushSync(() => {
         if (existing.connected) {
@@ -239,7 +239,7 @@ function createWidgetPanelStore() {
     );
     if (adoptable) {
       adoptable.client.dispose();
-      const client = createGitClient(target);
+      const client = panelKinds.createClient(kind, target);
       if (!adoptable.wantsConnection) client.disconnect();
       flushSync(() => {
         adoptable.ownerProcessId = ownerProcessId ?? adoptable.ownerProcessId;
@@ -248,7 +248,7 @@ function createWidgetPanelStore() {
         adoptable.connected = adoptable.wantsConnection;
         if (adoptable.connected) {
           adoptable.data = data;
-          adoptable.args = panelArgs(kind, data) ?? adoptable.args;
+          adoptable.args = panelKinds.argsOf(kind, data) ?? adoptable.args;
           adoptable.stale = false;
         } else {
           adoptable.stale = true;
@@ -264,12 +264,12 @@ function createWidgetPanelStore() {
       target,
       ownerProcessId,
       data,
-      args: panelArgs(kind, data),
+      args: panelKinds.argsOf(kind, data),
       connected: true,
       wantsConnection: true,
       stale: false,
       loadError: null,
-      client: createGitClient(target)
+      client: panelKinds.createClient(kind, target)
     });
 
     flushSync(() => replace(desktopId, [...panelsFor(desktopId), panel]));
@@ -302,13 +302,15 @@ function createWidgetPanelStore() {
       // cwd is the exact failure the binding exists to prevent.
       if (!widgetKind || !repoPath) continue;
       const args = readArgs(payload?.args);
-      if (!refillRequest(widgetKind, args)) continue;
+      // A kind nobody has registered (a plugin not loaded yet) is skipped, not forgotten: the
+      // attachment stays in the layout for the next restore that knows the kind.
+      if (!panelKinds.refillRequest(widgetKind, args)) continue;
 
       const ownerProcessId = attachment.ownerProcessId ?? null;
       const sessionManagerId = resolveSessionManagerId(ownerProcessId);
       const target: GitTarget = { sessionManagerId: sessionManagerId ?? '', repoPath };
 
-      const client = createGitClient(target);
+      const client = panelKinds.createClient(widgetKind, target);
       // Frozen if the user froze it, and also if we could not resolve its session — a panel with
       // no session must not sit there issuing requests that cannot be routed. The two are kept
       // apart: `wantsConnection` is the user's decision and is what gets persisted; `connected`
@@ -358,12 +360,12 @@ function createWidgetPanelStore() {
    * there blank, and Reconnect retries it.
    */
   async function refill(desktopId: string, panel: WidgetPanel): Promise<void> {
-    const request = refillRequest(panel.kind, panel.args);
+    const request = panelKinds.refillRequest(panel.kind, panel.args);
     if (!request) return;
     const client = panel.client;
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (outcome.ok) {
-      applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value, panel.args));
+      applyData(desktopId, panel.id, panelKinds.normalize(panel.kind, outcome.value, panel.args));
       return;
     }
     // Aborted means the panel was frozen, re-bound or closed under the call — that act explains
@@ -394,7 +396,7 @@ function createWidgetPanelStore() {
       });
       // The client captured the old target, so it is replaced rather than mutated.
       panel.client.dispose();
-      const client = createGitClient(panel.target);
+      const client = panelKinds.createClient(panel.kind, panel.target);
       if (!panel.wantsConnection) client.disconnect();
       flushSync(() => {
         panel.client = client;
@@ -416,15 +418,64 @@ function createWidgetPanelStore() {
   function applyData(desktopId: string, panelId: string, data: Record<string, unknown>): void {
     const panel = find(desktopId, panelId);
     if (!panel) return;
-    flushSync(() => {
-      if (panel.connected) {
-        panel.data = data;
-        panel.stale = false;
-        panel.loadError = null;
-      } else {
-        panel.stale = true;
+    // A widget that re-scoped itself (a code summary narrowed to one module) changed what its
+    // contents were made with; the binding's args follow, so a restart restores that scope.
+    const args = panel.connected ? panelKinds.argsOf(panel.kind, data) : null;
+    const argsChanged = panel.connected && JSON.stringify(args) !== JSON.stringify(panel.args)
+      && panelKinds.isPersistable(panel.kind) && !!panelKinds.refillRequest(panel.kind, args);
+    if (panel.connected) {
+      panel.data = data;
+      panel.stale = false;
+      panel.loadError = null;
+      if (argsChanged) panel.args = args;
+    } else {
+      panel.stale = true;
+    }
+    flushSync();
+    if (argsChanged) persist(desktopId, panel);
+  }
+
+  /**
+   * Open a panel that has no payload to start from — a Code Summary from the go-to overlay, a
+   * module's summary from the module map — and let it fetch its own contents. The same identity
+   * rule as {@link spawnOrRefresh}: an existing (session, root, kind) panel is re-scoped to
+   * `args` and refilled rather than duplicated.
+   */
+  function open(
+    desktopId: string,
+    kind: WidgetKind,
+    target: GitTarget,
+    args: PanelArgs | null = null,
+    ownerProcessId: string | null = null
+  ): WidgetPanel {
+    const existing = panelsFor(desktopId).find((p) => p.kind === kind && sameGitTarget(p.target, target));
+    if (existing) {
+      if (existing.connected && JSON.stringify(args) !== JSON.stringify(existing.args)) {
+        existing.args = args;
+        flushSync();
+        persist(desktopId, existing);
       }
+      if (existing.connected) void refill(desktopId, existing);
+      return existing;
+    }
+    const panel: WidgetPanel = $state({
+      id: crypto.randomUUID(),
+      kind,
+      target,
+      ownerProcessId,
+      data: {},
+      args,
+      connected: true,
+      wantsConnection: true,
+      stale: false,
+      loadError: null,
+      client: panelKinds.createClient(kind, target)
     });
+    replace(desktopId, [...panelsFor(desktopId), panel]);
+    flushSync();
+    persist(desktopId, panel);
+    void refill(desktopId, panel);
+    return panel;
   }
 
   /** Freeze: stop querying, keep what is on screen. Persisted, so it survives a restart. */
@@ -491,6 +542,7 @@ function createWidgetPanelStore() {
     get byDesktop(): ReadonlyMap<string, readonly WidgetPanel[]> { return byDesktop; },
     panelsFor,
     spawnOrRefresh,
+    open,
     restore,
     bindSession,
     applyData,

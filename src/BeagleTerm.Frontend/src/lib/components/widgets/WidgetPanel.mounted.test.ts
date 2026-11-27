@@ -81,7 +81,7 @@ describe('WidgetPanel', () => {
   it('a live local panel: kind and repo label, no host, Disconnect and Close call back with its id', async () => {
     sessionManagers.set('sm-1', { connectionKind: 'local' });
     const { el, onDisconnect, onClose, onData } = render(panel());
-    await until(() => text(el).includes('gitStatus'), 'the header');
+    await until(() => text(el).includes('git status'), 'the header');
     expect(el.querySelector('.panel-repo')?.textContent).toBe('web');
     expect(el.querySelector('.panel-host')).toBeNull();
     expect(el.querySelector('section')?.getAttribute('aria-label')).toBe('gitStatus · /home/me/src/web/');

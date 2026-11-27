@@ -12,6 +12,7 @@
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+  import { projectPath } from '$lib/stores/code-intel.svelte';
   import BrowserPanel from '$lib/components/BrowserPanel.svelte';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { tick, untrack } from 'svelte';
@@ -77,6 +78,20 @@
   }: Props = $props();
 
   const overlayManager = getOverlayManager();
+
+  /**
+   * A panel opening a file: through the panel's OWNER process, so the editor reads it on the host
+   * the panel is bound to, not on whichever tab is in front. A provider path relative to the
+   * project is resolved against the panel's root.
+   */
+  function openFromPanel(panelId: string, path: string, line?: number): void {
+    const panel = widgetPanels.find((p) => p.id === panelId);
+    if (!panel) return;
+    overlayManager.openEditor(overlay, projectPath(panel.target.repoPath, path), {
+      ownerProcessId: panel.ownerProcessId ?? undefined,
+      line
+    });
+  }
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
@@ -415,6 +430,11 @@
             onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
             onClose={(id) => widgetPanelStore.close(desktopId!, id)}
             onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
+            onOpen={(id, path, line) => openFromPanel(id, path, line)}
+            onSpawn={(id, kind, args) => {
+              const from = widgetPanels.find((p) => p.id === id);
+              if (from) widgetPanelStore.open(desktopId!, kind, from.target, args, from.ownerProcessId);
+            }}
           />
         {/each}
       </div>
@@ -447,6 +467,7 @@
         savedContent={overlay.editorContent}
         savedDirty={overlay.editorDirty}
         identity={overlay.editorIdentity}
+        jump={overlay.editorJump}
         onClose={() => overlayManager.closeEditor(overlay)}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
         onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}

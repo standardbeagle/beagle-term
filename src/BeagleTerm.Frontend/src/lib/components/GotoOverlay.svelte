@@ -3,8 +3,18 @@
    * Go to any terminal on any desktop: one list, filtered by what it is doing and by text. The
    * point is the glance-and-route loop — see which agents need you, jump to one — so the rows are
    * ordered by state (needing you first) and each carries the program's own status line.
+   *
+   * Below the terminals, registered SEARCH SOURCES add sections for the active desktop's code
+   * project (symbols, content, panel commands, plugin sources). They are asked only once a query is
+   * typed, debounced, each superseded search aborted; each source is capped so they sit beside the
+   * terminals without drowning them, and none is asked while a state filter is on — those filter
+   * terminals, and a code hit has no state.
    */
   import { onMount, untrack } from 'svelte';
+  import {
+    onSearchSourcesChange, runSearchSources, searchSources,
+    type SearchActivate, type SearchHit, type SearchProject, type SearchSection
+  } from '$lib/utils/search-sources';
   import type { Desktop } from '$lib/types/desktop';
   import { gotoLookups } from '$lib/utils/goto-lookups';
   import {
@@ -25,9 +35,18 @@
     initialStates?: GotoState[];
     /** Text to start with: the rail filter's query when its no-match state hands over (§4.4). */
     initialQuery?: string;
+    /** The active desktop's code project, resolved once on open. Absent: no project sources. */
+    resolveProject?: () => Promise<SearchProject | null>;
+    /** Perform a source hit. The overlay closes itself afterwards. */
+    onActivate?: (activate: SearchActivate, project: SearchProject | null) => void;
+    /** Debounce before asking sources, in ms. */
+    searchDelayMs?: number;
   }
 
-  let { desktops, activeDesktopId, onGoto, onClose, initialStates = [], initialQuery = '' }: Props = $props();
+  let {
+    desktops, activeDesktopId, onGoto, onClose, initialStates = [], initialQuery = '',
+    resolveProject, onActivate, searchDelayMs = 150
+  }: Props = $props();
 
   let query = $state(untrack(() => initialQuery));
   // Read once: the filter is the user's from then on, whatever the parent passes later.
@@ -41,9 +60,47 @@
   );
   const counts = $derived(countByState(entries));
   const visible = $derived(filterGotoEntries(entries, query, states));
-  const current = $derived(Math.min(selected, Math.max(0, visible.length - 1)));
 
-  onMount(() => { inputRef?.focus(); });
+  let project = $state<SearchProject | null>(null);
+  let sections = $state<SearchSection[]>([]);
+  let sourcesVersion = $state(0);
+  /** Selectable source hits, in display order, after the terminals. */
+  const hitRows = $derived(sections.flatMap((s) => s.hits.filter((h) => h.activate)));
+  const rowCount = $derived(visible.length + hitRows.length);
+  const current = $derived(Math.min(selected, Math.max(0, rowCount - 1)));
+
+  let destroyed = false;
+  onMount(() => {
+    inputRef?.focus();
+    const unsub = onSearchSourcesChange(() => { sourcesVersion++; });
+    void resolveProject?.().then((p) => { if (!destroyed) project = p; }).catch(() => {});
+    return () => {
+      destroyed = true;
+      unsub();
+    };
+  });
+
+  // Sources: debounced, and every run aborts the one before it (and its requests, upstream).
+  $effect(() => {
+    const q = query.trim();
+    const p = project;
+    const filtering = states.size > 0;
+    void sourcesVersion;
+    const controller = new AbortController();
+    if (filtering || !q) {
+      sections = [];
+      return () => controller.abort();
+    }
+    const timer = setTimeout(() => {
+      void runSearchSources(searchSources(), { query: q, project: p, signal: controller.signal }, (next) => {
+        if (!controller.signal.aborted && !destroyed) sections = next;
+      });
+    }, searchDelayMs);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
 
   $effect(() => {
     void visible;
@@ -58,20 +115,33 @@
   }
 
   function go(index: number) {
-    const e = visible[index];
-    if (e) onGoto(e.desktopId, e.processId);
+    if (index < visible.length) {
+      const e = visible[index];
+      if (e) onGoto(e.desktopId, e.processId);
+      return;
+    }
+    const hit = hitRows[index - visible.length];
+    if (hit?.activate) activate(hit);
   }
+
+  function activate(hit: SearchHit) {
+    if (!hit.activate) return;
+    onActivate?.(hit.activate, project);
+    onClose();
+  }
+
+  const rowIndex = (hit: SearchHit) => visible.length + hitRows.indexOf(hit);
 
   function onKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault();
-        if (visible.length) selected = (current + 1) % visible.length;
+        if (rowCount) selected = (current + 1) % rowCount;
         break;
       case 'ArrowUp':
         event.preventDefault();
-        if (visible.length) selected = (current - 1 + visible.length) % visible.length;
+        if (rowCount) selected = (current - 1 + rowCount) % rowCount;
         break;
       case 'Enter':
         event.preventDefault();
@@ -141,10 +211,41 @@
           {#if e.detail}<span class="detail">{e.detail}</span>{/if}
         </button>
       {:else}
-        <div class="empty">{entries.length === 0 ? 'No terminals yet.' : 'Nothing matches.'}</div>
+        {#if sections.length === 0}
+          <div class="empty">{entries.length === 0 ? 'No terminals yet.' : 'Nothing matches.'}</div>
+        {/if}
+      {/each}
+      {#each sections as section (section.sourceId)}
+        <div class="section-label" role="presentation">
+          {section.label}{#if project && section.sourceId.startsWith('code')}<span class="where"> · {project.root.split(/[\\/]/).filter(Boolean).pop()}{project.hostLabel ? ` · ${project.hostLabel}` : ''}</span>{/if}
+        </div>
+        {#each section.hits as hit (hit.key)}
+          {#if hit.activate}
+            {@const i = rowIndex(hit)}
+            <button
+              type="button"
+              class="row hit"
+              class:selected={i === current}
+              role="option"
+              aria-selected={i === current}
+              tabindex="-1"
+              onclick={() => activate(hit)}
+            >
+              {#if hit.badge}<span class="badge">{hit.badge}</span>{/if}
+              <span class="name">{hit.title}</span>
+              {#if hit.subtitle}<span class="where">{hit.subtitle}</span>{/if}
+              {#if hit.detail}<span class="detail">{hit.detail}</span>{/if}
+            </button>
+          {:else}
+            <div class="row info" role="note">
+              <span class="name">{hit.title}</span>
+              {#if hit.detail}<span class="hint">{hit.detail}</span>{/if}
+            </div>
+          {/if}
+        {/each}
       {/each}
     </div>
-    <div class="footer">Up/Down move · Enter go · Alt+1-6 filter by state · Esc close</div>
+    <div class="footer">Up/Down move · Enter go · Alt+1-6 filter by state · Esc close{project ? ' · searching code in this project' : ''}</div>
   </div>
 </div>
 
@@ -228,6 +329,27 @@
   .dot.unverified { background: transparent; box-shadow: inset 0 0 0 1px var(--text-muted, #888); }
   .dot.exited { opacity: 0.4; }
   .empty { padding: 16px; text-align: center; color: var(--text-subtle); }
+  .section-label {
+    padding: 8px 16px 2px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-subtle);
+    border-top: 1px solid var(--border-color);
+    margin-top: 4px;
+  }
+  .section-label .where { text-transform: none; letter-spacing: 0; }
+  .badge {
+    flex: none;
+    font-size: 10px;
+    padding: 0 6px;
+    border-radius: 3px;
+    background-color: var(--bg-tertiary);
+    color: var(--text-muted);
+  }
+  .row.hit .name { font-family: var(--font-mono); font-size: 12px; }
+  .row.info { cursor: default; color: var(--text-subtle); flex-wrap: wrap; }
+  .row.info .hint { font-size: 11px; color: var(--text-muted); }
   .footer {
     padding: 8px 16px;
     font-size: 11px;

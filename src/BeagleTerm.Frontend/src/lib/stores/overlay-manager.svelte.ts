@@ -94,7 +94,11 @@ export interface OverlayManager {
    */
   openEditor(
     overlay: DesktopOverlayState, filePath: string,
-    opts?: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null }
+    opts?: {
+      draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
+      /** 1-based line to put the cursor on once the file is open. */
+      line?: number; column?: number;
+    }
   ): void;
 
   /** Open a viewer for a file path. `returnFocus` as for openEditor. */
@@ -534,7 +538,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openEditor(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null } = {}
+    opts: {
+      draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
+      line?: number; column?: number;
+    } = {}
   ): void {
     noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
     const desktopId = desktopIdFor(overlay);
@@ -564,6 +571,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }
     overlay.editorOwnerProcessId = ownerProcessId;
     overlay.editingFilePath = filePath;
+    overlay.editorJump = opts.line && opts.line > 0
+      ? { line: opts.line, column: opts.column, seq: (overlay.editorJump?.seq ?? 0) + 1 }
+      : null;
     if (opts.identity !== undefined) {
       // A restored pin is only good on the host it was made on. One recorded for another host
       // is dropped, which leaves any draft unverified: the editor then asks before saving.
