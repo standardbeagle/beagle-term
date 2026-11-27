@@ -22,6 +22,12 @@ public static class CapabilityIds
 
     /// <summary>Clipboard content too big or too binary to type: stored on the host, handed over by path.</summary>
     public const string Paste = "paste";
+
+    /// <summary>
+    /// Code intelligence (search, symbols, outline, definitions, references, summary, module graph)
+    /// over a project root, answered by a pluggable provider on the host (lci first).
+    /// </summary>
+    public const string CodeIntel = "codeintel";
 }
 
 /// <summary>

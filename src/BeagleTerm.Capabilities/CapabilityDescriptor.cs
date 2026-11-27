@@ -15,8 +15,16 @@ public sealed record CapabilityDescriptor(
     [property: JsonPropertyName("details")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CapabilityDetails? Details = null);
 
+/// <summary>
+/// Capability-specific detail. Each member belongs to one capability and is absent for the rest:
+/// <see cref="Drivers"/> for <c>db</c>, <see cref="Providers"/> for <c>codeintel</c> (every configured
+/// provider in selection order, with what it implements, so a client can feature-detect).
+/// </summary>
 public sealed record CapabilityDetails(
-    [property: JsonPropertyName("drivers")] IReadOnlyList<DbDriverAdvertisement>? Drivers = null);
+    [property: JsonPropertyName("drivers")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<DbDriverAdvertisement>? Drivers = null,
+    [property: JsonPropertyName("providers")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CodeIntelProviderDescriptor>? Providers = null);
 
 public sealed record DbDriverAdvertisement
 {

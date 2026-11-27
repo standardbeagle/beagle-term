@@ -270,6 +270,7 @@ public sealed class MessageRouter : IDisposable
             _processWatchHandler = new ProcessWatchHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new PasteImageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new CodeIntelMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
 

@@ -13,7 +13,8 @@ public class CapabilityCompositionTests
 
         var response = await composition.Catalog.ListAsync(CancellationToken.None);
 
-        Assert.Equal(5, response.Capabilities.Count);
+        Assert.Equal(6, response.Capabilities.Count);
+        Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.CodeIntel);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.Paste);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.ProcessInfo);
         Assert.Single(response.Capabilities, capability => capability.Id == CapabilityIds.FileTree);
@@ -24,5 +25,6 @@ public class CapabilityCompositionTests
         Assert.IsType<GitRpcHandler>(composition.Git);
         Assert.IsType<DbRpcHandler>(composition.Db);
         Assert.IsType<ProcessInfoRpcHandler>(composition.ProcessInfo);
+        Assert.IsType<BeagleTerm.SessionServer.Capabilities.CodeIntel.CodeIntelRpcHandler>(composition.CodeIntel);
     }
 }
