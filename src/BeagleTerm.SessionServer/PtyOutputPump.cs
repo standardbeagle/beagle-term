@@ -601,7 +601,13 @@ internal sealed class PtyOutputPump
                 lock (_lock)
                 {
                     CountSentLocked(next.Client, next.ClaimEpoch, next.RawLength);
-                    if (next.MarkerBytes > 0)
+                    if (next.Repaint)
+                    {
+                        // The screen it painted covers everything through its watermark, and
+                        // DropThrough settles the gap it healed.
+                        _ring.DropThrough(next.Seq);
+                    }
+                    else if (next.MarkerBytes > 0)
                         _ring.CommitDropMarker(next.MarkerBytes); // the marker does not consume a chunk
                     else if (_hasScreen)
                         _ring.RemoveThrough(next.Seq);
@@ -619,7 +625,37 @@ internal sealed class PtyOutputPump
     /// <summary>What one pass of the drain sends: a frame and what a confirmed send of it settles.</summary>
     private readonly record struct PendingSend(
         ServerClient? Client, byte[]? Frame, int FrameLength, long Seq, long MarkerBytes,
-        long ClaimEpoch, long UnannouncedPipeBytes, int RawLength = 0);
+        long ClaimEpoch, long UnannouncedPipeBytes, int RawLength = 0, bool Repaint = false);
+
+    /// <summary>RIS, so a repaint lands on a clean terminal: the snapshot assumes a fresh one.</summary>
+    private static readonly byte[] RepaintReset = "\u001bc"u8.ToArray();
+
+    /// <summary>
+    /// Under the lock: a reset followed by the current screen, as one output frame, for a holder
+    /// whose stream has a gap. False when the screen cannot be serialized.
+    /// </summary>
+    private bool TryRepaintFrameLocked(out byte[] frame, out int frameLength, out int rawLength)
+    {
+        frame = Array.Empty<byte>();
+        frameLength = 0;
+        rawLength = 0;
+        var snapshot = _screen.TrySerializeUtf8(out var snapshotLength);
+        if (snapshot is null) return false;
+        var combined = ArrayPool<byte>.Shared.Rent(RepaintReset.Length + snapshotLength);
+        try
+        {
+            RepaintReset.CopyTo(combined, 0);
+            snapshot.AsSpan(0, snapshotLength).CopyTo(combined.AsSpan(RepaintReset.Length));
+            rawLength = RepaintReset.Length + snapshotLength;
+            frame = _frame.Rent(combined.AsSpan(0, rawLength), out frameLength);
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(snapshot);
+            ArrayPool<byte>.Shared.Return(combined);
+        }
+    }
 
     /// <summary>
     /// Under the lock: decides what goes next and builds its frame. The frame is built HERE, not
@@ -647,6 +683,18 @@ internal sealed class PtyOutputPump
                 _ring.CommitDropMarker(droppedBytes);
                 unannouncedPipeBytes = droppedBytes;
                 droppedBytes = 0;
+            }
+
+            // Screen mode: the gap is healed, not described. The holder's terminal has missed
+            // bytes it can never get back, and a full-screen program that drew once (a menu, a
+            // picker, a sign-in prompt) would show the hole for good — so the holder is sent the
+            // current screen, after a reset, and the ring is dropped through what that covers.
+            // The marker remains the fallback when no snapshot can be produced.
+            if (droppedBytes > 0 && _hasScreen && TryRepaintFrameLocked(out var repaint, out var repaintLength,
+                    out var repaintRaw))
+            {
+                return new PendingSend(client, repaint, repaintLength, _ring.NewestSeq, droppedBytes, _claimEpoch, 0,
+                    repaintRaw, Repaint: true);
             }
 
             if (droppedBytes > 0)

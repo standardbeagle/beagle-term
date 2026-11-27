@@ -614,6 +614,8 @@
     let unsubSpawnResent: (() => void) | null = null;
     let unsubProcessOutput: (() => void) | null = null;
     let unsubReattach: (() => void) | null = null;
+    /** The bound-but-blank resync (RESYNC_UNPAINTED_MS), cleared on teardown. */
+    let unpaintedResyncId: ReturnType<typeof setTimeout> | null = null;
 
     const teardown = () => {
       destroyed = true;
@@ -645,6 +647,8 @@
       unsubSpawnResent?.();
       unsubProcessOutput?.();
       unsubReattach?.();
+      if (unpaintedResyncId !== null) clearTimeout(unpaintedResyncId);
+      unpaintedResyncId = null;
       resizeObserver?.disconnect();
       // What is on screen, for a remount that finds the block completed: its process may exit
       // while nothing is mounted (the store ends the block then), and an exit whose shrink this
@@ -870,20 +874,59 @@
         });
       }
 
+      /**
+       * Makes this terminal show what the daemon's screen shows, whatever it missed. The ONE remedy
+       * for every way the stream reaching this block can diverge from the process — a reconnect
+       * that cut it (pty-reattach.ts), bytes this window lost before it subscribed (onOutput's
+       * onGap), a block that is bound and still blank when the program should have drawn
+       * (RESYNC_UNPAINTED_MS). The daemon holds the screen (PtyScreen), so the cure never depends
+       * on having seen byte zero: an attach by the holder paints the current screen. The terminal
+       * is reset first — through the write queue, so it lands after whatever old output is still
+       * being parsed and before the paint, which assumes a fresh terminal.
+       *
+       * A reconnect puts the waiting strip back up (the user should see it) and makes the process
+       * the foreground one, as any attach does; a gap or a blank block resyncs quietly and leaves
+       * both alone.
+       */
+      function resyncFromScreen(id: string, reason: 'reattach' | 'gap' | 'unpainted') {
+        if (destroyed || exited || !pty || processId !== id) return;
+        clearUnpaintedResync();
+        // The daemon starts a new flow-control window with every claim; the next output opens a
+        // new one here too (flowFor), acked from zero.
+        outputFlow?.end(false);
+        outputFlow = null;
+        maxCursorY = 0;
+        if (reason === 'reattach') startWaiting('reattaching');
+        pendingWrites++;
+        pty.terminal.write('\x1bc', () => { pendingWrites--; });
+        attachCorrelationId = reason === 'reattach'
+          ? processStore.attachProcess(id, undefined, lastCols, lastRows)
+          : processStore.resyncProcess(id, lastCols, lastRows);
+      }
+
+      /**
+       * How long a freshly bound block may stay blank before it asks the daemon for its screen.
+       * Under WAIT_SLOW_MS, so a block that lost its first burst has healed before it says it is
+       * still waiting. Once per bind: a program that genuinely has not drawn (a slow starter, a
+       * `sleep` on a PTY) costs one attach that paints a blank screen, never a loop.
+       */
+      const RESYNC_UNPAINTED_MS = 2500;
+      function clearUnpaintedResync() {
+        if (unpaintedResyncId !== null) clearTimeout(unpaintedResyncId);
+        unpaintedResyncId = null;
+      }
+      function armUnpaintedResync(id: string) {
+        clearUnpaintedResync();
+        if (destroyed) return;
+        unpaintedResyncId = setTimeout(() => {
+          unpaintedResyncId = null;
+          if (!painted) resyncFromScreen(id, 'unpainted');
+        }, RESYNC_UNPAINTED_MS);
+      }
+
       function listenForReattach(id: string) {
         unsubReattach?.();
-        unsubReattach = ptyReattach.on(id, () => {
-          if (destroyed || exited || !pty || processId !== id) return;
-          // The daemon turned flow control off with the old claim; the next output starts a new
-          // window (flowFor), acked from zero on the new claim.
-          outputFlow?.end(false);
-          outputFlow = null;
-          maxCursorY = 0;
-          startWaiting('reattaching');
-          pendingWrites++;
-          pty.terminal.write('\x1bc', () => { pendingWrites--; });
-          attachCorrelationId = processStore.attachProcess(id, undefined, lastCols, lastRows);
-        });
+        unsubReattach = ptyReattach.on(id, () => resyncFromScreen(id, 'reattach'));
       }
 
       function writeOutputData(data: Uint8Array) {
@@ -934,6 +977,7 @@
           // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
           // part of the attach, so the listener must be registered first or the replay is dropped
           // (the attach path previously never subscribed — attaching showed nothing).
+          // No onGap: the attach below paints the daemon's screen, which covers any gap.
           unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
             writeOutputData(data);
           });
@@ -1002,10 +1046,12 @@
         ourSessionCreated = true;
         handleSessionReady();
 
-        unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
+        const boundId = payload.processId;
+        unsubProcessOutput = processStore.onOutput(boundId, (data) => {
           writeOutputData(data);
-        });
-        listenForReattach(payload.processId);
+        }, () => resyncFromScreen(boundId, 'gap'));
+        listenForReattach(boundId);
+        armUnpaintedResync(boundId);
 
         onSessionCreated?.(payload.processId, spawnedLaunch(payload));
 

@@ -947,6 +947,66 @@ describe('processStore', () => {
    * other's PTYs on every reload — so a deliberate takeover has to name the holder the refusal
    * reported. An ordinary attach must keep sending none.
    */
+  // A replay with a hole in it is worse than none: for a full-screen program the bytes that went
+  // are usually the ones that drew the screen. The subscriber is told, and repaints from the
+  // daemon's screen instead (InlinePtyTerminal's resyncFromScreen).
+  describe('a gap in the pre-subscription buffer', () => {
+    it('says nothing when the buffer held everything', () => {
+      emit('process:output', { processId: 'proc-whole', data: b64('menu') });
+      const onGap = vi.fn();
+      processStore.onOutput('proc-whole', () => {}, onGap);
+      expect(onGap).not.toHaveBeenCalled();
+    });
+
+    it('reports bytes dropped for the byte cap, after replaying what is left', () => {
+      const big = 'x'.repeat(96 * 1024);
+      for (let i = 0; i < 4; i++) emit('process:output', { processId: 'proc-full', data: b64(big) });
+      const order: string[] = [];
+      processStore.onOutput('proc-full', () => order.push('chunk'), () => order.push('gap'));
+      expect(order.at(-1)).toBe('gap');
+      expect(order.filter((o) => o === 'chunk').length).toBeGreaterThan(0);
+    });
+
+    it('reports a buffer evicted for the process cap, even with nothing left to replay', () => {
+      emit('process:output', { processId: 'proc-evicted', data: b64('menu') });
+      for (let i = 0; i < 40; i++) emit('process:output', { processId: `other-${i}`, data: b64('x') });
+      const seen: string[] = [];
+      const onGap = vi.fn();
+      processStore.onOutput('proc-evicted', (d) => seen.push(fromBytes(d)), onGap);
+      expect(seen).toEqual([]);
+      expect(onGap).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a gap once, to the first subscriber', () => {
+      emit('process:output', { processId: 'proc-once', data: b64('menu') });
+      for (let i = 0; i < 40; i++) emit('process:output', { processId: `filler-${i}`, data: b64('x') });
+      const first = vi.fn();
+      const second = vi.fn();
+      processStore.onOutput('proc-once', () => {}, first)();
+      processStore.onOutput('proc-once', () => {}, second);
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resyncProcess', () => {
+    it('attaches with geometry and a correlation id, and leaves the foreground alone', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-fg', pid: 1, sessionManagerId: 'sm-1' });
+      processStore.foregroundProcess('proc-fg');
+      const fgBefore = processStore.foregroundProcessId;
+      mockSend.mockClear();
+
+      const id = processStore.resyncProcess('proc-other', 100, 30);
+
+      const [, payload] = mockSend.mock.calls.find((c) => c[0] === 'process:attach')!;
+      expect(payload).toMatchObject({ processId: 'proc-other', cols: 100, rows: 30, correlationId: id });
+      expect(payload).not.toHaveProperty('takeover');
+      expect(processStore.foregroundProcessId).toBe(fgBefore);
+    });
+  });
+
   describe('attach and takeover', () => {
     it('sends no takeover for an ordinary attach', () => {
       processStore.attachProcess('proc-1', 'sm-1');

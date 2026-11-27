@@ -206,10 +206,32 @@ function createProcessStore() {
    */
   const MAX_BUFFERED_PROCESSES = 32;
 
+  /**
+   * Processes whose pre-subscription output lost bytes — chunks dropped for the byte cap, or the
+   * whole buffer evicted for the process cap. Replaying what is left would show a screen with a
+   * hole in it (for a full-screen program, usually the very bytes that drew it), so the subscriber
+   * is told instead ({@link onOutput}'s `onGap`) and repaints from the daemon's screen. Bounded
+   * like the buffers themselves; claimed once.
+   */
+  const earlyLoss = new Set<string>();
+
+  function noteEarlyLoss(processId: string): void {
+    earlyLoss.delete(processId);
+    earlyLoss.add(processId);
+    while (earlyLoss.size > MAX_BUFFERED_PROCESSES * 2) {
+      const oldest = earlyLoss.values().next().value;
+      if (oldest === undefined) break;
+      earlyLoss.delete(oldest);
+    }
+  }
+
   function bufferEarlyOutput(processId: string, bytes: Uint8Array, seq?: number): void {
     if (!earlyOutput.has(processId) && earlyOutput.size >= MAX_BUFFERED_PROCESSES) {
       const oldest = earlyOutput.keys().next().value;
-      if (oldest !== undefined) earlyOutput.delete(oldest);
+      if (oldest !== undefined) {
+        earlyOutput.delete(oldest);
+        noteEarlyLoss(oldest);
+      }
     }
     const chunks = earlyOutput.get(processId) ?? [];
     chunks.push({ bytes, seq });
@@ -217,6 +239,7 @@ function createProcessStore() {
     let total = chunks.reduce((sum, c) => sum + c.bytes.length, 0);
     while (total > MAX_EARLY_OUTPUT_BYTES && chunks.length > 1) {
       total -= chunks.shift()!.bytes.length;
+      noteEarlyLoss(processId);
     }
 
     earlyOutput.set(processId, chunks);
@@ -442,6 +465,26 @@ function createProcessStore() {
   }
 
   /**
+   * Asks the daemon to repaint a process this window already shows: an attach by the client that
+   * holds it, which the daemon answers with its current screen (PtyOutputPump.ResumeAsync) and a
+   * fresh flow-control window. Unlike {@link attachProcess} it changes nothing here — the
+   * foreground stays where it is — because the terminal asking is already the one on screen; it
+   * only wants what it missed. The caller resets its terminal first (the paint assumes a fresh
+   * one) and binds the returned correlation id, as for an attach, so a refusal reaches it.
+   */
+  function resyncProcess(processId: string, cols?: number, rows?: number): string {
+    const payload: Record<string, unknown> = { processId };
+    const smId = processes.get(processId)?.sessionManagerId;
+    if (smId) payload.sessionManagerId = smId;
+    if (cols && cols > 0) payload.cols = cols;
+    if (rows && rows > 0) payload.rows = rows;
+    const correlationId = crypto.randomUUID();
+    payload.correlationId = correlationId;
+    send('process:attach', payload);
+    return correlationId;
+  }
+
+  /**
    * A deliberate takeover of a process another client holds, resolved with what happened. The
    * marker that offers it used to dismiss itself as soon as it SENT the attach, so a refused or
    * failed takeover (the holder moved on, the host dropped) left a quiet pane and no word. Settles
@@ -660,7 +703,13 @@ function createProcessStore() {
     send('session:reconcile', { sessions });
   }
 
-  function onOutput(processId: string, callback: OutputCallback): () => void {
+  /**
+   * `onGap`: called (after the replay) when what this store held for the process before anyone
+   * subscribed is not all it said — see {@link earlyLoss}. A terminal answers it by repainting
+   * from the daemon's screen ({@link resyncProcess}); a pipes consumer, whose ring is replayed from
+   * the top on attach anyway, can ignore it.
+   */
+  function onOutput(processId: string, callback: OutputCallback, onGap?: () => void): () => void {
     if (!outputListeners.has(processId)) {
       outputListeners.set(processId, new Set());
     }
@@ -676,6 +725,7 @@ function createProcessStore() {
         noteConsumed(processId, chunk.seq);
       }
     }
+    if (earlyLoss.delete(processId)) onGap?.();
 
     return () => {
       const listeners = outputListeners.get(processId);
@@ -917,6 +967,7 @@ function createProcessStore() {
     pendingSpawns.clear();
     outputListeners.clear();
     earlyOutput.clear();
+    earlyLoss.clear();
     earlyExits.clear();
     for (const id of [...seqWaiters.keys()]) abandonSeqWaiters(id);
     consumedSeqs.clear();
@@ -935,6 +986,7 @@ function createProcessStore() {
     spawnProcess,
     adoptProcess,
     attachProcess,
+    resyncProcess,
     takeOverProcess,
     backgroundProcess,
     foregroundProcess,

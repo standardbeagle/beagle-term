@@ -531,6 +531,24 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
+**A terminal that missed bytes is repainted from the daemon's screen, never left to the next redraw.**
+Most TUIs redraw constantly, so a block that lost the start of its stream healed a moment later and
+the loss went unseen; a program that draws ONCE and waits — Antigravity's `agy` sign-in menu, a
+picker, a pager on a short file — never draws again, and its block sat at "Waiting for agy to draw…"
+for good while the daemon's own screen held the menu. Every way the stream reaching a block can
+diverge from the process now ends in the same remedy, because the daemon has the screen and the cure
+must not depend on having seen byte zero: `InlinePtyTerminal.resyncFromScreen` resets the xterm
+through its write queue and has the holder attach again (`processStore.resyncProcess` — the
+foreground is left alone), which the daemon answers with the current screen and a fresh flow-control
+window. Its triggers: a reconnect (`pty-reattach.ts`), a pre-subscription buffer that lost bytes
+(`onOutput`'s `onGap` — the byte cap or the process cap evicted some), and a block bound for
+`RESYNC_UNPAINTED_MS` (2.5s, once per bind) with nothing drawn. The daemon does the same on its own
+side: a held screen process whose ring overflowed is sent RIS + its screen
+(`PtyOutputPump.TryRepaintFrameLocked`) instead of the `[beagleterm: N bytes … dropped]` marker, which
+spliced text into a full-screen UI; a pipe still gets neither. `pty-draw-once.spec.ts` is the
+regression: a fake that sends agy's terminal queries, draws one alternate-screen menu and then only
+re-asserts modes. A new way to lose output gets a trigger here, never its own repair.
+
 **Signal dispositions are inherited, and `SIG_IGN` survives `exec`.** The daemon is started as a
 background job over SSH/WSL, and a shell sets `SIGINT`/`SIGQUIT` to `SIG_IGN` for background
 jobs. An ignored disposition passes through `exec` — a *handler* does not, it is reset to the
