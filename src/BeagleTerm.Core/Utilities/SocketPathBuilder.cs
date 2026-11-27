@@ -38,7 +38,7 @@ public static class SocketPathBuilder
     /// name is kept for the case where a launcher does export it.
     /// </para>
     /// </summary>
-    private static string GetBaseDir(bool compactInstance = false)
+    private static string GetBaseDir(SocketInputs inputs, bool compactInstance = false)
     {
         // A named instance gets its own socket namespace, so its daemon is not merely a different
         // process but an unreachable one: discovery cannot find the other instance's socket, so
@@ -48,19 +48,53 @@ public static class SocketPathBuilder
         // Computed once and applied to BOTH branches. It used to apply only to the temp fallback,
         // so on any host with XDG_RUNTIME_DIR set (every Linux desktop) two instances that were
         // supposed to be isolated shared one socket directory — and one daemon.
-        var suffix = compactInstance ? CompactInstanceSuffix() : InstanceSuffix();
+        var suffix = compactInstance ? CompactInstanceSuffixFor(inputs.Instance) : InstanceSuffixFor(inputs.Instance);
 
-        var xdgRuntime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        if (!string.IsNullOrEmpty(xdgRuntime) && Directory.Exists(xdgRuntime))
-        {
-            return Path.Combine(xdgRuntime, $"beagle-term{suffix}");
-        }
+        // A configured runtime root is the user's answer to "where can sockets go on this machine"
+        // and is used as given: the default instance binds in it, a named one one level down. No
+        // "beagle-term" component — every byte counts against the socket path, and the user chose
+        // the directory for this purpose.
+        if (inputs.RuntimeRoot is { } root)
+            return suffix.Length == 0 ? root : Path.Combine(root, suffix[1..]);
 
-        var uid = Environment.GetEnvironmentVariable("UID")
-            ?? Environment.UserName;
+        if (!string.IsNullOrEmpty(inputs.XdgRuntimeDir))
+            return Path.Combine(inputs.XdgRuntimeDir, $"beagle-term{suffix}");
 
-        return Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}{suffix}");
+        return Path.Combine(inputs.TempDir, $"beagle-term-{inputs.UserTag}{suffix}");
     }
+
+    /// <summary>
+    /// Everything a socket path depends on, so the rule can be computed for inputs other than this
+    /// process's (the shared vectors in <c>tests/fixtures/paths-vectors.json</c>, which beaglectl's
+    /// Go mirror is held to as well).
+    /// </summary>
+    /// <param name="XdgRuntimeDir">Only when it exists; null otherwise.</param>
+    public sealed record SocketInputs(string? RuntimeRoot, string? XdgRuntimeDir, string TempDir, string UserTag, string Instance);
+
+    /// <summary>This process's <see cref="SocketInputs"/>.</summary>
+    public static SocketInputs CurrentInputs(PathSettings settings)
+    {
+        var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        return new SocketInputs(
+            BeagleTermPaths.RuntimeRoot(settings),
+            !string.IsNullOrEmpty(xdg) && Directory.Exists(xdg) ? xdg : null,
+            Path.GetTempPath(),
+            UserTag(),
+            BeagleTermPaths.InstanceName);
+    }
+
+    private static string UserTag() => Environment.GetEnvironmentVariable("UID") ?? Environment.UserName;
+
+    /// <summary>
+    /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the
+    /// digest taken over the user tag and the instance suffix — still one directory per user and
+    /// per instance, 11 characters instead of up to 50. Exists for the machine whose TEMP is so
+    /// long that even a digest-named socket does not fit under <c>beagle-term-&lt;user&gt;-&lt;instance&gt;</c>
+    /// (a service account's <c>C:\Windows\ServiceProfiles\…\Temp</c>, a redirected profile).
+    /// Public for the remote host prologue, which computes the same name with <c>sha256sum</c>.
+    /// </summary>
+    public static string ShortFolderName(string userTag, string instanceSuffix)
+        => $"bt-{ShortDigest(userTag + instanceSuffix)[..8]}";
 
     /// <summary>
     /// The per-instance suffix appended to the socket directory name: empty for the default
@@ -86,10 +120,8 @@ public static class SocketPathBuilder
     /// The instance suffix with the name replaced by an 8-hex digest of itself, for hosts whose
     /// socket directory leaves no room for a full-length instance name (a 24-character name plus
     /// a long profile path). Deterministic, so every process derives the same directory.
+    /// Public for the remote host scripts (see <see cref="InstanceSuffixFor"/>).
     /// </summary>
-    private static string CompactInstanceSuffix() => CompactInstanceSuffixFor(BeagleTermPaths.InstanceName);
-
-    /// <summary><see cref="CompactInstanceSuffix"/> for a named instance (see <see cref="InstanceSuffixFor"/>).</summary>
     public static string CompactInstanceSuffixFor(string? instance)
     {
         var name = BeagleTermPaths.Normalize(instance);
@@ -117,32 +149,51 @@ public static class SocketPathBuilder
     /// </para>
     /// </summary>
     /// <param name="socketName">Socket filename without extension (e.g. "control", "session-server", or a session ID).</param>
-    /// <exception cref="IOException">
-    /// The base directory alone leaves no room for any name. Thrown here, naming the limit and the
-    /// offending path, rather than surfacing later as an opaque bind failure.
+    /// <exception cref="SocketPathTooLongException">
+    /// No candidate fits. Thrown here, naming the limit, the offending path and the setting that
+    /// fixes it, rather than surfacing later as an opaque bind failure.
     /// </exception>
-    public static string Build(string socketName)
+    public static string Build(string socketName) => Build(socketName, PathSettings.Current);
+
+    public static string Build(string socketName, PathSettings settings) => Build(socketName, CurrentInputs(settings));
+
+    public static string Build(string socketName, SocketInputs inputs)
     {
-        var baseDir = GetBaseDir();
+        var baseDir = GetBaseDir(inputs);
         var natural = Path.Combine(baseDir, $"{socketName}.sock");
-        if (Encoding.UTF8.GetByteCount(natural) <= MaxSocketPathBytes)
-            return natural;
+        if (Fits(natural)) return natural;
 
-        var shortened = Path.Combine(baseDir, $"{ShortDigest(socketName)}.sock");
-        if (Encoding.UTF8.GetByteCount(shortened) <= MaxSocketPathBytes)
-            return shortened;
-
-        if (!BeagleTermPaths.IsDefaultInstance)
+        var digestName = $"{ShortDigest(socketName)}.sock";
+        foreach (var dir in CandidateDirectories(inputs))
         {
-            var compact = Path.Combine(GetBaseDir(compactInstance: true), $"{ShortDigest(socketName)}.sock");
-            if (Encoding.UTF8.GetByteCount(compact) <= MaxSocketPathBytes)
-                return compact;
+            var candidate = Path.Combine(dir, digestName);
+            if (Fits(candidate)) return candidate;
         }
 
-        throw new IOException(
-            $"Socket directory '{baseDir}' is too long to hold a Unix domain socket path " +
-            $"(limit {MaxSocketPathBytes} bytes including the name). " +
-            "Set XDG_RUNTIME_DIR, or TMPDIR/TEMP, to a shorter directory.");
+        throw new SocketPathTooLongException(baseDir, inputs.RuntimeRoot is not null);
+    }
+
+    private static bool Fits(string path) => Encoding.UTF8.GetByteCount(path) <= MaxSocketPathBytes;
+
+    /// <summary>
+    /// Every directory a socket can be in, in the order <see cref="Build"/> tries them: the natural
+    /// one, a named instance's compact one, and — unless the runtime root is configured — the
+    /// short-folder fallback. Discovery enumerates these rather than re-deriving the rules.
+    /// A configured root is never second-guessed: falling back from it would put the daemon
+    /// somewhere the user did not choose and other tools (beaglectl, host scripts) do not look.
+    /// </summary>
+    public static IReadOnlyList<string> CandidateDirectories(PathSettings settings) => CandidateDirectories(CurrentInputs(settings));
+
+    public static IReadOnlyList<string> CandidateDirectories(SocketInputs inputs)
+    {
+        var dirs = new List<string> { GetBaseDir(inputs) };
+        if (InstanceSuffixFor(inputs.Instance).Length > 0) dirs.Add(GetBaseDir(inputs, compactInstance: true));
+        if (inputs.RuntimeRoot is null)
+        {
+            var parent = inputs.XdgRuntimeDir ?? inputs.TempDir;
+            dirs.Add(Path.Combine(parent, ShortFolderName(inputs.UserTag, InstanceSuffixFor(inputs.Instance))));
+        }
+        return dirs.Distinct(StringComparer.Ordinal).ToList();
     }
 
     /// <summary>
@@ -154,4 +205,26 @@ public static class SocketPathBuilder
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
         return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
     }
+}
+
+/// <summary>
+/// No socket path for this process fits in <c>sun_path</c>. Its own type so the crash screen can
+/// say what to do (set <c>BEAGLE_RUNTIME_DIR</c>, or <c>runtime</c> in <c>paths.conf</c>) instead of
+/// showing an I/O error.
+/// </summary>
+public sealed class SocketPathTooLongException(string directory, bool configured) : IOException(
+    configured
+        ? $"The configured runtime directory '{directory}' is too long to hold a Unix domain socket path " +
+          $"(limit {SocketPathBuilder.MaxSocketPathBytes} bytes including the name). Choose a shorter " +
+          $"'runtime' in {PathSettings.FileName} or {PathSettings.InfoFor(PathSetting.Runtime).Variable}."
+        : $"Socket directory '{directory}' is too long to hold a Unix domain socket path " +
+          $"(limit {SocketPathBuilder.MaxSocketPathBytes} bytes including the name). Set " +
+          $"{PathSettings.InfoFor(PathSetting.Runtime).Variable}, or 'runtime' in " +
+          $"~/.config/beagleterm/{PathSettings.FileName}, to a short directory such as C:\\bt or /tmp/bt.")
+{
+    /// <summary>The directory that was too long.</summary>
+    public string Directory { get; } = directory;
+
+    /// <summary>True when the directory came from the user's own runtime setting.</summary>
+    public bool Configured { get; } = configured;
 }

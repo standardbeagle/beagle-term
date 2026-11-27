@@ -15,12 +15,21 @@ internal enum SecretConsentAnswer
     Deny,
     /// <summary>No answer (dismissed, timed out, nobody to ask): lend nothing now, ask on the next connect.</summary>
     NotNow,
+    /// <summary>"Store in BeagleTerm" — the answer to a host's request to add secrets to the vault.</summary>
+    Store,
 }
 
 /// <summary>Asks the user whether secrets that reach a host only through <c>hosts:*</c> may go there.</summary>
 internal interface ISecretConsentAsker
 {
     Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct);
+
+    /// <summary>
+    /// "Store these secrets from this host?" — a program there asked (<c>beaglectl secret set</c>).
+    /// Store, Deny or NotNow; <paramref name="replacing"/> names the ones already in the vault.
+    /// </summary>
+    Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names, IReadOnlyList<string> replacing,
+        CancellationToken ct) => Task.FromResult(SecretConsentAnswer.NotNow);
 }
 
 /// <summary>
@@ -37,8 +46,9 @@ internal sealed class SecretConsentService : ISecretConsentAsker
 {
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(3);
 
+    /// <summary><c>Kind</c> is "lend" (may this host have them?) or "store" (may this host add them?).</summary>
     private sealed record Pending(TaskCompletionSource<SecretConsentAnswer> Answer, string ConnectionKey,
-        IReadOnlyList<string> Names, DateTimeOffset Deadline);
+        IReadOnlyList<string> Names, DateTimeOffset Deadline, string Kind = "lend", IReadOnlyList<string>? Replacing = null);
 
     private readonly Action<string, object> _send;
     private readonly TimeSpan _timeout;
@@ -60,11 +70,18 @@ internal sealed class SecretConsentService : ISecretConsentAsker
 
     internal int PendingCount => _pending.Count;
 
-    public async Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct)
+    public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct) =>
+        AskAsync(connectionKey, names, "lend", null, ct);
+
+    public Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names, IReadOnlyList<string> replacing,
+        CancellationToken ct) => AskAsync(connectionKey, names, "store", replacing, ct);
+
+    private async Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, string kind,
+        IReadOnlyList<string>? replacing, CancellationToken ct)
     {
         var id = "secret-consent-" + Guid.NewGuid().ToString("N");
         var pending = new Pending(new TaskCompletionSource<SecretConsentAnswer>(TaskCreationOptions.RunContinuationsAsynchronously),
-            connectionKey, names, _time.GetUtcNow() + _timeout);
+            connectionKey, names, _time.GetUtcNow() + _timeout, kind, replacing);
         _pending[id] = pending;
         try
         {
@@ -92,7 +109,11 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         var id = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("correlationId", out var c) ? c.GetString() : null;
         var raw = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("answer", out var a) ? a.GetString() : null;
         if (id is null || !_pending.TryGetValue(id, out var pending)) return;
-        pending.Answer.TrySetResult(Parse(raw));
+        var answer = Parse(raw);
+        // Each question has its own answers: a lend question cannot be answered "store", nor the reverse.
+        if (pending.Kind == "store" && answer is SecretConsentAnswer.AllowHost or SecretConsentAnswer.AllowOnce) answer = SecretConsentAnswer.NotNow;
+        if (pending.Kind == "lend" && answer == SecretConsentAnswer.Store) answer = SecretConsentAnswer.NotNow;
+        pending.Answer.TrySetResult(answer);
     }
 
     /// <summary>Puts every open question back on screen, for a page that mounted after it was asked.</summary>
@@ -106,6 +127,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         "allow-host" => SecretConsentAnswer.AllowHost,
         "allow-once" => SecretConsentAnswer.AllowOnce,
         "deny" => SecretConsentAnswer.Deny,
+        "store" => SecretConsentAnswer.Store,
         _ => SecretConsentAnswer.NotNow,
     };
 
@@ -114,6 +136,8 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         correlationId = id,
         connectionKey = pending.ConnectionKey,
         names = pending.Names,
+        kind = pending.Kind,
+        replacing = pending.Replacing ?? [],
         timeoutMs = (long)Math.Max(0, (pending.Deadline - _time.GetUtcNow()).TotalMilliseconds),
     });
 }

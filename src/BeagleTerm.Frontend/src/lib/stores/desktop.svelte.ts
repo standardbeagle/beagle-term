@@ -16,6 +16,7 @@ import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { RepoIdentity } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
@@ -387,7 +388,7 @@ function createDesktopStore() {
    * Nothing is recorded when the session key is unknown: a verdict asked of the wrong session
    * manager would find the process "missing" on the same daemon and delete a live tile.
    */
-  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string, spawnedCwd?: string) {
+  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string, spawnedCwd?: string, spawnedRepo?: RepoIdentity) {
     const owner = membership.ownerOf(processId);
     const proc = owner?.process;
     if (!owner || !proc || proc.type !== 'pty') return;
@@ -399,14 +400,16 @@ function createDesktopStore() {
     const daemonInstanceId = smId
       ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
       : undefined;
-    if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
+    if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId && (!spawnedRepo || proc.startRepo)) return;
     // Where the terminal starts: what the daemon says it spawned in (`process:spawned`'s cwd — a
     // restart spawns in the recorded directory, so it says the same). From a daemon too old to say:
     // kept from the FIRST spawn, or the session's directory for a first spawn. A rebind of a tile
     // that already had a process and no recorded directory is a restart, whose session cwd is the
     // fresh session's home, so nothing is recorded rather than that.
     const startCwd = spawnedCwd ?? proc.startCwd ?? (!proc.daemonProcessId && smId ? sessionManagerStore.getCwd(smId) || undefined : undefined);
-    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { startCwd } : {}) });
+    // The repository travels with the directory it describes: a spawn elsewhere drops the old one.
+    const startRepo = spawnedRepo ?? (startCwd === proc.startCwd ? proc.startRepo : undefined);
+    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { startCwd } : {}), ...(startRepo ? { startRepo } : { startRepo: undefined }) });
     // A detached desktop's record is the backend's; the page's memory of it follows so a later
     // lookup (another spawn, a reattach) sees the linkage.
     if (owner.detached) membership.updateDetached(owner.desktopId, processId, bind);
@@ -738,11 +741,15 @@ function createDesktopStore() {
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
   const unverified = createPtyUnverified(ctx);
+  // On the owner's CURRENT session manager. The one the loss was reported with is a manager the
+  // tab has usually replaced by the time Restart is clicked — the daemon restarted, and the tab
+  // reconnected under a new one (the backend retires the old) — so the restart was asked of a
+  // manager that no longer exists.
   const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string) =>
     restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
-    }, ownerProcessId, rec, sessionManagerId);
+    }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -901,6 +908,23 @@ function createDesktopStore() {
 
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;
+    // The block addresses its process through the manager that answered the spawn, not the one it
+    // asked. They differ when a restart was asked of a manager the backend has since retired (the
+    // host's daemon was replaced, and the tab reconnected under a new one): the block kept the old
+    // id, and its next mount attached through it — routed to nothing, "Process … not found" — while
+    // the dock card, which reads the process's current manager, attached fine.
+    const answeredBy = launch?.sessionManagerId;
+    if (answeredBy) {
+      const stale = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)
+        ?.outputs.some((o) => o.type === 'pty' && o.sessionManagerId !== answeredBy);
+      if (stale) {
+        ctx.updateProcessState(processId, (s) => {
+          for (const o of s.executions.find((e) => e.id === executionId)?.outputs ?? []) {
+            if (o.type === 'pty') o.sessionManagerId = answeredBy;
+          }
+        });
+      }
+    }
     // Tab OR detached: a spawn answered after the user detached the desktop still belongs to it.
     // A tab-only lookup skipped the record, and a reload then spawned the terminal again.
     const ownership = membership.ownerOf(processId);
@@ -932,7 +956,7 @@ function createDesktopStore() {
         // for every typed line); InlinePtyTerminal reads it on mount only, so stamping is inert.
         if (pty && pty.type === 'pty' && launch?.cwd && !pty.cwd) pty.cwd = launch.cwd;
       });
-      bindDesktopPtyDaemon(processId, sessionId, undefined, launch?.cwd);
+      bindDesktopPtyDaemon(processId, sessionId, launch?.sessionManagerId, launch?.cwd, launch?.repo);
       return;
     }
 
@@ -1322,7 +1346,8 @@ function createDesktopStore() {
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId);
-    }
+    },
+    removeBlock: (ownerProcessId, executionId) => exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId)
   });
 
   /**

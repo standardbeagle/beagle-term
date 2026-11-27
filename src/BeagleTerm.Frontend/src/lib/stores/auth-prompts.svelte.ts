@@ -26,7 +26,17 @@ export interface CredentialPrompt {
 }
 
 function createAuthPromptStore() {
-  let credential = $state<CredentialPrompt | null>(null);
+  /**
+   * Every credential asked and not yet answered, oldest first (B7, spec v11 §3.6). The dialog shows
+   * the head; each queued request has a status card in the Inbox; answering advances to the next.
+   * A second `auth:required` used to overwrite the first, which left its connect waiting on an
+   * answer nobody could give.
+   */
+  let queue = $state<CredentialPrompt[]>([]);
+
+  function remove(requestId: string) {
+    queue = queue.filter((c) => c.requestId !== requestId);
+  }
 
   /** Subscribes the bus handlers. Returns the unsubscribes. */
   function subscribe(): (() => void)[] {
@@ -34,12 +44,17 @@ function createAuthPromptStore() {
       // From the WebSocket, outside any Svelte event: mutate, then flush (flush-sync rule — the
       // wrapped form never runs its callback under vitest).
       on<CredentialPrompt>('auth:required', (payload) => {
-        credential = {
+        if (typeof payload.requestId !== 'string' || payload.requestId === '') return;
+        const next: CredentialPrompt = {
           requestId: payload.requestId,
           prompt: payload.prompt,
           ...(payload.connectionKey != null ? { connectionKey: payload.connectionKey } : {}),
           ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {})
         };
+        // The same request asked again (a resync) replaces its entry in place.
+        queue = queue.some((c) => c.requestId === next.requestId)
+          ? queue.map((c) => (c.requestId === next.requestId ? next : c))
+          : [...queue, next];
         flushSync();
       }),
       // A remote daemon on a different build is currently serving; replacing it ends its
@@ -69,16 +84,18 @@ function createAuthPromptStore() {
   }
 
   return {
-    /** The credential the backend is waiting on, if any. */
-    get credential() { return credential; },
+    /** The credential the dialog shows: the oldest the backend is waiting on, if any. */
+    get credential(): CredentialPrompt | null { return queue[0] ?? null; },
+    /** Every credential the backend is waiting on, oldest first. */
+    get credentials(): readonly CredentialPrompt[] { return queue; },
     subscribe,
     respond(requestId: string, value: string) {
       send('auth:response', { requestId, credential: value });
-      credential = null;
+      remove(requestId);
     },
     cancel(requestId: string) {
       send('auth:cancel', { requestId });
-      credential = null;
+      remove(requestId);
     },
     /**
      * A credential or replace-the-server question asked of the previous page is still open on
@@ -88,7 +105,7 @@ function createAuthPromptStore() {
       send('auth:resync', {});
     },
     reset() {
-      credential = null;
+      queue = [];
     }
   };
 }

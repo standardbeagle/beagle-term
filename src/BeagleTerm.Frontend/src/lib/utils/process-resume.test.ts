@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, hasOption, mergeRules, planRecordedRestart, planRestart, planTileRestart, programIndex,
-  programName, restartInvocation
+  programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession
 } from './process-resume';
 
 const rules = mergeRules(undefined);
@@ -224,5 +224,22 @@ describe('restart refuses to run anywhere but where the process started', () => 
     expect(planTileRestart('claude', [], undefined, DEFAULT_RESUME_RULES).ok).toBe(false);
     const shell = planTileRestart('', [], '/p', DEFAULT_RESUME_RULES);
     expect(shell.ok && shell.run.command).toBeUndefined();
+  });
+});
+
+describe('backgroundSessionIn / attachToBackgroundSession', () => {
+  it('reads the session id from the refusal, wrapped or not', () => {
+    const id = '3de68b43-664c-4b0e-80af-9994c068dc20';
+    expect(backgroundSessionIn(`Your most recent conversation is running in the background (session ${id}). Use \`claude agents\`…`)).toBe(id);
+    expect(backgroundSessionIn(`…is running in the\nbackground (session\n${id}).`)).toBe(id);
+    expect(backgroundSessionIn('No conversation found to continue')).toBeNull();
+  });
+
+  it('attaches with the same program, prefix and directory, dropping the session options', () => {
+    const run = { label: '', command: 'nohup', args: ['/usr/bin/claude', '--continue', '--model', 'opus'], cwd: '/w', ruleId: 'claude' };
+    expect(attachToBackgroundSession(run, 'abc')).toEqual({
+      label: 'nohup /usr/bin/claude attach abc', command: 'nohup', args: ['/usr/bin/claude', 'attach', 'abc'], cwd: '/w', ruleId: 'claude'
+    });
+    expect(attachToBackgroundSession({ ...run, command: 'opencode', args: ['--continue'] }, 'abc')).toBeNull();
   });
 });

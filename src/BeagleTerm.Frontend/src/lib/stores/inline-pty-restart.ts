@@ -13,8 +13,10 @@
  */
 
 import {
-  planRecordedRestart, type RestartRecord, type RestartResult, type ResumeRule
+  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart,
+  type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule
 } from '$lib/utils/process-resume';
+import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
 import { resolveLaunch } from './launch';
 import { stripShellPrefix } from '$lib/utils/command-line';
 
@@ -31,6 +33,67 @@ export interface InlinePtyRestartDeps {
     label: string,
     info: { command?: string; args: string[]; sessionManagerId?: string; cwd?: string }
   ): string | null;
+  /**
+   * Calls back once when a block's program ends, with its final screen; returns the cancel.
+   * Defaults to the inline terminal's own hand-off (inline-pty-exits.ts).
+   */
+  onceExited?(executionId: string, listener: (exit: InlinePtyExit) => void): () => void;
+}
+
+/**
+ * How long after a restart its program may still turn out to have refused (Claude Code's "running
+ * in the background" exit comes at once). Past it an exit is the program's own business.
+ */
+export const BACKGROUND_REFUSAL_WINDOW_MS = 60_000;
+
+/**
+ * Background sessions an attach was started for, and until when that holds. Several restarts can
+ * name the same conversation — two tiles resumed in one directory, both `--continue`, are refused
+ * with the same session id, as is a Restart clicked again on the marker and on the dock card — and
+ * Claude Code's session takes one attached terminal: a second attach would contend for it. The
+ * first refusal attaches; the rest leave their refusal on screen.
+ */
+const attachedSessions = new Map<string, number>();
+
+/** Test seam: forget which background sessions were attached. */
+export function resetBackgroundAttaches(): void {
+  attachedSessions.clear();
+}
+
+function claimBackgroundAttach(sessionId: string, now: number): boolean {
+  for (const [id, until] of attachedSessions) if (until <= now) attachedSessions.delete(id);
+  if (attachedSessions.has(sessionId)) return false;
+  attachedSessions.set(sessionId, now + BACKGROUND_REFUSAL_WINDOW_MS);
+  return true;
+}
+
+/**
+ * A resumed `claude` whose conversation is still running as a Claude Code background session
+ * refuses and exits, naming the session. The conversation is alive, so the restart is not over:
+ * it attaches to it (`claude attach <id>`) through `spawn` — a new block under the refusal, which
+ * stays on screen to say why. Once only: an attach that fails is reported by its own block. Both
+ * restart paths use it (an inline block's, and a desktop tile's in desktop-restore.ts). Returns
+ * the cancel.
+ */
+export function followBackgroundRefusal(
+  executionId: string,
+  run: RestartInvocation,
+  spawn: (attach: RestartInvocation) => string | null,
+  onceExited: (executionId: string, listener: (exit: InlinePtyExit) => void) => () => void = onceInlinePtyExited
+): () => void {
+  if (!run.command) return () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelWatch = onceExited(executionId, (exit) => {
+    if (timer) clearTimeout(timer);
+    const sessionId = backgroundSessionIn(exit.screen);
+    const attach = sessionId ? attachToBackgroundSession(run, sessionId) : null;
+    if (attach && sessionId && claimBackgroundAttach(sessionId, Date.now())) spawn(attach);
+  });
+  timer = setTimeout(cancelWatch, BACKGROUND_REFUSAL_WINDOW_MS);
+  return () => {
+    if (timer) clearTimeout(timer);
+    cancelWatch();
+  };
 }
 
 export const RESTART_OWNER_GONE =
@@ -42,18 +105,21 @@ export function restartInlinePty(
   rec: RestartRecord,
   sessionManagerId?: string
 ): RestartResult | Promise<RestartResult> {
+  const spawnRun = (run: RestartInvocation) => deps.spawn(ownerProcessId, run.label, {
+    command: run.command,
+    args: run.args,
+    sessionManagerId,
+    ...(run.cwd ? { cwd: run.cwd } : {})
+  });
+
   const start = (resolvedArgv?: string[] | null): RestartResult => {
     // In the directory it was started in, resumed the way its program resumes (claude
     // --continue): a bare re-run in the fresh session's `~` was a different project.
     const plan = planRecordedRestart(rec, deps.rules(), resolvedArgv);
     if (!plan.ok) return plan;
     const run = plan.run;
-    const id = deps.spawn(ownerProcessId, run.label, {
-      command: run.command,
-      args: run.args,
-      sessionManagerId,
-      ...(run.cwd ? { cwd: run.cwd } : {})
-    });
+    const id = spawnRun(run);
+    if (id) followBackgroundRefusal(id, run, spawnRun, deps.onceExited);
     return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
   };
 

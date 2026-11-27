@@ -57,7 +57,12 @@ internal static class ActivityClassifier
     /// A prompt is recognised by a question line AND a choice line. Requiring both is what keeps a
     /// quoted question in streamed prose from matching.
     /// </summary>
-    private sealed record Rule(Regex Question, Regex Choice);
+    /// <param name="Reach">
+    /// How many rows above the end of the screen the question may sit. Most prompts fit the default
+    /// window; a dialog listing described options is taller, and its own footer (which the choice
+    /// regex then requires) is what makes reading further up safe.
+    /// </param>
+    private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines);
 
     private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) =>
         new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant | extra, TimeSpan.FromMilliseconds(250));
@@ -140,6 +145,15 @@ internal static class ActivityClassifier
             ["claude"] =
             [
                 new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
+                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
+                // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
+                // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
+                // dialog is up — which is what lets the question be any line ending in "?".
+                new(R(@"(?m)^[ \t│|]*(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
+                    R(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b", RegexOptions.IgnoreCase),
+                    Reach: 40),
             ],
 
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
@@ -217,30 +231,46 @@ internal static class ActivityClassifier
             // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
             // marker drawn below it means the agent has moved on and is working.
             Match? lastQuestion = null;
-            Rule? lastRule = null;
             foreach (var rule in rules)
             {
                 var questions = rule.Question.Matches(text);
                 if (questions.Count == 0) continue;
                 var candidate = questions[^1];
-                if (lastQuestion is null || candidate.Index > lastQuestion.Index)
-                {
-                    lastQuestion = candidate;
-                    lastRule = rule;
-                }
+                if (lastQuestion is null || candidate.Index > lastQuestion.Index) lastQuestion = candidate;
             }
 
             var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
             if (BusyMarkers.TryGetValue(program, out var busy) && busy.IsMatch(text[busyFrom..]))
                 return new Verdict(Working);
 
-            // The question must be matched on the same live region as its choices.
-            if (lastQuestion is not null && lastRule is not null)
+            // The question must be matched on the same live region as its OWN rule's choices. Each rule
+            // is asked on its own, the latest question with its choices below it winning: a loose rule
+            // (any line ending in "?", answered by a dialog footer) must not stand in front of a
+            // permission prompt whose question another rule matched.
+            Match? asked = null;
+            var askedOffset = 0;
+            foreach (var rule in rules)
             {
-                var after = text[lastQuestion.Index..];
-                if (lastRule.Choice.IsMatch(after) || ChoiceOnAnyLine(lastRule.Choice, after))
-                    return new Verdict(NeedsInput, lastQuestion.Value.Trim());
+                // A rule that reaches further reads a longer tail; its choices must still be on the live end.
+                var region = rule.Reach <= live.Length ? text : string.Join('\n', lines.Length > rule.Reach ? lines[^rule.Reach..] : lines);
+                var offset = region.Length - text.Length;
+                if (offset > 0 && !rule.Choice.IsMatch(text) && !ChoiceOnAnyLine(rule.Choice, text)) continue;
+                var questions = rule.Question.Matches(region);
+                for (var i = questions.Count - 1; i >= 0; i--)
+                {
+                    var q = questions[i];
+                    var after = region[q.Index..];
+                    if (!rule.Choice.IsMatch(after) && !ChoiceOnAnyLine(rule.Choice, after)) continue;
+                    if (asked is null || q.Index - offset > asked.Index - askedOffset)
+                    {
+                        asked = q;
+                        askedOffset = offset;
+                    }
+                    break;
+                }
             }
+            if (asked is not null)
+                return new Verdict(NeedsInput, QuestionText(asked));
 
             var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
             if (chromeFrom >= 0 && BackgroundMarkers.TryGetValue(program, out var background)
@@ -256,6 +286,10 @@ internal static class ActivityClassifier
             return Verdict.UnknownVerdict;
         }
     }
+
+    /// <summary>What was asked: the rule's captured question when it has one, the matched text otherwise.</summary>
+    private static string QuestionText(Match m) =>
+        (m.Groups.Count > 1 && m.Groups[1].Success ? m.Groups[1].Value : m.Value).Trim();
 
     /// <summary>The first line of the agent's last message above its input box, or null.</summary>
     private static string? LastReply(string program, string[] live, int chromeFrom)

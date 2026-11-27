@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Build the Windows app HERE (Linux) and install + restart it on a Windows machine's desktop.
+#
+#   scripts/push-windows.sh                  # build, push to tablet, restart the app there
+#   scripts/push-windows.sh --no-build       # push the existing publish/win-x64
+#   scripts/push-windows.sh buildhost1           # another machine (BEAGLE_PUSH_HOST sets the default)
+#   tman push-win [--no-build] [host]
+#
+# <host> is the ssh alias of the machine's WSL distro, not its Windows sshd: the Windows side is
+# driven through WSL interop (powershell.exe), which runs as the logged-in user IN their desktop
+# session — what relaunching a GUI needs, and what a Windows sshd login (session 0) cannot do.
+#
+# The package is rsynced into %USERPROFILE%\.local\opt\beagle-term.incoming, so a repeat push sends
+# only what changed, then the repo's own install-windows.ps1 does the install (staged, verified,
+# swapped by rename, rolled back on failure). Closing the GUI loses nothing: what runs in a session
+# server outlives it, a remote host's daemon included. The local daemon ON that machine is stopped
+# by the install (its local terminals end). A remote daemon is left alone until the new GUI connects
+# and asks to replace it — answering Replace there ends that host's running terminals.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+build=1
+host="${BEAGLE_PUSH_HOST:-tablet}"
+for arg in "$@"; do
+    case "$arg" in
+        --no-build) build=0 ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -*) echo "unknown option: $arg" >&2; exit 2 ;;
+        *) host="$arg" ;;
+    esac
+done
+
+pkg="$REPO_ROOT/publish/win-x64"
+if [ "$build" = 1 ]; then
+    # The Windows app plus the Linux payloads it deploys to WSL/SSH hosts; nothing else.
+    BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
+fi
+[ -f "$pkg/BeagleTerm.exe" ] || { echo "ERROR: no package at $pkg (run without --no-build)" >&2; exit 1; }
+
+# Runs on the WSL side. An ssh login has no WSL_INTEROP, so Windows binaries fail with "Invalid
+# argument": borrow the socket of the running WSL instance (the newest one that answers).
+interop='for s in $(ls -t /run/WSL/*_interop 2>/dev/null); do export WSL_INTEROP=$s; /mnt/c/Windows/System32/cmd.exe /c ver >/dev/null 2>&1 && break; done; PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+
+echo "==> Resolving %USERPROFILE% on $host"
+profile=$(ssh -o BatchMode=yes "$host" "$interop; wslpath -u \"\$(\$PS -NoProfile -Command '\$env:USERPROFILE' | tr -d '\r')\"")
+# Must be a drvfs path. When interop or the C: mount is broken (seen after the machine slept:
+# `mount -t drvfs` fails with "Bad address"), PS is missing, the profile is empty and `wslpath -u ""`
+# answers ".", and the push used to carry on and rsync 400 MB into the distro's own home.
+case "$profile" in
+    /mnt/*) ;;
+    *) echo "ERROR: could not reach Windows on $host through WSL interop (got '${profile}');" \
+            "check /mnt/c is mounted in the distro — 'wsl --shutdown' on the machine usually fixes it" >&2
+       exit 1 ;;
+esac
+incoming="$profile/.local/opt/beagle-term.incoming"
+tools="$profile/.local/opt/beagle-term.push-tools"
+
+echo "==> Syncing $pkg -> $host:$incoming"
+# By checksum, not time: build.sh republishes from clean, so every file has a new mtime and a time
+# compare resends all ~400 MB (38s); checksums send only what changed (~11s). drvfs has no Unix
+# owners or modes, so none are copied.
+ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools'"
+rsync -rlc --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
+    "$pkg/" "$host:$incoming/"
+rsync -rt --no-perms --no-owner --no-group \
+    "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
+    "$REPO_ROOT/scripts/push-windows-apply.ps1" "$host:$tools/"
+
+echo "==> Installing and restarting on $host"
+ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}"

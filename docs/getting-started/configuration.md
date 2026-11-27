@@ -6,7 +6,9 @@ sidebar_position: 2
 
 # Configuration
 
-BeagleTerm has no configuration file. Settings are changed in the Settings screen, which has three categories: General, Appearance and Shell. The values are stored in the local `sessions.db` database, so they are per instance (see `BEAGLETERM_INSTANCE`).
+Settings are changed in the Settings screen, which has three categories: General, Appearance and Shell. The values are stored in the local `sessions.db` database, so they are per instance (see `BEAGLETERM_INSTANCE`).
+
+The one configuration file is `paths.conf`. It moves the folders BeagleTerm keeps its files in; see [File locations](#file-locations).
 
 ## Settings
 
@@ -36,6 +38,62 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 | `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. `BEAGLE_TERMINAL_SOCKET` and `BEAGLE_TERMINAL_AUTH` carry the same socket and key under the names the SDKs read. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. |
+| `BEAGLE_PATHS_FILE` and the location variables | See [File locations](#file-locations). |
 | `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_TRANSCRIPT_RETENTION_DAYS`, `BEAGLE_TRANSCRIPT_FILE_BYTES` | Where transcripts go (or `off`), how long they are kept (default 7 days) and the per-file cap (default 8 MB). |
 
 The complete list is in the documentation site under Reference, Environment variables.
+
+## File locations
+
+Every folder BeagleTerm uses can be moved. This helps on machines where a default location doesn't work, for example:
+
+- TEMP or the user profile is so deep that a local socket path doesn't fit. A socket path is limited to 100 bytes, and when it doesn't fit the app can't start.
+- The profile is on a network share.
+- A disk is full.
+
+To move a folder, either set an environment variable or add a line to `paths.conf`. A variable takes precedence over the file, and the file takes precedence over the default.
+
+`paths.conf` is in `~/.config/beagleterm/` (on Windows, `%USERPROFILE%\.config\beagleterm\paths.conf`). To use a different file, set `BEAGLE_PATHS_FILE`.
+
+```ini
+# One "key = value" per line. Lines that start with # are comments.
+runtime = C:\bt
+data    = D:\BeagleTerm\data
+logs    = ~/beagle-logs
+```
+
+| Key | Variable | What it holds | Default |
+|-----|----------|---------------|---------|
+| `runtime` | `BEAGLE_RUNTIME_DIR` | The session server's socket, pid and key files. Keep this path short. | `$XDG_RUNTIME_DIR/beagle-term`, else `<TEMP>/beagle-term-<user>` |
+| `data` | `BEAGLE_DATA_DIR` | `sessions.db` and other per-instance data | `~/.config/beagleterm` |
+| `state` | `BEAGLE_STATE_DIR` | `control.json`, the control socket's discovery file | `$XDG_STATE_HOME/beagle-term`, else `~/.local/state/beagle-term` |
+| `logs` | `BEAGLE_LOG_DIR` | The window's debug logs, and the session server's `server.log` | `%APPDATA%\BeagleTerm` (`~/.local/share/beagle-term`); the server log is in `~/.beagle-term/` |
+| `crash` | `BEAGLE_CRASH_DIR` | Crash reports | `%LOCALAPPDATA%\beagle-term` |
+| `transcripts` | `BEAGLE_TRANSCRIPT_DIR` | Session transcripts kept across restarts. Set to `off` to turn them off. | `<data>/transcripts` |
+| `history` | `BEAGLE_HISTORY_FILE` | The command history file (a file, not a folder) | PSReadLine's own history file |
+| `plugins` | `BEAGLE_PLUGINS_DIR` | Plugins, with `plugins.kdl` inside this folder | `~/.beagleterm/plugins` (with `plugins.kdl` next to it) |
+
+Rules for values:
+
+- A value must be an absolute path. `~` or `~/` at the start means your home folder.
+- A value can be wrapped in double quotes.
+- If a key appears more than once, the last line wins.
+- An empty value (`data =`) goes back to the default.
+- A line the app can't use is skipped rather than stopping the app. `--paths` lists the lines it skipped.
+
+A [named instance](#environment-variables) gets its own folder inside each folder you configure: `<root>/instances/<name>` in general, and `<runtime>/<name>` for `runtime`, which is kept short because it holds sockets. Two exceptions predate this file. When `BEAGLE_TRANSCRIPT_DIR` or `BEAGLE_HISTORY_FILE` is set as an environment variable, it is used exactly as given, even for a named instance.
+
+If a socket path doesn't fit, BeagleTerm tries these in order:
+
+1. A shorter name for the socket.
+2. For a named instance, a shorter instance folder.
+3. A short folder, `bt-<8 hex digits>`, in the same parent folder.
+
+If none of these fit, the app stops with a message that tells you to set `runtime`. A `runtime` you configured is used exactly as given: BeagleTerm doesn't fall back from it to another folder.
+
+To see where everything is and which setting decided it, run `BeagleTerm.SessionServer --paths` (in the install folder) or `beaglectl paths`.
+
+**WSL and SSH hosts.** The session server on a host reads that host's own `~/.config/beagleterm/paths.conf` and environment. The connection scripts read the `runtime` key from that same file, so they find the server's socket. The install folder on the host (`~/.beagle-term`) can't be moved. On a host, `logs` moves `server.log`, but the app's diagnostics still look for it in the install folder.
+
+Temporary scratch files still go to TEMP. Only socket paths are length-limited, so they are the only thing that falls back.
+

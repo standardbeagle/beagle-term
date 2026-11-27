@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -107,6 +109,22 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         managed.ActivityNudge = NudgeActivity;
     }
 
+    /// <summary>
+    /// Publishes a command's terminal (<see cref="SessionHostTerminal"/>) as a process of <paramref name="sm"/>, owned by
+    /// the session's client - <c>process.attach</c>, input, resize and <c>process.exited</c> then treat it as any spawned
+    /// PTY. Returns its process id, or null when the session will not take it.
+    /// </summary>
+    internal string? AdoptCommandTerminal(SessionManagerInstance sm, CommandTerminal terminal, string command)
+    {
+        var managed = sm.AdoptCommandTerminal(terminal, command, OnProcessExited);
+        if (managed is null) return null;
+        _processIndex.TryAdd(managed.Id, managed);
+        if (sm.ClientId is { Length: > 0 } owner) _processOwners[managed.Id] = owner;
+        WireIndexed(managed);
+        ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
+        return managed.Id;
+    }
+
     /// <summary>Test seam: index a process without spawning one.</summary>
     internal void SeedProcessForTest(ManagedProcess process)
     {
@@ -154,6 +172,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.listActivity", HandleListActivity);
         Register("process.preview", HandlePreview);
         RegisterPaneMethods();
+    }
+
+    /// <summary>The daemon's repository identities, as <see cref="SmRpcHandler.Repos"/>; shared when wired.</summary>
+    internal RepoIdentityCache Repos { get; set; } = new();
+
+    private RepoIdentity ReadRepo(string? cwd)
+    {
+        try { return Repos.Get(cwd); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"repo identity read for a spawn cwd failed: {ex.GetType().Name}");
+            return RepoIdentity.Failed;
+        }
     }
 
     private async Task HandleProcessSpawn(ServerClient client, JsonRpcRequest request,
@@ -311,6 +342,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         command,
                         args = args ?? Array.Empty<string>(),
                         cwd,
+                        // The repository the program was started in. A terminal is grouped by
+                        // where IT runs, and a launch straight into a directory (a restart, a tile)
+                        // is somewhere no shell may have reported: without this the Projects
+                        // lens could only call it "Unknown repository".
+                        repo = ReadRepo(cwd),
                         // Names of the secrets it started with (the tile's key badge). Never values.
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                     }, cancellationToken);

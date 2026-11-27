@@ -64,33 +64,34 @@ export function parseAiCommand(input: string): { command: AiCommand; text: strin
  * Terminal.svelte (handlePtySlashCommand / executeSessionCommand) must appear
  * here so it is offered in completions and never reported as "unknown".
  */
-const BUILTIN_SLASH_COMMANDS: { name: string; description: string }[] = [
-	{ name: '/x', description: 'Open shell (PTY) session' },
-	{ name: '/tile', description: 'Open a command in its own desktop tab (PTY tile)' },
-	{ name: '/claude', description: 'Open Claude CLI chat' },
-	{ name: '/pilot', description: 'Open Copilot chat' },
-	{ name: '/acp', description: 'Open ACP agent chat (BEAGLE_ACP_COMMAND)' },
-	{ name: '/edit', description: 'Edit file in terminal editor' },
-	{ name: '/view', description: 'View file inline' },
-	{ name: '/report', description: 'Report a problem (local, nothing is sent)' },
-	{ name: '/db', description: 'Browse a SQLite database (read-only)' },
-	{ name: '/ssh', description: 'SSH into remote host' },
-	{ name: '/docker', description: 'Exec into Docker container' },
-	{ name: '/wsl', description: 'Open WSL session' },
-	{ name: '/workspace', description: 'Connect to workspace' },
+const BUILTIN_SLASH_COMMANDS: { name: string; usage?: string; description: string }[] = [
+	{ name: '/x', usage: '[cmd]', description: 'Open shell (PTY) session' },
+	{ name: '/tile', usage: '[cmd]', description: 'Open a command in its own desktop tab (survives reload)' },
+	{ name: '/claude', usage: '[prompt]', description: 'Open Claude CLI chat' },
+	{ name: '/pilot', usage: '[prompt]', description: 'Open Copilot chat' },
+	{ name: '/acp', usage: '[agent]', description: 'Open an ACP agent chat (default: BEAGLE_ACP_COMMAND)' },
+	{ name: '/edit', usage: '<file>', description: 'Edit file in terminal editor' },
+	{ name: '/view', usage: '<file>', description: 'View file inline (text, image, media, PDF)' },
+	{ name: '/db', usage: '<file>', description: 'Browse a SQLite database (read-only)' },
+	{ name: '/browser', usage: '<url>', description: 'Open a web page in a panel (localhost dev servers work)' },
+	{ name: '/ssh', usage: '<host>', description: 'SSH into remote host' },
+	{ name: '/docker', usage: '<ctr>', description: 'Exec into Docker container' },
+	{ name: '/wsl', usage: '[distro]', description: 'Open WSL session' },
+	{ name: '/workspace', usage: '<uri>', description: 'Connect to workspace' },
 	{ name: '/sessions', description: 'List PTY sessions' },
 	{ name: '/ls', description: 'List PTY sessions' },
-	{ name: '/attach', description: 'Reattach to session' },
+	{ name: '/attach', usage: '<id>', description: 'Reattach to session' },
 	{ name: '/detach', description: 'Detach current session' },
 	{ name: '/bg', description: 'Background current session' },
-	{ name: '/fg', description: 'Foreground a session' },
-	{ name: '/kill', description: 'Kill a session' },
-	{ name: '/rename', description: 'Rename current session' },
-	{ name: '/download', description: 'Download file from remote' },
-	{ name: '/upload', description: 'Upload file to remote' },
-	{ name: '/sync', description: 'Upload a local folder to the remote CWD (/sync up <dir>)' },
+	{ name: '/fg', usage: '<id>', description: 'Foreground a session' },
+	{ name: '/kill', usage: '<id>', description: 'Kill a session' },
+	{ name: '/rename', usage: '<name>', description: 'Rename current session' },
+	{ name: '/download', usage: '<path>', description: 'Download file from remote' },
+	{ name: '/upload', usage: '[path]', description: 'Upload a file to the remote (no path: choose files)' },
+	{ name: '/sync', usage: 'up [dir]', description: 'Upload a local folder to the remote CWD (no path: choose folders)' },
 	{ name: '/doctor', description: 'Run connection diagnostics' },
-	{ name: '/help', description: 'Show help' },
+	{ name: '/report', description: 'Report a problem (local, nothing is sent)' },
+	{ name: '/help', description: 'Show this help' },
 ];
 
 /**
@@ -98,7 +99,7 @@ const BUILTIN_SLASH_COMMANDS: { name: string; description: string }[] = [
  * leading slash. Used by both completion and unknown-command detection so the
  * two never disagree about what counts as a valid command.
  */
-export function getAllSlashCommands(): { name: string; description: string }[] {
+export function getAllSlashCommands(): { name: string; usage?: string; description: string }[] {
 	const aiCommands = getAiCommandNames().map(name => {
 		const cmd = commands.get(name)!;
 		return { name: `/${name}`, description: cmd.description };
@@ -256,3 +257,13 @@ registerAiCommand({
 	buildUserMessage: (input: string) =>
 		`Please extract structured data from the following:\n\n${input}`,
 });
+
+/**
+ * The text `/help` prints, built from the same list completion uses — it was a second hand-kept
+ * list, and the two had drifted (`/help` lacked /acp, /report and /ls; completion lacked /browser).
+ */
+export function slashHelpText(): string {
+	const rows = getAllSlashCommands().map((c) => [c.usage ? `${c.name} ${c.usage}` : c.name, c.description]);
+	const width = Math.max(...rows.map(([u]) => u.length)) + 2;
+	return ['Commands:', ...rows.map(([u, d]) => `  ${u.padEnd(width)}${d}`)].join('\n');
+}

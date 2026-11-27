@@ -19,7 +19,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// one. Errors name the field, never echo the input. The daemon socket is owner-only, so a caller of
 /// either is a process of this user — the boundary SPEC §4.1 states, not a new one.
 /// </summary>
-internal sealed class SecretRpcHandler : RpcHandlerBase
+internal sealed partial class SecretRpcHandler : RpcHandlerBase
 {
     /// <summary>How long a lease lives without renewal (SPEC §5.2). The broker renews well inside it.</summary>
     internal static readonly TimeSpan DefaultLeaseLifetime = TimeSpan.FromHours(12);
@@ -34,8 +34,9 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
     private readonly SecretUsage _usage;
 
     public SecretRpcHandler(SecretVault? vault, SecretLeaseCache cache, TimeProvider? time = null, string? vaultProblem = null,
-        SecretUsage? usage = null)
+        SecretUsage? usage = null, System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null)
     {
+        _clients = clients;
         _vault = vault;
         _usage = usage ?? SecretUsage.Process;
         _cache = cache;
@@ -52,6 +53,7 @@ internal sealed class SecretRpcHandler : RpcHandlerBase
         Register("secret.status", HandleStatus);
         Register("secret.resolve", HandleResolve);
         Register("secret.usage", HandleUsage);
+        RegisterStore();
 
         // Get-BeagleSecret in this daemon's session runspaces reads the process-wide cache — the one
         // the PTY environment and the command bar's redaction read (a test's private cache is not it).

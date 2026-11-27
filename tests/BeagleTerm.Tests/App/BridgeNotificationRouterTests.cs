@@ -223,6 +223,35 @@ public class BridgeNotificationRouterTests
         Assert.Equal("mgr-a", payload.GetProperty("sessionId").GetString());
     }
 
+    /// <summary>
+    /// B1: the repository identity and its sequence ride <c>sm.complete</c> beside the cwd, and the
+    /// GUI passes them through untouched — the page's Projects lens reads them as the daemon wrote them.
+    /// </summary>
+    [Fact]
+    public void SmComplete_ForwardsRepoIdentityAndSequence()
+    {
+        var transport = new RecordingTransport();
+        var router = new BridgeNotificationRouter(
+            new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new Dictionary<string, string> { ["sm.complete"] = "sm:complete" });
+        var bridge = new FakeBridge();
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+
+        bridge.FireNotification("sm.complete", JsonDocument.Parse(
+            "{\"executionId\":\"e1\",\"exitCode\":0,\"cwd\":\"/w/app/src\",\"repoSeq\":7," +
+            "\"repo\":{\"state\":\"repo\",\"root\":\"/w/app\",\"mainRoot\":\"/w/app\",\"branch\":\"main\"," +
+            "\"isLinkedWorktree\":false,\"originUrl\":\"github.com/Acme/App\",\"detached\":false}}").RootElement);
+
+        var payload = JsonDocument.Parse(Assert.Single(transport.Snapshot())).RootElement.GetProperty("payload");
+        Assert.Equal(7, payload.GetProperty("repoSeq").GetInt64());
+        var repo = payload.GetProperty("repo");
+        Assert.Equal("repo", repo.GetProperty("state").GetString());
+        Assert.Equal("/w/app", repo.GetProperty("root").GetString());
+        Assert.Equal("main", repo.GetProperty("branch").GetString());
+        Assert.Equal("github.com/Acme/App", repo.GetProperty("originUrl").GetString());
+        Assert.Equal("/w/app/src", payload.GetProperty("cwd").GetString());
+    }
+
     // ── Forgetting: a manager that leaves must not keep the bridge ambiguous ───────
 
     /// <summary>

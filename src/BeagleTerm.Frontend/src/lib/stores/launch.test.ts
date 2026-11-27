@@ -61,10 +61,23 @@ describe('spawnedLaunch', () => {
 
   it('is undefined from a daemon that says neither', () => {
     expect(spawnedLaunch({})).toBeUndefined();
+    // The manager that answered, alone or with the rest.
+    expect(spawnedLaunch({ sessionManagerId: 'sm-2' })).toEqual({ sessionManagerId: 'sm-2' });
+    expect(spawnedLaunch({ command: 'htop', sessionManagerId: 'sm-2' })?.sessionManagerId).toBe('sm-2');
   });
 
   it('keeps a directory without a command, and drops a malformed args list', () => {
     expect(spawnedLaunch({ cwd: '/w' })).toEqual({ command: undefined, args: undefined, cwd: '/w' });
     expect(spawnedLaunch({ command: 'htop', args: [1] })).toEqual({ command: 'htop', args: [], cwd: undefined });
+  });
+
+  it('carries the repository the daemon read for the spawn directory', () => {
+    const repo = { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/a/app' };
+    expect(spawnedLaunch({ command: 'bash', cwd: '/w/app/src', repo })?.repo).toEqual(repo);
+  });
+
+  it('drops a malformed repository, and one with no directory to describe', () => {
+    expect(spawnedLaunch({ command: 'bash', cwd: '/w', repo: { state: 'maybe' } })?.repo).toBeUndefined();
+    expect(spawnedLaunch({ command: 'bash', repo: { state: 'repo', root: '/w' } })?.repo).toBeUndefined();
   });
 });

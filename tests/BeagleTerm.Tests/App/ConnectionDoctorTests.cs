@@ -249,7 +249,7 @@ public class ConnectionDoctorTests
     {
         // The socket/PID staleness check exists exactly once and both transports run it.
         Assert.Contains("XDG_RUNTIME_DIR", ConnectionDoctor.DaemonStatusScript);
-        Assert.Contains("/tmp/beagle-term-$(id -un)", ConnectionDoctor.DaemonStatusScript);
+        Assert.Contains("$_T/beagle-term-$(id -un)", ConnectionDoctor.DaemonStatusScript);
         Assert.Contains("SOCK=\"$_BD/session-server.sock\"", ConnectionDoctor.DaemonStatusScript);
         Assert.Contains("kill -0 \"$_PID\"", ConnectionDoctor.DaemonStatusScript);
     }

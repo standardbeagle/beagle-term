@@ -7,6 +7,8 @@
     icon: RailIconName;
     /** The tooltip: what the lens holds, in a sentence (§2.2). */
     tip: string;
+    /** A count beside the label (the Inbox's eligible items, §3.8); hidden at 0. */
+    count?: number;
   }
 
   /**
@@ -107,7 +109,7 @@
       id="{idPrefix}-tab-{lens.id}"
       aria-selected={lens.id === selected}
       aria-controls="{idPrefix}-panel-{lens.id}"
-      aria-label={icons ? lens.label : undefined}
+      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
       title={lens.tip}
@@ -115,6 +117,7 @@
     >
       <RailIcon name={lens.icon} class="lens-ic" />
       <span class="lbl">{lens.label}</span>
+      {#if lens.count}<span class="cnt" data-testid="lens-count">{lens.count}</span>{/if}
     </button>
   {/each}
 </div>
@@ -171,6 +174,19 @@
 
   .lens.icons .lens-tab :global(.lens-ic) {
     display: block;
+  }
+
+  .cnt {
+    flex: none;
+    min-width: 14px;
+    padding: 0 4px;
+    border-radius: 7px;
+    background: var(--st-needs);
+    color: var(--text-on-accent);
+    font-size: 0.85em;
+    font-weight: 600;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Kept measurable while hidden: out of flow and invisible, never display:none. */

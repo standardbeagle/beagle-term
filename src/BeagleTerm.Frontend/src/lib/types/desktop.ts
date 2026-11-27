@@ -1,6 +1,7 @@
 // Desktop session model types
 // Each tab is a "desktop" that hosts multiple processes with a unified output stream.
 
+import type { RepoIdentity } from './terminal';
 
 /**
  * `agent` is an agent chat (/claude, /pilot, /acp) presented as a desktop process: it is a tab,
@@ -51,6 +52,12 @@ export interface DesktopProcess {
    * the restart is refused (see `planTileRestart`).
    */
   startCwd?: string;
+  /**
+   * Desktop-level PTY only: the repository `startCwd` is in, as the daemon read it when the
+   * terminal was spawned (`process:spawned`'s `repo`). In memory only — it groups the tile in the
+   * Projects lens; after a reload the lens resolves `startCwd` against the roots it has learned.
+   */
+  startRepo?: RepoIdentity;
   /** The daemon instance that owned `daemonProcessId` when it was recorded (restart vs exit). */
   daemonInstanceId?: string;
   /**

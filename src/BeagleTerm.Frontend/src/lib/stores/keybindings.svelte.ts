@@ -183,7 +183,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   // Tier 3: Ctrl+Alt
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
-  { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Jump to the next terminal that needs input', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: 'Jump to what is still running out of view (the live shelf)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },

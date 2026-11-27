@@ -1,0 +1,624 @@
+<script lang="ts" module>
+  import type { InboxAct, InboxEntry } from '$lib/utils/inbox-items';
+
+  /** A button's words for an act (§3.6). Never "Approve": answering happens in the dialog or chat. */
+  export function actLabel(act: InboxAct): string {
+    switch (act.act) {
+      case 'open': return 'Open';
+      case 'go-terminal': return 'Go to terminal';
+      case 'answer-in-chat': return 'Answer in chat';
+      case 'show-dialog': return 'Show dialog';
+      case 'reconnect': return 'Reconnect';
+      case 'replace-now': return 'Replace now';
+      case 'retry': return 'Retry';
+      case 'restart': return 'Open';
+    }
+  }
+
+  /** Every focusable row in Inbox order: Needs you, To review, then Working when unfolded. */
+  export function inboxOrder(
+    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[] },
+    workingOpen: boolean
+  ): InboxEntry[] {
+    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : [])];
+  }
+</script>
+
+<script lang="ts">
+  /**
+   * The Inbox lens (spec v11 §3, phase 2a, read-only): Needs you as cards, To review and Working
+   * as rows, Inbox zero when nothing is left. `section[aria-labelledby] > ul > li` (§5.3), one
+   * roving tab stop over every item: ↑↓ Home End move, Enter opens (never approves), Ctrl+Enter
+   * opens and stays. The card's button is its own Tab stop inside the item.
+   */
+  import { tick } from 'svelte';
+  import { inboxStore } from '$lib/stores/inbox.svelte';
+  import { railClock, railStore } from '$lib/stores/rail.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
+  import { isStalled, LEAF_TONE, shortAge, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
+  import { lastOutputOf } from '$lib/stores/rail.svelte';
+  import type { OrbState } from './StateOrb.svelte';
+  import StateOrb from './StateOrb.svelte';
+  import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
+  import RailIcon, { type RailIconName } from './rail-icons.svelte';
+
+  interface Props {
+    onFocusWork?: () => void;
+    onLeave?: () => void;
+  }
+
+  let { onFocusWork, onLeave }: Props = $props();
+
+  const inbox = inboxStore();
+  const lists = $derived(inbox.lists);
+  // Open by default: what is running is the first thing worth a glance; the header still folds it.
+  let workingOpen = $state(true);
+  const order = $derived(inboxOrder(lists, workingOpen));
+  const empty = $derived(lists.needs.length === 0 && lists.review.length === 0);
+
+  // The clock runs only while the lens is mounted (ages, countdowns).
+  $effect(() => railClock.acquire());
+  const now = $derived(railClock.now);
+
+  let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
+  try {
+    overlayManager = getOverlayManager();
+  } catch {
+    overlayManager = undefined;
+  }
+
+  /** The roving tab stop, by key; falls to the first item when its row leaves. */
+  let stopKey = $state<string | null>(null);
+  const stop = $derived(order.some((e) => e.key === stopKey) ? stopKey : (order[0]?.key ?? null));
+  let listEl: HTMLDivElement | undefined = $state();
+
+  const closedCount = $derived(desktopStore.detachedDesktops.length);
+
+  function rowEl(key: string): HTMLElement | null {
+    return listEl?.querySelector<HTMLElement>(`[data-inbox-key="${CSS.escape(key)}"]`) ?? null;
+  }
+
+  async function focusKey(key: string) {
+    stopKey = key;
+    await tick();
+    rowEl(key)?.focus();
+  }
+
+  /** Focus the lens's tab stop (the Inbox's own focusRail). */
+  export function focusFirst(): boolean {
+    if (!stop) return false;
+    void focusKey(stop);
+    return true;
+  }
+
+  /** Put focus on one entry, opening Working if it is folded there. */
+  export async function reveal(key: string): Promise<boolean> {
+    if (lists.working.some((e) => e.key === key)) workingOpen = true;
+    await tick();
+    if (!rowEl(key)) return false;
+    await focusKey(key);
+    return true;
+  }
+
+  export function hasFocus(): boolean {
+    return !!listEl?.contains(document.activeElement);
+  }
+
+  function run(act: InboxAct | null, stay = false) {
+    if (!act) return;
+    performInboxAct(act, {
+      chats: overlayManager,
+      focusWork: onFocusWork,
+      stay: stay || !actGoes(act),
+      say: (t) => railStore.say(t)
+    });
+  }
+
+  function handleKeydown(e: KeyboardEvent, entry: InboxEntry) {
+    // Keys on the card's own button are the button's (Enter/Space press it).
+    if (e.target !== e.currentTarget) return;
+    const at = order.findIndex((x) => x.key === entry.key);
+    let next: InboxEntry | undefined;
+    switch (e.key) {
+      case 'ArrowDown': next = order[Math.min(at + 1, order.length - 1)]; break;
+      case 'ArrowUp': next = order[Math.max(at - 1, 0)]; break;
+      case 'Home': next = order[0]; break;
+      case 'End': next = order[order.length - 1]; break;
+      case 'Enter':
+        e.preventDefault();
+        run(entry.open, e.ctrlKey || e.metaKey);
+        return;
+      case 'Escape':
+        e.preventDefault();
+        onLeave?.();
+        return;
+      case 'w':
+      case 'W':
+        // Ctrl+W must never close the desktop behind the rail (§5.1).
+        if (e.ctrlKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a desktop row in Sessions to do that.');
+        }
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (next) void focusKey(next.key);
+  }
+
+  /**
+   * A thread drawn stalled, by the rail row's rule (§2.4): working, and silent past the shared
+   * threshold. Computed here rather than in `buildInbox` so output does not rebuild the lists; the
+   * entry stays in Working, as the leaf stays working.
+   */
+  function stalledOf(entry: InboxEntry): boolean {
+    return entry.item.kind === 'thread' && isStalled(entry.item.node.status, lastOutputOf(entry.item.node), now);
+  }
+
+  function orbOf(entry: InboxEntry): OrbState {
+    return stalledOf(entry) ? 'stalled' : entry.orb;
+  }
+
+  /** The arc turns for every working row the user is not being told is stalled. */
+  function flowOf(entry: InboxEntry): boolean {
+    return orbOf(entry) === 'working';
+  }
+
+  /** What the row IS, beside what state it is in: the glyph the rail and tabs already use. */
+  function kindIconOf(entry: InboxEntry): RailIconName {
+    const it = entry.item;
+    switch (it.kind) {
+      case 'thread': {
+        const n = it.node;
+        if (n.kind === 'agent') return 'agent';
+        if (n.kind === 'task') return 'task';
+        if (n.kind === 'terminal') return n.pty ? 'tty' : 'shell';
+        if (n.kind === 'process') return n.tile ? 'tty' : 'shell';
+        return 'folder';
+      }
+      case 'request':
+        return it.request === 'credential' ? 'key' : 'server';
+      case 'host':
+      case 'notice':
+        return 'server';
+      case 'return':
+        return 'retry';
+    }
+  }
+
+  function metaOf(entry: InboxEntry): MetaPhrase[] {
+    const out: MetaPhrase[] = [];
+    const stalled = stalledOf(entry);
+    entry.phrases.forEach((text, i) => {
+      if (i === 0 && stalled) out.push({ key: 'p0', text: STALLED_WORD });
+      else out.push({ key: `p${i}`, text, tone: i === 0 ? toneOf(entry) : undefined });
+    });
+    entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: text, elide: i === 0 }));
+    return out;
+  }
+
+  /** A thread's state word takes its leaf's tone (`LEAF_TONE`), so the row and the rail agree. */
+  const ORB_TONE: Partial<Record<InboxEntry['orb'], LeafStatus>> = {
+    needs: 'needs', fail: 'failed', off: 'disconnected', unv: 'unverified', done: 'done'
+  };
+
+  function toneOf(entry: InboxEntry): MetaPhrase['tone'] {
+    if (entry.item.kind === 'thread') return LEAF_TONE[entry.item.node.status];
+    const status = ORB_TONE[entry.orb];
+    return status ? LEAF_TONE[status] : undefined;
+  }
+
+  function ageOf(entry: InboxEntry): string | null {
+    return entry.since !== undefined ? shortAge(entry.since, now) : null;
+  }
+
+  function secondsLeft(entry: InboxEntry): number | null {
+    return entry.deadline !== undefined ? Math.max(0, Math.ceil((entry.deadline - now) / 1000)) : null;
+  }
+
+  function nameOf(entry: InboxEntry): string {
+    const age = ageOf(entry);
+    return [entry.title, ...entry.phrases, ...entry.where, entry.status, age ? `${age} ago` : null]
+      .filter(Boolean)
+      .join(', ');
+  }
+</script>
+
+<div class="inbox" bind:this={listEl} data-testid="inbox-lens">
+  {#if empty}
+    <div class="zero" data-testid="inbox-zero">
+      <span class="zero-mark"><RailIcon name="check" size={16} /></span>
+      <span class="zero-title">Inbox zero</span>
+      <span class="zero-sub">
+        {closedCount > 0
+          ? 'Nothing needs you on the desktops open here.'
+          : 'Nothing needs you, and nothing ended unseen.'}
+      </span>
+    </div>
+  {/if}
+
+  {#if lists.needs.length > 0}
+    <section aria-labelledby="inbox-sec-needs" data-testid="inbox-needs">
+      <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+      <ul>
+        {#each lists.needs as entry (entry.key)}
+          {@const left = secondsLeft(entry)}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions
+               §5.3: the Inbox is a list of focusable items (one roving stop), not a tree or a grid. -->
+          <li
+            class="card"
+            tabindex={entry.key === stop ? 0 : -1}
+            aria-label={nameOf(entry)}
+            data-inbox-key={entry.key}
+            data-kind={entry.item.kind}
+            onkeydown={(e) => handleKeydown(e, entry)}
+            onfocus={() => { stopKey = entry.key; }}
+          >
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the li owns the keys) -->
+            <div class="body" onclick={() => run(entry.open)}>
+              {@render lead(entry, entry.orb === 'needs')}
+              <span class="tx">
+                <span class="l1">
+                  <span class="t" title={entry.title}>{entry.title}</span>
+                  {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+                </span>
+                <MetaLine phrases={metaOf(entry)} />
+                {#if entry.hostLine && entry.hostLine.length > 0}
+                  <span class="host-line">{entry.hostLine.join(' · ')}</span>
+                {/if}
+                {#if entry.foldedNeeds}
+                  <span class="host-line">{entry.foldedNeeds} waiting on you there, unreachable until it is back</span>
+                {/if}
+              </span>
+            </div>
+            {#if entry.status || entry.act}
+              <div class="foot">
+                {#if entry.status}<span class="status">{entry.status}{left !== null ? ` · ${left}s` : ''}</span>{/if}
+                {#if entry.act}
+                  <button
+                    type="button"
+                    class="act"
+                    tabindex={entry.key === stop ? 0 : -1}
+                    onclick={() => run(entry.act)}
+                    data-testid="inbox-act"
+                  >{actLabel(entry.act)}</button>
+                {/if}
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if lists.review.length > 0}
+    <section aria-labelledby="inbox-sec-review" data-testid="inbox-review">
+      <h3 class="sec" id="inbox-sec-review"><span>To review</span><span class="n">{lists.review.length}</span><span class="line"></span></h3>
+      <ul>
+        {#each lists.review as entry (entry.key)}
+          {@render row(entry)}
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if lists.working.length > 0}
+    <section aria-labelledby="inbox-sec-working" data-testid="inbox-working">
+      <h3 class="sec">
+        <button
+          type="button"
+          class="fold"
+          id="inbox-sec-working"
+          aria-expanded={workingOpen}
+          onclick={() => { workingOpen = !workingOpen; }}
+        >
+          <span class="chev" class:open={workingOpen}><RailIcon name="chev" /></span>
+          <span>Working</span><span class="n">{lists.working.length}</span>
+        </button>
+        <span class="line"></span>
+      </h3>
+      {#if workingOpen}
+        <ul>
+          {#each lists.working as entry (entry.key)}
+            {@render row(entry)}
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+{#snippet lead(entry: InboxEntry, halo: boolean)}
+  <span class="lead" data-s={orbOf(entry)}>
+    <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
+    <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>
+  </span>
+{/snippet}
+
+{#snippet row(entry: InboxEntry)}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions
+       §5.3: a list of focusable items with one roving stop; the keys are handled on keydown. -->
+  <li
+    class="row"
+    tabindex={entry.key === stop ? 0 : -1}
+    aria-label={nameOf(entry)}
+    data-inbox-key={entry.key}
+    data-kind={entry.item.kind}
+    onkeydown={(e) => handleKeydown(e, entry)}
+    onfocus={() => { stopKey = entry.key; }}
+    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? entry.act); }}
+  >
+    {@render lead(entry, false)}
+    <span class="tx">
+      <span class="l1">
+        <span class="t" title={entry.title}>{entry.title}</span>
+        {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+      </span>
+      <MetaLine phrases={metaOf(entry)} />
+    </span>
+    {#if entry.act && entry.act !== entry.open && entry.act.act !== 'restart'}
+      <button
+        type="button"
+        class="act small"
+        tabindex={entry.key === stop ? 0 : -1}
+        onclick={() => run(entry.act)}
+      >{actLabel(entry.act)}</button>
+    {/if}
+  </li>
+{/snippet}
+
+<style>
+  .inbox {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 8px;
+  }
+
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0 6px 0 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .sec {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 8px 10px 4px;
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: none;
+  }
+
+  .sec .n {
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sec .line {
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  .fold {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .fold:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
+  .chev {
+    display: grid;
+    transition: transform 0.1s;
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  .card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-raised);
+    outline: none;
+  }
+
+  .card:focus-visible,
+  .row:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .body {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    cursor: pointer;
+    border-radius: 6px 6px 0 0;
+  }
+
+  .body:hover,
+  .row:hover {
+    background: var(--rail-hover);
+  }
+
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 6px 28px;
+  }
+
+  .status {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .act {
+    margin-left: auto;
+    padding: 2px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-overlay);
+    color: var(--text-primary);
+    font-size: var(--fs-meta);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .act:hover {
+    background: var(--surface-hover);
+  }
+
+  .act:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .act.small {
+    align-self: center;
+    padding: 1px 8px;
+  }
+
+  .row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-height: 40px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  /* A kind tile with the state orb as its corner badge: what it is, then how it is. */
+  .lead {
+    flex: none;
+    position: relative;
+    width: 22px;
+    height: 22px;
+    margin-top: 1px;
+  }
+
+  .kind {
+    position: absolute;
+    inset: 0 2px 2px 0;
+    display: grid;
+    place-items: center;
+    border-radius: 5px;
+    color: var(--text-muted);
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  .lead[data-s='needs'] .kind { color: var(--st-needs); }
+  .lead[data-s='working'] .kind,
+  .lead[data-s='running'] .kind { color: var(--st-working); }
+  .lead[data-s='stalled'] .kind { color: var(--st-stalled); }
+  .lead[data-s='fail'] .kind { color: var(--st-error); }
+  .lead[data-s='done'] .kind { color: var(--st-done); }
+
+  .badge {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    display: grid;
+    place-items: center;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--surface-raised);
+  }
+
+  .row .badge { background: var(--rail-bg); }
+  .row:hover .badge { background: var(--rail-hover); }
+
+  .tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-size: var(--fs-meta);
+    line-height: 1.35;
+    color: var(--text-primary);
+  }
+
+  .l1 {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .t {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .age {
+    flex: none;
+    margin-left: auto;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .host-line {
+    color: var(--text-muted);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .zero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 24px 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: var(--fs-meta);
+  }
+
+  .zero-mark {
+    display: grid;
+    color: var(--st-done);
+  }
+
+  .zero-title {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .zero-sub {
+    max-width: 24ch;
+  }
+</style>

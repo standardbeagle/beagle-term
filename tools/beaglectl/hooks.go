@@ -202,21 +202,22 @@ func hookConfig(cli string) (string, bool) {
 	case "claude":
 		return `# Claude Code — merge into ~/.claude/settings.json (or .claude/settings.json in a project).
 # UserPromptSubmit -> working, Notification -> needs-input (with Claude's message), Stop -> idle.
-# Needs a controlling terminal (/dev/tty): macOS, Linux, WSL, SSH. For Claude on native Windows use
+# Writes to the controlling terminal (/dev/tty): macOS, Linux, WSL, SSH; with none (a headless
+# session) it does nothing and still succeeds. For Claude on native Windows use
 # 'beaglectl activity report --state ...' instead (it reads BEAGLE_PROCESS_ID).
 {
   "hooks": {
     "UserPromptSubmit": [
       { "hooks": [ { "type": "command",
-        "command": "printf '\\033]1337;BeagleState=working\\007' > /dev/tty" } ] }
+        "command": "{ printf '\\033]1337;BeagleState=working\\007' > /dev/tty; } 2>/dev/null || true" } ] }
     ],
     "Notification": [
       { "hooks": [ { "type": "command",
-        "command": "msg=$(sed -n 's/.*\"message\" *: *\"\\([^\"]*\\)\".*/\\1/p' | head -c 160); printf '\\033]1337;BeagleState=needs-input;%s\\007' \"${msg:-Claude needs your input}\" > /dev/tty" } ] }
+        "command": "msg=$(sed -n 's/.*\"message\" *: *\"\\([^\"]*\\)\".*/\\1/p' | head -c 160); { printf '\\033]1337;BeagleState=needs-input;%s\\007' \"${msg:-Claude needs your input}\" > /dev/tty; } 2>/dev/null || true" } ] }
     ],
     "Stop": [
       { "hooks": [ { "type": "command",
-        "command": "printf '\\033]1337;BeagleState=idle\\007' > /dev/tty" } ] }
+        "command": "{ printf '\\033]1337;BeagleState=idle\\007' > /dev/tty; } 2>/dev/null || true" } ] }
     ]
   }
 }
@@ -224,7 +225,7 @@ func hookConfig(cli string) (string, bool) {
 	case "codex":
 		return `# Codex CLI — add to ~/.codex/config.toml.
 # Codex runs this program with a JSON event as its last argument when a turn completes.
-notify = ["sh", "-c", "printf '\\033]1337;BeagleState=idle\\007\\033]777;notify;Codex;Turn complete\\007' > /dev/tty"]
+notify = ["sh", "-c", "{ printf '\\033]1337;BeagleState=idle\\007\\033]777;notify;Codex;Turn complete\\007' > /dev/tty; } 2>/dev/null || true"]
 `, true
 	case "gemini":
 		return `# Gemini CLI — merge into ~/.gemini/settings.json.
@@ -234,11 +235,11 @@ notify = ["sh", "-c", "printf '\\033]1337;BeagleState=idle\\007\\033]777;notify;
   "hooks": {
     "Notification": [
       { "hooks": [ { "type": "command",
-        "command": "printf '\\033]1337;BeagleState=needs-input;Gemini needs your input\\007' > /dev/tty" } ] }
+        "command": "{ printf '\\033]1337;BeagleState=needs-input;Gemini needs your input\\007' > /dev/tty; } 2>/dev/null || true" } ] }
     ],
     "AfterAgent": [
       { "hooks": [ { "type": "command",
-        "command": "printf '\\033]1337;BeagleState=idle\\007' > /dev/tty" } ] }
+        "command": "{ printf '\\033]1337;BeagleState=idle\\007' > /dev/tty; } 2>/dev/null || true" } ] }
     ]
   }
 }

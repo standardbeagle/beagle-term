@@ -66,7 +66,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
 
   // Away to the docked tile and back: the tab's blocks unmount and remount. The completed git
   // block has no process to attach to, so what it shows now is the screen it kept.
-  const tabs = page.locator('.process-taskbar .process-tab');
+  const tabs = page.locator('.children[data-active] [data-testid="process-row"]');
   await tabs.filter({ hasText: 'pwsh' }).click();
   await expect(tabs.filter({ hasText: 'pwsh' })).toHaveClass(/active/);
   await tabs.filter({ hasText: 'PowerShell' }).click();

@@ -15,6 +15,7 @@ vi.mock('$lib/stores/messages', () => ({ on: vi.fn(() => () => {}) }));
 import { createInlinePtyInterruption } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
 import type { Execution } from '$lib/types';
+import type { RestartResult } from '$lib/utils/process-resume';
 
 function block(id: string, attachSessionId: string, command = '/x htop'): Execution {
   return {
@@ -30,7 +31,8 @@ function setup(states: [string, { executions: Execution[] }][]) {
     completePtyExecution: vi.fn(),
     dropFromReverify: vi.fn(),
     forgetRecord: vi.fn(),
-    spawnInline: vi.fn()
+    spawnInline: vi.fn((): RestartResult | Promise<RestartResult> => ({ ok: true })),
+    removeBlock: vi.fn()
   };
   return { deps, handler: createInlinePtyInterruption(deps) };
 }
@@ -72,5 +74,33 @@ describe('inline PTY daemon-restart interruption', () => {
     expect(handler.handle({ processIds: ['p-1'], reason: 'daemon-restarted' })).toBe(false);
     expect(deps.completePtyExecution).not.toHaveBeenCalled();
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
+  });
+
+  it('a restart that started replaces the lost block instead of appending beside it', async () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1'), block('e2', 'p-2')] }]]);
+    handler.handle({ sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted' });
+    const entry = interruptions.interruptions[0];
+
+    expect(entry.restart?.('p-1')).toEqual({ ok: true });
+    expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
+    // Only the restarted session's block: the other loss is still waiting on its own marker.
+    expect(deps.removeBlock).not.toHaveBeenCalledWith('proc-a', 'e2');
+
+    // An asynchronous restart (the host resolves the line first) replaces once it says it started.
+    deps.spawnInline.mockReturnValueOnce(Promise.resolve({ ok: true }));
+    await entry.restart?.('p-2');
+    expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e2');
+  });
+
+  it('a refused restart leaves the lost block where it is', async () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1')] }]]);
+    handler.handle({ sessionManagerId: 'sm-1', processIds: ['p-1'], reason: 'daemon-restarted' });
+    const entry = interruptions.interruptions[0];
+
+    deps.spawnInline.mockReturnValueOnce({ ok: false, message: 'no directory' });
+    expect(entry.restart?.('p-1')).toEqual({ ok: false, message: 'no directory' });
+    deps.spawnInline.mockReturnValueOnce(Promise.resolve({ ok: false, message: 'owner gone' }));
+    await entry.restart?.('p-1');
+    expect(deps.removeBlock).not.toHaveBeenCalled();
   });
 });

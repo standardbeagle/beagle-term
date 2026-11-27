@@ -20,6 +20,14 @@ type DaemonEndpoint struct {
 // DiscoverDaemon finds the daemon for this user and instance.
 // Priority: BEAGLE_DAEMON_SOCKET (+ BEAGLE_DAEMON_KEY) > the daemon's own discovery file.
 //
+// Every terminal a daemon starts carries BEAGLE_DAEMON_SOCKET naming THAT daemon (PtyEnvironment.
+// SetDaemonSocket), because discovery alone can pick the wrong one: a host that runs a GUI's own
+// `--local` daemon AND the `--daemon` another machine's GUI deployed over SSH has both in one runtime
+// directory, and the `--local` discovery file wins. Inside the SSH terminal, `beaglectl <url>` (its
+// $BROWSER) then asked a daemon that did not know its BEAGLE_PROCESS_ID, and the sign-in page went
+// to the wrong window or to none. The key is not put in the environment: it is read from beside the
+// socket, as discovery does, unless BEAGLE_DAEMON_KEY names one.
+//
 // The runtime directory is derived exactly as the daemon derives it (SocketPathBuilder.GetBaseDir):
 // $XDG_RUNTIME_DIR/beagle-term<suffix> when that directory exists, otherwise
 // <temp>/beagle-term-<UID|user><suffix>. <suffix> is empty for the default instance and
@@ -27,20 +35,44 @@ type DaemonEndpoint struct {
 // default one's.
 func DiscoverDaemon() (DaemonEndpoint, error) {
 	if sock := os.Getenv("BEAGLE_DAEMON_SOCKET"); sock != "" {
-		return DaemonEndpoint{SocketPath: sock, AuthKey: os.Getenv("BEAGLE_DAEMON_KEY")}, nil
+		if key := os.Getenv("BEAGLE_DAEMON_KEY"); key != "" {
+			return DaemonEndpoint{SocketPath: sock, AuthKey: key}, nil
+		}
+		return withKey(DaemonEndpoint{SocketPath: sock}), nil
 	}
 
-	dir := daemonRuntimeDir()
-	infoPath := filepath.Join(dir, "local-server.info")
-	data, err := os.ReadFile(infoPath)
+	in := currentSocketInputs(currentPathSettings())
+	// The discovery file is named after the local-server socket, so a socket name the daemon had to
+	// shorten (a long TEMP) shortens the info file too: derive it, never spell it. The natural name
+	// in each candidate directory is still tried, for a daemon that bound under other conditions.
+	var infoPath string
+	var data []byte
+	var err error = os.ErrNotExist
+	var tried []string
+	if p, berr := buildSocketPath("local-server", in); berr == nil {
+		tried = append(tried, strings.TrimSuffix(p, ".sock")+".info")
+	}
+	for _, dir := range socketCandidateDirs(in) {
+		tried = append(tried, filepath.Join(dir, "local-server.info"))
+	}
+	for _, p := range tried {
+		if data, err = os.ReadFile(p); err == nil {
+			infoPath = p
+			break
+		}
+	}
 	if err != nil {
+		infoPath = tried[0]
 		// Only a `--local` daemon (the one a GUI spawns on its own machine) writes the discovery file.
 		// The daemon a GUI deploys to a WSL/SSH host runs `--daemon`, which binds the well-known
 		// session-server socket with its key beside it and writes no info file — so inside a terminal
 		// on that host, beaglectl found nothing and every command needed BEAGLE_DAEMON_SOCKET and
 		// BEAGLE_DAEMON_KEY set by hand. A socket that is there is the daemon's own claim; Dial is
 		// still the judge of whether anyone listens on it.
-		sock := filepath.Join(dir, "session-server.sock")
+		sock, berr := buildSocketPath("session-server", in)
+		if berr != nil {
+			return DaemonEndpoint{}, berr
+		}
 		if st, serr := os.Stat(sock); serr == nil && st.Mode()&os.ModeSocket != 0 {
 			return withKey(DaemonEndpoint{SocketPath: sock}), nil
 		}
@@ -65,26 +97,9 @@ func withKey(ep DaemonEndpoint) DaemonEndpoint {
 	return ep
 }
 
+// daemonRuntimeDir is this process's natural socket directory (see paths.go).
 func daemonRuntimeDir() string {
-	suffix := ""
-	if name := normalizeInstance(os.Getenv("BEAGLETERM_INSTANCE")); name != "default" {
-		suffix = "-" + name
-	}
-
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
-		if st, err := os.Stat(xdg); err == nil && st.IsDir() {
-			return filepath.Join(xdg, "beagle-term"+suffix)
-		}
-	}
-
-	uid := os.Getenv("UID")
-	if uid == "" {
-		uid = os.Getenv("USERNAME")
-	}
-	if uid == "" {
-		uid = os.Getenv("USER")
-	}
-	return filepath.Join(os.TempDir(), "beagle-term-"+uid+suffix)
+	return socketBaseDir(currentSocketInputs(currentPathSettings()), false)
 }
 
 // ConnectDaemon discovers the daemon, connects, and authenticates when it asked for a key.

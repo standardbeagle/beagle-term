@@ -444,6 +444,48 @@ describe('sessionManagerStore', () => {
     });
   });
 
+  // B1: the daemon's repository identity rides the connect reply and every completion, with the
+  // session's command sequence; an older delivery never overwrites a newer one.
+  describe('repository identity', () => {
+    const appRepo = { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', isLinkedWorktree: false, originUrl: 'github.com/Acme/App' };
+    const docsRepo = { state: 'repo', root: '/w/docs', mainRoot: '/w/docs', branch: 'trunk', isLinkedWorktree: false };
+
+    async function connect(repoSeq = 0) {
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId, sessionManagerId: 'sm-r', cwd: '/w/app', env: {}, shell: 'pwsh', repo: appRepo, repoSeq
+      });
+      await promise;
+    }
+
+    it('records the identity the connect reply carried', async () => {
+      await connect(3);
+      expect(sessionManagerStore.getSessionManager('sm-r')).toMatchObject({ repo: appRepo, repoSeq: 3 });
+    });
+
+    it('replaces it with the identity a later completion carried', async () => {
+      await connect(3);
+      emit('sm:complete', { sessionId: 'sm-r', executionId: 'e', exitCode: 0, cwd: '/w/docs', repo: docsRepo, repoSeq: 4 });
+      expect(sessionManagerStore.getSessionManager('sm-r')).toMatchObject({ cwd: '/w/docs', repo: docsRepo, repoSeq: 4 });
+    });
+
+    it('drops a completion older than the one held, cwd and all', async () => {
+      await connect(3);
+      emit('sm:complete', { sessionId: 'sm-r', executionId: 'e5', exitCode: 0, cwd: '/w/docs', repo: docsRepo, repoSeq: 5 });
+      emit('sm:complete', { sessionId: 'sm-r', executionId: 'e4', exitCode: 0, cwd: '/w/app', repo: appRepo, repoSeq: 4 });
+      expect(sessionManagerStore.getSessionManager('sm-r')).toMatchObject({ cwd: '/w/docs', repo: docsRepo, repoSeq: 5 });
+    });
+
+    it('forgets the identity when a completion moves the cwd without one', async () => {
+      await connect(3);
+      emit('sm:complete', { sessionId: 'sm-r', executionId: 'e', exitCode: 0, cwd: '/elsewhere' });
+      const model = sessionManagerStore.getSessionManager('sm-r')!;
+      expect(model.cwd).toBe('/elsewhere');
+      expect(model.repo).toBeUndefined();
+    });
+  });
+
   describe('multiple session managers tracked independently', () => {
     it('tracks two session managers with separate state', async () => {
       const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host1:22', undefined, EPHEMERAL_SESSION);

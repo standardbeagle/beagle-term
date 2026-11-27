@@ -42,6 +42,9 @@
   } from '$lib/utils/connection-summary';
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
+  import { dockStore } from '$lib/stores/dock.svelte';
+  import { clearActionFor } from '$lib/stores/process-clear';
+  import { buildProcessMenu } from '$lib/utils/process-menu';
 
   interface Props {
     collapsed: boolean;
@@ -257,6 +260,100 @@
     }));
   }
 
+  // --- Processes: managed here (the process taskbar that did this is gone) ---------------------
+
+  /*
+   * The open desktop unfolds in the rail when a process is added to it and it comes to hold more
+   * than one — the moment the process taskbar used to appear — so the new process is on screen
+   * where processes are switched. Only on that crossing, on the desktop in front, and never on
+   * first sight: the rail still starts folded (§5.3), and a desktop the user folds stays folded.
+   */
+  const processCounts = new Map<string, number>();
+  $effect(() => {
+    const active = desktopStore.activeDesktopId;
+    const seen = new Set<string>();
+    for (const d of desktopStore.desktops) {
+      seen.add(d.id);
+      const now = d.processes.length;
+      const before = processCounts.get(d.id);
+      processCounts.set(d.id, now);
+      if (before !== undefined && before <= 1 && now > 1 && d.id === active) {
+        untrack(() => railStore.setExpanded(d.id, true));
+      }
+    }
+    for (const id of processCounts.keys()) if (!seen.has(id)) processCounts.delete(id);
+  });
+
+  /** The row whose title is being edited. */
+  let renamingKey = $state<string | null>(null);
+
+  /**
+   * The desktop process a child row presents: a process row's own, or the agent process a chat
+   * row is the view of. A chat that is not a desktop process (an overlay chat) and a terminal
+   * block inside a shell present none, and get no process menu.
+   */
+  function processOf(desktopId: string, node: RailNode): string | undefined {
+    const id = node.kind === 'process' ? node.processId
+      : node.kind === 'agent' ? node.ownerProcessId ?? undefined
+      : undefined;
+    if (!id) return undefined;
+    const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === id);
+    if (!proc) return undefined;
+    // A chat row presents its process only when that process IS the chat.
+    return node.kind === 'agent' && proc.type !== 'agent' ? undefined : id;
+  }
+
+  function closeProcess(desktopId: string, processId: string) {
+    desktopStore.killProcess(desktopId, processId);
+  }
+
+  function processMenuItems(desktopId: string, node: RailNode, processId: string): ContextMenuItem[] {
+    const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc) return [];
+    const docked = dockStore.isDocked(desktopId, processId);
+    const smState = sessionManagerStore.getStateForProcess(proc);
+    const clear = clearActionFor(desktopId, processId);
+    return buildProcessMenu(
+      {
+        type: proc.type,
+        docked,
+        remote: sessionManagerStore.isRemoteProcess(proc),
+        disconnected: smState === 'disconnected' || smState === 'failed',
+        connecting: proc.connectionStatus === 'Connecting...',
+        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {})
+      },
+      {
+        rename: () => { renamingKey = node.key; },
+        toggleDock: () => {
+          dockStore.toggle(desktopId, processId);
+          // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
+          if (docked) openNode({ to: 'process', desktopId, processId });
+        },
+        detach: () => { if (proc.sessionManagerId) sessionManagerStore.disconnect(proc.sessionManagerId); },
+        clear: () => clear?.run(),
+        close: () => closeProcess(desktopId, processId)
+      }
+    );
+  }
+
+  function openProcessMenu(desktopId: string, node: RailNode, at?: { x: number; y: number }) {
+    const processId = processOf(desktopId, node);
+    if (!processId) return;
+    const r = rowEl(node.key)?.getBoundingClientRect();
+    onMenu?.(at?.x ?? (r?.left ?? 0) + 24, at?.y ?? r?.bottom ?? 0, processMenuItems(desktopId, node, processId));
+  }
+
+  function renameProcess(desktopId: string, processId: string, name: string) {
+    desktopStore.renameProcess(desktopId, processId, name);
+  }
+
+  function endRename(key: string) {
+    if (renamingKey !== key) return;
+    renamingKey = null;
+    // Back on the row, not on <body>, for a keyboard user who was in the field.
+    void tick().then(() => rowEl(key)?.focus());
+  }
+
   function openHostMenu(row: Extract<Row, { kind: 'host' }>, at?: { x: number; y: number }) {
     const r = rowEl(row.key)?.getBoundingClientRect();
     const x = at?.x ?? (r?.left ?? 0) + 24;
@@ -315,6 +412,7 @@
         break;
       case 'rail:rename':
         if (isDesktop && !collapsed) onRenameRequest(row.desktopId);
+        else if (row.kind === 'node' && processOf(row.desktopId, row.node)) renamingKey = row.key;
         break;
       case 'rail:move-up':
       case 'rail:move-down': {
@@ -331,6 +429,7 @@
       case 'rail:menu':
         if (isDesktop) openMenu(row.desktopId);
         else if (row.kind === 'host') openHostMenu(row);
+        else if (row.kind === 'node') openProcessMenu(row.desktopId, row.node);
         break;
       case 'rail:leave': onLeave?.(); break;
       case 'rail:filter': onFilter?.(); break;
@@ -491,7 +590,7 @@
     />
     {#if kids}
       {@const setsize = kids.notes.length + kids.shown.length + (kids.hidden > 0 ? 1 : 0)}
-      <div class="children" role="group" id={groupId} data-desktop-id={desktop.id}>
+      <div class="children" role="group" id={groupId} data-desktop-id={desktop.id} data-active={isActive || undefined}>
         {#each kids.notes as n, i (n.key)}
           <HostNoteRow
             note={n.note}
@@ -505,6 +604,7 @@
           />
         {/each}
         {#each kids.shown as node, i (node.key)}
+          {@const pid = processOf(desktop.id, node)}
           <NodeRow
             {node}
             now={railClock.now}
@@ -512,6 +612,14 @@
             posinset={kids.notes.length + i + 1}
             {setsize}
             onActivate={(n) => activateNode(n, true)}
+            processId={pid}
+            processType={pid ? desktop.processes.find((p) => p.id === pid)?.type : undefined}
+            foreground={!!pid && desktop.foregroundProcessId === pid}
+            onContextMenu={pid ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
+            onClose={pid ? () => closeProcess(desktop.id, pid) : undefined}
+            renaming={!!pid && renamingKey === node.key}
+            onRename={pid ? (name) => renameProcess(desktop.id, pid, name) : undefined}
+            onRenameDone={() => endRename(node.key)}
           />
         {/each}
         {#if kids.hidden > 0}

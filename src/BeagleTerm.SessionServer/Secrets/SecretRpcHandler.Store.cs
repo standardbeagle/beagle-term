@@ -1,0 +1,276 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Secrets;
+
+/// <summary>
+/// <c>secret.store</c> — a program on this host (<c>beaglectl secret set</c> / <c>import</c>) adds
+/// secrets to the user's vault, with the value read on the host and never put on a command line.
+/// </summary>
+/// <remarks>
+/// <para>
+/// With a vault (the local daemon) it stores at once: the daemon socket is owner-only, so the caller
+/// is a process of this user on this computer, the same boundary <c>secret.put</c> already has.
+/// </para>
+/// <para>
+/// Without one (a WSL or SSH host) it is a REQUEST to the user, never a write: such a host is
+/// exactly what SPEC §3 assumes may be compromised, and a silent write from it would let any
+/// process there plant or overwrite a key in the vault. The daemon holds the values in memory and
+/// tells every attached window <c>secret.storeRequested</c> — names and metadata, no values. The
+/// window that the user answers in takes the values (<c>secret.takeStore</c>, once, by one client)
+/// and reports what it stored (<c>secret.answerStore</c>); the caller's reply waits for that, and
+/// <c>secret.storeClosed</c> takes the question down in every other window. No answer in
+/// <see cref="StoreAnswerTimeout"/> is an error the caller sees, and the values are dropped.
+/// </para>
+/// </remarks>
+internal sealed partial class SecretRpcHandler
+{
+    /// <summary>How long a host without a vault waits for the user to answer in the window.</summary>
+    internal static TimeSpan StoreAnswerTimeout = TimeSpan.FromMinutes(4);
+
+    /// <summary>Most secrets one store carries; a migration, not a bulk channel.</summary>
+    internal const int MaxStoreItems = 64;
+
+    private readonly ConcurrentDictionary<string, ServerClient>? _clients;
+    private readonly ConcurrentDictionary<string, PendingStore> _pendingStores = new(StringComparer.Ordinal);
+
+    private sealed record StoreItem(string Name, string Value, string? EnvName, string? Description, string? Delivery,
+        IReadOnlyList<string>? Scopes);
+
+    private sealed class PendingStore(IReadOnlyList<StoreItem> items, bool replace, string callerId)
+    {
+        public IReadOnlyList<StoreItem> Items { get; } = items;
+        public bool Replace { get; } = replace;
+        public string CallerId { get; } = callerId;
+        /// <summary>The client that took the values; only it may answer with "stored".</summary>
+        public string? TakenBy;
+        public TaskCompletionSource<JsonElement?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Open questions (tests).</summary>
+    internal int PendingStoreCount => _pendingStores.Count;
+
+    private void RegisterStore()
+    {
+        Register("secret.store", HandleStore);
+        Register("secret.takeStore", HandleTakeStore);
+        Register("secret.answerStore", HandleAnswerStore);
+    }
+
+    private async Task HandleStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (ParseStoreItems(request, out var problem) is not { } items)
+        {
+            await BadAsync(client, request, problem!, ct);
+            return;
+        }
+        var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
+
+        if (_vault is { } vault)
+        {
+            var existing = items.Where(i => vault.Get(i.Name) is not null).Select(i => i.Name).ToList();
+            if (existing.Count > 0 && !replace)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Already in the vault (pass replace to overwrite)", new { reason = "exists", names = existing }, ct);
+                return;
+            }
+            try
+            {
+                foreach (var i in items) vault.Put(i.Name, i.Value, i.EnvName, i.Description, i.Delivery, i.Scopes);
+            }
+            catch (ArgumentException ex)
+            {
+                // Validated per item above, so this is a rule the parse does not repeat (a scope's shape).
+                await BadAsync(client, request, ex.Message, ct);
+                return;
+            }
+            LendToSelf();
+            await client.ReplyAsync(request, new { stored = items.Select(i => i.Name), replaced = existing, via = "vault" }, ct);
+            return;
+        }
+
+        await AskWindowToStoreAsync(client, request, items, replace, ct);
+    }
+
+    private async Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
+        bool replace, CancellationToken ct)
+    {
+        var windows = _clients?.Values.Where(c => c.Id != client.Id).ToArray() ?? [];
+        var id = "store-" + Guid.NewGuid().ToString("N");
+        var pending = new PendingStore(items, replace, client.Id);
+        _pendingStores[id] = pending;
+        try
+        {
+            var asked = JsonRpcProtocol.SerializeNotification("secret.storeRequested", new
+            {
+                storeId = id,
+                replace,
+                secrets = items.Select(i => new { name = i.Name, envName = i.EnvName ?? i.Name, description = i.Description,
+                    delivery = i.Delivery, scopes = i.Scopes }),
+            });
+            var delivered = 0;
+            foreach (var w in windows)
+            {
+                try
+                {
+                    await w.WriteLineAsync(asked, ct);
+                    delivered++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ServerLog.Log($"[secrets] could not ask client {w.Id} to store: {ex.GetType().Name}");
+                }
+            }
+            if (delivered == 0)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "No BeagleTerm window is attached to this host to approve storing secrets", new { reason = "no-window" }, ct);
+                return;
+            }
+
+            JsonElement? answer;
+            try
+            {
+                answer = await pending.Answer.Task.WaitAsync(StoreAnswerTimeout, _time, ct);
+            }
+            catch (TimeoutException)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Nobody answered in the BeagleTerm window; nothing was stored", new { reason = "unanswered" }, ct);
+                return;
+            }
+
+            if (answer is { } a && a.TryGetProperty("stored", out var stored) && stored.ValueKind == JsonValueKind.Array)
+            {
+                await client.ReplyAsync(request, new { stored, replaced = a.TryGetProperty("replaced", out var r) ? r : default(JsonElement?), via = "window" }, ct);
+                return;
+            }
+            var reason = answer is { } d && d.TryGetProperty("reason", out var rs) && rs.GetString() is { } s ? s : "declined";
+            var message = reason switch
+            {
+                "exists" => "Already in the vault (pass replace to overwrite)",
+                "failed" => "The window could not store the secrets",
+                _ => "Declined in the BeagleTerm window; nothing was stored",
+            };
+            var names = answer is { } n && n.TryGetProperty("names", out var ns) ? ns : default(JsonElement?);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason, names }, ct);
+        }
+        finally
+        {
+            _pendingStores.TryRemove(id, out _);
+            var closed = JsonRpcProtocol.SerializeNotification("secret.storeClosed", new { storeId = id });
+            foreach (var w in windows)
+            {
+                try { await w.WriteLineAsync(closed, CancellationToken.None); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { /* a window that went away has nothing to take down */ }
+            }
+        }
+    }
+
+    /// <summary>The window the user approved in takes the values — once, and only that window.</summary>
+    private async Task HandleTakeStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var id = request.GetStringParam("storeId");
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+            || Interlocked.CompareExchange(ref pending.TakenBy, client.Id, null) is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            return;
+        }
+        await client.ReplyAsync(request, new
+        {
+            replace = pending.Replace,
+            secrets = pending.Items.Select(i => new { name = i.Name, value = i.Value, envName = i.EnvName, description = i.Description,
+                delivery = i.Delivery, scopes = i.Scopes }),
+        }, ct);
+    }
+
+    /// <summary>
+    /// What became of a request: <c>{stored, replaced}</c> from the window that took it, or
+    /// <c>{reason}</c> (declined / exists / failed). A decline may come from any window before one
+    /// takes it; once taken, only the taker answers.
+    /// </summary>
+    private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var id = request.GetStringParam("storeId");
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+            || (Volatile.Read(ref pending.TakenBy) is { } taker && taker != client.Id))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            return;
+        }
+        var stored = request.GetParam("stored") is { ValueKind: JsonValueKind.Array };
+        if (stored && pending.TakenBy is null)
+        {
+            await BadAsync(client, request, "take the request before reporting it stored", ct);
+            return;
+        }
+        pending.Answer.TrySetResult(request.Params is { } p ? p.Clone() : null);
+        await client.ReplyAsync(request, new { ok = true }, ct);
+    }
+
+    private static IReadOnlyList<StoreItem>? ParseStoreItems(JsonRpcRequest request, out string? problem)
+    {
+        problem = null;
+        if (request.GetParam("secrets") is not { ValueKind: JsonValueKind.Array } array || array.GetArrayLength() == 0)
+        {
+            problem = "secrets is required";
+            return null;
+        }
+        if (array.GetArrayLength() > MaxStoreItems)
+        {
+            problem = $"at most {MaxStoreItems} secrets at once";
+            return null;
+        }
+        var items = new List<StoreItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var el in array.EnumerateArray())
+        {
+            string? Str(string name) => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v)
+                && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            var name = Str("name");
+            if (!SecretRules.IsValidName(name))
+            {
+                problem = "each secret needs a name that is a valid environment variable name";
+                return null;
+            }
+            if (!seen.Add(name!))
+            {
+                problem = "a secret is named twice";
+                return null;
+            }
+            var value = Str("value");
+            if (SecretRules.ValueProblem(value) is { } vp)
+            {
+                problem = $"{name}: {vp}";
+                return null;
+            }
+            var envName = Str("envName");
+            if (envName is not null && !SecretRules.IsValidName(envName))
+            {
+                problem = $"{name}: envName must be a valid environment variable name";
+                return null;
+            }
+            var description = Str("description");
+            if (description is { Length: > SecretRules.MaxDescriptionChars })
+            {
+                problem = $"{name}: description is longer than {SecretRules.MaxDescriptionChars} characters";
+                return null;
+            }
+            IReadOnlyList<string>? scopes = null;
+            if (el.TryGetProperty("scopes", out var sc) && sc.ValueKind == JsonValueKind.Array)
+            {
+                scopes = sc.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.String).Select(s => s.GetString()!).ToList();
+                if (scopes.Count > SecretRules.MaxScopes)
+                {
+                    problem = $"{name}: more than {SecretRules.MaxScopes} scopes";
+                    return null;
+                }
+            }
+            items.Add(new StoreItem(name!, value!, envName, description, Str("delivery"), scopes));
+        }
+        return items;
+    }
+}

@@ -1,7 +1,8 @@
 /**
  * Where a web page opens when nothing asked for a particular place: the user's own browser, or a
- * BeagleTerm browser panel. Contributed to Settings (listed under "Commands & widgets", and shown
- * on the General page because it governs every route that opens a page).
+ * BeagleTerm browser panel. Contributed to Settings and drawn on the General page only, because
+ * it governs every route that opens a page (`shownOn`: the "Commands & widgets" list leaves it out
+ * — it was listed there too, as a second "Browser" section with the same control).
  *
  * The ONE reader is `browser-open.ts` (`handleUrlRequested`, through `BrowserOpenDeps.defaultTarget`):
  * `$BROWSER` / `beaglectl open <url>` from any host and every in-app link (server-ready toast, ports
@@ -25,6 +26,7 @@ export const OPEN_TARGET_CHOICES = [
 export const browserOpenPagesIn = contributePreference({
   id: 'browser.openPagesIn',
   section: 'Browser',
+  shownOn: 'general',
   title: 'Open web pages in',
   description:
     'Where a page opens when a program in a terminal opens one ($BROWSER, xdg-open, a dev server\'s ' +

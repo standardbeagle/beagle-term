@@ -55,15 +55,7 @@ internal static class DiagnosticLog
     internal static string DirectoryFor(string? instance, string? overrideDir)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
-
-        var root = OperatingSystem.IsWindows()
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeagleTerm")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term");
-
-        var name = Utilities.BeagleTermPaths.Normalize(instance);
-        return string.Equals(name, Utilities.BeagleTermPaths.DefaultInstance, StringComparison.Ordinal)
-            ? root
-            : Path.Combine(root, "instances", name);
+        return Utilities.BeagleTermPaths.LogDirectoryFor(instance, Utilities.PathSettings.Current);
     }
 
     static DiagnosticLog()

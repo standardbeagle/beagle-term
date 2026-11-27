@@ -1,0 +1,264 @@
+{
+  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and beaglectl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation.",
+  "home": "/home/u",
+  "maxSocketPathBytes": 100,
+  "settings": [
+    {
+      "name": "empty",
+      "env": {},
+      "file": null,
+      "expected": {},
+      "problems": 0
+    },
+    {
+      "name": "file values, comments, quotes, tilde",
+      "env": {},
+      "file": "# mine\nruntime = /rt\n  data=\"~/bt data\"\nlogs = ~\n",
+      "expected": {
+        "runtime": [
+          "/rt",
+          "F:2"
+        ],
+        "data": [
+          "/home/u/bt data",
+          "F:3"
+        ],
+        "logs": [
+          "/home/u",
+          "F:4"
+        ]
+      },
+      "problems": 0
+    },
+    {
+      "name": "last line wins, empty unsets",
+      "env": {},
+      "file": "runtime = /a\nruntime = /b\ndata = /d\ndata =\n",
+      "expected": {
+        "runtime": [
+          "/b",
+          "F:2"
+        ]
+      },
+      "problems": 0
+    },
+    {
+      "name": "env overrides file",
+      "env": {
+        "BEAGLE_RUNTIME_DIR": "/env"
+      },
+      "file": "runtime = /file\n",
+      "expected": {
+        "runtime": [
+          "/env",
+          "BEAGLE_RUNTIME_DIR"
+        ]
+      },
+      "problems": 0
+    },
+    {
+      "name": "blank env does not override",
+      "env": {
+        "BEAGLE_RUNTIME_DIR": "  "
+      },
+      "file": "runtime = /file\n",
+      "expected": {
+        "runtime": [
+          "/file",
+          "F:1"
+        ]
+      },
+      "problems": 0
+    },
+    {
+      "name": "problems are skipped, not fatal",
+      "env": {
+        "BEAGLE_DATA_DIR": "relative/dir"
+      },
+      "file": "runtime relative\nbogus = /x\nlogs = rel\nstate = /s\n",
+      "expected": {
+        "state": [
+          "/s",
+          "F:4"
+        ]
+      },
+      "problems": 4
+    },
+    {
+      "name": "transcripts off; off is not a path elsewhere",
+      "env": {
+        "BEAGLE_TRANSCRIPT_DIR": "OFF"
+      },
+      "file": "crash = off\n",
+      "expected": {
+        "transcripts": [
+          "off",
+          "BEAGLE_TRANSCRIPT_DIR"
+        ]
+      },
+      "problems": 1
+    },
+    {
+      "name": "CRLF",
+      "env": {},
+      "file": "plugins = /p\r\nhistory = /h/hist.txt\r\n",
+      "expected": {
+        "plugins": [
+          "/p",
+          "F:1"
+        ],
+        "history": [
+          "/h/hist.txt",
+          "F:2"
+        ]
+      },
+      "problems": 0
+    }
+  ],
+  "sockets": [
+    {
+      "name": "xdg default",
+      "socketName": "session-server",
+      "input": {
+        "xdgRuntimeDir": "/run/user/1000",
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "",
+        "runtimeRoot": null
+      },
+      "expected": "/run/user/1000/beagle-term/session-server.sock"
+    },
+    {
+      "name": "xdg named",
+      "socketName": "session-server",
+      "input": {
+        "xdgRuntimeDir": "/run/user/1000",
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "e2e",
+        "runtimeRoot": null
+      },
+      "expected": "/run/user/1000/beagle-term-e2e/session-server.sock"
+    },
+    {
+      "name": "temp default",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/tmp/beagle-term-beagle/session-server.sock"
+    },
+    {
+      "name": "temp named, unnormalised",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "My Work!",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/tmp/beagle-term-beagle-my-work/session-server.sock"
+    },
+    {
+      "name": "runtime root default",
+      "socketName": "session-server",
+      "input": {
+        "runtimeRoot": "/rt",
+        "xdgRuntimeDir": "/run/user/1000",
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": ""
+      },
+      "expected": "/rt/session-server.sock"
+    },
+    {
+      "name": "runtime root named",
+      "socketName": "session-server",
+      "input": {
+        "runtimeRoot": "/rt",
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "dev",
+        "xdgRuntimeDir": null
+      },
+      "expected": "/rt/dev/session-server.sock"
+    },
+    {
+      "name": "long temp: digest name",
+      "socketName": "3f2c1a9e-7b44-4d0e-9c1f-2a8b6e5d4c3b-0123456789abcdef-0123456789-zzzzzzzzzzzzzzzzzzzz",
+      "input": {
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/tmp/beagle-term-beagle/9b78bb28da81d53a.sock"
+    },
+    {
+      "name": "longer temp: short folder",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "userTag": "beagle",
+        "instance": "",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bt-2b999dbc/4962577c4adac717.sock"
+    },
+    {
+      "name": "long temp, long instance: compact suffix",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "userTag": "beagle",
+        "instance": "a-very-long-instance-name",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/beagle-term-beagle-6c613274/4962577c4adac717.sock"
+    },
+    {
+      "name": "long temp, named: short folder",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "userTag": "beagle",
+        "instance": "e2e",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": "/home/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bt-06feb9c1/4962577c4adac717.sock"
+    },
+    {
+      "name": "temp too long for anything",
+      "socketName": "session-server",
+      "input": {
+        "tempDir": "/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "userTag": "beagle",
+        "instance": "",
+        "runtimeRoot": null,
+        "xdgRuntimeDir": null
+      },
+      "expected": null
+    },
+    {
+      "name": "configured root too long: no fallback",
+      "socketName": "session-server",
+      "input": {
+        "runtimeRoot": "/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "tempDir": "/tmp",
+        "userTag": "beagle",
+        "instance": "",
+        "xdgRuntimeDir": null
+      },
+      "expected": null
+    }
+  ]
+}

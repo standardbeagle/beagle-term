@@ -135,7 +135,7 @@ describe('modal dialogs', () => {
         }
       ],
       attachedTo: (key: string) => (key === 'ssh://host' ? [{ id: 'd1', name: 'Desktop 1', processCount: 2 }] : []),
-      onAnswer: vi.fn(), onAnswerAll: vi.fn(), onExpire: vi.fn(), onDismiss: vi.fn()
+      onAnswer: vi.fn(), onAnswerAll: vi.fn(), onExpire: vi.fn(), onPutOff: vi.fn()
     });
     // Both connections are named, with what is attached to each.
     expect(root.textContent).toContain('ssh://host');

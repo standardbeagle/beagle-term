@@ -10,6 +10,10 @@ CONFIGURATION="${1:-Release}"
 RIDS=(linux-x64 win-x64 osx-x64 osx-arm64)
 # Session server only targets Unix platforms (runs inside WSL/SSH remotes)
 SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
+# Narrow a build to what one target needs, e.g. BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64
+# for a Windows app that deploys to Linux hosts (scripts/push-windows.sh).
+if [ -n "${BEAGLE_RIDS:-}" ]; then read -r -a RIDS <<< "$BEAGLE_RIDS"; fi
+if [ -n "${BEAGLE_SERVER_RIDS:-}" ]; then read -r -a SERVER_RIDS <<< "$BEAGLE_SERVER_RIDS"; fi
 
 # Builds the beaglectl command-line tool (tools/beaglectl, Go) for a .NET RID into $2. Static
 # (CGO off), so the Linux build runs on any host the payload is deployed to. The daemon puts its

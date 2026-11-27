@@ -1,0 +1,175 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Secrets;
+
+/// <summary>
+/// <c>secret.store</c> (<c>beaglectl secret set</c> / <c>import</c>). With a vault it stores; without
+/// one it is only a request: the window is told the names, never the values, and nothing is stored
+/// until a window takes the values and says it stored them.
+/// </summary>
+public sealed class SecretStoreRpcTests : IAsyncDisposable
+{
+    private const string Canary = "canary-store-0011223344";
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-store-tests", Guid.NewGuid().ToString("N"));
+    private readonly Peer _caller = new();
+    private readonly Peer _window = new();
+    private readonly Peer _otherWindow = new();
+    private long _id;
+
+    private sealed class Peer : IAsyncDisposable
+    {
+        public readonly MemoryStream Output = new();
+        public readonly ServerClient Client;
+        public Peer() => Client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(Output, new UTF8Encoding(false)) { AutoFlush = true });
+
+        public List<JsonElement> Lines()
+        {
+            // Read while the handler may still be writing: a torn last line is skipped, not a failure.
+            var lines = new List<JsonElement>();
+            foreach (var l in Encoding.UTF8.GetString(Output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                try { lines.Add(JsonDocument.Parse(l).RootElement.Clone()); }
+                catch (JsonException) { }
+            }
+            return lines;
+        }
+
+        public string Text() => Encoding.UTF8.GetString(Output.ToArray());
+        public ValueTask DisposeAsync() => Client.DisposeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _caller.DisposeAsync();
+        await _window.DisposeAsync();
+        await _otherWindow.DisposeAsync();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private Task Send(SecretRpcHandler handler, Peer peer, string method, object args) =>
+        handler.HandleAsync(method, peer.Client, new JsonRpcRequest(++_id, method, JsonSerializer.SerializeToElement(args)),
+            CancellationToken.None);
+
+    private static JsonElement Last(Peer peer) => peer.Lines().Last(l => l.TryGetProperty("id", out _));
+
+    private static async Task<JsonElement> NotificationAsync(Peer peer, string method)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (DateTime.UtcNow < deadline)
+        {
+            var found = peer.Lines().FirstOrDefault(l => l.TryGetProperty("method", out var m) && m.GetString() == method);
+            if (found.ValueKind == JsonValueKind.Object) return found.GetProperty("params");
+            await Task.Delay(10);
+        }
+        throw new TimeoutException(method);
+    }
+
+    private static object Item(string name, string value) => new { name, value };
+
+    private ConcurrentDictionary<string, ServerClient> Clients() => new(new Dictionary<string, ServerClient>
+    {
+        [_caller.Client.Id] = _caller.Client,
+        [_window.Client.Id] = _window.Client,
+        [_otherWindow.Client.Id] = _otherWindow.Client,
+    });
+
+    [Fact]
+    public async Task WithAVault_StoresAtOnce_AndRefusesToOverwriteUnlessAsked()
+    {
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(vault, cache);
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } }).WaitAsync(Bound);
+        var stored = Last(_caller);
+        Assert.Equal("B2_KEY", stored.GetProperty("result").GetProperty("stored")[0].GetString());
+        Assert.Equal(Canary, cache.AutoEnvironment()["B2_KEY"]);
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary + "x") } }).WaitAsync(Bound);
+        Assert.Equal("exists", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(Canary, cache.AutoEnvironment()["B2_KEY"]);
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary + "x") }, replace = true }).WaitAsync(Bound);
+        Assert.Equal("B2_KEY", Last(_caller).GetProperty("result").GetProperty("replaced")[0].GetString());
+        Assert.Equal(Canary + "x", cache.AutoEnvironment()["B2_KEY"]);
+        Assert.DoesNotContain(Canary, _caller.Text());
+    }
+
+    [Fact]
+    public async Task BadInput_IsRefused_BeforeAnythingIsStored()
+    {
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        var handler = new SecretRpcHandler(vault, new SecretLeaseCache());
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("GOOD", Canary), Item("bad name", Canary) } }).WaitAsync(Bound);
+        Assert.Equal("bad-request", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Empty(vault.List());
+        Assert.DoesNotContain(Canary, _caller.Text());
+    }
+
+    [Fact]
+    public async Task WithoutAVault_AsksTheWindows_WithNamesOnly_AndStoresWhatTheTakerReports()
+    {
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: Clients());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+
+        var asked = await NotificationAsync(_window, "secret.storeRequested");
+        await NotificationAsync(_otherWindow, "secret.storeRequested");
+        Assert.DoesNotContain(Canary, _window.Text());
+        Assert.False(store.IsCompleted);
+        var id = asked.GetProperty("storeId").GetString()!;
+
+        // The caller itself cannot take its own request; the first window to take it wins.
+        await Send(handler, _caller, "secret.takeStore", new { storeId = id });
+        Assert.Equal("not-found", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        await Send(handler, _window, "secret.takeStore", new { storeId = id });
+        Assert.Equal(Canary, Last(_window).GetProperty("result").GetProperty("secrets")[0].GetProperty("value").GetString());
+        await Send(handler, _otherWindow, "secret.takeStore", new { storeId = id });
+        Assert.DoesNotContain(Canary, _otherWindow.Text());
+        // Once taken, only the taker answers.
+        await Send(handler, _otherWindow, "secret.answerStore", new { storeId = id, reason = "declined" });
+        Assert.False(store.IsCompleted);
+
+        await Send(handler, _window, "secret.answerStore", new { storeId = id, stored = new[] { "B2_KEY" } });
+        await store.WaitAsync(Bound);
+        Assert.Equal("window", Last(_caller).GetProperty("result").GetProperty("via").GetString());
+        Assert.DoesNotContain(Canary, _caller.Text());
+        await NotificationAsync(_otherWindow, "secret.storeClosed");
+        Assert.Equal(0, handler.PendingStoreCount);
+    }
+
+    [Fact]
+    public async Task WithoutAVault_ADecline_IsTheCallersError_AndNoValueLeaves()
+    {
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: Clients());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+
+        // "stored" without taking it first is refused: a window cannot claim a store it never received.
+        await Send(handler, _window, "secret.answerStore", new { storeId = id, stored = new[] { "B2_KEY" } });
+        Assert.Equal("bad-request", Last(_window).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        await Send(handler, _otherWindow, "secret.answerStore", new { storeId = id, reason = "declined" });
+        await store.WaitAsync(Bound);
+        Assert.Equal("declined", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.DoesNotContain(Canary, _window.Text() + _otherWindow.Text() + _caller.Text());
+    }
+
+    [Fact]
+    public async Task WithoutAVault_NoWindow_IsAnError_NotAWait()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>{ [_caller.Client.Id] = _caller.Client };
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: clients);
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } }).WaitAsync(Bound);
+        Assert.Equal("no-window", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(0, handler.PendingStoreCount);
+    }
+}

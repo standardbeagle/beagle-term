@@ -29,9 +29,8 @@ internal sealed class CrashReport
     public DateTimeOffset At { get; init; } = DateTimeOffset.Now;
     public string? DiagnosticLogPath { get; init; }
 
-    /// <summary>Where crash files live: <c>%LOCALAPPDATA%\beagle-term</c> (and its XDG equivalent).</summary>
-    public static string DefaultDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "beagle-term");
+    /// <summary>Where crash files live: the <c>crash</c> path setting, else <c>%LOCALAPPDATA%\beagle-term</c>.</summary>
+    public static string DefaultDirectory => Utilities.BeagleTermPaths.CrashDirectory(Utilities.PathSettings.Current);
 
     /// <summary>The report as text — the file's contents and the clipboard's.</summary>
     public string Render()

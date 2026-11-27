@@ -278,8 +278,11 @@ public sealed class PowerShellHost : IDisposable
             sessionEnvironment.WriteThrough = false;
         }
 
-        // ps-bash's session secrets, where the loaded ps-bash has them; nothing otherwise.
-        InstallSessionSecrets(InstallShellSecretsLookup(), sessionEnvironment is not null);
+        // After the binder, which it wraps: a program that would write straight to the screen runs on the host's
+        // terminal when the session gave the runspace one (PsBash.Core.HostTerminal; the daemon's SessionHostTerminal).
+        // Inert until a terminal is registered, so a GUI-side or test host is unchanged.
+        var shellSecretsType = InstallHostTerminalLookup();
+        InstallSessionSecrets(shellSecretsType, sessionEnvironment is not null);
 
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
@@ -481,6 +484,49 @@ public sealed class PowerShellHost : IDisposable
     /// Get the underlying runspace for advanced operations
     /// </summary>
     public Runspace GetRunspace() => _runspace;
+
+    /// <summary>
+    /// Installs ps-bash's program lookup: <c>ShellSecretsSession.Install</c> where ps-bash has session
+    /// secrets (the same hook, plus how a session's secrets find their runspace), else
+    /// <c>HostTerminalLookup.Install</c>. Returns the <c>PsBash.Core.ShellSecrets</c> type the runspace
+    /// resolves, or null when this ps-bash has none.
+    /// </summary>
+    private Type? InstallHostTerminalLookup()
+    {
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddScript(
+                "if ('PsBash.Cmdlets.ShellSecretsSession' -as [type]) { " +
+                "[PsBash.Cmdlets.ShellSecretsSession]::Install($ExecutionContext.InvokeCommand) } " +
+                "elseif ('PsBash.Cmdlets.HostTerminalLookup' -as [type]) { " +
+                "[PsBash.Cmdlets.HostTerminalLookup]::Install($ExecutionContext.InvokeCommand) }; " +
+                "if ('PsBash.Cmdlets.ShellSecretsSession' -as [type]) { 'PsBash.Core.ShellSecrets' -as [type] }");
+            return ps.Invoke().Select(o => o?.BaseObject).OfType<Type>().FirstOrDefault();
+        }
+        catch (Exception ex)
+        {
+            StageLogger?.Invoke($"host terminal lookup not installed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void InstallSessionSecrets(Type? shellSecretsType, bool hasSessionEnvironment)
+    {
+        _secrets = SessionSecrets.TryCreate(_runspace, shellSecretsType);
+        if (_secrets is null) return;
+        if (hasSessionEnvironment)
+            SessionEnvironmentProvider.BindSecrets(
+                _runspace.SessionStateProxy.Provider.GetOne(SessionEnvironmentProvider.ProviderName), _secrets);
+        _secrets.Sync();
+    }
+
+    /// <summary>Whether this session's shell holds secrets now (ps-bash has them and the host lent some).</summary>
+    internal bool HoldsShellSecrets
+    {
+        get { _secrets?.Sync(); return _secrets?.Any == true; }
+    }
 
     /// <summary>
     /// Attempt to transpile a command as bash, checking that the PsBash runtime
@@ -995,9 +1041,9 @@ public sealed class PowerShellHost : IDisposable
         if (historyFilePath is not null)
             return historyFilePath;
 
-        var overridePath = Environment.GetEnvironmentVariable(HistoryFileOverrideEnvVar);
-        if (!string.IsNullOrWhiteSpace(overridePath))
-            return overridePath;
+        // BEAGLE_HISTORY_FILE, else the 'history' path setting.
+        if (Utilities.BeagleTermPaths.HistoryFile(Utilities.PathSettings.Current) is { } configured)
+            return configured;
 
         if (OperatingSystem.IsWindows())
         {
@@ -1078,46 +1124,6 @@ public sealed class PowerShellHost : IDisposable
         {
             Console.Error.WriteLine($"Failed to append to history file: {ex.Message}");
         }
-    }
-
-    /// <summary>
-    /// Installs ps-bash's program lookup through <c>ShellSecretsSession.Install</c> where ps-bash has
-    /// session secrets, and returns the <c>PsBash.Core.ShellSecrets</c> type; null (and nothing installed)
-    /// on a ps-bash without them.
-    /// </summary>
-    private Type? InstallShellSecretsLookup()
-    {
-        try
-        {
-            using var ps = System.Management.Automation.PowerShell.Create();
-            ps.Runspace = _runspace;
-            ps.AddScript(
-                "if ('PsBash.Cmdlets.ShellSecretsSession' -as [type]) { " +
-                "[PsBash.Cmdlets.ShellSecretsSession]::Install($ExecutionContext.InvokeCommand); " +
-                "'PsBash.Core.ShellSecrets' -as [type] }");
-            return ps.Invoke().Select(o => o?.BaseObject).OfType<Type>().FirstOrDefault();
-        }
-        catch (Exception ex)
-        {
-            StageLogger?.Invoke($"session secrets not installed: {ex.GetType().Name}: {ex.Message}");
-            return null;
-        }
-    }
-
-    private void InstallSessionSecrets(Type? shellSecretsType, bool hasSessionEnvironment)
-    {
-        _secrets = SessionSecrets.TryCreate(_runspace, shellSecretsType);
-        if (_secrets is null) return;
-        if (hasSessionEnvironment)
-            SessionEnvironmentProvider.BindSecrets(
-                _runspace.SessionStateProxy.Provider.GetOne(SessionEnvironmentProvider.ProviderName), _secrets);
-        _secrets.Sync();
-    }
-
-    /// <summary>Whether this session's shell holds secrets now (ps-bash has them and the host lent some).</summary>
-    internal bool HoldsShellSecrets
-    {
-        get { _secrets?.Sync(); return _secrets?.Any == true; }
     }
 
     public void Dispose()

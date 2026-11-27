@@ -1,0 +1,143 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Secrets;
+
+/// <summary>
+/// A WSL or SSH host asked to add secrets to the user's vault (<c>beaglectl secret set</c> /
+/// <c>import</c> there → the host's daemon <c>secret.storeRequested</c>). The vault is on this
+/// computer and the user is in this window, so this is where the question is asked and, on "Store",
+/// where the values are carried from that host's daemon to the local one.
+/// </summary>
+/// <remarks>
+/// The host's request only names the secrets; the values are taken (<c>secret.takeStore</c>) after
+/// the user says Store, so a declined or ignored request never moves a value. Unless the request named
+/// its scopes, a stored secret is allowed on this computer and on the host it came from — the host
+/// that was already using it. Whatever happens, the host hears an answer (<c>secret.answerStore</c>)
+/// so its caller is not left waiting out the daemon's timeout; another window that answered first
+/// takes the question down here (<c>secret.storeClosed</c>).
+/// </remarks>
+internal sealed class SecretStoreRelay
+{
+    private readonly Func<CancellationToken, Task<ISessionBridge>> _vault;
+    private readonly ISecretConsentAsker _asker;
+    private readonly Func<Task> _vaultChanged;
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _open = new(StringComparer.Ordinal);
+
+    public SecretStoreRelay(Func<CancellationToken, Task<ISessionBridge>> vaultBridge, ISecretConsentAsker asker, Func<Task> vaultChanged)
+    {
+        _vault = vaultBridge;
+        _asker = asker;
+        _vaultChanged = vaultChanged;
+    }
+
+    /// <summary>The last request handled (tests).</summary>
+    internal Task Last { get; private set; } = Task.CompletedTask;
+
+    /// <summary>A notification from a remote host's bridge; anything but the two store methods is ignored.</summary>
+    public void OnNotification(ISessionBridge bridge, string connectionKey, string method, JsonElement? @params)
+    {
+        if (@params is not { ValueKind: JsonValueKind.Object } p) return;
+        var id = p.TryGetProperty("storeId", out var s) ? s.GetString() : null;
+        if (string.IsNullOrEmpty(id)) return;
+        switch (method)
+        {
+            case "secret.storeRequested":
+                Last = HandleRequestAsync(bridge, connectionKey, id, p.Clone());
+                break;
+            case "secret.storeClosed":
+                if (_open.TryRemove(id, out var cts))
+                {
+                    try { cts.Cancel(); }
+                    catch (ObjectDisposedException) { /* the request finished as it was closed */ }
+                }
+                break;
+        }
+    }
+
+    private async Task HandleRequestAsync(ISessionBridge bridge, string connectionKey, string storeId, JsonElement request)
+    {
+        using var cts = new CancellationTokenSource();
+        if (!_open.TryAdd(storeId, cts)) return;
+        try
+        {
+            var names = request.TryGetProperty("secrets", out var secrets) && secrets.ValueKind == JsonValueKind.Array
+                ? secrets.EnumerateArray().Select(e => e.TryGetProperty("name", out var n) ? n.GetString() : null).OfType<string>().ToList()
+                : [];
+            if (names.Count == 0) return;
+            var replace = request.TryGetProperty("replace", out var r) && r.ValueKind == JsonValueKind.True;
+
+            var vault = await _vault(cts.Token);
+            var existing = await ExistingAsync(vault, names, cts.Token);
+            if (existing.Count > 0 && !replace)
+            {
+                await AnswerAsync(bridge, new { storeId, reason = "exists", names = existing });
+                return;
+            }
+
+            var answer = await _asker.AskStoreAsync(connectionKey, names, existing, cts.Token);
+            DiagnosticLog.Log($"[SecretStoreRelay] {names.Count} secret(s) from {connectionKey}: {answer}");
+            if (cts.IsCancellationRequested) return; // answered in another window
+            if (answer != SecretConsentAnswer.Store)
+            {
+                await AnswerAsync(bridge, new { storeId, reason = answer == SecretConsentAnswer.Deny ? "declined" : "dismissed" });
+                return;
+            }
+
+            var taken = await bridge.SendRequestAsync("secret.takeStore", new { storeId }, CancellationToken.None);
+            if (taken.Error is not null || taken.Result is not { } t || !t.TryGetProperty("secrets", out var values)) return;
+            var items = values.EnumerateArray().Select(v => new
+            {
+                name = Str(v, "name"),
+                value = Str(v, "value"),
+                envName = Str(v, "envName"),
+                description = Str(v, "description"),
+                delivery = Str(v, "delivery"),
+                scopes = v.TryGetProperty("scopes", out var sc) && sc.ValueKind == JsonValueKind.Array
+                    ? sc.EnumerateArray().Select(x => x.GetString()).OfType<string>().ToArray()
+                    : ["local", "host:" + connectionKey],
+            }).ToList();
+
+            var stored = await vault.SendRequestAsync("secret.store", new { secrets = items, replace }, CancellationToken.None);
+            if (stored.Error is { } e)
+            {
+                var reason = e.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var rs) && rs.GetString() == "exists"
+                    ? "exists" : "failed";
+                DiagnosticLog.Log($"[SecretStoreRelay] the vault refused secrets from {connectionKey}: {e.Code} {reason}");
+                await AnswerAsync(bridge, new { storeId, reason, names = existing });
+                return;
+            }
+            await AnswerAsync(bridge, new { storeId, stored = items.Select(i => i.name), replaced = existing });
+            // New policy: the origin host (and any other they are allowed on) gets them now, not at the next renewal.
+            await _vaultChanged();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Never the message: it may quote params. A bridge that went away has no caller left to tell.
+            DiagnosticLog.Log($"[SecretStoreRelay] store request from {connectionKey} failed: {ex.GetType().Name}");
+            try { await AnswerAsync(bridge, new { storeId, reason = "failed" }); }
+            catch (Exception inner) when (inner is not OutOfMemoryException) { /* nobody left to tell */ }
+        }
+        finally
+        {
+            _open.TryRemove(new KeyValuePair<string, CancellationTokenSource>(storeId, cts));
+        }
+    }
+
+    private static async Task<List<string>> ExistingAsync(ISessionBridge vault, IReadOnlyList<string> names, CancellationToken ct)
+    {
+        var list = await vault.SendRequestAsync("secret.list", new { }, ct);
+        if (list.Error is not null || list.Result is not { } result
+            || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array) return [];
+        var have = secrets.EnumerateArray().Select(s => Str(s, "name")).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        return names.Where(have.Contains).ToList();
+    }
+
+    private static Task AnswerAsync(ISessionBridge bridge, object answer) =>
+        bridge.SendRequestAsync("secret.answerStore", answer, CancellationToken.None);
+
+    private static string? Str(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+}

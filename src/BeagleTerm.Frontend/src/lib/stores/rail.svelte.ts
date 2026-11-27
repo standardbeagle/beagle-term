@@ -19,6 +19,7 @@ import { interruptions } from './interruptions.svelte';
 import { turnIndex } from './turn-index.svelte';
 import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
+import type { RailNode } from '$lib/utils/rail-nodes';
 import type { ChatSlotLike } from './rail-graph.svelte';
 import { closeToastText } from '$lib/utils/rail-nodes';
 import { createActivityClock } from './activity-clock.svelte';
@@ -29,6 +30,26 @@ import { createAnnouncer } from '$lib/utils/rail-announcer';
  * 30s, and only while a tree that shows children holds it (reference counted, paused when hidden).
  */
 export const railClock = createActivityClock(30_000);
+
+/**
+ * When a leaf last produced output, read by the leaf itself (§2.4: "the leaf row computes stalled
+ * from its last output time and the shared clock"). It is deliberately not a node field: output
+ * time changes on every chunk, and a graph that carried it would rebuild for each one. A terminal
+ * or process reads its telemetry cell; an agent reads its chat session's `lastActivityAt`, the
+ * same value its tab ring uses. Null when nothing says.
+ */
+export function lastOutputOf(node: RailNode): number | null {
+  if (node.kind === 'agent') {
+    const slot = railSources.slotsOf(node.desktopId).find((s) => s.id === node.slotId);
+    return slot ? slot.session.lastActivityAt : null;
+  }
+  if (node.kind === 'process' || node.kind === 'terminal') {
+    const at = node.activityId ? processActivity.telemetryCell(node.activityId)?.lastOutputAt : undefined;
+    const ms = at ? Date.parse(at) : NaN;
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
 
 /** The app's stores, as the graph reads them. */
 export function appRailSources(): RailGraphSources {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 // ControlInfo matches the JSON structure in ~/.local/state/beagle-term/control.json
@@ -66,17 +65,6 @@ func ConnectAndAuth() (*Client, error) {
 }
 
 func getInfoPath() string {
-	stateDir := os.Getenv("XDG_STATE_HOME")
-	if stateDir == "" {
-		home, _ := os.UserHomeDir()
-		if home == "" {
-			if runtime.GOOS == "windows" {
-				home = os.Getenv("USERPROFILE")
-			} else {
-				home = os.Getenv("HOME")
-			}
-		}
-		stateDir = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(stateDir, "beagle-term", "control.json")
+	// The 'state' path setting, else $XDG_STATE_HOME/beagle-term, else ~/.local/state/beagle-term.
+	return filepath.Join(stateDir(currentPathSettings()), "control.json")
 }

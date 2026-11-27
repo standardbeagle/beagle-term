@@ -24,6 +24,7 @@ return mode switch
     Mode.Run => await RunScriptAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
     _ => RunHelp()
 };
@@ -42,6 +43,7 @@ static Mode ParseMode(string[] args)
         "--run" => Mode.Run,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
@@ -88,6 +90,25 @@ static int RunHashDir(string[] args)
     return 0;
 }
 
+/// <summary>
+/// Prints every location this instance uses and the source of each (a variable, a
+/// <c>paths.conf</c> line, or the default), plus any settings line that was ignored and why.
+/// The answer to "where did it put that?" from the code that decides it — see PathSettings.
+/// </summary>
+static int RunPaths()
+{
+    var settings = BeagleTerm.Utilities.PathSettings.Current;
+    foreach (var (name, path, source) in BeagleTerm.Utilities.BeagleTermPaths.Describe(settings))
+        Console.WriteLine($"{name,-14} {path}  [{source}]");
+    foreach (var problem in settings.Problems)
+        Console.WriteLine($"ignored        {problem}");
+    Console.WriteLine();
+    Console.WriteLine("Settings (environment variable, or key in the settings file):");
+    foreach (var info in BeagleTerm.Utilities.PathSettings.All)
+        Console.WriteLine($"  {info.Variable,-22} {info.Key,-12} {info.Description}");
+    return 0;
+}
+
 static int RunHelp()
 {
     Console.Error.WriteLine("Usage: workspace-server <mode>");
@@ -104,6 +125,7 @@ static int RunHelp()
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
     Console.Error.WriteLine("  --hash-dir <dir>      Print the deploy content hash of a payload directory");
+    Console.Error.WriteLine("  --paths               Print every location this instance uses, and where each came from");
     Console.Error.WriteLine("  --help                Show this help");
     return 1;
 }
@@ -535,6 +557,8 @@ static void WarmPowerShellInBackground()
     // failure was cached, and every session on that daemon ran with the bare
     // `wsl.exe -e sh -c` PATH — `env claude` not found, the distro's node instead of the user's.
     UserShellEnvironment.ApplyToProcessWhenReady(m => ServerLog.Log(m, "shell-env"));
+    // Windows: PATH from the registry, now and whenever the user's changes (WindowsEnvironmentRefresh).
+    WindowsEnvironmentRefresh.Start(m => ServerLog.Log(m, "env-refresh"));
     var shellEnvironment = UserShellEnvironment.StartProbe(m => ServerLog.Log(m, "shell-env"));
 
     var thread = new Thread(() =>
@@ -590,6 +614,7 @@ static void WarmPowerShellInBackground()
 
 enum Mode
 {
+    Paths,
     Daemon,
     Local,
     StopLocal,

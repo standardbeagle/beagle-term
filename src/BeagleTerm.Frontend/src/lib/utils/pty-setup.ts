@@ -18,6 +18,7 @@ import { addPromptMark } from './prompt-marks';
 import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-enter';
 import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedImage } from './terminal-image-paste';
+import { copyText, isSelectionCopyKey } from './terminal-copy';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
@@ -90,9 +91,17 @@ export interface PtyContextListener {
   /**
    * A link in the terminal was clicked. The terminal's owner opens it knowing the host it is on
    * (browser-open.ts: a localhost address there is forwarded first). Without it, xterm's default
-   * `window.open` — a bare WebView in the desktop window.
+   * `window.open` — a bare WebView in the desktop window. The click's event carries its modifiers,
+   * which name where it opens (link-open.svelte.ts).
    */
-  onLink?: (uri: string) => void;
+  onLink?: (uri: string, event: MouseEvent) => void;
+  /** A right click on a link: the owner shows the link menu there. */
+  onLinkMenu?: (uri: string, at: { x: number; y: number }) => void;
+  /**
+   * The keyboard's way to a link (Ctrl+Shift+L, or the Menu key): canvas links cannot take focus,
+   * so the owner is handed the visible screen's rows, wrapped lines joined, to list its links.
+   */
+  onLinksRequested?: (rows: string[], at: { x: number; y: number }) => void;
   /**
    * An image was pasted with no text beside it (a screenshot). The terminal's owner stores it on
    * the terminal's host and pastes the path (terminal-image-paste.ts). Without it, the paste does
@@ -138,7 +147,14 @@ export function createPtyInstance(
   terminal.loadAddon(unicodeGraphemesAddon);
 
   const onLink = context?.onLink;
-  const webLinksAddon = onLink ? new WebLinksAddon((_event, uri) => onLink(uri)) : new WebLinksAddon();
+  // The link under the pointer, for a right click on it (the addon reports hover, not context menus).
+  let hoveredLink: string | null = null;
+  const webLinksAddon = onLink
+    ? new WebLinksAddon((event, uri) => onLink(uri, event), {
+        hover: (_event, text) => { hoveredLink = text; },
+        leave: () => { hoveredLink = null; }
+      })
+    : new WebLinksAddon();
   terminal.loadAddon(webLinksAddon);
 
   const serializeAddon = new SerializeAddon();
@@ -234,6 +250,16 @@ export function createPtyInstance(
     if (target !== undefined) terminal.scrollToLine(target);
   };
 
+  // A copy clears the selection when it was Ctrl+C, so the next Ctrl+C is the program's ^C again.
+  const copySelection = (clear: boolean) => {
+    const selection = terminal.getSelection();
+    if (!selection) return;
+    if (clear) terminal.clearSelection();
+    void copyText(selection).then((ok) => {
+      if (!ok) console.warn('[pty] copy to clipboard failed');
+    });
+  };
+
   terminal.attachCustomKeyEventHandler((event) => {
     if (keyEventHandler && keyEventHandler(event) === false) return false;
     // Copy and paste are the terminal's, not the program's. Returning false keeps xterm from
@@ -241,6 +267,23 @@ export function createPtyInstance(
     // the event: a paste then arrives through the browser's native `paste` event on xterm's
     // textarea, multiline included, and a copy is done by the listener below.
     if (isTerminalPasteChord(event) || isTerminalCopyChord(event)) return false;
+    // Ctrl+C over a selection copies it; with nothing selected it is ^C, as always (terminal-copy.ts).
+    if (isSelectionCopyKey(event) && terminal.hasSelection()) {
+      event.preventDefault();
+      copySelection(true);
+      return false;
+    }
+    // The screen's links, from the keyboard. Ctrl+Shift+L reaches a program as Ctrl+L (a terminal
+    // cannot send Shift with a Ctrl letter), and the Menu key sends nothing at all, so neither is
+    // taken from a program that could tell it apart.
+    if (context?.onLinksRequested && event.type === 'keydown' && !event.altKey && !event.metaKey &&
+        ((event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'l') ||
+         (event.key === 'ContextMenu' && !event.ctrlKey && !event.shiftKey))) {
+      event.preventDefault();
+      const rect = container.getBoundingClientRect();
+      context.onLinksRequested(visibleRows(terminal), { x: rect.left + 12, y: rect.top + 12 });
+      return false;
+    }
     // xterm sends `\r` for Shift+Enter — indistinguishable from Enter, so Claude Code submitted
     // instead of breaking the line. Send Alt+Enter, as its /terminal-setup does (terminal-shift-enter.ts).
     const mode = shiftEnterMode();
@@ -279,12 +322,7 @@ export function createPtyInstance(
       case 'copy': {
         event.preventDefault();
         event.stopPropagation();
-        const selection = terminal.getSelection();
-        if (selection) {
-          navigator.clipboard?.writeText(selection).catch((err: unknown) => {
-            console.warn('[pty] copy to clipboard failed', err);
-          });
-        }
+        copySelection(false);
         return;
       }
       case 'swallow':
@@ -309,6 +347,13 @@ export function createPtyInstance(
     onImagePaste(image);
   };
   container.addEventListener('paste', onPaste, true);
+  const onContextMenu = (event: MouseEvent) => {
+    if (!hoveredLink || !context?.onLinkMenu) return;
+    event.preventDefault();
+    event.stopPropagation();
+    context.onLinkMenu(hoveredLink, { x: event.clientX, y: event.clientY });
+  };
+  container.addEventListener('contextmenu', onContextMenu, true);
   const disposeTestExposure = exposeTerminalForTests(terminal);
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
@@ -326,6 +371,7 @@ export function createPtyInstance(
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
+      container.removeEventListener('contextmenu', onContextMenu, true);
       unregisterTheme();
       disposeTestExposure();
       renderer.release();
@@ -380,4 +426,18 @@ export function calculateDimensions(
   return measured
     ? { cols, rows, cellWidth, cellHeight, measured }
     : { cols, rows, cellWidth: 0, cellHeight: 0, measured };
+}
+
+/** The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). */
+function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
+  const buffer = terminal.buffer.active;
+  const rows: string[] = [];
+  for (let i = buffer.viewportY; i < buffer.viewportY + terminal.rows; i++) {
+    const line = buffer.getLine(i);
+    if (!line) break;
+    const text = line.translateToString(true);
+    if (line.isWrapped && rows.length > 0) rows[rows.length - 1] += text;
+    else rows.push(text);
+  }
+  return rows;
 }

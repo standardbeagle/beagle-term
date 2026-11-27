@@ -1,6 +1,12 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
-import type { EnvironmentInfo } from '$lib/types';
+import type { EnvironmentInfo, RepoIdentity } from '$lib/types';
+
+/** A repository identity as the daemon delivers it, with the session sequence it rode on (B1). */
+export interface RepoDelivery {
+  repo?: RepoIdentity | null;
+  repoSeq?: number | null;
+}
 
 /**
  * Ceiling on sessions with environment info held. Session-manager ids are minted per connect, so
@@ -39,7 +45,12 @@ function createEnvironmentStore() {
         // Session-specific update: only update per-session map, never latestInfo.
         // latestInfo is global fallback — polluting it with session-specific data
         // causes all desktops to share the CWD of whichever ran a command last.
-        put(sessionId, info);
+        // The repository identity is the daemon's (sm:complete / sm:connected), which this
+        // message never carries: keep what is held rather than forget it.
+        const held = infoBySession.get(sessionId);
+        put(sessionId, held?.repo !== undefined || held?.repoSeq !== undefined
+          ? { ...info, repo: info.repo ?? held.repo, repoSeq: info.repoSeq ?? held.repoSeq }
+          : info);
       } else {
         latestInfo = info;
       }
@@ -82,15 +93,39 @@ function createEnvironmentStore() {
    * tracks it per command), and querying getEnvironment for it is unreliable
    * because the env context and the sm execution session can diverge by id.
    */
-  function setCwd(sessionId: string, cwd: string) {
+  function setCwd(sessionId: string, cwd: string, delivery?: RepoDelivery) {
     if (!sessionId || !cwd) return;
+    const held = infoBySession.get(sessionId);
+    const seq = typeof delivery?.repoSeq === 'number' ? delivery.repoSeq : undefined;
+    // Older than what is held: a completion overtaken by a later one (or by a connect reply).
+    // Its cwd is as stale as its identity, so the whole delivery is dropped.
+    if (seq !== undefined && held?.repoSeq !== undefined && seq < held.repoSeq) return;
+
     // Merge the cwd patch over the existing per-session entry, or fall back to the
-    // global latestInfo, so user/home/powerShellVersion/gitBranch survive. A bare
+    // global latestInfo, so user/home/powerShellVersion survive. A bare
     // { cwd } entry would win over the latestInfo fallback in getInfo and blank
     // those fields until the next environment:info arrives (StatusBar 'PS ...',
-    // lost ~ collapse + git branch in the prompt).
-    const base = infoBySession.get(sessionId) ?? latestInfo;
-    put(sessionId, base ? { ...base, cwd } : ({ cwd } as EnvironmentInfo));
+    // lost ~ collapse in the prompt).
+    //
+    // The git fields are NOT carried forward (spec §6.1). They describe a directory, and the
+    // cwd has just changed — or may have; a `git switch` changes them without any `cd`. Copied
+    // from latestInfo they described ANOTHER session's directory. They are set only from an
+    // identity delivered in this same message; without one the repository is unknown.
+    const base = held ?? latestInfo;
+    const { gitBranch: _branch, gitRepo: _gitRepo, repo: _repo, repoSeq: _seq, ...rest } =
+      base ?? ({} as Partial<EnvironmentInfo>);
+    const next = { ...rest, cwd } as EnvironmentInfo;
+    const repo = delivery?.repo ?? undefined;
+    if (repo) {
+      next.repo = repo;
+      if (repo.state === 'repo') {
+        if (repo.branch) next.gitBranch = repo.branch;
+        if (repo.root) next.gitRepo = repo.root;
+      }
+    }
+    const keptSeq = seq ?? held?.repoSeq;
+    if (keptSeq !== undefined) next.repoSeq = keptSeq;
+    put(sessionId, next);
   }
 
   function getInfo(sessionId?: string | null): EnvironmentInfo | null {

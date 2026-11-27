@@ -941,12 +941,37 @@ describe('a failed connect removes only a fresh stub', () => {
     mockSend.mockClear();
 
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-restored', error: 'Timed out' });
+    interruptions.endQuietRecovery();
 
     expect(processIds()).toEqual(['p-restored']);
     expect(mockSend).not.toHaveBeenCalledWith('desktop:removeProcess', expect.anything());
     expect(desktopStore.desktops[0].processes[0].connectionStatus).toBe('Connection failed: Timed out');
     expect(restoreStatus.connectFailure('p-restored')?.message).toBe('Timed out');
     expect(interruptions.forOwner('p-restored')).toBe('unverified');
+  });
+
+  it('says nothing about a failed reconnect that a quiet retry recovers', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    notificationStore.dismissAll();
+
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+
+    // Inside the quiet window the tab is kept and not yet marked failed.
+    expect(processIds()).toEqual(['p-live']);
+    expect(desktopStore.desktops[0].processes[0].connectionStatus).not.toBe('Connection failed: Bridge lost');
+    expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
+    expect(interruptions.forOwner('p-live')).toBeUndefined();
+
+    // The rebind lands under the same session.
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    interruptions.endQuietRecovery();
+
+    expect(interruptions.forOwner('p-live')).toBeUndefined();
+    expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
+    expect(notificationStore.notifications).toHaveLength(0);
   });
 
   it('keeps a tab created on this page once it has connected', () => {
@@ -957,6 +982,7 @@ describe('a failed connect removes only a fresh stub', () => {
 
     // A reconnect rebind re-sent workspace:openTab for it, and that failed.
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+    interruptions.endQuietRecovery();
 
     expect(processIds()).toEqual(['p-live']);
     expect(interruptions.forOwner('p-live')).toBe('unverified');
@@ -975,6 +1001,7 @@ describe('a failed connect removes only a fresh stub', () => {
     notificationStore.dismissAll();
 
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+    interruptions.endQuietRecovery();
 
     expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
   });
@@ -986,6 +1013,7 @@ describe('a failed connect removes only a fresh stub', () => {
     notificationStore.dismissAll();
 
     emit('session:error', { error: 'runspace failed', processId: 'p-live' });
+    interruptions.endQuietRecovery();
 
     expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
   });
@@ -1013,6 +1041,7 @@ describe('a failed connect removes only a fresh stub', () => {
     await Promise.resolve();
 
     emit('session:error', { error: 'runspace failed', processId: 'p-local' });
+    interruptions.endQuietRecovery();
 
     expect(processIds()).toEqual(['p-local']);
     expect(restoreStatus.connectFailure('p-local')).toBeDefined();
@@ -1024,6 +1053,7 @@ describe('a failed connect removes only a fresh stub', () => {
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
     emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+    interruptions.endQuietRecovery();
     expect(restoreStatus.connectFailure('p-live')).toBeDefined();
 
     // The retry reattached under the same session id — a "duplicate" reply that still proves life.

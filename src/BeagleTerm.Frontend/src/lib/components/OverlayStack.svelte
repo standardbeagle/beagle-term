@@ -23,6 +23,7 @@
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -263,9 +264,20 @@
         // The button was clicked from the chat, so the chat keeps the keyboard either way.
         slot.session.requestFocus();
       },
+      get docked() {
+        return !!desktopId && !!slot.processId && dockStore.isDocked(desktopId, slot.processId);
+      },
       dock() {
         if (desktopId && slot.processId) desktopStore.backgroundProcess(desktopId, slot.processId);
         focusTerminalSoon();
+      },
+      undock() {
+        const pid = slot.processId;
+        if (!desktopId || !pid) return;
+        // The dock card's Restore: off the dock, and in front, since it is being looked at.
+        dockStore.undock(desktopId, pid);
+        desktopStore.foregroundProcess(desktopId, pid);
+        slot.session.requestFocus();
       },
       leave() {
         if (!desktopId) return;

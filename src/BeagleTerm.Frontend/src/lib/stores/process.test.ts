@@ -122,6 +122,20 @@ describe('processStore', () => {
       expect(proc!.rows).toBe(24);
     });
 
+    // A program that quits at once can have its exit forwarded before the reply naming it.
+    it('keeps an exit that arrived BEFORE process:spawned, for the block to claim once', () => {
+      processStore.spawnProcess('sm-1', 'nope', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('process:exited', { processId: 'proc-early', exitCode: 127 });
+      emit('process:spawned', { correlationId, processId: 'proc-early', pid: 1, sessionManagerId: 'sm-1' });
+
+      expect(processStore.getProcess('proc-early')!.state).toBe('exited');
+      expect(processStore.getProcess('proc-early')!.exitCode).toBe(127);
+      expect(processStore.takeEarlyExit('proc-early')).toEqual({ exitCode: 127 });
+      expect(processStore.takeEarlyExit('proc-early')).toBeNull();
+    });
+
     it('ignores process:spawned without matching correlationId', () => {
       emit('process:spawned', {
         correlationId: 'unknown',

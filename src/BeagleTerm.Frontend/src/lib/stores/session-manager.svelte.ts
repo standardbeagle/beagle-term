@@ -4,6 +4,7 @@ import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
+import type { RepoIdentity } from '$lib/types';
 import { connectionKeyFromUri } from '$lib/utils/connection';
 
 /**
@@ -31,6 +32,10 @@ interface SmConnectedPayload {
   shellEnvironment?: { status: 'ready' | 'pending' | 'failed' | 'not-applicable'; shell?: string; failure?: string | null };
   /** Which .psbashrc the session sourced, and why a configured default was withheld. */
   psBashRc?: { source: 'host' | 'default' | 'none'; skippedDefault?: string | null };
+  /** The repository `cwd` is in (B1); absent from an older daemon. */
+  repo?: RepoIdentity;
+  /** The session's command sequence `repo` rides on. */
+  repoSeq?: number;
 }
 
 interface SmStateChangedPayload {
@@ -45,6 +50,8 @@ interface SmCompletePayload {
   executionId: string;
   exitCode: number;
   cwd?: string;
+  repo?: RepoIdentity;
+  repoSeq?: number;
 }
 
 /** Hosts already told about each setup gap in this page, so a desktop per connect is not a toast per connect. */
@@ -228,7 +235,9 @@ function createSessionManagerStore() {
         shellPath: payload.shell,
         state: 'connected',
         daemonInstanceId: payload.daemonInstanceId,
-        ...(opts.profileId ? { profileId: opts.profileId } : {})
+        ...(opts.profileId ? { profileId: opts.profileId } : {}),
+        ...(payload.repo ? { repo: payload.repo } : {}),
+        ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {})
       };
 
       flushSync(() => {
@@ -397,12 +406,23 @@ function createSessionManagerStore() {
       on<SmCompletePayload>('sm:complete', (payload) => {
         const existing = managers.get(payload.sessionId);
         if (!existing || payload.cwd === undefined) return;
+        // Overtaken (B1): a later completion or connect reply already said where the session is.
+        const seq = typeof payload.repoSeq === 'number' ? payload.repoSeq : undefined;
+        if (seq !== undefined && existing.repoSeq !== undefined && seq < existing.repoSeq) return;
 
-        flushSync(() => {
-          const next = new Map(managers);
-          next.set(payload.sessionId, { ...existing, cwd: payload.cwd! });
-          managers = next;
+        // The identity describes THIS cwd, so it is replaced along with it — and dropped when
+        // the message carries none, rather than left describing the directory before.
+        const { repo: _repo, repoSeq: _seq, ...rest } = existing;
+        const keptSeq = seq ?? existing.repoSeq;
+        const next = new Map(managers);
+        next.set(payload.sessionId, {
+          ...rest,
+          cwd: payload.cwd,
+          ...(payload.repo ? { repo: payload.repo } : {}),
+          ...(keptSeq !== undefined ? { repoSeq: keptSeq } : {})
         });
+        managers = next;
+        flushSync();
       })
     );
 

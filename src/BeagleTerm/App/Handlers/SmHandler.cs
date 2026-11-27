@@ -49,6 +49,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["sm.object"] = "sm:object",
             ["sm.error"] = "sm:exec:error",
             ["sm.complete"] = "sm:complete",
+            // A program of a running command needs a terminal: the daemon opened one as a process of this
+            // session ({ sessionId, executionId, processId }) and the command's block attaches to it inline.
+            ["sm.terminal"] = "sm:terminal",
             ["job.discovered"] = "job:discovered",
             ["job.stateChanged"] = "job:stateChanged",
             ["job.removed"] = "job:removed",
@@ -185,8 +188,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // console and threw
         // "Exception setting CursorPosition: ... does not support user interaction",
         // leaving the error on screen and clearing nothing.
-        var trimmed = command.Trim().ToLowerInvariant();
-        if (trimmed is "clear" or "cls" or "clear-host")
+        // Only a clear typed alone: one inside a chain (`clear && htop`) runs in the session, where its
+        // program gets the command's terminal (SessionHostTerminal) like any other that needs one.
+        if (CommandAliasResolver.IsClearCommand(command))
         {
             _sender.Send("terminal:clear", new { sessionId = sessionManagerId });
             if (executionId is not null)

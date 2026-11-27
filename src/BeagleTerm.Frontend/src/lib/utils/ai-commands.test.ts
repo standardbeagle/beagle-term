@@ -427,3 +427,14 @@ describe('registerAiCommand', () => {
 		expect(getSlashCommandCompletions('/_ephemeral')).toEqual([]);
 	});
 });
+
+describe('/help text', () => {
+	it('lists every command completion offers, with its argument hint', async () => {
+		const { slashHelpText, getAllSlashCommands } = await import('./ai-commands');
+		const help = slashHelpText();
+		for (const c of getAllSlashCommands()) expect(help).toContain(c.name);
+		expect(help).toMatch(/\/acp \[agent\]/);
+		expect(help).toMatch(/\/browser <url>/);
+		expect(help).toMatch(/\/summarize/);
+	});
+});

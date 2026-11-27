@@ -71,9 +71,12 @@ public static class BeagleTermPaths
     /// <summary>
     /// This instance's data directory. The default instance keeps the historical location so an
     /// existing install is not silently orphaned from its own desktops by an upgrade; a named one
-    /// gets <c>instances/&lt;name&gt;</c>.
+    /// gets <c>instances/&lt;name&gt;</c>. The root moves with the <c>data</c> setting
+    /// (<see cref="PathSettings"/>).
     /// </summary>
     public static string DataDirectory => DataDirectoryFor(InstanceName);
+
+    public static string DataDirectoryFor(string? instance) => DataDirectoryFor(instance, PathSettings.Current);
 
     /// <summary>
     /// This instance's secrets vault (<c>docs/design/secrets/SPEC.md</c> §4.2): under the data
@@ -83,12 +86,141 @@ public static class BeagleTermPaths
     /// </summary>
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
-    public static string DataDirectoryFor(string? instance)
+    public static string DataDirectoryFor(string? instance, PathSettings settings)
+        => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
+
+    /// <summary>
+    /// <paramref name="root"/> for the default instance, <c>root/instances/&lt;name&gt;</c> for a
+    /// named one: the rule every per-instance location follows, defaults and configured roots alike,
+    /// so moving a root never makes two instances share a directory.
+    /// </summary>
+    public static string InstanceDirectory(string root, string? instance)
     {
         var name = Normalize(instance);
         return string.Equals(name, DefaultInstance, StringComparison.Ordinal)
-            ? ConfigRoot
-            : Path.Combine(ConfigRoot, "instances", name);
+            ? root
+            : Path.Combine(root, "instances", name);
+    }
+
+    // ---- the locations a user can move (PathSettings). Each says its default where it is decided. ----
+
+    /// <summary>
+    /// The configured runtime root (the <c>runtime</c> setting), or null for the default rules in
+    /// <see cref="SocketPathBuilder"/>. Sockets for a named instance go in <c>&lt;root&gt;/&lt;name&gt;</c>
+    /// — one level, not <c>instances/&lt;name&gt;</c>, because every byte of this path counts against
+    /// a socket's 100.
+    /// </summary>
+    public static string? RuntimeRoot(PathSettings settings) => settings.Get(PathSetting.Runtime)?.Value;
+
+    /// <summary>
+    /// Where the control socket's discovery file (<c>control.json</c>) lives: the <c>state</c>
+    /// setting, else <c>$XDG_STATE_HOME/beagle-term</c>, else <c>~/.local/state/beagle-term</c>.
+    /// </summary>
+    public static string StateDirectory(PathSettings settings)
+    {
+        if (settings.Get(PathSetting.State) is { } configured) return configured.Value;
+        var stateDir = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+        if (string.IsNullOrEmpty(stateDir))
+            stateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
+        return Path.Combine(stateDir, "beagle-term");
+    }
+
+    /// <summary>
+    /// The window's debug-log directory for <paramref name="instance"/>: under the <c>logs</c>
+    /// setting when there is one, else <c>%APPDATA%\BeagleTerm</c> (<c>~/.local/share/beagle-term</c>).
+    /// <c>BEAGLE_DEBUG_LOG_DIR</c> (exact, test hosts) is the caller's to apply first.
+    /// </summary>
+    public static string LogDirectoryFor(string? instance, PathSettings settings)
+    {
+        var root = settings.Get(PathSetting.Logs)?.Value
+            ?? (OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeagleTerm")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term"));
+        return InstanceDirectory(root, instance);
+    }
+
+    /// <summary>
+    /// The session server's log: <paramref name="exactOverride"/> (<c>BEAGLE_SERVER_LOG</c>) when
+    /// set; beside the window's logs when the <c>logs</c> setting moved them; else
+    /// <c>~/&lt;ServerDirNameFor&gt;/server.log</c>, the historical place.
+    /// </summary>
+    public static string ServerLogPathFor(string? exactOverride, string? instance, string homeDirectory, PathSettings settings)
+    {
+        if (!string.IsNullOrWhiteSpace(exactOverride))
+            return Path.GetFullPath(exactOverride.Trim());
+        if (settings.Get(PathSetting.Logs) is not null)
+            return Path.Combine(LogDirectoryFor(instance, settings), ServerLogFileName);
+        return Path.Combine(homeDirectory, ServerDirNameFor(instance), ServerLogFileName);
+    }
+
+    /// <summary>Crash reports: the <c>crash</c> setting, else <c>%LOCALAPPDATA%\beagle-term</c> (and its XDG equivalent).</summary>
+    public static string CrashDirectory(PathSettings settings)
+        => settings.Get(PathSetting.Crash)?.Value
+           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "beagle-term");
+
+    /// <summary>
+    /// This instance's transcript directory, or null when transcripts are off. <c>BEAGLE_TRANSCRIPT_DIR</c>
+    /// names the exact directory (an in-process test daemon is pointed at its own); the file's
+    /// <c>transcripts</c> key is a root like the others; the default is the instance's data directory.
+    /// </summary>
+    public static string? TranscriptDirectoryFor(string? instance, PathSettings settings)
+    {
+        if (settings.Get(PathSetting.Transcripts) is { } configured)
+        {
+            if (configured.Value == PathSettings.Off) return null;
+            return IsExact(configured, PathSetting.Transcripts) ? configured.Value : InstanceDirectory(configured.Value, instance);
+        }
+        return Path.Combine(DataDirectoryFor(instance, settings), "transcripts");
+    }
+
+    /// <summary>The configured command-history FILE, or null for PSReadLine's own default.</summary>
+    public static string? HistoryFile(PathSettings settings) => settings.Get(PathSetting.History)?.Value;
+
+    /// <summary>The plugins directory: the <c>plugins</c> setting, else <c>~/.beagleterm/plugins</c>.</summary>
+    public static string PluginsDirectory(PathSettings settings)
+        => settings.Get(PathSetting.Plugins)?.Value
+           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins");
+
+    /// <summary>
+    /// <c>plugins.kdl</c>: inside a configured plugins directory, else beside the default one
+    /// (<c>~/.beagleterm/plugins.kdl</c>, where it has always been).
+    /// </summary>
+    public static string PluginsConfigPath(PathSettings settings)
+        => settings.Get(PathSetting.Plugins) is { } configured
+            ? Path.Combine(configured.Value, "plugins.kdl")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins.kdl");
+
+    /// <summary>
+    /// Every location this process uses, with where each came from — what <c>--paths</c> prints, so
+    /// "where did it put that?" is answered by the code that decides it rather than by reading it.
+    /// </summary>
+    public static IReadOnlyList<(string Name, string? Path, string Source)> Describe(PathSettings settings)
+    {
+        var instance = InstanceName;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string Src(PathSetting s) => settings.Get(s)?.Source ?? "default";
+        return
+        [
+            ("settings file", settings.FilePath, File.Exists(settings.FilePath) ? "present" : "absent"),
+            ("instance", instance, Environment.GetEnvironmentVariable(InstanceVariable) is { Length: > 0 } ? InstanceVariable : "default"),
+            ("runtime", Path.GetDirectoryName(SocketPathBuilder.Build("session-server")), Src(PathSetting.Runtime)),
+            ("data", DataDirectoryFor(instance, settings), Src(PathSetting.Data)),
+            ("state", StateDirectory(settings), Src(PathSetting.State)),
+            ("logs", LogDirectoryFor(instance, settings), Src(PathSetting.Logs)),
+            ("server log", ServerLogPathFor(Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG"), instance, home, settings),
+                Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG") is { Length: > 0 } ? "BEAGLE_SERVER_LOG" : Src(PathSetting.Logs)),
+            ("crash", CrashDirectory(settings), Src(PathSetting.Crash)),
+            ("transcripts", TranscriptDirectoryFor(instance, settings) ?? "(off)", Src(PathSetting.Transcripts)),
+            ("history", HistoryFile(settings) ?? "(PSReadLine default)", Src(PathSetting.History)),
+            ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
+            ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
+        ];
+    }
+
+    private static bool IsExact(ConfiguredPath value, PathSetting setting)
+    {
+        var info = PathSettings.InfoFor(setting);
+        return info.ExactVariable && value.Source == info.Variable;
     }
 
     /// <summary>The desktops/profiles/history database for this instance.</summary>

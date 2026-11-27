@@ -13,10 +13,16 @@
     onAnswerAll: (credential: string) => void;
     /** A question whose own countdown ran out: the backend stops waiting, so the row goes. */
     onExpire: (requestId: string) => void;
-    onDismiss: () => void;
+    /**
+     * Decide later, and Esc (spec v11 §3.6): the dialog goes WITHOUT refusing. The questions stay
+     * pending with their countdowns and the Inbox shows each as a card with Show dialog. Refusing
+     * is the explicit Keep button; Esc beside a button called "Decide later" must not mean "keep
+     * every older server".
+     */
+    onPutOff: () => void;
   }
 
-  let { prompts, attachedTo = () => [], onAnswer, onAnswerAll, onExpire, onDismiss }: Props = $props();
+  let { prompts, attachedTo = () => [], onAnswer, onAnswerAll, onExpire, onPutOff }: Props = $props();
 
   let keepRef: HTMLButtonElement | undefined;
   const many = $derived(prompts.length > 1);
@@ -56,8 +62,14 @@
   });
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape') onDismiss();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onPutOff();
+    }
   }
+
+  /** The soonest a question gives up: what "Decide later" can promise. */
+  const soonest = $derived(prompts.length > 0 ? Math.min(...prompts.map(secondsLeft)) : 0);
 
   /**
    * The questions are not the same decision, so they are not the same sentence. A version mismatch
@@ -140,6 +152,11 @@
 
     <p class="note">Unanswered questions keep the running server; its tab then offers Replace now.</p>
     <div class="actions">
+      <button type="button" class="later-btn" onclick={onPutOff} data-testid="replace-decide-later">
+        Decide later
+      </button>
+      <span class="later-left">keeps the older server in {soonest}s</span>
+      <span class="spacer"></span>
       <button bind:this={keepRef} type="button" class="keep-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>
         {many ? 'Keep all' : 'Keep running'}
       </button>
@@ -269,8 +286,35 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+  }
+
+  .actions .spacer {
+    flex: 1;
+  }
+
+  .later-btn {
+    padding: 6px 10px;
+    border-radius: 4px;
+    font-size: 0.9em;
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  .later-btn:hover {
+    background-color: var(--surface-hover);
+  }
+
+  /* Information beside a button, not a second button (§3.6). */
+  .later-left {
+    align-self: center;
+    font-size: 0.75em;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .keep-btn, .replace-btn {

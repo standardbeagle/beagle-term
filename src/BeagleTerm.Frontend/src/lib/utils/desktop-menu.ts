@@ -58,6 +58,11 @@ export interface DesktopMenuActs {
   attachSession(desktopId: string): void;
   /** Disconnects the host (`connection:detach`); it asks the user first. */
   disconnectHost(connectionKey: string, label: string): void;
+  /**
+   * Starts another process on this desktop (the connection picker). Offered first when given: it
+   * is what the process taskbar's "+" did, and the rail is where processes are managed now.
+   */
+  newProcess?(desktopId: string): void;
 }
 
 /**
@@ -76,6 +81,11 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
   if (idx < 0) return null;
   const desktop = desktops[idx];
   const items: DesktopMenuItem[] = [];
+
+  if (acts.newProcess) {
+    const start = acts.newProcess;
+    items.push({ label: 'New Process…', action: () => start(desktopId) });
+  }
 
   items.push({ label: 'Rename', action: () => acts.rename(desktopId) });
 

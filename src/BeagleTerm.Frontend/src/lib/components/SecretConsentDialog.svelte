@@ -16,6 +16,7 @@
   import { consentHolds, syncConsentHolds } from '$lib/stores/secret-consent-activity';
 
   let allowOnceRef: HTMLButtonElement | undefined = $state();
+  let denyStoreRef: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
 
   $effect(() => secretConsentStore.subscribe());
@@ -40,9 +41,11 @@
     return () => clearInterval(tick);
   });
 
-  // Focus the middle choice — neither a standing grant nor a refusal — once per question.
+  // Focus the middle choice — neither a standing grant nor a refusal — once per question. A store
+  // request focuses "Don't store": Enter on a question that appeared mid-typing must not write the vault.
   $effect(() => {
-    if (current) allowOnceRef?.focus();
+    if (current?.kind === 'store') denyStoreRef?.focus();
+    else if (current) allowOnceRef?.focus();
   });
 
   function answer(q: SecretConsentQuestion, a: SecretConsentAnswer) {
@@ -78,6 +81,39 @@
   {@const user = userOf(q.connectionKey)}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="overlay" onkeydown={handleKeyDown} data-testid="secret-consent-dialog">
+    {#if q.kind === 'store'}
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap data-kind="store">
+      <h2 id="secret-consent-title">
+        Store {namesOf(q)} from <span class="host">{hostOf(q.connectionKey)}</span>?
+      </h2>
+      <p id="secret-consent-body" class="body">
+        A program on that host asked to add {q.names.length === 1 ? 'this secret' : 'these secrets'} to your vault on this
+        computer. Only store {q.names.length === 1 ? 'it' : 'them'} if you just ran <code>beaglectl secret</code> there yourself.
+        {q.names.length === 1 ? 'It' : 'They'} will be usable on this computer and on that host.
+      </p>
+      {#if q.replacing.length > 0}
+        <p class="body" data-testid="secret-store-replacing">
+          Replaces what the vault holds for {q.replacing.join(', ')}.
+        </p>
+      {/if}
+      {#if q.names.length > 3}
+        <ul class="names">
+          {#each q.names as name (name)}<li><code>{name}</code></li>{/each}
+        </ul>
+      {/if}
+      <p class="note">
+        Not answering stores nothing ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="plain" bind:this={denyStoreRef} onclick={() => answer(q, 'deny')}
+          data-testid="secret-store-deny">Don't store</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'store')} data-testid="secret-store-accept">Store</button>
+      </div>
+    </div>
+    {:else}
     <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
       aria-describedby="secret-consent-body" use:focusTrap>
       <h2 id="secret-consent-title">
@@ -107,6 +143,7 @@
           data-testid="secret-consent-allow-host">Allow on this host</button>
       </div>
     </div>
+    {/if}
   </div>
 {/if}
 

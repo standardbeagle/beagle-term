@@ -222,6 +222,31 @@ function createProcessStore() {
     earlyOutput.set(processId, chunks);
   }
 
+  /**
+   * Exits for processes this store has not seen yet. A program that dies at once (a missing
+   * binary, a CLI that refuses and quits) can have its `process:exited` forwarded ahead of the
+   * `process:spawned` that names it — the daemon's notification and its spawn reply travel on
+   * nothing that orders them — and an exit for an unknown id used to be dropped, leaving the block
+   * that spawned it running forever. Bounded like the early-output buffer; claimed once.
+   */
+  const earlyExits = new Map<string, { exitCode: number | null }>();
+
+  function rememberEarlyExit(processId: string, exitCode: number | null): void {
+    if (!earlyExits.has(processId) && earlyExits.size >= MAX_BUFFERED_PROCESSES) {
+      const oldest = earlyExits.keys().next().value;
+      if (oldest !== undefined) earlyExits.delete(oldest);
+    }
+    earlyExits.set(processId, { exitCode });
+  }
+
+  /** An exit that arrived before its process was bound, once; null when there was none. */
+  function takeEarlyExit(processId: string): { exitCode: number | null } | null {
+    const exit = earlyExits.get(processId);
+    if (!exit) return null;
+    earlyExits.delete(processId);
+    return exit;
+  }
+
   function getProcess(id: string): ProcessModel | undefined {
     return processes.get(id);
   }
@@ -717,6 +742,10 @@ function createProcessStore() {
           next.set(payload.processId, model);
           processes = next;
         });
+        // It already ended (its exit outran this reply): the model says so too. The memo stays
+        // for the block that spawned it to claim (takeEarlyExit).
+        const early = earlyExits.get(payload.processId);
+        if (early) markExited(payload.processId, early.exitCode);
       })
     );
 
@@ -808,7 +837,10 @@ function createProcessStore() {
 
     function markExited(processId: string, exitCode: number | null | undefined): void {
       const existing = processes.get(processId);
-      if (!existing) return;
+      if (!existing) {
+        rememberEarlyExit(processId, exitCode ?? null);
+        return;
+      }
 
       const newState = tryTransition(existing, 'exited');
       if (!newState) return;
@@ -885,6 +917,7 @@ function createProcessStore() {
     pendingSpawns.clear();
     outputListeners.clear();
     earlyOutput.clear();
+    earlyExits.clear();
     for (const id of [...seqWaiters.keys()]) abandonSeqWaiters(id);
     consumedSeqs.clear();
     exitedOrder.clear();
@@ -910,6 +943,7 @@ function createProcessStore() {
     resizeProcess,
     ackOutput,
     onOutput,
+    takeEarlyExit,
     whenRendered,
     /** Sizes of the per-process bookkeeping. Test/diagnostic use — growth with no live work is a leak. */
     retainedCounts: () => ({

@@ -95,7 +95,7 @@ async function openInlineKeyEcho(page: Page, token: string): Promise<Locator> {
  * PowerShell process. Close every process but the first and bring that one forward.
  */
 async function closeExtraProcesses(page: Page): Promise<void> {
-  const processTabs = page.locator('.process-taskbar .process-tab');
+  const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
   const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
   page.on('dialog', accept);
   try {

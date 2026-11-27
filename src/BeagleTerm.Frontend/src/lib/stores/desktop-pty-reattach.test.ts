@@ -80,7 +80,7 @@ function sent(type: string) {
 }
 
 import { desktopStore } from './desktop.svelte';
-import { interruptions } from './interruptions.svelte';
+import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 
 /** Restores one WSL desktop that had inline-PTY attachments recorded against it. */
@@ -206,6 +206,7 @@ describe('inline PTY reattach on restore', () => {
     expect(executions.flatMap((e) => e.outputs).some((o: any) => o.type === 'pty')).toBe(false);
     // Not a restart casualty: no tombstone, only the report.
     expect(executions.some((e) => e.lostSessionId === 'p-gone')).toBe(false);
+    interruptions.endQuietRecovery();
     expect(interruptions.reasonFor('p-gone')).toBe('unverified');
     expect(interruptions.entryFor('p-gone')).toMatchObject({
       sessionManagerId: 'sm-wsl', ownerProcessId: 'proc-ps', what: 'terminal'
@@ -231,6 +232,39 @@ describe('inline PTY reattach on restore', () => {
     expect(request.verify).toHaveLength(2);
   });
 
+  it('never shows an unverified PTY that the quiet re-verify then finds alive', async () => {
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-late', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // The host is still coming up: no verdict for the record.
+      emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-A', processes: [] });
+      expect(interruptions.reasonFor('p-late')).toBeUndefined();
+      expect(interruptions.isRecovering('p-late')).toBe(true);
+
+      // The first quiet retry asks again...
+      const listsBefore = sent('sm:list-processes').length;
+      await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS[0]);
+      expect(sent('sm:list-processes').length).toBe(listsBefore + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // ...and the answer is that it is alive after all.
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-late', state: 'running', name: 'top' }]
+    });
+    interruptions.endQuietRecovery();
+
+    expect(interruptions.isRecovering('p-late')).toBe(false);
+    expect(interruptions.reasonFor('p-late')).toBeUndefined();
+  });
+
   it('keeps a not-listed PTY the reply gives no verdict for — a missing answer is never an exit', async () => {
     restoreWslDesktopWithPtys([
       { sessionId: 'p-quiet', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
@@ -244,6 +278,7 @@ describe('inline PTY reattach on restore', () => {
 
     expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId === 'p-quiet')).toBe(false);
+    interruptions.endQuietRecovery();
     expect(interruptions.reasonFor('p-quiet')).toBe('unverified');
 
     // Not settled: a retry asks about it again.
@@ -451,6 +486,26 @@ describe('inline PTY reattach on restore', () => {
       type: 'pty', command: 'htop', args: ['-d', '5'], sessionManagerId: 'sm-wsl'
     });
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  it('restarts on the pane\'s CURRENT session manager once the tab has reconnected under a new one', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-top', command: '/x htop', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A', payload: { cwd: '/home/u/w' } }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+    // The host's daemon was replaced and the backend retired sm-wsl: the tab is on a new manager.
+    desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'proc-ps')!.sessionManagerId = 'sm-wsl-2';
+
+    await interruptions.entryFor('p-top')?.restart?.('p-top');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', sessionManagerId: 'sm-wsl-2' });
   });
 
   it('refuses to restart a terminal whose start directory was never recorded', async () => {

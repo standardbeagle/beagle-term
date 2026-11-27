@@ -223,7 +223,7 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     deliver('process:output', { processId: 'proc-1', data: btoa('ls\r\n') });
 
     // With what the daemon says it started: the record a restart replays.
-    expect(onSessionCreated).toHaveBeenCalledWith('proc-1', { command: 'bash', args: ['-l'], cwd: '/w' });
+    expect(onSessionCreated).toHaveBeenCalledWith('proc-1', { command: 'bash', args: ['-l'], cwd: '/w', sessionManagerId: 'sm-1' });
     expect(FakeTerminal.instances[0].written.join('')).toBe('prompt$ ls\r\n');
   });
 

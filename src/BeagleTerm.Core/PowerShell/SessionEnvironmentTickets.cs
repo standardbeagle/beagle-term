@@ -43,7 +43,18 @@ internal static class SessionEnvironmentTickets
     private static string CreateDirectory()
     {
         string dir;
-        if (OperatingSystem.IsWindows())
+        // A configured runtime root is the user's private per-session place; tickets are exactly that.
+        var configuredRuntime = Utilities.BeagleTermPaths.RuntimeRoot(Utilities.PathSettings.Current);
+        if (configuredRuntime is not null)
+        {
+            dir = Path.Combine(configuredRuntime, "env-tickets");
+            if (OperatingSystem.IsWindows())
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+        else if (OperatingSystem.IsWindows())
         {
             dir = Path.Combine(
                 System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
@@ -52,11 +63,14 @@ internal static class SessionEnvironmentTickets
             return dir;
         }
 
+        else
+        {
         var runtimeDir = System.Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         dir = !string.IsNullOrEmpty(runtimeDir) && System.IO.Directory.Exists(runtimeDir)
             ? Path.Combine(runtimeDir, "beagle-term-env")
             : Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),
                 ".cache", "beagle-term", "env-tickets");
+        }
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         System.IO.Directory.CreateDirectory(dir, ownerOnly);
         // CreateDirectory leaves an existing directory's mode alone; this one must not be readable

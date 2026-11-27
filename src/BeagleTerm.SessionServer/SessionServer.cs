@@ -198,11 +198,15 @@ public sealed class SessionServer : IAsyncDisposable
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
-        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
+        {
+            AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
+        };
+        _processHandler.Repos = _smHandler.Repos;
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
-        _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process);
+        _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
     }
@@ -263,7 +267,11 @@ public sealed class SessionServer : IAsyncDisposable
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
-        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
+        {
+            AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
+        };
+        _processHandler.Repos = _smHandler.Repos;
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -271,11 +279,11 @@ public sealed class SessionServer : IAsyncDisposable
         if (port == 0)
         {
             var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, Secrets.SecretKeyProtectors.ForPlatform());
-            _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem);
+            _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem, clients: _clients);
         }
         else
         {
-            _secretHandler = new Secrets.SecretRpcHandler(null, new Secrets.SecretLeaseCache());
+            _secretHandler = new Secrets.SecretRpcHandler(null, new Secrets.SecretLeaseCache(), clients: _clients);
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
@@ -322,6 +330,7 @@ public sealed class SessionServer : IAsyncDisposable
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
 
+            PtyEnvironment.DaemonSocketPath = _socketPath;
             ServerLog.Log($"StartAsync bound socket {_socketPath}, accept loop running");
         }
         catch (Exception ex)
@@ -365,6 +374,9 @@ public sealed class SessionServer : IAsyncDisposable
         }
 
         LocalSocketPath = _socketPath;
+        // Only the production local daemon names itself to its terminals; a test daemon must not
+        // repoint a process-wide value under its siblings.
+        if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
 
         _acceptCts = new CancellationTokenSource();
         _acceptTask = AcceptLoopAsync(_acceptCts.Token);

@@ -63,6 +63,10 @@ if ($Rid -eq 'win-x64') {
     $patched = Join-Path $PSScriptRoot '../third_party/photino.Native/win-x64/Photino.Native.dll'
     if (-not (Test-Path $photino)) {
         $problems += 'missing Photino.Native.dll'
+    } elseif (-not (Test-Path $patched)) {
+        # Run away from a checkout (push-win's copy on the target machine, an audit of an installed
+        # directory): there is nothing to compare with. The build verified it where the reference is.
+        Write-Host "  (Photino.Native.dll not compared: no third_party/photino.Native beside this script)"
     } elseif ((Get-FileHash $photino).Hash -ne (Get-FileHash $patched).Hash) {
         $problems += 'Photino.Native.dll is not the patched build (third_party/photino.Native): the stock one leaks every message sent to the page'
     }

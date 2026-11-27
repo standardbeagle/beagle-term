@@ -1,0 +1,146 @@
+/**
+ * The Inbox's store (spec v11 §3, phase 2a): its items, in order, built from what the rail graph
+ * and the prompt stores already hold, plus the one piece of state the Inbox owns in 2a — the
+ * cursor `Ctrl+Alt+J` and the pulse walk from. Kept here, not in a component, so it survives the
+ * rail being collapsed or on another lens (§2.4).
+ *
+ * Read-only in 2a: nothing writes a mark, nothing is settled or snoozed (2b). To review holds
+ * interruptions and notices only.
+ */
+import { untrack } from 'svelte';
+import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
+import { connectionStore } from './connection.svelte';
+import { interruptions } from './interruptions.svelte';
+import { authPromptStore } from './auth-prompts.svelte';
+import { serverReplacePromptStore } from './server-replace-prompt.svelte';
+import { railClock, railGraph } from './rail.svelte';
+import {
+  buildInbox,
+  eligibleOf,
+  nextEligible,
+  type InboxDaemonStop,
+  type InboxEntry,
+  type InboxHost,
+  type InboxLists,
+  type InboxSources,
+  type InboxUnowned
+} from '$lib/utils/inbox-items';
+
+/** The app's stores, as the Inbox reads them. */
+export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSources {
+  const graph = railGraph();
+  const desktops = desktopStore.desktops.map((d) => ({ id: d.id, name: d.name }));
+
+  // Hosts an open desktop runs on, with the label the rail already resolved.
+  const inUse = new Map<string, string | null>();
+  for (const d of desktops) for (const h of graph.hostsOf(d.id)) if (!inUse.has(h.key)) inUse.set(h.key, h.label);
+
+  const hosts: InboxHost[] = [];
+  for (const key of connectionStore.connectionStates.keys()) {
+    if (key === 'local') continue;
+    const cell = graph.hostCell(key);
+    if (!cell) continue;
+    hosts.push({ key, label: inUse.get(key) ?? labelFromManagers(key), cell, inUse: inUse.has(key) });
+  }
+
+  const byId = new Map(interruptions.interruptions.map((i) => [i.id, i]));
+  const unowned: InboxUnowned[] = [];
+  for (const u of graph.unownedInterruptions()?.items ?? []) {
+    if (u.reason === 'daemon-stopped') continue;
+    const full = byId.get(u.id);
+    unowned.push({ id: u.id, reason: u.reason, what: full?.what, at: full?.at?.getTime() });
+  }
+
+  const daemonStops: InboxDaemonStop[] = interruptions.interruptions
+    .filter((i) => i.reason === 'daemon-stopped')
+    .map((i) => {
+      const sm = sessionManagerStore.getSessionManager(i.sessionManagerId);
+      return { id: i.id, hostKey: sm?.connectionKey ?? null, hostLabel: sm?.hostLabel ?? null, at: i.at?.getTime() };
+    });
+
+  return {
+    desktops,
+    nodesOf: (id) => graph.nodesOf(id),
+    credentials: authPromptStore.credentials,
+    credentialDialogOpen: !!authPromptStore.credential,
+    replaces: serverReplacePromptStore.pending,
+    replaceDialogOpen: serverReplacePromptStore.dialogOpen && !authPromptStore.credential,
+    hosts,
+    unowned,
+    daemonStops,
+    returnedAt,
+    now: railClock.now
+  };
+}
+
+function labelFromManagers(key: string): string | null {
+  return sessionManagerStore.managersOn(key)[0]?.hostLabel ?? null;
+}
+
+function createInboxStore() {
+  /**
+   * When each To-review row first appeared: its order key, set once (§3.2, §3.9 — the list changes
+   * by insert and remove only). Plain, not reactive: it is read by the derivation that writes it.
+   */
+  const firstSeen = new Map<string, number>();
+  const returnedAt = (key: string, fallback: number) => {
+    const at = firstSeen.get(key);
+    if (at !== undefined) return at;
+    firstSeen.set(key, fallback);
+    return fallback;
+  };
+
+  /** The thread key `Ctrl+Alt+J` last went to. */
+  let cursor = $state<string | null>(null);
+
+  const lists = $derived.by<InboxLists>(() => {
+    const built = buildInbox(appInboxSources(returnedAt));
+    // A row that left lets its key go, so it comes back new rather than at its old place.
+    untrack(() => {
+      const live = new Set(built.review.map((e) => e.key));
+      for (const k of firstSeen.keys()) if (!live.has(k)) firstSeen.delete(k);
+    });
+    return built;
+  });
+
+  const eligible = $derived(eligibleOf(lists));
+
+  return {
+    get lists(): InboxLists {
+      return lists;
+    },
+    /** Needs-you items that count: the pulse, the lens badge, Ctrl+Alt+J. */
+    get eligible(): InboxEntry[] {
+      return eligible;
+    },
+    get cursor(): string | null {
+      return cursor;
+    },
+    /** The next eligible item after the cursor; moves the cursor to it. */
+    advance(): InboxEntry | undefined {
+      const next = nextEligible(lists, cursor);
+      if (next) cursor = next.key;
+      return next;
+    },
+    /** Test seam. */
+    reset() {
+      cursor = null;
+      firstSeen.clear();
+    }
+  };
+}
+
+let store: ReturnType<typeof createInboxStore> | null = null;
+
+/**
+ * The app's Inbox, created on first use from a component's script (it derives from the rail
+ * graph, which must exist first) and kept for the life of the page.
+ */
+export function inboxStore(): ReturnType<typeof createInboxStore> {
+  if (!store) {
+    railGraph();
+    store = createInboxStore();
+  }
+  return store;
+}

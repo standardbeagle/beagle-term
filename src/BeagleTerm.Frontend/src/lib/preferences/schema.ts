@@ -25,6 +25,12 @@ interface PreferenceSchemaBase {
   section: string;
   /** Position within its section; lower first, then by title. */
   order?: number;
+  /**
+   * The Settings page that draws this setting itself (e.g. `'general'`). The "Commands & widgets"
+   * list leaves it out, so one setting is never shown twice in two places that each look like its
+   * home — "Open web pages in" was on General and again under a "Browser" section here.
+   */
+  shownOn?: string;
 }
 
 export interface EnumPreferenceValue<V extends string = string> {
@@ -160,6 +166,11 @@ export function matchesPreferenceQuery(schema: PreferenceSchema, query: string, 
     ...(schema.type === 'enum' ? schema.values.flatMap((v) => [v.value, v.label ?? '', v.description ?? '']) : [])
   ].join('\n').toLowerCase();
   return terms.every((t) => (t === '@modified' ? modified : haystack.includes(t)));
+}
+
+/** The contributions the "Commands & widgets" list shows: every one no other page draws itself. */
+export function listedPreferences<S extends PreferenceSchema>(schemas: readonly S[]): S[] {
+  return schemas.filter((s) => !s.shownOn);
 }
 
 /** Contributions grouped by section (alphabetical), each sorted by `order` then title. */

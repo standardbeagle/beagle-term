@@ -7,9 +7,10 @@
    *   stalled  dashed ring + dot           off      ring + slash
    *   unv      ring + "?"                  fail     filled rounded square with "×"
    *   exit     hollow rounded square       done     check
+   *   running  ring + breathing dot (alive, but the daemon cannot say it is busy: a dev server, htop)
    *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
    */
-  export type OrbState = 'needs' | 'working' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen';
+  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen';
 </script>
 
 <script lang="ts">
@@ -54,6 +55,9 @@
         stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
       />
     </g>
+  {:else if state === 'running'}
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55" />
+    <circle class="breathe" cx="6" cy="6" r="2" fill="currentColor" />
   {:else if state === 'stalled'}
     <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.9 1.92" />
     <circle cx="6" cy="6" r="1.7" fill="currentColor" />
@@ -83,7 +87,8 @@
   }
 
   .orb[data-s='needs'] { color: var(--st-needs); }
-  .orb[data-s='working'] { color: var(--st-working); }
+  .orb[data-s='working'],
+  .orb[data-s='running'] { color: var(--st-working); }
   .orb[data-s='stalled'] { color: var(--st-stalled); }
   .orb[data-s='off'],
   .orb[data-s='exit'],
@@ -105,6 +110,16 @@
     animation: orb-spin 1.1s linear infinite;
   }
 
+  .breathe {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  /* Running breathes whether or not output flows: it is the "still alive" mark, not a busy one. */
+  .orb[data-s='running'] .breathe {
+    animation: orb-breathe 2.4s ease-in-out infinite;
+  }
+
   .orb.halo {
     border-radius: 50%;
     animation: orb-halo 1.8s ease-in-out infinite;
@@ -114,6 +129,11 @@
     to { transform: rotate(360deg); }
   }
 
+  @keyframes orb-breathe {
+    0%, 100% { transform: scale(.7); opacity: .55; }
+    50% { transform: scale(1.15); opacity: 1; }
+  }
+
   @keyframes orb-halo {
     0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-needs) 32%, transparent); }
     50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--st-needs) 6%, transparent); }
@@ -121,12 +141,13 @@
 
   /* One rule set stops the loops (§7.6): reduced motion and a page nobody can see. */
   @media (prefers-reduced-motion: reduce) {
-    .orb.flow .spin, .orb.halo { animation: none; }
+    .orb.flow .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
   }
 
   :global(:root[data-dormant]) .orb.flow .spin,
-  :global(:root[data-dormant]) .orb.halo {
+  :global(:root[data-dormant]) .orb.halo,
+  :global(:root[data-dormant]) .orb[data-s='running'] .breathe {
     animation: none;
   }
 </style>

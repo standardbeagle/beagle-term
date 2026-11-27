@@ -319,6 +319,7 @@ describe('the backend\'s verdict decides forget vs casualty', () => {
     await restoreAndList(null, 'daemon-B', { verdict: 'unverified', reason: 'the record names no daemon' });
 
     expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    interruptions.endQuietRecovery();
     expect(interruptions.reasonFor('p-top')).toBe('unverified');
     expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId === 'p-top')).toBe(false);
   });

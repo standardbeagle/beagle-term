@@ -315,6 +315,15 @@ public static class CommandAliasResolver
         return false;
     }
 
+    private static readonly HashSet<string> ClearCommands = new(StringComparer.OrdinalIgnoreCase) { "clear", "cls", "clear-host" };
+
+    /// <summary>
+    /// Whether <paramref name="command"/> is exactly a screen clear — <c>clear</c>, <c>cls</c>,
+    /// <c>Clear-Host</c>, nothing else on the line. Clearing is a VIEW action, never run in the
+    /// session's runspace: Clear-Host throws on a host with no console, and the screen to clear is the client's.
+    /// </summary>
+    public static bool IsClearCommand(string command) => ClearCommands.Contains(command.Trim());
+
     /// <summary>
     /// PTY routing decision plus, when the typed command was an alias or a thin wrapper
     /// function, the command line it actually expands to.

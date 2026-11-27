@@ -15,7 +15,14 @@
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 
-export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-now';
+export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-now' | 'store';
+
+/**
+ * `lend`: may secrets already in the vault go to this host? `store`: a program on this host
+ * (`beaglectl secret set` / `import`) asked to ADD secrets to the vault — answered `store`, `deny`
+ * or `not-now`.
+ */
+export type SecretConsentKind = 'lend' | 'store';
 
 export interface SecretConsentQuestion {
   correlationId: string;
@@ -23,6 +30,9 @@ export interface SecretConsentQuestion {
   connectionKey: string;
   /** Secret names (never values). */
   names: string[];
+  kind: SecretConsentKind;
+  /** For a store: the names already in the vault, which storing would replace. */
+  replacing: string[];
   /** How long the backend waits, in ms; the dialog counts down from this. */
   timeoutMs: number;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
@@ -40,6 +50,8 @@ function normalize(payload: unknown, now: number): SecretConsentQuestion | null 
     correlationId: p.correlationId,
     connectionKey: typeof p.connectionKey === 'string' ? p.connectionKey : '',
     names,
+    kind: p.kind === 'store' ? 'store' : 'lend',
+    replacing: Array.isArray(p.replacing) ? p.replacing.filter((n): n is string => typeof n === 'string') : [],
     timeoutMs,
     deadline: now + timeoutMs
   };

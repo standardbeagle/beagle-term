@@ -16,6 +16,12 @@
   import { filterResults, matchCountText } from '$lib/utils/rail-filter';
   import { appFilterSources } from '$lib/stores/rail-filter-sources';
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
+  import InboxLens from './rail/InboxLens.svelte';
+  import PulseBar from './rail/PulseBar.svelte';
+  import ProjectsLens from './rail/ProjectsLens.svelte';
+  import { inboxStore } from '$lib/stores/inbox.svelte';
+  import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
@@ -37,16 +43,13 @@
     clampStoredRailWidth
   } from '$lib/utils/rail-width';
 
-  /**
-   * The rail's lenses (spec v11 §2.2). Phase 1b ships Sessions alone; Inbox and Projects join this
-   * list in their own phases, and the header measures whatever is here.
-   */
-  const LENSES: RailLens[] = [
-    { id: 'sessions', label: 'Sessions', icon: 'sessions', tip: 'Sessions — your desktops and what runs on them' }
-  ];
+  /** The first-run line (§2.2): shown once, gone for good on the first lens switch. */
+  const PREF_KEY_INTRO = 'rail.lensIntroSeen';
 
   interface Props {
     onAttachSession?: () => void;
+    /** Start another process on the active desktop (the connection picker): the desktop menu's "New Process…". */
+    onNewProcess?: () => void;
     /** Put focus on the work surface (Enter on a rail row, §5.1 Rule 3). */
     onFocusWork?: () => void;
     /** Esc in the rail: back to where focus came from. */
@@ -55,14 +58,85 @@
     onGoto?: (query: string) => void;
   }
 
-  let { onAttachSession, onFocusWork, onLeaveRail, onGoto }: Props = $props();
+  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto }: Props = $props();
   let tree: DesktopTree | undefined = $state();
+  let inboxLens: InboxLens | undefined = $state();
+  let projectsLens: ProjectsLens | undefined = $state();
+
+  // --- Lenses (§2.2) -----------------------------------------------------------------------------
+  // Built at script time, after the rail graph it derives from (below).
+  railGraph();
+  const inbox = inboxStore();
+  /**
+   * The rail's lenses. Projects joins in phase 3. The Inbox tab carries the eligible count — the
+   * same number the pulse says and Ctrl+Alt+J walks — so the three can never disagree.
+   */
+  const LENSES = $derived<RailLens[]>([
+    {
+      id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.eligible.length,
+      tip: 'Inbox — what needs you, and what ended while you were not looking'
+    },
+    { id: 'sessions', label: 'Sessions', icon: 'sessions', tip: 'Sessions — your desktops and what runs on them' },
+    { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — the same work, by repository' }
+  ]);
+
+  let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
+  try {
+    overlayManager = getOverlayManager();
+  } catch {
+    overlayManager = undefined;
+  }
+
+  let introSeen = $state(true);
+  let introLoaded = false;
+
+  function selectLens(id: string) {
+    if (id === lens) return;
+    lens = id;
+    if (!introSeen) {
+      introSeen = true;
+      if (introLoaded) send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
+    }
+  }
+
+  /** Ctrl+PageUp / Ctrl+PageDown anywhere in the rail (§5.1). */
+  function stepLens(step: 1 | -1) {
+    const at = LENSES.findIndex((l) => l.id === lens);
+    selectLens(LENSES[(at + step + LENSES.length) % LENSES.length].id);
+    void tick().then(() => focusRail());
+  }
+
+  function handleRailKeydown(e: KeyboardEvent) {
+    if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.key !== 'PageUp' && e.key !== 'PageDown') return;
+    e.preventDefault();
+    stepLens(e.key === 'PageDown' ? 1 : -1);
+  }
+
+  /**
+   * Ctrl+Alt+J and the pulse (§3.8): the next eligible Inbox item after the cursor. A thread is
+   * opened where it lives; a request answered in a dialog has nowhere to go but its card, so the
+   * Inbox opens on it (the rail first, if collapsed).
+   */
+  export async function goNextNeeding(): Promise<boolean> {
+    const entry = inbox.advance();
+    if (!entry) {
+      railStore.say('Nothing needs you.');
+      return false;
+    }
+    if (entry.open && actGoes(entry.open)) {
+      performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t) });
+      return true;
+    }
+    if (collapsed) collapsed = false;
+    if (railStore.filterOpen) railStore.closeFilter();
+    selectLens('inbox');
+    await tick();
+    return (await inboxLens?.reveal(entry.key)) ?? false;
+  }
   let filterField: RailFilter | undefined = $state();
   let filterList: FilterResults | undefined = $state();
 
-  // Built here, at script time, so the filter's derived read below never creates it (it writes
-  // its cells as it is built).
-  railGraph();
 
   // --- The filter (§5.2): the field under the header, the results in place of the lens ---------
   const FILTER_LIST_ID = 'rail-filter-results';
@@ -186,7 +260,13 @@
           desktopStore.setActiveDesktop(id);
           onAttachSession?.();
         },
-        disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) })
+        disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) }),
+        ...(onNewProcess ? {
+          newProcess: (id: string) => {
+            desktopStore.setActiveDesktop(id);
+            onNewProcess();
+          }
+        } : {})
       }
     );
     if (!items) return;
@@ -201,6 +281,12 @@
     // session) rather than overwriting a stored value nobody read; the requests are correlated
     // and bounded, so that is now an outcome instead of a wait that never ends.
     const lifetime = new AbortController();
+    void loadUiPrefs([PREF_KEY_INTRO], (_key, value) => {
+      introLoaded = true;
+      // Switched before the answer came: already retired, and now persisted.
+      if (introSeen && value !== 'true' && lens !== 'sessions') send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
+      else introSeen = value === 'true';
+    }, { signal: lifetime.signal, label: 'sidebar-intro' });
     void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
       if (value == null) return;
       if (key === PREF_KEY_WIDTH) {
@@ -276,12 +362,14 @@
       filterField.focus();
       return true;
     }
+    if (lens === 'inbox' && !collapsed) return inboxLens?.focusFirst() ?? false;
+    if (lens === 'projects' && !collapsed) return projectsLens?.focusFirst() ?? false;
     return tree?.focusRail() ?? false;
   }
 
   /** Focus is on one of the rail's rows, the filter field, or a result. */
   export function hasRailFocus(): boolean {
-    return !!(tree?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
+    return !!(tree?.hasFocus() || inboxLens?.hasFocus() || projectsLens?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
   }
 </script>
 
@@ -290,17 +378,20 @@
   contents sit outside any region (axe-core "region"). Named "Workspace": it holds the lens
   switcher as well as the desktops, and "Desktops" is the name of the list inside it (§5.3).
 -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Ctrl+PageUp/Down switch lenses
+     from anywhere in the rail, §5.1; the keys are bubbled from its own controls) -->
 <nav
   class="sidebar"
   class:collapsed={collapsed}
   class:resizing={resizing}
   aria-label="Workspace"
+  onkeydown={handleRailKeydown}
   style:width="{collapsed ? COLLAPSED_WIDTH : sidebarWidth}px"
 >
   <div class="sidebar-content">
     <div class="sidebar-header">
       {#if !collapsed}
-        <LensTabs lenses={LENSES} selected={lens} onSelect={(id) => { lens = id; }} />
+        <LensTabs lenses={LENSES} selected={lens} onSelect={selectLens} />
       {/if}
       <button
         type="button"
@@ -320,6 +411,12 @@
         onLeave={() => { railStore.closeFilter(); onLeaveRail?.(); }}
       />
     {/if}
+    {#if !collapsed && !introSeen}
+      <p class="lens-intro" data-testid="rail-lens-intro">Your desktops live here. Inbox collects what needs you.</p>
+    {/if}
+    {#if !collapsed && lens !== 'inbox' && !results}
+      <PulseBar onNext={() => void goNextNeeding()} />
+    {/if}
     <div class="panel-wrap">
     <!--
       Pinned top-right of the list, outside the scroller (§5.2): it sits over the first section
@@ -338,8 +435,8 @@
     <div
       class="sidebar-panel"
       role="tabpanel"
-      id="rail-panel-sessions"
-      aria-labelledby={collapsed ? undefined : 'rail-tab-sessions'}
+      id="rail-panel-{collapsed ? 'sessions' : lens}"
+      aria-labelledby={collapsed ? undefined : `rail-tab-${lens}`}
       aria-label={collapsed ? 'Sessions' : undefined}
     >
       <!--
@@ -382,7 +479,23 @@
         />
       {/if}
       <!-- Hidden, not unmounted, while filtering: the tree's focus and expansion outlive a query. -->
-      <div class="lens-body" hidden={!!results} data-testid="rail-lens-body">
+      {#if lens === 'inbox' && !collapsed}
+        <div class="lens-body" hidden={!!results}>
+          <InboxLens bind:this={inboxLens} {onFocusWork} onLeave={onLeaveRail} />
+        </div>
+      {/if}
+      {#if lens === 'projects' && !collapsed}
+        <div class="lens-body" hidden={!!results}>
+          <ProjectsLens
+            bind:this={projectsLens}
+            {onFocusWork}
+            onLeave={onLeaveRail}
+            onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+          />
+        </div>
+      {/if}
+      <!-- The collapsed rail is always Sessions: its icons are the desktops. -->
+      <div class="lens-body" hidden={!!results || (lens !== 'sessions' && !collapsed)} data-testid="rail-lens-body">
       {#if !collapsed && desktopStore.desktops.length > 0}
         <div class="sec" aria-hidden="true">
           <span>Open</span><span class="n">{desktopStore.desktops.length}</span><span class="line"></span>
@@ -424,6 +537,20 @@
     <!-- The rail's one live region (§5.3): toasts, notices and the filter's count, at most one
          message per 2s (`rail-announcer`). -->
     <div class="sr-only" role="status" aria-live="polite" data-testid="rail-live">{railStore.announcement}</div>
+    <!-- Slot B (§3.3): what the Inbox watches. Not shown at Inbox zero, which says it itself. -->
+    {#if lens === 'inbox' && !collapsed && (inbox.lists.needs.length > 0 || inbox.lists.review.length > 0)}
+      {@const closed = desktopStore.detachedDesktops.length}
+      <div class="scope-line" data-testid="inbox-scope">
+        {#if closed > 0}
+          <span class="scope-long">Open here only · {closed} closed {closed === 1 ? 'desktop' : 'desktops'} not watched</span>
+          <span class="scope-short">Open here · {closed} not watched</span>
+          <button type="button" class="scope-view" onclick={() => selectLens('sessions')}>View</button>
+        {:else}
+          <span class="scope-long">Watching the desktops open here</span>
+          <span class="scope-short">Open desktops</span>
+        {/if}
+      </div>
+    {/if}
     <div class="sidebar-footer">
       <ConnectionStrip
         rows={hostRows}
@@ -547,6 +674,50 @@
     overflow-y: auto;
     overflow-x: hidden;
     padding-bottom: 6px;
+  }
+
+  .lens-intro {
+    margin: 4px 10px 2px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+
+  .scope-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+    container-type: inline-size;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .scope-short {
+    display: none;
+  }
+
+  @container (max-width: 230px) {
+    .scope-long { display: none; }
+    .scope-short { display: inline; }
+  }
+
+  .scope-view {
+    margin-left: auto;
+    padding: 0 6px;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  .scope-view:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .lens-body[hidden] {

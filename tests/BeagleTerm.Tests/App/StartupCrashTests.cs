@@ -41,6 +41,26 @@ public class StartupCrashTests
         Assert.Contains("Reinstall", e.Remedy);
     }
 
+    /// <summary>
+    /// A TEMP too long for a socket path stopped the app at startup with a bare I/O error (a
+    /// service account's profile, a redirected TEMP). The screen must say which setting fixes it —
+    /// including when the exception arrives wrapped, as a startup failure usually does.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SocketPathTooLong_NamesTheRuntimeSetting(bool configured)
+    {
+        var tooLong = new BeagleTerm.Utilities.SocketPathTooLongException(@"C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Temp\beagle-term-x", configured);
+
+        var e = CrashExplainer.Explain(new TypeInitializationException("BeagleTerm.Terminal.ControlSocket", tooLong), running: false);
+
+        Assert.Contains("address", e.Headline);
+        Assert.Contains(configured ? "you configured" : "TEMP", e.Explanation);
+        Assert.Contains("BEAGLE_RUNTIME_DIR", e.Remedy);
+        Assert.Contains("paths.conf", e.Remedy);
+    }
+
     [Theory]
     [InlineData("Unable to load DLL 'WebView2Loader.dll' or one of its dependencies.")]
     [InlineData("Could not create the WebView2 environment.")]

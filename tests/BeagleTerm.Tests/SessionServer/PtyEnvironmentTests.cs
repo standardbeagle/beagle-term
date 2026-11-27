@@ -174,4 +174,22 @@ public sealed class PtyEnvironmentTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    /// <summary>
+    /// A terminal names the daemon that owns it, over whatever it inherited: a daemon started from
+    /// another daemon's terminal must not hand its children the outer one's socket (beaglectl would
+    /// then send $BROWSER's page to a daemon that does not know the terminal's process id).
+    /// </summary>
+    [Fact]
+    public void SetDaemonSocket_NamesThisDaemon_OverAnInheritedOne()
+    {
+        var env = new Dictionary<string, string> { ["BEAGLE_DAEMON_SOCKET"] = "/run/user/1/beagle-term/local-server.sock" };
+        PtyEnvironment.SetDaemonSocket(env, "/run/user/1/beagle-term/session-server.sock");
+        Assert.Equal("/run/user/1/beagle-term/session-server.sock", env["BEAGLE_DAEMON_SOCKET"]);
+        Assert.False(env.ContainsKey("BEAGLE_DAEMON_KEY"));
+
+        var unbound = new Dictionary<string, string>();
+        PtyEnvironment.SetDaemonSocket(unbound, null);
+        Assert.Empty(unbound);
+    }
 }

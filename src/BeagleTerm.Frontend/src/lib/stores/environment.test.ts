@@ -148,8 +148,11 @@ describe('environmentStore', () => {
         user: 'testuser',
         home: '/home/testuser',
         powerShellVersion: '7.4.0',
-        gitBranch: 'main',
       });
+      // ...but NOT the git fields: latestInfo's branch belongs to another session's directory
+      // (spec §6.1). Unknown until an identity arrives with the cwd.
+      expect(info?.gitBranch).toBeUndefined();
+      expect(info?.repo).toBeUndefined();
     });
 
     it('changes only cwd when the session already has a full entry', () => {
@@ -157,12 +160,14 @@ describe('environmentStore', () => {
 
       environmentStore.setCwd('setcwd-full', '/b');
 
-      expect(environmentStore.getInfo('setcwd-full')).toMatchObject({
+      const info = environmentStore.getInfo('setcwd-full');
+      expect(info).toMatchObject({
         cwd: '/b',
         user: 'bob',
-        gitBranch: 'dev',
         powerShellVersion: '7.4.0',
       });
+      // The branch described /a; the session is in /b now and nothing said what /b is.
+      expect(info?.gitBranch).toBeUndefined();
     });
 
     it('is a no-op when sessionId is empty', () => {
@@ -181,6 +186,80 @@ describe('environmentStore', () => {
 
       // The session has no entry, so getInfo falls back to latestInfo with all fields.
       expect(environmentStore.getInfo('setcwd-emptycwd')).toMatchObject({ cwd: '/global', user: 'dave' });
+    });
+  });
+
+  // B1 / spec §6.1: the repository identity arrives with the cwd, or the git fields are cleared;
+  // a delivery older than the one held is dropped.
+  describe('setCwd with a repository identity', () => {
+    const app = { state: 'repo' as const, root: '/w/app', mainRoot: '/w/app', branch: 'main', isLinkedWorktree: false, originUrl: 'github.com/Acme/App' };
+    const docs = { state: 'repo' as const, root: '/w/docs', mainRoot: '/w/docs', branch: 'trunk', isLinkedWorktree: false };
+
+    it('carries the identity into getSessionInfo, with its branch and root', () => {
+      environmentStore.setCwd('r-1', '/w/app/src', { repo: app, repoSeq: 1 });
+      expect(environmentStore.getSessionInfo('r-1')).toMatchObject({
+        cwd: '/w/app/src', repo: app, repoSeq: 1, gitBranch: 'main', gitRepo: '/w/app'
+      });
+    });
+
+    it('clears the identity when the next cwd arrives without one', () => {
+      environmentStore.setCwd('r-2', '/w/app', { repo: app, repoSeq: 1 });
+      environmentStore.setCwd('r-2', '/tmp');
+      const info = environmentStore.getSessionInfo('r-2');
+      expect(info?.cwd).toBe('/tmp');
+      expect(info?.repo).toBeUndefined();
+      expect(info?.gitBranch).toBeUndefined();
+      expect(info?.gitRepo).toBeUndefined();
+    });
+
+    it('never borrows the identity or branch from the global latestInfo', () => {
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', gitBranch: 'main', gitRepo: '/w/app', repo: app });
+      environmentStore.setCwd('r-3', '/somewhere');
+      const info = environmentStore.getSessionInfo('r-3');
+      expect(info?.repo).toBeUndefined();
+      expect(info?.gitBranch).toBeUndefined();
+      expect(info?.user).toBe('testuser');
+    });
+
+    it('a "none" identity is kept as known-not-a-repository, with no branch', () => {
+      environmentStore.setCwd('r-4', '/tmp', { repo: { state: 'none' }, repoSeq: 2 });
+      const info = environmentStore.getSessionInfo('r-4');
+      expect(info?.repo).toEqual({ state: 'none' });
+      expect(info?.gitBranch).toBeUndefined();
+    });
+
+    it('drops a delivery older than the one held, cwd and all', () => {
+      environmentStore.setCwd('r-5', '/w/docs', { repo: docs, repoSeq: 5 });
+      environmentStore.setCwd('r-5', '/w/app', { repo: app, repoSeq: 4 });
+      expect(environmentStore.getSessionInfo('r-5')).toMatchObject({ cwd: '/w/docs', repo: docs, repoSeq: 5 });
+    });
+
+    it('accepts an equal sequence (a connect reply read after the completion it follows)', () => {
+      environmentStore.setCwd('r-6', '/w/app', { repo: app, repoSeq: 5 });
+      environmentStore.setCwd('r-6', '/w/docs', { repo: docs, repoSeq: 5 });
+      expect(environmentStore.getSessionInfo('r-6')?.repo).toEqual(docs);
+    });
+
+    it('a delivery with no sequence (an older daemon) applies and keeps the sequence held', () => {
+      environmentStore.setCwd('r-7', '/w/app', { repo: app, repoSeq: 5 });
+      environmentStore.setCwd('r-7', '/w/docs', { repo: docs });
+      expect(environmentStore.getSessionInfo('r-7')).toMatchObject({ cwd: '/w/docs', repo: docs, repoSeq: 5 });
+      // ...and a later stale numbered delivery is still refused against it.
+      environmentStore.setCwd('r-7', '/w/app', { repo: app, repoSeq: 4 });
+      expect(environmentStore.getSessionInfo('r-7')?.cwd).toBe('/w/docs');
+    });
+
+    it('a session-scoped environment:info keeps the identity it does not carry', () => {
+      environmentStore.setCwd('r-8', '/w/app', { repo: app, repoSeq: 2 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', sessionId: 'r-8' });
+      expect(environmentStore.getSessionInfo('r-8')).toMatchObject({ repo: app, repoSeq: 2 });
+    });
+
+    it('identities are per session', () => {
+      environmentStore.setCwd('r-9a', '/w/app', { repo: app, repoSeq: 1 });
+      environmentStore.setCwd('r-9b', '/w/docs', { repo: docs, repoSeq: 1 });
+      expect(environmentStore.getSessionInfo('r-9a')?.repo).toEqual(app);
+      expect(environmentStore.getSessionInfo('r-9b')?.repo).toEqual(docs);
     });
   });
 

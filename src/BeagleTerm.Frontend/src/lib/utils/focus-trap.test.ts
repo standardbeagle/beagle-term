@@ -90,3 +90,60 @@ describe('focusTrap', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 });
+
+describe('focusTrap gives focus back on close (spec v11 §3.6)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  function openDialog(fallback?: () => void) {
+    const dialog = document.createElement('div');
+    dialog.tabIndex = -1;
+    const btn = document.createElement('button');
+    dialog.appendChild(btn);
+    document.body.appendChild(dialog);
+    const action = focusTrap(dialog, { fallback });
+    btn.focus();
+    return {
+      close() {
+        action.destroy();
+        dialog.remove();
+      }
+    };
+  }
+
+  it('returns focus to the element that had it when the dialog opened', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const d = openDialog();
+    d.close();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('uses the fallback when the opener is gone', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const target = document.createElement('input');
+    document.body.appendChild(target);
+    const d = openDialog(() => target.focus());
+    opener.remove();
+    d.close();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(target);
+  });
+
+  it('leaves focus alone when the user had already moved it out of the dialog', async () => {
+    const opener = document.createElement('button');
+    const elsewhere = document.createElement('button');
+    document.body.append(opener, elsewhere);
+    opener.focus();
+    const d = openDialog();
+    elsewhere.focus();
+    d.close();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+});

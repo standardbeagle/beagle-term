@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -18,14 +19,15 @@
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
-  import ProcessTaskbar from '$lib/components/ProcessTaskbar.svelte';
+  import LinkMenu from '$lib/components/LinkMenu.svelte';
+  import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
   import AgentSummary from '$lib/components/AgentSummary.svelte';
-  import { buildGotoEntries, nextNeedingInput, type GotoState } from '$lib/utils/goto-entries';
-  import { gotoLookups } from '$lib/utils/goto-lookups';
+  import type { GotoState } from '$lib/utils/goto-entries';
+  import { inboxStore } from '$lib/stores/inbox.svelte';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -35,6 +37,7 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
@@ -74,7 +77,6 @@
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
-  import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import type {
     JobDiscoveredPayload,
     JobListPayload,
@@ -152,17 +154,15 @@
   let gotoStates = $state<GotoState[]>([]);
   let gotoQuery = $state('');
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
-  /** Straight to the next terminal that needs input, with no overlay; says so when nothing does. */
-  function jumpToBlocked() {
-    const desktop = desktopStore.activeDesktop;
-    const entries = buildGotoEntries(desktopStore.desktops, desktopStore.activeDesktopId, gotoLookups);
-    const target = nextNeedingInput(entries, desktop?.foregroundProcessId ?? null);
-    if (!target) {
-      notificationStore.showToast('Nothing else needs you', 'No other terminal is waiting for input.', 'info');
-      return;
+  /**
+   * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
+   * rail's pulse takes, so the shortcut, the pulse and the Inbox count cannot disagree.
+   */
+  async function jumpToBlocked() {
+    const went = await sidebarRef?.goNextNeeding();
+    if (went === false && inboxStore().eligible.length === 0) {
+      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you on the desktops open here.', 'info');
     }
-    desktopStore.setActiveDesktop(target.desktopId);
-    desktopStore.foregroundProcess(target.desktopId, target.processId);
   }
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
@@ -310,7 +310,7 @@
       case 'process:new': showConnectionPopup = true; break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
-      case 'goto:blocked': jumpToBlocked(); break;
+      case 'goto:blocked': void jumpToBlocked(); break;
       case 'shelf:jump':
         if (!terminalRef?.jumpToLive?.()) {
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
@@ -483,6 +483,8 @@
   });
 
   onMount(() => {
+    // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
+    setFocusTrapFallback(() => terminalRef?.focusInput());
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
@@ -535,6 +537,8 @@
       notify: (title, body, severity) => notificationStore.showToast(title, body, severity)
     });
     browserOpen.start();
+    // Every HTML link in the window: click, modifiers, middle click, right click, Menu key.
+    const uninstallLinks = installLinkHandling(document);
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -649,6 +653,7 @@
       document.removeEventListener('focusin', handleFocusIn);
       terminalAttention.stop();
       browserOpen.stop();
+      uninstallLinks();
       unsubs.forEach((u) => u());
       ptyStore.cleanup();
       desktopStore.cleanup();
@@ -672,6 +677,7 @@
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
+      onNewProcess={() => { showConnectionPopup = true; }}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
@@ -768,14 +774,9 @@
       </div>
     {/if}
   </div>
-  {#if desktopStore.activeDesktop}
-    <ProcessTaskbar
-      desktop={desktopStore.activeDesktop}
-      onForeground={handleProcessForeground}
-      onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
-      onNewProcess={() => { showConnectionPopup = true; }}
-    />
-  {/if}
+  <!-- No process taskbar: a desktop's processes are rows under it in the left rail (click to bring
+       one to the front; right-click for rename, dock, detach and close; "New Process…" is on the
+       desktop's menu), and the ones put away are cards on the dock. -->
   <!-- Every running transfer, whatever started it, with its progress and a Cancel. -->
   <TransfersTray />
   <StatusBar
@@ -909,6 +910,7 @@
     {/snippet}
   </StatusBar>
   <NotificationToast />
+  <LinkMenu />
   {#if showKeybindingsHelp}
     <KeybindingsHelp onClose={() => { showKeybindingsHelp = false; }} />
   {/if}
@@ -958,14 +960,16 @@
       onCancel={(rid) => authPromptStore.cancel(rid)}
     />
   {/if}
-  {#if serverReplacePromptStore.pending.length > 0}
+  <!-- §3.6: put off with Decide later / Esc, it leaves without refusing; never mounted behind
+       the password dialog, whose countdown and card keep running meanwhile. -->
+  {#if serverReplacePromptStore.pending.length > 0 && serverReplacePromptStore.dialogOpen && !authPromptStore.credential}
     <ConfirmReplaceServerDialog
       prompts={serverReplacePromptStore.pending}
       attachedTo={(key) => desktopsOnConnection(desktopStore.desktops, key)}
       onAnswer={(id, credential) => serverReplacePromptStore.answerOne(id, credential)}
       onAnswerAll={(credential) => serverReplacePromptStore.answerAll(credential)}
       onExpire={(id) => serverReplacePromptStore.dismissOne(id)}
-      onDismiss={() => serverReplacePromptStore.dismissAll()}
+      onPutOff={() => serverReplacePromptStore.putOff()}
     />
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->

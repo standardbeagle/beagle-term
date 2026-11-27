@@ -172,25 +172,59 @@ internal sealed class RemoteHostLayout
 
     private static string BracketDots(string value) => value.Replace(".", "[.]", StringComparison.Ordinal);
 
+    /// <summary>
+    /// The host's half of <see cref="SocketPathBuilder.Build"/> and <see cref="PathSettings"/>, in sh:
+    /// <list type="number">
+    /// <item>A runtime root from <c>BEAGLE_RUNTIME_DIR</c>, else the last <c>runtime =</c> line of
+    /// <c>${BEAGLE_PATHS_FILE:-~/.config/beagleterm/paths.conf}</c> — the host's own file, since the
+    /// daemon reads that one. Used as given, the instance one level down, never fallen back from.</item>
+    /// <item>Otherwise <c>$XDG_RUNTIME_DIR/beagle-term{suffix}</c>, else <c>${TMPDIR:-/tmp}/beagle-term-&lt;user&gt;{suffix}</c>
+    /// (the daemon's <c>Path.GetTempPath()</c> honours <c>TMPDIR</c>; this used to say <c>/tmp</c>).</item>
+    /// <item>The digest socket name, the compact instance directory, then the <c>bt-&lt;8 hex&gt;</c>
+    /// short folder, whose digest is over the HOST's user name and so is computed there with
+    /// <c>sha256sum</c> (coreutils, on every host this deploys to) — the only hashing the host does.</item>
+    /// </list>
+    /// </summary>
     private static string BuildSocketPathPrologue(string instance)
     {
         var suffix = SocketPathBuilder.InstanceSuffixFor(instance);
+        var compact = SocketPathBuilder.CompactInstanceSuffixFor(instance);
         var shortName = SocketPathBuilder.ShortSocketName(SocketName);
         var max = SocketPathBuilder.MaxSocketPathBytes;
+        var runtimeVar = PathSettings.InfoFor(PathSetting.Runtime).Variable;
+        var fits = $"[ ${{#SOCK}} -le {max} ]";
 
-        var prologue =
-            $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{suffix}}}\"; " +
-            $"_BD=\"${{_BD:-/tmp/beagle-term-$(id -un){suffix}}}\"; " +
+        // Configured root: default instance in the root itself, a named one in <root>/<name>.
+        var configured =
+            $"_BD=\"$_RT{(suffix.Length == 0 ? "" : "/" + suffix[1..])}\"; " +
             $"SOCK=\"$_BD/{SocketName}.sock\"; " +
-            $"[ ${{#SOCK}} -le {max} ] || SOCK=\"$_BD/{shortName}.sock\"";
+            $"{fits} || SOCK=\"$_BD/{shortName}.sock\"" +
+            (suffix.Length == 0 ? "" :
+                $"; {fits} || {{ _BD=\"$_RT/{compact[1..]}\"; SOCK=\"$_BD/{shortName}.sock\"; }}");
 
-        if (suffix.Length == 0) return prologue;
-
-        var compact = SocketPathBuilder.CompactInstanceSuffixFor(instance);
-        return prologue + "; " +
-            $"[ ${{#SOCK}} -le {max} ] || {{ " +
-            $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{compact}}}\"; " +
-            $"_BD=\"${{_BD:-/tmp/beagle-term-$(id -un){compact}}}\"; " +
+        var defaults =
+            "_T=\"${TMPDIR:-/tmp}\"; _T=\"${_T%/}\"; " +
+            $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{suffix}}}\"; " +
+            $"_BD=\"${{_BD:-$_T/beagle-term-$(id -un){suffix}}}\"; " +
+            $"SOCK=\"$_BD/{SocketName}.sock\"; " +
+            $"{fits} || SOCK=\"$_BD/{shortName}.sock\"" +
+            (suffix.Length == 0 ? "" :
+                $"; {fits} || {{ " +
+                $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{compact}}}\"; " +
+                $"_BD=\"${{_BD:-$_T/beagle-term-$(id -un){compact}}}\"; " +
+                $"SOCK=\"$_BD/{shortName}.sock\"; }}") +
+            $"; {fits} || {{ " +
+            "_P=\"${XDG_RUNTIME_DIR:-$_T}\"; " +
+            $"_BD=\"$_P/bt-$(printf '%s' \"$(id -un){suffix}\" | sha256sum | cut -c1-8)\"; " +
             $"SOCK=\"$_BD/{shortName}.sock\"; }}";
+
+        return
+            $"_RT=\"${{{runtimeVar}:-}}\"; " +
+            $"_PF=\"${{{PathSettings.FileVariable}:-$HOME/.config/beagleterm/{PathSettings.FileName}}}\"; " +
+            "[ -n \"$_RT\" ] || [ ! -r \"$_PF\" ] || " +
+            "_RT=$(sed -n 's/^[[:space:]]*runtime[[:space:]]*=[[:space:]]*//p' \"$_PF\" | tail -n 1 | " +
+            "sed 's/[[:space:]]*$//; s/^\"\\(.*\\)\"$/\\1/'); " +
+            "case \"$_RT\" in \"~\") _RT=\"$HOME\" ;; \"~/\"*) _RT=\"$HOME/${_RT#\\~/}\" ;; /*) ;; *) _RT= ;; esac; " +
+            $"if [ -n \"$_RT\" ]; then {configured}; else {defaults}; fi";
     }
 }

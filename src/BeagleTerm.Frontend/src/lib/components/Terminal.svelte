@@ -1,5 +1,7 @@
 <script lang="ts">
   import { frontKindOf } from '$lib/utils/placeholder';
+  import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
+  import { hasLivePty } from '$lib/stores/desktop-executions';
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -26,7 +28,7 @@
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
+  import { parseAiCommand, classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
@@ -223,34 +225,7 @@ import type { Execution } from '$lib/types';
 
     switch (cmd) {
       case '/help': {
-        const helpText = [
-          'Commands:',
-          '  /x [cmd]        Open shell (PTY) session',
-          '  /tile [cmd]     Open a command in its own tab (survives reload)',
-          '  /claude [prompt] Open Claude CLI chat',
-          '  /pilot [prompt]  Open Copilot chat',
-          '  /edit <file>    Edit file in terminal editor',
-          '  /view <file>    View file inline (text, image, media, PDF)',
-          '  /db <file>      Browse a SQLite database (read-only)',
-          '  /ssh <host>     SSH into remote host',
-          '  /docker <ctr>   Exec into Docker container',
-          '  /browser <url>  Open a web page in a panel (localhost dev servers work)',
-          '  /wsl [distro]   Open WSL session',
-          '  /workspace <uri> Connect to workspace',
-          '  /sessions       List PTY sessions',
-          '  /attach <id>    Reattach to session',
-          '  /detach         Detach current session',
-          '  /bg             Background current session',
-          '  /fg <id>        Foreground a session',
-          '  /kill <id>      Kill a session',
-          '  /rename <name>  Rename current session',
-          '  /download <path> Download file from remote',
-          '  /upload [path]  Upload a file to the remote (no path: choose files in a dialog)',
-          '  /sync up [dir]  Upload a local folder to the remote CWD (no path: choose folders)',
-          '  /summarize <text> Summarize text using AI',
-          '  /doctor         Run connection diagnostics',
-          '  /help           Show this help',
-        ].join('\n');
+        const helpText = slashHelpText();
         desktopStore.addSystemInfo(command, helpText);
         return true;
       }
@@ -1167,6 +1142,54 @@ import type { Execution } from '$lib/types';
       tick().then(() => { ptyRefreshToken++; });
     }
     lastForeground = fg;
+  });
+
+  // Full screen is a view of a block on screen. When its process leaves the front the block is
+  // parked (display:none), and a full-screen id left behind kept the command bar hidden over a
+  // transcript that had no terminal in it.
+  $effect(() => {
+    const id = fullscreenExecutionId;
+    if (id === null) return;
+    if (!renderedExecutions.some((r) => r.execution.id === id && !r.parked)) {
+      untrack(() => { fullscreenExecutionId = null; });
+    }
+  });
+
+  // A terminal process brought up from the dock fills the area (pty-fill-request.svelte.ts): its
+  // live terminal goes full screen once it is mounted in front.
+  //
+  // "Not mounted yet" is not "has no terminal". After a reload a docked terminal's block arrives
+  // only once its session is re-attached, which can be seconds after the card is clicked; the
+  // request used to be dropped on the first look, so the terminal came up as a 300px inline block
+  // and filled only on a second activation. So the request waits while its process stays in
+  // front, and is dropped when the process leaves the front or after FILL_WAIT_MS — a process
+  // with no live terminal (it exited) must not go full screen later out of nowhere.
+  const FILL_WAIT_MS = 15_000;
+  /** The request whose process has been in front at least once (plain: compared, never rendered). */
+  let fillSeenInFront: typeof ptyFillRequest.current = null;
+  $effect(() => {
+    const req = ptyFillRequest.current;
+    if (!req || !desktopId || req.desktopId !== desktopId) return;
+    const live = renderedExecutions.filter(
+      (r) => r.processId === req.processId && !r.parked && hasLivePty(r.execution));
+    if (live.length === 0) {
+      // The foreground switch lands in the same flush as the request, so look once it has.
+      if (foregroundId !== req.processId) {
+        if (fillSeenInFront === req) untrack(() => ptyFillRequest.settle(req));
+        return;
+      }
+      fillSeenInFront = req;
+      const timer = setTimeout(() => ptyFillRequest.settle(req), FILL_WAIT_MS);
+      return () => clearTimeout(timer);
+    }
+    const target = live[live.length - 1].execution.id;
+    untrack(() => {
+      ptyFillRequest.settle(req);
+      if (fullscreenExecutionId !== target) {
+        fullscreenExecutionId = target;
+        ptyRefreshToken++;
+      }
+    });
   });
 
   function handlePtyFocus(executionId: string) {

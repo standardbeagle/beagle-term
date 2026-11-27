@@ -90,7 +90,7 @@ export interface Interruption {
    * `process:attach`, a pty-space one takes `pty:foreground`. Absent, the marker falls back to
    * the `process.*` path, which is what every pre-existing reporter used.
    */
-  retry?: () => void;
+  retry?: () => void | Promise<unknown>;
   /**
    * Retires the record behind one session when the user dismisses it. Optional: a reporter with
    * nothing persisted (a live process held by another window) has nothing to retire, and passing
@@ -123,6 +123,22 @@ export interface Interruption {
  * only reader shows the most recent losses. Oldest are dropped first.
  */
 const MAX_INTERRUPTIONS = 50;
+
+/**
+ * Quiet recovery for an `unverified` casualty whose reporter opted in (`recoverQuietly`).
+ *
+ * Most "could not verify" moments are a blip: a bridge drops and comes back, an attach lands
+ * while the host is still restarting its daemon. A marker, a toast and a frozen pane for each of
+ * those trains the user to ignore them, and the Retry the marker offered would have worked a
+ * second later anyway. So the store makes those retries itself first, spaced by these delays —
+ * each waits for the previous attempt to settle, so two attaches never race — and the casualty
+ * becomes visible only once every attempt has failed.
+ *
+ * Recovery is still on EVIDENCE: a retry resolving proves nothing. Only the reporter's own
+ * `clearSession` (output came back, the attach was answered) or a dismissal ends the window
+ * early. An entry never cleared surfaces exactly as an immediate report would have.
+ */
+export const QUIET_RETRY_DELAYS_MS: readonly number[] = [750, 2_500, 6_000];
 
 const REASON_TEXT: Record<InterruptionReason, string> = {
   'daemon-restarted': 'the session daemon restarted',
@@ -164,10 +180,70 @@ export function describeLostSession(reason: InterruptionReason, detail?: string)
   return `session lost: ${REASON_TEXT[reason]}${suffix}`;
 }
 
+/** What a reporter hands {@link interruptions.report}. */
+export interface ReportInput {
+  sessionManagerId: string;
+  sessionIds: string[];
+  reason: InterruptionReason;
+  what?: string;
+  holderClientId?: string;
+  detail?: string;
+  retry?: () => void | Promise<unknown>;
+  retire?: (sessionId: string) => void;
+  ownerProcessId?: string;
+  restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
+  /**
+   * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
+   * for `unverified` with a retry: every other reason is a verdict, not a blip.
+   */
+  recoverQuietly?: boolean;
+  /**
+   * Called when the casualty becomes visible — at once, or after quiet recovery failed — so the
+   * reporter paints its own half (a frozen pane, a failed tab) with the marker, never during a
+   * window that may still recover.
+   */
+  onSurface?: () => void;
+}
+
 function createInterruptionStore() {
   let interruptions = $state<Interruption[]>([]);
   /** Session ids currently marked lost, so a pane can ask about itself in O(1). */
   let lostSessions = $state<Map<string, InterruptionReason>>(new Map());
+
+  interface QuietEntry { input: ReportInput; cancelled: boolean }
+  /** Casualties being recovered quietly, keyed like the dedupe (reason + owner + sessions). */
+  const quiet = new Map<string, QuietEntry>();
+  const quietKey = (i: { reason: InterruptionReason; ownerProcessId?: string; sessionIds: string[] }) =>
+    `${i.reason}|${i.ownerProcessId ?? ''}|${[...i.sessionIds].sort().join(',')}`;
+
+  async function recoverQuietly(key: string, entry: QuietEntry) {
+    for (const delay of QUIET_RETRY_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (entry.cancelled) return;
+      try {
+        await entry.input.retry?.();
+      } catch {
+        // A thrown retry is a failed attempt like any other: the next one, or the marker, follows.
+      }
+      if (entry.cancelled) return;
+    }
+    quiet.delete(key);
+    store.report({ ...entry.input, recoverQuietly: false });
+    // Surfaced from a timer, outside any Svelte event: paint now (flush-sync rule).
+    flushSync();
+  }
+
+  /** Drops a session from every quiet recovery; one left holding nothing is cancelled. */
+  function settleQuiet(sessionId: string) {
+    for (const [key, entry] of quiet) {
+      if (!entry.input.sessionIds.includes(sessionId)) continue;
+      entry.input = { ...entry.input, sessionIds: entry.input.sessionIds.filter((s) => s !== sessionId) };
+      if (entry.input.sessionIds.length === 0) {
+        entry.cancelled = true;
+        quiet.delete(key);
+      }
+    }
+  }
 
   /** Appends within the bound. Shared by every reporter so the cap has one implementation. */
   function append(entry: Interruption) {
@@ -177,7 +253,7 @@ function createInterruptionStore() {
       : appended;
   }
 
-  return {
+  const store = {
     get interruptions() {
       return interruptions;
     },
@@ -219,19 +295,24 @@ function createInterruptionStore() {
      * Records an interruption. A report with no sessions is dropped: an interruption nobody
      * noticed is not worth a banner, and an empty one would still render "0 sessions".
      */
-    report(input: {
-      sessionManagerId: string;
-      sessionIds: string[];
-      reason: InterruptionReason;
-      what?: string;
-      holderClientId?: string;
-      detail?: string;
-      retry?: () => void;
-      retire?: (sessionId: string) => void;
-      ownerProcessId?: string;
-      restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
-    }) {
+    report(input: ReportInput) {
       if (input.sessionIds.length === 0) return;
+
+      if (input.recoverQuietly && input.retry && input.reason === 'unverified') {
+        const key = quietKey(input);
+        // Already on screen: a repeat is an ordinary deduped report, not a new blip.
+        const visible = interruptions.some((i) => quietKey(i) === key);
+        if (!visible) {
+          const pending = quiet.get(key);
+          // A repeat while recovering (a failed attempt re-reports) refreshes the closures and
+          // keeps the schedule: restarting it would let a flapping link stay hidden forever.
+          if (pending) { pending.input = { ...input, sessionIds: pending.input.sessionIds }; return; }
+          const entry: QuietEntry = { input: { ...input, sessionIds: [...input.sessionIds] }, cancelled: false };
+          quiet.set(key, entry);
+          void recoverQuietly(key, entry);
+          return;
+        }
+      }
 
       const entry: Interruption = {
         id: crypto.randomUUID(),
@@ -271,10 +352,12 @@ function createInterruptionStore() {
         // this interruption reported once, and repeating the toast on every retry is noise, not
         // news.
         interruptions = interruptions.map((i, idx) => (idx === existingIndex ? entry : i));
+        input.onSurface?.();
         return;
       }
 
       append(entry);
+      input.onSurface?.();
 
       // The banner rides the app's existing notification surface rather than a parallel one, so
       // it lands where the user already looks for things that went wrong. `warning`, not `error`:
@@ -366,6 +449,7 @@ function createInterruptionStore() {
      * goes with it — its banner would say "0 sessions".
      */
     dismissSession(sessionId: string) {
+      settleQuiet(sessionId);
       const entry = interruptions.find((i) => i.sessionIds.includes(sessionId));
       entry?.retire?.(sessionId);
       interruptions = interruptions
@@ -388,18 +472,41 @@ function createInterruptionStore() {
      * Not called on dismissal — hiding the banner does not bring the session back.
      */
     clearSession(sessionId: string) {
+      settleQuiet(sessionId);
       if (!lostSessions.has(sessionId)) return;
       const next = new Map(lostSessions);
       next.delete(sessionId);
       lostSessions = next;
     },
 
+    /** True while this session is being recovered quietly — no marker yet, and maybe never. */
+    isRecovering(sessionId: string): boolean {
+      for (const entry of quiet.values()) if (entry.input.sessionIds.includes(sessionId)) return true;
+      return false;
+    },
+
+    /**
+     * Test seam: ends every quiet window now, as if each attempt had failed — for tests about
+     * what a SURFACED casualty does, which would otherwise have to drive the retries' deadlines.
+     */
+    endQuietRecovery() {
+      const pending = [...quiet.values()];
+      quiet.clear();
+      for (const entry of pending) {
+        entry.cancelled = true;
+        store.report({ ...entry.input, recoverQuietly: false });
+      }
+    },
+
     /** Test seam. */
     reset() {
+      for (const entry of quiet.values()) entry.cancelled = true;
+      quiet.clear();
       interruptions = [];
       lostSessions = new Map();
     }
   };
+  return store;
 }
 
 export const interruptions = createInterruptionStore();

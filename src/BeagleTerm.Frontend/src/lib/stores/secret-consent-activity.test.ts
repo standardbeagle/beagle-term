@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { consentHolds, syncConsentHolds, consentEvidence } from './secret-consent-activity';
 
-const q = (connectionKey: string, names = ['A']) => ({ correlationId: connectionKey, connectionKey, names, timeoutMs: 1, deadline: 1 });
+const q = (connectionKey: string, names = ['A']) => ({ correlationId: connectionKey, connectionKey, names, kind: 'lend' as const, replacing: [], timeoutMs: 1, deadline: 1 });
 
 describe('consent holds (SPEC §6.2)', () => {
   const procs = [

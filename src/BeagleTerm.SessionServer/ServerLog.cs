@@ -129,13 +129,7 @@ internal static class ServerLog
     /// touching the static state.
     /// </summary>
     internal static string ResolveLogPath(string? overridePath, string? instanceName, string homeDirectory)
-    {
-        if (!string.IsNullOrWhiteSpace(overridePath))
-            return Path.GetFullPath(overridePath.Trim());
-
-        return Path.Combine(homeDirectory, BeagleTermPaths.ServerDirNameFor(instanceName),
-            BeagleTermPaths.ServerLogFileName);
-    }
+        => BeagleTermPaths.ServerLogPathFor(overridePath, instanceName, homeDirectory, PathSettings.Current);
 
     /// <summary>
     /// Moves <paramref name="path"/> to <c>path.1</c> (replacing an existing backup) once it has

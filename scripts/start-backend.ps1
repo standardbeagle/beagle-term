@@ -168,5 +168,5 @@ if ($NoWatch) {
     dotnet run --project src/BeagleTerm/BeagleTerm.csproj -p:SkipFrontend=true --no-restore -- --dev-server --port $Port
 } else {
     Write-Host "Starting backend (watch mode) on port $Port..." -ForegroundColor Cyan
-    dotnet watch run --non-interactive --project src/BeagleTerm/BeagleTerm.csproj -p:SkipFrontend=true --no-restore -- --dev-server --port $Port
+    dotnet watch run --non-interactive --project src/BeagleTerm/BeagleTerm.csproj --property:SkipFrontend=true --no-restore -- --dev-server --port $Port
 }

@@ -7,7 +7,7 @@
 <script lang="ts">
   import { preferences } from '$lib/stores/preferences.svelte';
   import {
-    enumLabel, groupPreferences, matchesPreferenceQuery, parsePreferenceInput,
+    enumLabel, groupPreferences, listedPreferences, matchesPreferenceQuery, parsePreferenceInput,
     type PreferenceSchema, type PreferenceValue
   } from '$lib/preferences/schema';
 
@@ -22,7 +22,7 @@
   const SEGMENTED_MAX = 5;
 
   const groups = $derived(groupPreferences(
-    preferences.schemas.filter((s) => matchesPreferenceQuery(s, query, preferences.isModified(s.id)))
+    listedPreferences(preferences.schemas).filter((s) => matchesPreferenceQuery(s, query, preferences.isModified(s.id)))
   ));
 
   /** Text typed into a number/string field that the schema refused, per setting. */
@@ -74,7 +74,7 @@
     bind:value={query}
   />
 
-  {#if preferences.schemas.length === 0}
+  {#if listedPreferences(preferences.schemas).length === 0}
     <div class="pref-empty">No command or widget has contributed settings yet.</div>
   {:else if groups.length === 0}
     <div class="pref-empty">No settings match “{query}”.</div>

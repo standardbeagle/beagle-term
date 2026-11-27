@@ -252,4 +252,29 @@ describe('serverReplacePromptStore', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
   });
+
+  describe('putting the dialog off (spec v11 §3.6)', () => {
+    beforeEach(() => {
+      serverReplacePromptStore.reset();
+      mockSend.mockClear();
+    });
+
+    it('Decide later closes the dialog without refusing, and Show dialog brings it back', () => {
+      serverReplacePromptStore.request({ requestId: 'q1', connectionKey: 'u@staging:22' });
+      expect(serverReplacePromptStore.dialogOpen).toBe(true);
+      serverReplacePromptStore.putOff();
+      expect(serverReplacePromptStore.dialogOpen).toBe(false);
+      expect(serverReplacePromptStore.pending).toHaveLength(1);
+      expect(mockSend).not.toHaveBeenCalled();
+      serverReplacePromptStore.showDialog();
+      expect(serverReplacePromptStore.dialogOpen).toBe(true);
+    });
+
+    it('a new question reopens a put-off dialog', () => {
+      serverReplacePromptStore.request({ requestId: 'q1', connectionKey: 'a' });
+      serverReplacePromptStore.putOff();
+      serverReplacePromptStore.request({ requestId: 'q2', connectionKey: 'b' });
+      expect(serverReplacePromptStore.dialogOpen).toBe(true);
+    });
+  });
 });

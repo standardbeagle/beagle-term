@@ -440,7 +440,7 @@ Rules:
 |---|---|---|---|
 | Agent chat | `agent:<threadKey>` (3.7) | blocked; or a turn ends unwatched; or working | by state |
 | Task | `task:<taskId>` | its worker is blocked, working, or ended unwatched; worktree missing | by state |
-| Terminal work (inline PTY, command turn ≥ 5s) | its durable work key: `pty:<daemonProcessId>` or `cmd:<processId>:<executionId>` (2.5) | blocked on input; working ≥ 5s; ended unwatched | by state |
+| Terminal work (inline PTY, command turn ≥ 5s) | its durable work key: `pty:<daemonProcessId>` or `cmd:<processId>:<executionId>` (2.5) | blocked on input; working ≥ 5s; a live PTY (or PTY tile) the daemon cannot classify — a dev server, `htop` — is Working as **running** until it exits, a shell idle at its prompt is not; ended unwatched | by state |
 | Credential prompt | `auth:<requestId>` | `authPromptStore` | Needs you |
 | Replace-server question | `replace:<requestId>` (has a deadline) | `serverReplacePromptStore` | Needs you |
 | Held elsewhere | `held:<sessionId>` | `interruptions` | Needs you |

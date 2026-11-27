@@ -70,7 +70,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
         ?? throw new InvalidOperationException(
             "Porta.Pty.PtyExitedEventArgs(int) not found — the library's exit event args changed shape.");
 
-    private static PtyExitedEventArgs MakeExitedArgs(int exitCode)
+    internal static PtyExitedEventArgs MakeExitedArgs(int exitCode)
         => (PtyExitedEventArgs)ExitedArgsCtor.Invoke([exitCode]);
 
     public static PipeProcessConnection Spawn(

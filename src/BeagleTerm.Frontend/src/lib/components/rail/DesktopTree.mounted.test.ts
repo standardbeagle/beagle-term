@@ -287,3 +287,52 @@ describe('the rail keys (spec §5.1)', () => {
     expect(document.activeElement).toBe(row('desktop:dB'));
   });
 });
+
+describe('processes are managed from their rows (no process taskbar)', () => {
+  const procRow = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="process-row"][data-process-id="${id}"]`)!;
+
+  it('marks each process row with its process and the one in front', async () => {
+    railStore.setExpanded('dA', true);
+    await render();
+    expect(procRow('pA1').dataset.processType).toBe('powershell');
+    expect(procRow('pA1').hasAttribute('data-foreground')).toBe(true);
+    expect(procRow('pA2').hasAttribute('data-foreground')).toBe(false);
+    expect(host!.querySelector('.children[data-active]')?.getAttribute('data-desktop-id')).toBe('dA');
+  });
+
+  it('right-click opens the process menu; Rename edits the title in place', async () => {
+    railStore.setExpanded('dA', true);
+    const onMenu = vi.fn();
+    await render({ onMenu });
+    procRow('pA2').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }));
+    await settle();
+    expect(onMenu).toHaveBeenCalledTimes(1);
+    const [x, y, items] = onMenu.mock.calls[0] as [number, number, { label: string; action: () => void }[]];
+    expect([x, y]).toEqual([5, 6]);
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Close']);
+
+    items[0].action();
+    await settle();
+    const input = procRow('pA2').querySelector<HTMLInputElement>('input.rename-input')!;
+    expect(input).toBeTruthy();
+    input.value = 'tail';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(desktopStore.desktops.find((d) => d.id === 'dA')?.processes.find((p) => p.id === 'pA2')?.name).toBe('tail');
+    expect(procRow('pA2').querySelector('input.rename-input')).toBeNull();
+  });
+
+  it('middle-click closes the process, as a tab\'s did', async () => {
+    railStore.setExpanded('dA', true);
+    const kill = vi.spyOn(desktopStore, 'killProcess').mockImplementation(() => {});
+    try {
+      await render();
+      procRow('pA2').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+      await settle();
+      expect(kill).toHaveBeenCalledWith('dA', 'pA2');
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});

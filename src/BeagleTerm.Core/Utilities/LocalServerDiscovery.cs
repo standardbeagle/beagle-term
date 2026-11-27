@@ -241,17 +241,36 @@ public static class LocalServerDiscovery
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var settings = PathSettings.Current;
         var current = Path.GetDirectoryName(FilePath);
         if (!string.IsNullOrEmpty(current) && seen.Add(current))
             yield return current;
+        // Where an earlier daemon of THIS instance may have bound when its path was built under
+        // other conditions (a shorter TEMP then, the short-folder fallback now, or the reverse).
+        foreach (var dir in SocketPathBuilder.CandidateDirectories(settings))
+            if (seen.Add(dir))
+                yield return dir;
 
         if (!allInstances) yield break;
+
+        // A configured runtime root holds the default instance's files itself and each named
+        // instance's one level down.
+        if (BeagleTermPaths.RuntimeRoot(settings) is { } root && Directory.Exists(root))
+        {
+            if (seen.Add(root)) yield return root;
+            string[] named;
+            try { named = Directory.GetDirectories(root); }
+            catch { named = []; }
+            foreach (var dir in named)
+                if (seen.Add(dir))
+                    yield return dir;
+        }
 
         var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         if (!string.IsNullOrEmpty(xdg) && Directory.Exists(xdg))
         {
             string[] xdgDirs;
-            try { xdgDirs = Directory.GetDirectories(xdg, "beagle-term*"); }
+            try { xdgDirs = [..Directory.GetDirectories(xdg, "beagle-term*"), ..Directory.GetDirectories(xdg, "bt-*")]; }
             catch { xdgDirs = []; }
 
             foreach (var dir in xdgDirs)
@@ -260,7 +279,14 @@ public static class LocalServerDiscovery
         }
 
         string[] siblings;
-        try { siblings = Directory.GetDirectories(Path.GetTempPath(), "beagle-term-*"); }
+        try
+        {
+            siblings = [
+                ..Directory.GetDirectories(Path.GetTempPath(), "beagle-term-*"),
+                // The short-folder fallback (SocketPathBuilder.ShortFolderName).
+                ..Directory.GetDirectories(Path.GetTempPath(), "bt-*"),
+            ];
+        }
         catch { yield break; }
 
         foreach (var dir in siblings)

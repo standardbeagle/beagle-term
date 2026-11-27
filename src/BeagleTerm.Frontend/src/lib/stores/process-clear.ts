@@ -1,6 +1,6 @@
 /**
  * The one "clear what is already gone" action for a desktop process, shared by the dock card, the
- * process taskbar and the pane of the process itself — so the three never disagree about what can
+ * left rail's process menu and the pane of the process itself — so the three never disagree about what can
  * be cleared or what clearing does.
  *
  * Never a stop. A process that exited, or a tile whose own terminal a daemon restart took, is

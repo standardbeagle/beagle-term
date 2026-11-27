@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -42,6 +44,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// Set once by <see cref="SessionServer.EnableSpareHosts"/>, before the server accepts.
     /// </summary>
     internal SpareHostPool<SpareHost>? SpareHosts { get; set; }
+
+    /// <summary>
+    /// Repository identities by directory (B1): read from files, 60s TTL, re-read after a
+    /// <c>git</c> command. Settable so a test can hand it a fake clock or resolver.
+    /// </summary>
+    internal RepoIdentityCache Repos { get; set; } = new();
 
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
@@ -214,6 +222,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 sessionManagerId = existing.Id,
                 cwd = existing.Cwd,
+                repo = RepoOf(existing, out var existingRepoSeq),
+                repoSeq = existingRepoSeq,
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
@@ -389,6 +399,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             sessionManagerId = sessionId,
             cwd = sm.Cwd,
+            repo = RepoOf(sm, out var repoSeq),
+            repoSeq,
             env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
             shell = info.PsVersion,
             warning,
@@ -836,6 +848,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             sessionManagerId = sm.Id,
             sessionKey,
             cwd = sm.Cwd,
+            repo = RepoOf(sm, out var repoSeq),
+            repoSeq,
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
@@ -871,12 +885,19 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// Whoever claims <see cref="SmExecutionRecord.TrySettle"/> first reports; everyone after is a
     /// no-op. Never throws: a completion that cannot be written must not fault a drain loop.
     /// </summary>
-    private static async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
+    private async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
         string executionId, int exitCode, string? error = null, bool cancelled = false,
-        bool abandoned = false)
+        bool abandoned = false, bool refreshRepo = false)
     {
         try
         {
+            // The repository the session now stands in (B1), read BEFORE the report lock: it is
+            // file I/O, and the lock is what output reports from the pipeline wait on. The cwd is
+            // read once so the identity and the reported cwd describe the same directory, and the
+            // sequence is taken before the read so a slower read cannot carry a later number.
+            var cwd = sm.Cwd;
+            var repoSeq = sm.NextRepoSeq();
+            var repo = ReadRepo(cwd, refreshRepo);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.
@@ -885,6 +906,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             if (!record.TrySettle(() =>
                 {
                     var console = sm.Console;
+                    error = Secrets.SecretText.RedactOrNull(error);
                     if (error is not null) console.AppendError(error, executionId);
                     console.AppendComplete(exitCode, executionId);
 
@@ -901,7 +923,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                         sessionId = record.SessionId,
                         executionId,
                         exitCode,
-                        cwd = sm.Cwd,
+                        cwd,
+                        // Additive (B1): what repository `cwd` is in, and the session's command
+                        // sequence, so a client drops a delivery older than the one it holds.
+                        repo,
+                        repoSeq,
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
                         abandoned
@@ -920,7 +946,34 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>
+    /// The identity of the manager's current directory, with the sequence it is delivered under.
+    /// Never throws: a read that fails is <c>error</c>, which says "unknown", never a guess.
+    /// </summary>
+    private RepoIdentity RepoOf(SessionManagerInstance sm, out long repoSeq)
+    {
+        var cwd = sm.Cwd;
+        repoSeq = sm.RepoSeq;
+        return ReadRepo(cwd, refresh: false);
+    }
+
+    private RepoIdentity ReadRepo(string? cwd, bool refresh)
+    {
+        try { return Repos.Get(cwd, refresh); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"repo identity read for a session cwd failed: {ex.GetType().Name}");
+            return RepoIdentity.Failed;
+        }
+    }
+
     /// <summary>Drops an execution from the registry once nothing will report on it again.</summary>
+    /// <summary>
+    /// Registers a command's terminal as a process (<see cref="ProcessRpcHandler.AdoptCommandTerminal"/>); set by the
+    /// server. Null: no terminal is ever offered and programs run on pipes.
+    /// </summary>
+    internal Func<SessionManagerInstance, CommandTerminal, string, string?>? AdoptCommandTerminal { get; set; }
+
     private void Forget(string executionId, SmExecutionRecord record)
     {
         _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
@@ -970,6 +1023,20 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
                     console.AppendCommand(Secrets.SecretText.Redact(command), executionId);
+
+                    // A program of this command that needs a terminal gets one, shown inline in the command's block
+                    // (sm.terminal); the command's end closes it.
+                    using var terminalScope = sm.HostTerminal.Begin(executionId, terminal =>
+                    {
+                        if (AdoptCommandTerminal?.Invoke(sm, terminal, command) is not { } processId) return null;
+                        _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.terminal", new
+                        {
+                            sessionId,
+                            executionId,
+                            processId
+                        }));
+                        return processId;
+                    });
 
                     // Output after the execution has been settled (abandoned by the cancel
                     // watchdog) is dropped: the client has closed that block, and the transcript
@@ -1024,7 +1091,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // report its actual code, while a successful cmdlet still reports 0. Read before
                 // anything else can run on the runspace: the queue runs the next command only
                 // after this returns.
-                await SettleAsync(sm, record, executionId, sm.LastExitCode);
+                // A `git` command may have switched branch, added a remote, made a worktree:
+                // the cached identity for this directory is not to be trusted after it.
+                await SettleAsync(sm, record, executionId, sm.LastExitCode,
+                    refreshRepo: RepoIdentityCache.IsGitCommand(command));
             }
             catch (OperationCanceledException)
             {

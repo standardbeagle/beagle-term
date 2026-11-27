@@ -122,7 +122,7 @@ test('a finished block keeps its exit-status bars when its process is switched a
   await expect(ok).toHaveCount(1);
 
   // A second process on this desktop becomes the foreground; the first one's blocks unmount.
-  const processTabs = page.locator('.process-tab');
+  const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
   const before = Math.max(1, await processTabs.count());
   await textarea(page).focus(); // the exited terminal would swallow the chord
   await page.keyboard.press('Shift+Alt+N');

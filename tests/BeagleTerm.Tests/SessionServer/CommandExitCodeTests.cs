@@ -28,8 +28,12 @@ namespace BeagleTerm.Tests.Sessions;
 public class CommandExitCodeTests
 {
     /// <summary>A native/external command that exits with the given code (sets $LASTEXITCODE).</summary>
+    /// <remarks>
+    /// <c>/bin/sh</c>, not <c>sh</c>: in a ps-bash runspace <c>sh</c> is an alias of its own Invoke-BashBash, so a bare
+    /// <c>sh</c> runs no native program at all (see SessionEnvironmentContractTests).
+    /// </remarks>
     private static string FailingNativeCommand(int code) =>
-        OperatingSystem.IsWindows() ? $"cmd /c exit {code}" : $"sh -c \"exit {code}\"";
+        OperatingSystem.IsWindows() ? $"cmd /c exit {code}" : $"/bin/sh -c \"exit {code}\"";
 
     // ---- Bug #1: real exit code, not hardcoded 0 ---------------------------
 

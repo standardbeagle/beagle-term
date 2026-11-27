@@ -170,6 +170,18 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public int LastExitCode { get; private set; }
 
+    private long _repoSeq;
+
+    /// <summary>
+    /// The session's command sequence as the repository identity (B1) is delivered under it: one
+    /// more for every completion reported, read as-is by a connect reply. A client keeps the
+    /// identity with the highest number it has seen, so a late delivery cannot overwrite a newer one.
+    /// </summary>
+    public long RepoSeq => Interlocked.Read(ref _repoSeq);
+
+    /// <summary>Takes the next <see cref="RepoSeq"/> for a completion report.</summary>
+    public long NextRepoSeq() => Interlocked.Increment(ref _repoSeq);
+
     public SessionManagerInstance(string sessionId, string clientId,
         ConnectionKind connectionKind = ConnectionKind.Local, string? connectionUri = null,
         string? defaultPsBashRc = null, SpareHost? spare = null)
@@ -253,6 +265,9 @@ internal sealed class SessionManagerInstance : IDisposable
         var consoleMs = Split();
 
         JobNotificationWiring.Wire(this, _jobEventSubscriptions);
+
+        // Programs that need a terminal run on one this session opens per command (SessionHostTerminal).
+        PsBash.Core.HostTerminal.Register(_host.GetRunspace(), HostTerminal);
 
         ServerLog.Log(
             $"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} constructed in " +
@@ -1332,6 +1347,44 @@ internal sealed class SessionManagerInstance : IDisposable
     /// session owns, in either id-space (<c>process.spawn</c> and <c>session.create</c>).
     /// </summary>
     internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay() => _env.SnapshotOverlay();
+
+    /// <summary>The terminal this session's programs run on while a command needs one (ps-bash's host terminal).</summary>
+    internal SessionHostTerminal HostTerminal { get; } = new();
+
+    /// <summary>
+    /// Publishes <paramref name="terminal"/> - a command's terminal (<see cref="SessionHostTerminal"/>) - as a PTY process
+    /// of this session, already reading: its programs must never block on a full terminal because no client has attached
+    /// yet, and a client that attaches is painted the current screen. Null when the session is stopping.
+    /// </summary>
+    internal ManagedProcess? AdoptCommandTerminal(CommandTerminal terminal, string command,
+        Action<string, string, int>? onExited)
+    {
+        var processId = Guid.NewGuid().ToString("N");
+        var (cols, rows) = HostTerminal.InitialSize;
+        var model = new ProcessModel
+        {
+            Id = processId,
+            SessionManagerId = Id,
+            Pid = terminal.Pid,
+            Kind = ProcessKind.Pty,
+            Command = command,
+            Name = command.Split(' ', 2)[0],
+            Cols = cols,
+            Rows = rows,
+            StartedAt = DateTime.UtcNow
+        };
+        var managed = new ManagedProcess(model, terminal, onExited, hasScreen: true);
+        lock (_processAdmission)
+        {
+            if (_stopping || Volatile.Read(ref _disposed) != 0 || !_processes.TryAdd(processId, managed))
+            {
+                managed.Dispose();
+                return null;
+            }
+        }
+        managed.AttachAndStartReading(null);
+        return managed;
+    }
 
     // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
     // pipeline, right after the user command, into a global that survives the execution engine's

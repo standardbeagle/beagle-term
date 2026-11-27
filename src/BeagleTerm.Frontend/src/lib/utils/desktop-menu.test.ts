@@ -55,6 +55,15 @@ describe('buildDesktopMenu', () => {
     expect(items?.map((i) => i.label)).toEqual(SIX);
   });
 
+  it('leads with New Process… when it can start one, and starts it on this desktop', () => {
+    const r = recorder();
+    const calls: unknown[][] = [];
+    const items = buildDesktopMenu(facts(), { ...r.acts, newProcess: (id) => { calls.push(['newProcess', id]); } });
+    expect(items?.map((i) => i.label)).toEqual(['New Process…', ...SIX]);
+    item(items, 'New Process…').action();
+    expect(calls).toEqual([['newProcess', 'b']]);
+  });
+
   it('appends Attach Session while a session manager is connected, then Disconnect for each remote host (§4.2)', () => {
     const items = buildDesktopMenu(
       facts({

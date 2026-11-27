@@ -217,6 +217,37 @@ describe('sm:* execution pipeline handlers', () => {
     }
   });
 
+  it('sm:terminal shows the command\'s terminal inline, attached to the daemon process', () => {
+    const executionId = 'exec-term';
+    wireExecution(executionId);
+    const adopt = vi.spyOn(processStore, 'adoptProcess');
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'before', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    emit('sm:terminal', { sessionId: 'sm-1', executionId, processId: 'term-proc-1' });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId)!;
+    // In order with the command's own output, and attached: the daemon already runs its programs on it.
+    expect(exec.outputs.map((o) => o.type)).toEqual(['text', 'pty']);
+    expect(exec.outputs[1]).toMatchObject({ type: 'pty', attachSessionId: 'term-proc-1', sessionManagerId: 'sm-1' });
+    // Input, resize and kill route to the command's session manager, not the default one.
+    expect(adopt).toHaveBeenCalledWith('term-proc-1', 'sm-1', 'Get-Process');
+    adopt.mockRestore();
+  });
+
+  it('sm:terminal for a block not mapped yet is held, not applied', () => {
+    const executionId = 'exec-term-unknown';
+    // Never mapped and never started: held, not applied, and nothing spawned or adopted.
+    const adopt = vi.spyOn(processStore, 'adoptProcess');
+    emit('sm:terminal', { sessionId: 'sm-1', executionId, processId: 'term-proc-2' });
+    pumpAnimationFrame();
+    expect(adopt).not.toHaveBeenCalled();
+    adopt.mockRestore();
+  });
+
   it('sm:complete marks execution as done with exit code', () => {
     const executionId = 'exec-3';
     wireExecution(executionId);

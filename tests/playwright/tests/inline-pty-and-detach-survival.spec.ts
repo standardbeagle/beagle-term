@@ -30,7 +30,7 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
-const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 
 /**
  * Add a second process to the ACTIVE desktop (not a second desktop) — the same path
@@ -74,7 +74,7 @@ test('inline PTY survives switching PowerShell tabs within the same desktop', as
   // A second PowerShell process on the SAME desktop takes the foreground.
   await addSecondProcess(page);
   const count = await processTabs(page).count();
-  await expect(processTabs(page).nth(count - 1)).toHaveClass(/active/);
+  await expect(processTabs(page).nth(count - 1)).toHaveClass(/foreground/);
 
   // Back to the first process tab: the terminal must come back with its buffer intact.
   await processTabs(page).nth(ownTab).click();

@@ -24,6 +24,8 @@ import type {
   TasksCell
 } from '$lib/stores/rail-cells';
 import type { DesktopCloseSummary } from '$lib/stores/desktop-shared';
+import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
+import { STALL_AFTER_MS } from './activity-state';
 
 // --- State -------------------------------------------------------------------------------------
 
@@ -424,12 +426,14 @@ export const CHILD_LIMIT = 10;
 /**
  * §4.1: more than ten children shows the first ten in position order, plus any blocked or failed
  * child beyond them (appended in position order), then "+ n more". Never re-sorted by state.
+ * A desktop process is never folded away either: the rail is where processes are switched (there
+ * is no taskbar), so one hidden behind "+ n more" could not be reached in one click.
  */
 export function visibleChildren(nodes: readonly RailNode[], limit = CHILD_LIMIT): { shown: RailNode[]; hidden: number } {
   if (nodes.length <= limit) return { shown: [...nodes], hidden: 0 };
   const shown = nodes.slice(0, limit);
   for (const n of nodes.slice(limit)) {
-    if (isBlockedNode(n) || n.status === 'needs' || n.status === 'failed' || n.status === 'lost') shown.push(n);
+    if (n.kind === 'process' || isBlockedNode(n) || n.status === 'needs' || n.status === 'failed' || n.status === 'lost') shown.push(n);
   }
   return { shown, hidden: nodes.length - shown.length };
 }
@@ -464,6 +468,59 @@ export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
 export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
   return a.total === b.total && a.needs === b.needs && a.working === b.working
     && a.failed === b.failed && a.disconnected === b.disconnected && a.unverified === b.unverified;
+}
+
+/**
+ * A leaf's orb (§7.5), one map for every surface that draws a leaf's state: the rail row, the
+ * Inbox, the filter results. Failed and lost share the filled square with ×, as the desktop tile
+ * already drew them (`failed / lost` rank together, §2.4); lost was a ring + slash on the row and
+ * in the Inbox, so a lost leaf disagreed with its own tile. A quiet leaf has none.
+ */
+export const LEAF_ORB: Record<LeafStatus, OrbState | null> = {
+  needs: 'needs',
+  working: 'working',
+  quiet: null,
+  done: 'done',
+  failed: 'fail',
+  exited: 'exit',
+  lost: 'fail',
+  disconnected: 'off',
+  unverified: 'unv'
+};
+
+/** The tone a leaf's state word takes, wherever it is written (rail row, Inbox meta line). */
+export const LEAF_TONE: Partial<Record<LeafStatus, 'needs' | 'err' | 'warn' | 'ok'>> = {
+  needs: 'needs',
+  failed: 'err',
+  lost: 'err',
+  disconnected: 'warn',
+  unverified: 'warn',
+  done: 'ok'
+};
+
+/**
+ * Stalled is not a status (§2.4): a working leaf whose last output is older than
+ * `STALL_AFTER_MS` is drawn stalled, by the same rule and threshold the tab ring and the chat ring
+ * use (`resolveActivityState`). A leaf with no output time is not called stalled — there is no
+ * evidence either way, and a command turn's output is not timed. The status itself, and so the
+ * Working section and every count, stay as they are.
+ */
+export function isStalled(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): boolean {
+  return status === 'working' && typeof lastOutputAt === 'number' && now - lastOutputAt > STALL_AFTER_MS;
+}
+
+/** The state word a stalled leaf says instead of "working": the activity vocabulary's own label. */
+export const STALLED_WORD = 'no output for a while';
+
+/** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
+export function liveLeafOrb(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): OrbState | null {
+  return isStalled(status, lastOutputAt, now) ? 'stalled' : LEAF_ORB[status];
+}
+
+/** Why a lost leaf is lost, said after the state word on every surface ("lost · daemon restarted", §4.1). */
+export function lostReason(n: Pick<RailNode, 'status' | 'interruption' | 'facts'>): string | null {
+  if (n.status !== 'lost') return null;
+  return (n.interruption ?? n.facts.interruption) === 'daemon-restarted' ? 'daemon restarted' : null;
 }
 
 /** The state word a not-quiet child leads its meta line with (§7.4). */

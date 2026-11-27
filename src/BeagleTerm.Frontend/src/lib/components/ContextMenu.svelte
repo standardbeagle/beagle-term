@@ -3,6 +3,10 @@
     label: string;
     action: () => void;
     disabled?: boolean;
+    /** Shown on hover (the whole text when the label is shortened). */
+    title?: string;
+    /** The action opens the next menu itself, so choosing it must not close the menu stack. */
+    keepOpen?: boolean;
   }
 
   interface Props {
@@ -10,11 +14,13 @@
     x: number;
     y: number;
     onClose: () => void;
+    /** The menu's accessible name. */
+    label?: string;
   }
 
   import { placeMenu } from '$lib/utils/menu-placement';
 
-  let { items, x, y, onClose }: Props = $props();
+  let { items, x, y, onClose, label }: Props = $props();
 
   let menuRef: HTMLDivElement | undefined = $state();
   /** Null until the menu is measured; drawn hidden at the click point for that one frame. */
@@ -31,17 +37,56 @@
     });
   });
 
+  // Keyboard first: the first item takes focus as the menu opens, so a menu opened with the Menu key
+  // (or any gesture) is usable without a pointer. Arrow keys, Home and End move between items.
+  $effect(() => {
+    if (!menuRef || !placed) return;
+    enabledButtons()[0]?.focus({ preventScroll: true });
+  });
+
+  function enabledButtons(): HTMLButtonElement[] {
+    return menuRef ? Array.from(menuRef.querySelectorAll<HTMLButtonElement>('button.context-menu-item:not(:disabled)')) : [];
+  }
+
+  function moveFocus(step: number | 'first' | 'last') {
+    const buttons = enabledButtons();
+    if (buttons.length === 0) return;
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = step === 'first' ? 0 : step === 'last' ? buttons.length - 1
+      : (at < 0 ? (step > 0 ? 0 : buttons.length - 1) : (at + step + buttons.length) % buttons.length);
+    buttons[next].focus();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
+    switch (e.key) {
+      case 'Escape':
+      case 'Tab':
+        e.preventDefault();
+        onClose();
+        return;
+      case 'ArrowDown':
+        e.preventDefault();
+        moveFocus(1);
+        return;
+      case 'ArrowUp':
+        e.preventDefault();
+        moveFocus(-1);
+        return;
+      case 'Home':
+        e.preventDefault();
+        moveFocus('first');
+        return;
+      case 'End':
+        e.preventDefault();
+        moveFocus('last');
+        return;
     }
   }
 
   function handleClick(item: ContextMenuItem) {
     if (!item.disabled) {
       item.action();
-      onClose();
+      if (!item.keepOpen) onClose();
     }
   }
 </script>
@@ -51,6 +96,9 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="context-menu"
+    role="menu"
+    tabindex="-1"
+    aria-label={label}
     bind:this={menuRef}
     style:left="{placed?.left ?? x}px"
     style:top="{placed?.top ?? y}px"
@@ -61,6 +109,8 @@
     {#each items as item}
       <button
         class="context-menu-item"
+        role="menuitem"
+        title={item.title}
         class:disabled={item.disabled}
         onclick={() => handleClick(item)}
         disabled={item.disabled}
@@ -103,7 +153,8 @@
     white-space: nowrap;
   }
 
-  .context-menu-item:hover:not(:disabled) {
+  .context-menu-item:hover:not(:disabled),
+  .context-menu-item:focus-visible {
     background: var(--bg-hover, var(--bg-tertiary));
   }
 

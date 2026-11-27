@@ -166,9 +166,10 @@ public sealed class SocketPathBuilderTests : IDisposable
         _tempDirs.Add(Path.Combine(Path.GetTempPath(), new string('d', 60)));
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", deep);
 
-        var ex = Assert.Throws<IOException>(() => SocketPathBuilder.Build("session-server"));
+        var ex = Assert.Throws<SocketPathTooLongException>(() => SocketPathBuilder.Build("session-server"));
 
         Assert.Contains("too long", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("XDG_RUNTIME_DIR", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("BEAGLE_RUNTIME_DIR", ex.Message, StringComparison.Ordinal);
+        Assert.False(ex.Configured);
     }
 }

@@ -136,6 +136,26 @@ func TestDiscoverDaemonPrefersTheEnvironment(t *testing.T) {
 	}
 }
 
+// A terminal's own daemon (BEAGLE_DAEMON_SOCKET, set by the daemon that started it) outranks a
+// discovery file naming another daemon, and its key is read from beside its socket.
+func TestDiscoverDaemonEnvironmentSocketReadsTheKeyBesideIt(t *testing.T) {
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	t.Setenv("BEAGLETERM_INSTANCE", "")
+	t.Setenv("BEAGLE_DAEMON_KEY", "")
+	dir := filepath.Join(runtime, "beagle-term")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "local-server.info"), []byte(filepath.Join(dir, "local-server.sock")+"\n1\n2"), 0o600)
+	sock := filepath.Join(dir, "session-server.sock")
+	os.WriteFile(sock+".key", []byte("daemon-key\n"), 0o600)
+	t.Setenv("BEAGLE_DAEMON_SOCKET", sock)
+
+	ep, err := DiscoverDaemon()
+	if err != nil || ep.SocketPath != sock || ep.AuthKey != "daemon-key" {
+		t.Fatalf("got %+v, %v", ep, err)
+	}
+}
+
 func TestDiscoverDaemonReadsTheDiscoveryFileAndKey(t *testing.T) {
 	runtime := t.TempDir()
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
@@ -182,7 +202,13 @@ func TestNamedInstanceUsesItsOwnDirectory(t *testing.T) {
 
 func TestDiscoverDaemonFindsAHostDaemonByItsWellKnownSocket(t *testing.T) {
 	// A WSL/SSH host's daemon runs --daemon: a session-server socket and key, no local-server.info.
-	runtime := t.TempDir()
+	// A short directory, as a real runtime dir is: t.TempDir() is too long for a socket path, and
+	// the daemon (and so discovery) refuses one that does not fit.
+	runtime, err := os.MkdirTemp("", "bt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtime) })
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("BEAGLETERM_INSTANCE", "")
@@ -190,8 +216,9 @@ func TestDiscoverDaemonFindsAHostDaemonByItsWellKnownSocket(t *testing.T) {
 	dir := filepath.Join(runtime, "beagle-term")
 	os.MkdirAll(dir, 0o700)
 	sock := filepath.Join(dir, "session-server.sock")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
+	l, lerr := net.Listen("unix", sock)
+	if lerr != nil {
+		err = lerr
 		t.Skipf("unix sockets unavailable: %v", err)
 	}
 	defer l.Close()

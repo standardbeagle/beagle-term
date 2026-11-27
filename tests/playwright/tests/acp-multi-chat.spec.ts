@@ -32,7 +32,7 @@ test.describe.configure({ mode: 'serial' });
 
 // The taskbar and the dock show the ACTIVE desktop, so neither needs desktop scoping.
 const agentTabs = (p: Page): Locator =>
-  p.locator('.process-taskbar [data-testid="process-tab"][data-process-type="agent"]');
+  p.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
 const agentCards = (p: Page): Locator =>
   sidebar(p).locator('[data-testid="dock-card"][data-process-type="agent"]');
 // Every chat on screen sits in an agent host (the main pane, or one side of a split).
@@ -104,7 +104,7 @@ test.describe('two /acp chats on one desktop', () => {
 
     try {
       await waitForSession(page, '/?auto-session');
-      const shellTab = page.locator('.process-taskbar [data-testid="process-tab"][data-process-type="powershell"]');
+      const shellTab = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="powershell"]');
 
       // ── Chat A: a process in front, covering the shell like a tile would ──────────────
       await openAcp(page);

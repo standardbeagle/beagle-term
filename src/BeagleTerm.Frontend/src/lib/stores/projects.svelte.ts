@@ -1,0 +1,241 @@
+/**
+ * The Projects lens's store (spec v11 §6, phase 3): binds each rail node to a host, a path and the
+ * repository identity the daemon read (B1), and regroups them with `buildProjects`. Holds the pins.
+ *
+ * Membership (§6.2):
+ * - a shell — its session manager's CURRENT identity (moves after a command completes);
+ * - a PTY tile — its launch cwd (`startCwd`), never moves;
+ * - an inline terminal — its owner shell's identity (turns carry no cwd of their own);
+ * - an agent — its launch cwd (B2, `agentLaunchOf`), never moves;
+ * - a task — `task.target.repoPath`; a widget panel — its bound `repoPath`.
+ *
+ * Only a shell's identity is delivered directly. A launch path is resolved against the identities
+ * the daemon has delivered for ANY session on that host (the longest root containing the path),
+ * remembered so a shell that has since `cd`'d away still vouches for where it was. Nothing it has
+ * not been told is guessed: an unmatched path is "Unknown repository".
+ */
+import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
+import { taskStore } from './tasks.svelte';
+import { widgetPanelStore } from './widget-panels.svelte';
+import { agentLaunchOf } from './agent-attachment';
+import { railGraph } from './rail.svelte';
+import { send } from './messages';
+import { loadUiPrefs } from './ui-prefs';
+import { buildProjects, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
+import type { RailNode } from '$lib/utils/rail-nodes';
+import type { RepoIdentity } from '$lib/types';
+
+export const PREF_KEY_PROJECT_PINS = 'rail.projectPins';
+
+/** `host|path`, with the host's absence spelled `local`. */
+const hostPath = (host: string | null | undefined, path: string) => `${host || 'local'}|${path}`;
+
+function normalizePath(p: string): string {
+  return p.length > 1 ? p.replace(/[\\/]+$/, '') : p;
+}
+
+function within(path: string, root: string): boolean {
+  if (path === root) return true;
+  const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
+  return path.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+function createProjectsStore() {
+  /** host|root → identity, from every delivery seen. Plain: written by the derivation that reads it. */
+  const known = new Map<string, { host: string; root: string; repo: RepoIdentity }>();
+
+  let pins = $state<ProjectPin[]>([]);
+  /** Project, checkout and folder rows the user folded. Open by default: the lens is for reading. */
+  let folded = $state<Set<string>>(new Set());
+  let pinsLoaded = false;
+  let loading: Promise<void> | null = null;
+
+  function learn(host: string | null | undefined, repo: RepoIdentity | undefined) {
+    if (!repo || repo.state !== 'repo' || !repo.root) return;
+    const root = normalizePath(repo.root);
+    known.set(hostPath(host, root), { host: host || 'local', root, repo });
+  }
+
+  function resolvePath(host: string | null | undefined, path: string | null | undefined): RepoIdentity | undefined {
+    if (!path) return undefined;
+    const p = normalizePath(path);
+    const h = host || 'local';
+    let best: { root: string; repo: RepoIdentity } | undefined;
+    for (const k of known.values()) {
+      if (k.host !== h || !within(p, k.root)) continue;
+      if (!best || k.root.length > best.root.length) best = k;
+    }
+    return best?.repo;
+  }
+
+  function membersOf(): ProjectMember[] {
+    const graph = railGraph();
+    // Learn from every live manager first, so launch paths resolve in this same pass.
+    for (const sm of sessionManagerStore.sessionManagers.values()) learn(sm.connectionKey, sm.repo);
+    // And from every terminal the daemon placed at its spawn: a tile in a repository no shell has
+    // visited is otherwise "Unknown repository", and so is every other terminal under that root.
+    for (const d of desktopStore.desktops) {
+      const procs = new Map(d.processes.map((p) => [p.id, p]));
+      for (const node of graph.nodesOf(d.id))
+        if (node.kind === 'process' && node.tile) learn(node.hostKey, procs.get(node.processId)?.startRepo);
+    }
+
+    const out: ProjectMember[] = [];
+    for (const d of desktopStore.desktops) {
+      const procs = new Map(d.processes.map((p) => [p.id, p]));
+      const shellBinding = (processId: string | null | undefined) => {
+        const proc = processId ? procs.get(processId) : undefined;
+        const sm = proc?.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+        return sm ? { host: sm.connectionKey ?? null, path: sm.cwd || null, repo: sm.repo } : undefined;
+      };
+      const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined) =>
+        out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name });
+
+      for (const node of graph.nodesOf(d.id)) {
+        switch (node.kind) {
+          case 'process': {
+            const proc = procs.get(node.processId);
+            if (node.tile) {
+              const path = proc?.startCwd ?? proc?.source?.cwd ?? null;
+              add(node, node.hostKey, path, proc?.startRepo ?? resolvePath(node.hostKey, path));
+            } else {
+              const b = shellBinding(node.processId);
+              add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
+            }
+            break;
+          }
+          case 'terminal': {
+            const b = shellBinding(node.ownerProcessId);
+            add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
+            break;
+          }
+          case 'agent': {
+            const sessionId = node.threadKey.slice(node.threadKey.indexOf(':') + 1);
+            const launch = agentLaunchOf(sessionId);
+            const host = launch?.hostKey ?? node.hostKey;
+            const path = launch?.launchCwd ?? null;
+            add(node, host, path, resolvePath(host, path));
+            break;
+          }
+          case 'task': {
+            const task = taskStore.tasksFor(d.id).find((t) => t.id === node.taskId);
+            const path = task?.target.repoPath ?? null;
+            add(node, node.hostKey, path, resolvePath(node.hostKey, path));
+            break;
+          }
+          case 'panel':
+            add(node, node.hostKey, node.repoPath, resolvePath(node.hostKey, node.repoPath));
+            break;
+        }
+      }
+
+      // Widget panels are Projects-only (§2.5): a binding to a repository, shown as a panel row.
+      for (const panel of widgetPanelStore.panelsFor(d.id)) {
+        const sm = sessionManagerStore.getSessionManager(panel.target.sessionManagerId);
+        const host = sm?.connectionKey ?? shellBinding(panel.ownerProcessId)?.host ?? null;
+        const node = {
+          kind: 'panel',
+          key: `panel:${panel.id}`,
+          desktopId: d.id,
+          hostKey: host,
+          hostLabel: null,
+          title: panel.kind.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(),
+          detail: 'panel',
+          status: 'quiet',
+          facts: {},
+          project: { repoPath: panel.target.repoPath },
+          activate: { to: 'process', desktopId: d.id, processId: panel.ownerProcessId ?? '' },
+          panelId: panel.id,
+          repoPath: panel.target.repoPath
+        } as RailNode;
+        add(node, host, panel.target.repoPath, resolvePath(host, panel.target.repoPath));
+      }
+    }
+    return out;
+  }
+
+  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins));
+
+  function persist() {
+    if (pinsLoaded) send('ui:pref:set', { key: PREF_KEY_PROJECT_PINS, value: JSON.stringify(pins) });
+  }
+
+  return {
+    get view(): ProjectsView {
+      return view;
+    },
+    get pins(): readonly ProjectPin[] {
+      return pins;
+    },
+    /** Loads the pins once per page. Pins made before the load answers are kept and merged. */
+    load(signal: AbortSignal): Promise<void> {
+      loading ??= loadUiPrefs([PREF_KEY_PROJECT_PINS], (_k, value) => {
+        let stored: ProjectPin[] = [];
+        try {
+          const parsed = value ? JSON.parse(value) : [];
+          if (Array.isArray(parsed)) stored = parsed.filter((p) => p && typeof p.projectKey === 'string' && typeof p.path === 'string');
+        } catch {
+          stored = [];
+        }
+        const mine = new Set(pins.map((p) => p.projectKey));
+        pins = [...pins, ...stored.filter((p) => !mine.has(p.projectKey))];
+      }, { signal, label: 'projects' }).then((complete) => {
+        pinsLoaded = complete;
+        if (complete && pins.length > 0) persist();
+        if (!complete) loading = null;
+      });
+      return loading;
+    },
+    /** "Pin project": a repository the user wants listed even with nothing running in it. */
+    pinRepo(repo: RepoIdentity, hostKey: string | null, hostLabel: string | null, uri?: string): boolean {
+      const projectKey = projectKeyOf(repo, hostKey);
+      if (!projectKey || pins.some((p) => p.projectKey === projectKey)) return false;
+      pins = [...pins, {
+        projectKey, name: projectNameOf(repo), hostKey, hostLabel,
+        ...(uri ? { uri } : {}), path: repo.root ?? repo.mainRoot ?? '', verified: true
+      }];
+      persist();
+      return true;
+    },
+    unpin(projectKey: string): void {
+      const next = pins.filter((p) => p.projectKey !== projectKey);
+      if (next.length === pins.length) return;
+      pins = next;
+      persist();
+    },
+    /** For a path not yet read as a repository: what the daemon has said about it, if anything. */
+    identityOf(hostKey: string | null, path: string): RepoIdentity | undefined {
+      return resolvePath(hostKey, path);
+    },
+    isFolded(key: string): boolean {
+      return folded.has(key);
+    },
+    setFolded(key: string, value: boolean): void {
+      if (folded.has(key) === value) return;
+      const next = new Set(folded);
+      if (value) next.add(key);
+      else next.delete(key);
+      folded = next;
+    },
+    /** Test seam. */
+    reset() {
+      known.clear();
+      folded = new Set();
+      pins = [];
+      pinsLoaded = false;
+      loading = null;
+    }
+  };
+}
+
+let store: ReturnType<typeof createProjectsStore> | null = null;
+
+/** The app's Projects store, created on first use (after the rail graph it reads). */
+export function projectsStore(): ReturnType<typeof createProjectsStore> {
+  if (!store) {
+    railGraph();
+    store = createProjectsStore();
+  }
+  return store;
+}

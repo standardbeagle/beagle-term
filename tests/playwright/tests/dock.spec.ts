@@ -26,7 +26,7 @@ async function addSecondProcess(page: Page): Promise<number> {
   // Count first and assert a RELATIVE increase. resetAppState prunes extra desktops but not
   // extra processes within one, so a desktop carries processes over from earlier tests —
   // asserting an absolute count of 2 passes only for whichever test happens to run first.
-  const before = await page.locator('.process-taskbar .process-tab').count();
+  const before = await page.locator('.children[data-active] [data-testid="process-row"]').count();
 
   await page.locator('.status-bar .new-session-btn').click();
 
@@ -45,7 +45,7 @@ async function addSecondProcess(page: Page): Promise<number> {
   // `before` is 0 when the taskbar was hidden (it only renders past one process), so the
   // first added process takes the desktop to two.
   const expected = Math.max(before + 1, 2);
-  await expect(page.locator('.process-taskbar .process-tab')).toHaveCount(expected, {
+  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(expected, {
     timeout: 30_000
   });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
@@ -75,7 +75,7 @@ async function emptyDock(page: Page): Promise<void> {
 
 /** Dock (or restore) the Nth taskbar process through its context menu. */
 async function contextMenuAction(page: Page, nth: number, label: RegExp): Promise<void> {
-  await page.locator('.process-taskbar .process-tab').nth(nth).click({ button: 'right' });
+  await page.locator('.children[data-active] [data-testid="process-row"]').nth(nth).click({ button: 'right' });
   const menu = page.locator('.context-menu');
   await expect(menu).toBeVisible({ timeout: 3_000 });
   await menu.locator('.context-menu-item', { hasText: label }).click();
@@ -127,13 +127,13 @@ test.describe('Process docking', () => {
     );
 
     const active = await page
-      .locator('.process-taskbar .process-tab')
-      .evaluateAll((els) => els.findIndex((e) => e.className.includes('active')));
+      .locator('.children[data-active] [data-testid="process-row"]')
+      .evaluateAll((els) => els.findIndex((e) => e.hasAttribute('data-foreground')));
     await contextMenuAction(page, Math.max(active, 0), /Dock to right rail/);
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
 
     // Still in the taskbar: docking hides it from the desktop, it does not end it.
-    await expect(page.locator('.process-taskbar .process-tab')).toHaveCount(processCount);
+    await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(processCount);
 
     await dockCards(page).first().locator('.dock-restore').click();
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });

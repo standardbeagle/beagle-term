@@ -30,6 +30,9 @@ export interface PtyUnverifiedPayload {
   reason: string;
 }
 
+/** The transport's words for a session another client took (`WorkspacePtyTransport`). */
+const DISPLACED = /taken over/i;
+
 export function createPtyUnverified(ctx: DesktopContext) {
   /**
    * Only the sessions THIS module froze. Thawing anything else would resurrect a process that a
@@ -90,16 +93,21 @@ export function createPtyUnverified(ctx: DesktopContext) {
     if (frozen.has(sessionId)) return;
     frozen.add(sessionId);
 
-    // flushSync: mutated from a WebSocket `on()` handler, outside Svelte's own event flow, so
-    // the frozen pane paints now rather than at the user's next click
-    // (`.claude/rules/flush-sync`).
-    flushSync(() => {
-      ctx.updateProcess(match.desktopId, match.proc.id, (p) => ({
+    // The pane only LOOKS frozen once the casualty is shown: most of these recover on the first
+    // quiet retry, and a pane that flashed "Unverified" for a second each time was the noise.
+    const paintFrozen = () => {
+      if (!frozen.has(sessionId)) return;
+      const current = find(sessionId);
+      if (!current) return;
+      ctx.updateProcess(current.desktopId, current.proc.id, (p) => ({
         ...p,
         state: 'detached',
         connectionStatus: 'Unverified — could not confirm this session is still attached'
       }));
-    });
+      // Mutated from a WebSocket handler or a timer, outside Svelte's event flow: paint now
+      // (`.claude/rules/flush-sync` — bare call after the write, so it also holds in tests).
+      flushSync();
+    };
 
     interruptions.report({
       sessionManagerId: match.proc.sessionManagerId ?? '',
@@ -110,9 +118,12 @@ export function createPtyUnverified(ctx: DesktopContext) {
       // No `retire`. The record is NOT proof of death — the session may well be running — and
       // retiring it would be exactly the `desktop:forgetAttachment` this whole path exists to
       // avoid. Dismiss hides the marker; the layout record survives the reload.
-      // `void`: the marker's Retry button is fire-and-forget, and `retry` settles the request
-      // itself — an unhandled rejection here would be a second, useless failure path.
-      retry: () => void retry(sessionId)
+      // `retry` never rejects (`tryRequest` settles to an outcome), so the marker can fire and
+      // forget it while the quiet recovery awaits it.
+      retry: () => retry(sessionId),
+      // A displaced session is a verdict, not a blip: retrying would only be refused again.
+      recoverQuietly: !DISPLACED.test(reason),
+      onSurface: paintFrozen
     });
   }
 
@@ -121,14 +132,13 @@ export function createPtyUnverified(ctx: DesktopContext) {
     if (!frozen.delete(sessionId)) return;
     const match = find(sessionId);
     if (match) {
-      // flushSync: same WebSocket-handler rule as freeze().
-      flushSync(() => {
-        ctx.updateProcess(match.desktopId, match.proc.id, (p) => ({
-          ...p,
-          state: p.state === 'detached' ? 'running' : p.state,
-          connectionStatus: undefined
-        }));
-      });
+      ctx.updateProcess(match.desktopId, match.proc.id, (p) => ({
+        ...p,
+        state: p.state === 'detached' ? 'running' : p.state,
+        connectionStatus: undefined
+      }));
+      // Same rule as paintFrozen.
+      flushSync();
     }
     interruptions.clearSession(sessionId);
   }

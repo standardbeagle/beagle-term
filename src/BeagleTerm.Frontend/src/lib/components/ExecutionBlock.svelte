@@ -181,6 +181,7 @@
   class:fullscreen={isFullscreen}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
+  data-session-manager-id={execution.sessionManagerId || undefined}
 >
   <!--
     The header is the block's keyboard handle: Terminal.svelte moves focus between headers

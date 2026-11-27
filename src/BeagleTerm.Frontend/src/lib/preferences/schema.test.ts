@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  decodePreference, encodePreference, groupPreferences, matchesPreferenceQuery, parsePreferenceInput,
+  decodePreference, encodePreference, groupPreferences, listedPreferences, matchesPreferenceQuery, parsePreferenceInput,
   validatePreference, type EnumPreferenceSchema, type NumberPreferenceSchema, type PreferenceSchema
 } from './schema';
 
@@ -87,5 +87,16 @@ describe('groupPreferences', () => {
     const groups = groupPreferences([count, view, late, flag, text]);
     expect(groups.map((g) => g.section)).toEqual(['File listing (ls)', 'X']);
     expect(groups[1].items.map((s) => s.title)).toEqual(['Count', 'Flag', 'Text', 'Aardvark']);
+  });
+});
+
+describe('listedPreferences', () => {
+  it('leaves out a setting another Settings page draws itself, so it is never shown twice', () => {
+    const base = { title: 't', description: 'd', section: 'S', type: 'boolean' as const, default: false };
+    const listed = listedPreferences([
+      { ...base, id: 'a.one' },
+      { ...base, id: 'b.two', shownOn: 'general' }
+    ]);
+    expect(listed.map((s) => s.id)).toEqual(['a.one']);
   });
 });

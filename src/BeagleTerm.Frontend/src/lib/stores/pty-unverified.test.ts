@@ -110,6 +110,7 @@ describe('pty:unverified', () => {
 
   it('freezes the pane and reports an interruption without removing anything', () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'reconnect exhausted' });
+    interruptions.endQuietRecovery();
 
     // The tile is still there — this is the whole point.
     const proc = ptyProcess();
@@ -131,6 +132,7 @@ describe('pty:unverified', () => {
 
   it('never forgets the layout record or synthesizes an exit', () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
 
     expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     expect(sent('pty:close')).toHaveLength(0);
@@ -145,8 +147,34 @@ describe('pty:unverified', () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
 
     expect(interruptions.interruptions.filter((i) => i.reason === 'unverified')).toHaveLength(1);
+  });
+
+  it('a blip never shows: the pane stays live and unmarked while it recovers, and after', () => {
+    emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+
+    // Inside the quiet window: nothing painted, nothing marked.
+    expect(ptyProcess()!.state).toBe('running');
+    expect(interruptions.reasonFor('p-top')).toBeUndefined();
+    expect(interruptions.isRecovering('p-top')).toBe(true);
+
+    // The session answers (a quiet retry's reattach, or output) — the window closes unseen.
+    emit('pty:output', { sessionId: 'p-top', data: 'x' });
+    interruptions.endQuietRecovery();
+
+    expect(interruptions.isRecovering('p-top')).toBe(false);
+    expect(interruptions.reasonFor('p-top')).toBeUndefined();
+    expect(ptyProcess()!.state).toBe('running');
+    expect(desktopStore.isSessionUnverified('p-top')).toBe(false);
+  });
+
+  it('a displaced session is shown at once — retrying it would only be refused again', () => {
+    emit('pty:unverified', { sessionId: 'p-top', reason: 'Another client has taken over this session' });
+
+    expect(interruptions.reasonFor('p-top')).toBe('unverified');
+    expect(ptyProcess()!.state).toBe('detached');
   });
 
   it('ignores a session no desktop is bound to', () => {
@@ -171,6 +199,7 @@ describe('pty:unverified', () => {
 
   it('retry re-issues the ATTACH for that session, correlated, and nothing else', () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
     mockSend.mockClear();
 
     interruptions.entryFor('p-top')!.retry!();
@@ -189,6 +218,7 @@ describe('pty:unverified', () => {
 
   it('thaws only when pty:reattached answers the request', async () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
     mockSend.mockClear();
 
     interruptions.entryFor('p-top')!.retry!();
@@ -204,6 +234,7 @@ describe('pty:unverified', () => {
 
   it('stays frozen when the reattach is refused — a refusal is not proof of anything', async () => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
     mockSend.mockClear();
 
     interruptions.entryFor('p-top')!.retry!();
@@ -227,6 +258,7 @@ describe('pty:unverified', () => {
     ['pty:created', { sessionId: 'p-top', command: 'top', processId: 'proc-pty' }],
   ])('clears the marker when %s proves the session is reachable', (type, payload) => {
     emit('pty:unverified', { sessionId: 'p-top', reason: 'attach refused' });
+    interruptions.endQuietRecovery();
     expect(desktopStore.isSessionUnverified('p-top')).toBe(true);
 
     emit(type, payload);

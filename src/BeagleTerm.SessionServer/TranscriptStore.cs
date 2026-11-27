@@ -173,12 +173,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     public static TranscriptStore? OpenDefault()
     {
-        var configured = Environment.GetEnvironmentVariable(DirectoryEnvVar);
-        if (string.Equals(configured?.Trim(), DisabledValue, StringComparison.OrdinalIgnoreCase))
-            return null;
-        var root = !string.IsNullOrWhiteSpace(configured)
-            ? configured
-            : Path.Combine(BeagleTermPaths.DataDirectory, "transcripts");
+        // BEAGLE_TRANSCRIPT_DIR (exact, "off"), the 'transcripts' path setting, else the data dir.
+        var root = BeagleTermPaths.TranscriptDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current);
+        if (root is null) return null;
         try
         {
             return new TranscriptStore(root);

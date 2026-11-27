@@ -51,6 +51,19 @@ Without `--secret` it answers github.com with GITHUB_TOKEN or GH_TOKEN and gitla
 GITLAB_TOKEN; for any other host it says nothing and git falls through to its prompt. Both refuse to
 print to a terminal: never run them by hand.
 
+## Moving a key into BeagleTerm (only when the user asks)
+
+    devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+    beaglectl secret set OPENAI_API_KEY --from-env OPENAI_API_KEY --description "evals"
+    pass show deploy/token | beaglectl secret set DEPLOY_TOKEN
+
+`import` stores each variable of its environment under its own name; `set` reads the value from
+`--from-env`, a pipe, or a prompt that does not echo — never an argument, which it refuses. On a
+WSL/SSH host the user must press Store in the BeagleTerm window (exit 4 if they decline or do not
+answer); the key is then allowed on this computer and that host unless `--hosts` says otherwise.
+Exit 3 means it is already stored: pass `--replace` only if the user said to overwrite it. Never
+pipe a value from a command whose output you can see, and never add a key the user did not ask for.
+
 ## Commands that outlive you, and MCP
 
     beaglectl op start --secret OPENAI_API_KEY -- python long_eval.py

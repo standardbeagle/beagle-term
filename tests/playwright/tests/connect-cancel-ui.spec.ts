@@ -36,7 +36,7 @@ test('a tab stuck connecting can be cancelled from its menu, and stays gone', as
   await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
   await textarea(page).press('Enter');
 
-  const tab = page.locator('.process-taskbar .process-tab', { hasText: '127.0.0.1' });
+  const tab = page.locator('.children[data-active] [data-testid="process-row"]', { hasText: '127.0.0.1' });
   await expect(tab, 'the connecting tab never appeared').toHaveCount(1, { timeout: 10_000 });
   // The connect has reached the host and is waiting in the handshake: what is cancelled below is
   // a live connect, not one that has not started or has already failed.
@@ -186,7 +186,7 @@ test('every tab offers Close from its menu', async ({ localPage: page }) => {
   // Two processes so the taskbar shows; the second is local and connects at once.
   await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
   await textarea(page).press('Enter');
-  const local = page.locator('.process-taskbar .process-tab').first();
+  const local = page.locator('.children[data-active] [data-testid="process-row"]').first();
   await expect(local).toBeVisible({ timeout: 10_000 });
   await local.click({ button: 'right' });
   await expect(page.locator('.context-menu .context-menu-item', { hasText: /^(Close|Cancel connection and close)$/ }))
@@ -194,7 +194,7 @@ test('every tab offers Close from its menu', async ({ localPage: page }) => {
   await page.locator('.context-menu-backdrop').click({ position: { x: 2, y: 2 } });
 
   // Leave nothing connecting behind for the next spec.
-  const stuck = page.locator('.process-taskbar .process-tab', { hasText: '127.0.0.1' });
+  const stuck = page.locator('.children[data-active] [data-testid="process-row"]', { hasText: '127.0.0.1' });
   await stuck.click({ button: 'right' });
   await page.locator('.context-menu .context-menu-item', { hasText: 'Cancel connection and close' }).click();
   await expect(stuck).toHaveCount(0, { timeout: 5_000 });

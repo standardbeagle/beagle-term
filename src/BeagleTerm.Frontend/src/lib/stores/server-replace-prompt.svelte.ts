@@ -93,6 +93,12 @@ function stamp(prompt: ServerReplacePrompt): ServerReplacePrompt {
 function createServerReplacePromptStore() {
   let queue = $state<ServerReplacePrompt[]>([]);
   let expiredNotice = $state<string | null>(null);
+  /**
+   * The dialog is up (spec v11 §3.6). Decide later and Esc put it off WITHOUT refusing: the
+   * questions stay pending with their countdowns, the Inbox shows a card with Show dialog, and the
+   * backend gives up on its own at the deadline. A question the user has not seen reopens it.
+   */
+  let dialogOpen = $state(true);
 
   function answer(credential: string) {
     const current = queue[0];
@@ -118,6 +124,23 @@ function createServerReplacePromptStore() {
       if (!prompt) return;
       if (queue.some((p) => p.requestId === prompt.requestId)) return;
       queue = [...queue, stamp(prompt)];
+      // A new question is one the user has not seen: it brings the dialog back.
+      dialogOpen = true;
+    },
+
+    /** The dialog is up; false after Decide later / Esc until Show dialog or a new question. */
+    get dialogOpen(): boolean {
+      return dialogOpen;
+    },
+
+    /** Decide later / Esc: the dialog goes, nothing is refused, every countdown keeps running. */
+    putOff(): void {
+      dialogOpen = false;
+    },
+
+    /** Show dialog, from the Inbox card or the pulse. */
+    showDialog(): void {
+      if (queue.length > 0) dialogOpen = true;
     },
 
     /** Every question asked and not yet answered, oldest first — the dialog shows them all. */
@@ -205,6 +228,7 @@ function createServerReplacePromptStore() {
     reset(): void {
       queue = [];
       expiredNotice = null;
+      dialogOpen = true;
     }
   };
 }

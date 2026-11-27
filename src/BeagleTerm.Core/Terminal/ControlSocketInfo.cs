@@ -90,13 +90,8 @@ public static class ControlSocketInfo
     /// </summary>
     public static string GetInfoPath()
     {
-        var stateDir = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        if (string.IsNullOrEmpty(stateDir))
-        {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            stateDir = Path.Combine(home, ".local", "state");
-        }
-        return Path.Combine(stateDir, "beagle-term", "control.json");
+        // The 'state' path setting, else $XDG_STATE_HOME/beagle-term, else ~/.local/state/beagle-term.
+        return Path.Combine(Utilities.BeagleTermPaths.StateDirectory(Utilities.PathSettings.Current), "control.json");
     }
 }
 

@@ -12,7 +12,7 @@ import {
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
-const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 
 test.describe.configure({ mode: 'default' });
 test.setTimeout(240_000);

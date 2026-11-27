@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Secrets;
 
@@ -44,12 +45,17 @@ internal sealed class SecretBroker : IDisposable
     /// <summary>Hosts with a question on screen, so a renewal does not ask it twice.</summary>
     private readonly ConcurrentDictionary<string, byte> _asking = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _renew;
+    private readonly EventSubscriptionTracker _tracker = new();
+    /// <summary>Each remote bridge's subscription to its host's store requests (<see cref="SecretStoreRelay"/>).</summary>
+    private readonly ConcurrentDictionary<ISessionBridge, IDisposable> _watching = new(ReferenceEqualityComparer.Instance);
+    private readonly SecretStoreRelay? _relay;
     private int _disposed;
 
     public SecretBroker(Func<CancellationToken, Task<ISessionBridge>> vaultBridge, ISecretConsentAsker? asker = null)
     {
         _vault = vaultBridge;
         _asker = asker;
+        if (asker is not null) _relay = new SecretStoreRelay(vaultBridge, asker, () => RefreshAllAsync());
         _renew = new Timer(_ => _ = RefreshAllAsync(), null, RenewEvery, RenewEvery);
     }
 
@@ -63,6 +69,9 @@ internal sealed class SecretBroker : IDisposable
     /// <summary>The last lend finished (tests wait on it instead of on a clock).</summary>
     internal Task LastLend { get; private set; } = Task.CompletedTask;
 
+    /// <summary>The relay for hosts asking to store secrets (tests).</summary>
+    internal SecretStoreRelay? StoreRelay => _relay;
+
     /// <summary>The last consent question and what was done with its answer (tests).</summary>
     internal Task LastConsent { get; private set; } = Task.CompletedTask;
 
@@ -75,6 +84,13 @@ internal sealed class SecretBroker : IDisposable
         var key = config.ConnectionKey;
         if (string.IsNullOrEmpty(key) || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase)) return;
         if (!_hosts.TryAdd(bridge, key)) return;
+        if (_relay is { } relay)
+        {
+            EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) => relay.OnNotification(bridge, key, e.Method, e.Params);
+            _watching[bridge] = _tracker.Track(
+                () => bridge.NotificationReceived += onNotification,
+                () => bridge.NotificationReceived -= onNotification);
+        }
         LastLend = LendAsync(bridge, key, CancellationToken.None);
     }
 
@@ -204,6 +220,7 @@ internal sealed class SecretBroker : IDisposable
     private void Forget(ISessionBridge bridge)
     {
         _hosts.TryRemove(bridge, out _);
+        if (_watching.TryRemove(bridge, out var watch)) watch.Dispose();
         _allowedOnce.TryRemove(bridge, out _);
     }
 
@@ -211,6 +228,8 @@ internal sealed class SecretBroker : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _renew.Dispose();
+        _tracker.Dispose();
+        _watching.Clear();
         _hosts.Clear();
         _allowedOnce.Clear();
     }

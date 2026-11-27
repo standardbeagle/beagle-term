@@ -21,7 +21,8 @@
    * Note it is scoped to the ACTIVE desktop. Docking is per desktop, so switching tabs swaps
    * the rail's contents; a process docked on one desktop never appears under another.
    */
-  import type { Desktop } from '$lib/types/desktop';
+  import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+  import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import {
     dockStore,
@@ -46,6 +47,15 @@
   }
 
   let { desktop, onForeground }: Props = $props();
+
+  /**
+   * Brings a card's process to the front. A terminal takes the whole content area: the card was
+   * a glance at it, and asking to see it means the terminal, not one block among a transcript.
+   */
+  function bringUp(proc: DesktopProcess) {
+    if (proc.type === 'pty') ptyFillRequest.request(desktop.id, proc.id);
+    onForeground(proc.id);
+  }
 
   let resizing = $state(false);
   let stopDrag: (() => void) | null = null;
@@ -202,12 +212,12 @@
           executing={desktopStore.isProcessExecuting(proc.id)}
           hasError={desktopStore.hasProcessError(proc.id)}
           collapsed={dockStore.collapsed}
-          onActivate={() => onForeground(proc.id)}
+          onActivate={() => bringUp(proc)}
           onRestore={() => {
             // Undock AND focus: restoring a process you then have to go find would be a
             // half-finished action.
             dockStore.undock(desktop.id, proc.id);
-            onForeground(proc.id);
+            bringUp(proc);
           }}
           {...clearFor(proc.id)}
           chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}

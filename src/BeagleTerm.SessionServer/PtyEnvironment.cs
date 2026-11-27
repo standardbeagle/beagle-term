@@ -96,6 +96,7 @@ internal static class PtyEnvironment
 
         AppendToolDirectory(env, toolDir ?? AppContext.BaseDirectory);
         SetBrowser(env, overlay, toolDir ?? AppContext.BaseDirectory, posix: !OperatingSystem.IsWindows());
+        SetDaemonSocket(env, DaemonSocketPath);
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? AppContext.BaseDirectory);
 
         return env;
@@ -136,6 +137,36 @@ internal static class PtyEnvironment
             }
         }
         return changed;
+    }
+
+    internal const string DaemonSocketEnvVar = "BEAGLE_DAEMON_SOCKET";
+
+    /// <summary>
+    /// The socket this process's daemon listens on, set once it is bound — only by a production
+    /// daemon (<c>--daemon</c>, or the <c>--local</c> one with the well-known name); an in-process test
+    /// daemon leaves it alone, since this is process-wide. Null: nothing is exported.
+    /// </summary>
+    internal static string? DaemonSocketPath
+    {
+        get => Volatile.Read(ref _daemonSocketPath);
+        set => Volatile.Write(ref _daemonSocketPath, value);
+    }
+    private static string? _daemonSocketPath;
+
+    /// <summary>
+    /// Names this daemon in <c>BEAGLE_DAEMON_SOCKET</c>, so <c>beaglectl</c> in the terminal — its
+    /// <c>$BROWSER</c>, its tmux shim, an agent's <c>beaglectl msg</c> — talks to the daemon that owns
+    /// the terminal's <c>BEAGLE_PROCESS_ID</c>. Discovery alone cannot know which: a host with a GUI's
+    /// own <c>--local</c> daemon and a <c>--daemon</c> deployed there over SSH has both in one runtime
+    /// directory, the <c>--local</c> discovery file wins, and <c>gh auth</c>'s device page went to a
+    /// daemon that had never heard of the terminal — the wrong window, or none. Always overwritten:
+    /// a daemon started from inside another daemon's terminal inherits that one's value. The key is
+    /// never exported; beaglectl reads it from beside the socket.
+    /// </summary>
+    internal static void SetDaemonSocket(IDictionary<string, string> env, string? socketPath)
+    {
+        if (string.IsNullOrEmpty(socketPath)) return;
+        env[DaemonSocketEnvVar] = socketPath;
     }
 
     internal const string BrowserEnvVar = "BROWSER";

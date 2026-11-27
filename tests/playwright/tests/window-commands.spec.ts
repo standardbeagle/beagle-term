@@ -48,13 +48,13 @@ test.beforeEach(async ({ localPage }) => {
 });
 
 async function addSecondProcess(page: import('@playwright/test').Page) {
-  const before = Math.max(1, await page.locator('.process-tab').count());
+  const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
   await page.keyboard.press('Shift+Alt+N');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');
   await auto.press('Enter');
-  await expect(page.locator('.process-tab')).toHaveCount(before + 1, { timeout: 30_000 });
+  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(before + 1, { timeout: 30_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 
@@ -84,7 +84,7 @@ test('beaglectl term rename relabels a tab, and split/--off drive the split view
   expect(first).toBeTruthy();
 
   expect(ctl('term', 'rename', first, 'renamed-by-cli')).toBe('ok');
-  await expect(page.locator('.process-tab', { hasText: 'renamed-by-cli' })).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator('.children[data-active] [data-testid="process-row"]', { hasText: 'renamed-by-cli' })).toHaveCount(1, { timeout: 10_000 });
 
   expect(ctl('term', 'split', first)).toBe('ok');
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 10_000 });

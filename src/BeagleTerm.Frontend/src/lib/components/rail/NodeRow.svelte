@@ -1,19 +1,8 @@
 <script lang="ts" module>
-  import type { LeafStatus } from '$lib/utils/rail-nodes';
-  import type { OrbState } from './StateOrb.svelte';
+  import { LEAF_ORB } from '$lib/utils/rail-nodes';
 
-  /** A leaf's orb (§7.5). A quiet leaf has none: it shows its kind's glyph instead. */
-  export const ORB_OF: Record<LeafStatus, OrbState | null> = {
-    needs: 'needs',
-    working: 'working',
-    quiet: null,
-    done: 'done',
-    failed: 'fail',
-    exited: 'exit',
-    lost: 'off',
-    disconnected: 'off',
-    unverified: 'unv'
-  };
+  /** A leaf's orb (§7.5): the shared map, so the row, the Inbox and the tile agree. */
+  export const ORB_OF = LEAF_ORB;
 </script>
 
 <script lang="ts">
@@ -31,12 +20,18 @@
    */
   import type { RailNode } from '$lib/utils/rail-nodes';
   import {
+    LEAF_TONE,
+    STALLED_WORD,
     STATUS_WORD,
+    isStalled,
     lastFailurePhrases,
+    liveLeafOrb,
+    lostReason,
     nodeAccessibleName,
     nodeSince,
     shortAge
   } from '$lib/utils/rail-nodes';
+  import { lastOutputOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import HostTag from './HostTag.svelte';
@@ -51,11 +46,58 @@
     posinset: number;
     setsize: number;
     onActivate: (node: RailNode) => void;
+    /** Tree depth: 2 under a desktop (Sessions); 2 or 3 under a project/checkout (Projects). */
+    level?: number;
+    /** A trailing breadcrumb (Projects: the desktop's name, §6.3), shown whole or not at all. */
+    crumb?: string;
+    /**
+     * The desktop process this row presents, when it presents one (a process, or a chat that is
+     * a desktop process): what the menu, the middle-click close and the rename act on. The rail
+     * is where processes are managed — the process taskbar that used to do this is gone.
+     */
+    processId?: string;
+    /** The presented process's type (`powershell`, `pty`, `agent`), for its row's markers. */
+    processType?: string;
+    /** The presented process is its desktop's foreground one: the row is marked as in front. */
+    foreground?: boolean;
+    onContextMenu?: (e: MouseEvent) => void;
+    /** Middle-click: what a tab's middle-click did. */
+    onClose?: () => void;
+    /** The row's title is being edited (Rename in its menu, or F2). */
+    renaming?: boolean;
+    /** The new name; nothing is called for an empty or unchanged one. */
+    onRename?: (name: string) => void;
+    /** The edit ended, committed or not. */
+    onRenameDone?: () => void;
   }
 
-  let { node, now, tabStop, posinset, setsize, onActivate }: Props = $props();
+  let {
+    node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
+    processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone
+  }: Props = $props();
 
-  const orb = $derived(ORB_OF[node.status]);
+  let renameValue = $state('');
+  let renameInput = $state<HTMLInputElement | undefined>();
+  $effect(() => {
+    if (!renaming) return;
+    renameValue = node.title;
+    queueMicrotask(() => { renameInput?.focus(); renameInput?.select(); });
+  });
+
+  // One end per edit: Enter commits, Escape cancels, and the blur that either causes is ignored.
+  let ended = false;
+  $effect(() => { if (renaming) ended = false; });
+  function endRename(commit: boolean) {
+    if (ended) return;
+    ended = true;
+    const name = renameValue.trim();
+    if (commit && name && name !== node.title) onRename?.(name);
+    onRenameDone?.();
+  }
+
+  // Stalled is drawn, not stored (§2.4): the same rule and threshold as the tab ring.
+  const stalled = $derived(isStalled(node.status, lastOutputOf(node), now));
+  const orb = $derived(liveLeafOrb(node.status, lastOutputOf(node), now));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -66,25 +108,19 @@
   const age = $derived(since !== undefined ? shortAge(since, now) : null);
   const failure = $derived(lastFailurePhrases(node));
 
-  const TONE: Partial<Record<LeafStatus, MetaPhrase['tone']>> = {
-    needs: 'needs',
-    failed: 'err',
-    lost: 'err',
-    disconnected: 'warn',
-    unverified: 'warn',
-    done: 'ok'
-  };
-
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    const word = STATUS_WORD[node.status];
-    if (word) out.push({ key: 'state', text: word, tone: TONE[node.status] });
+    const word = stalled ? STALLED_WORD : STATUS_WORD[node.status];
+    if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
+    const why = lostReason(node);
+    if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
     if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
+    if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel);
+  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
@@ -92,7 +128,7 @@
   class="node"
   class:two={twoLines}
   role="treeitem"
-  aria-level={2}
+  aria-level={level}
   aria-selected={false}
   aria-posinset={posinset}
   aria-setsize={setsize}
@@ -101,7 +137,15 @@
   data-row-key={node.key}
   data-kind={node.kind}
   data-status={node.status}
-  onclick={() => onActivate(node)}
+  data-testid={processId ? 'process-row' : undefined}
+  data-process-id={processId}
+  data-process-type={processType}
+  data-foreground={foreground || undefined}
+  class:foreground
+  aria-current={foreground ? 'true' : undefined}
+  onclick={() => { if (!renaming) onActivate(node); }}
+  oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); onContextMenu(e); } : undefined}
+  onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
   <span class="lead">
     {#if orb}
@@ -112,7 +156,26 @@
   </span>
   <span class="tx">
     <span class="l1">
-      <span class="t" title={node.title}>{node.title}</span>
+      {#if renaming}
+        <!-- The one focusable descendant, and only while editing: the tree's keys stand aside for
+             a text field (DesktopTree's rule 2). -->
+        <input
+          bind:this={renameInput}
+          class="rename-input"
+          type="text"
+          aria-label="Process name"
+          bind:value={renameValue}
+          spellcheck="false"
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') { e.preventDefault(); endRename(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); endRename(false); }
+          }}
+          onblur={() => endRename(true)}
+        />
+      {:else}
+        <span class="t" title={node.title}>{node.title}</span>
+      {/if}
       {#if age}<span class="age">{age}</span>{/if}
     </span>
     {#if twoLines}
@@ -128,6 +191,22 @@
 {/snippet}
 
 <style>
+  .rename-input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--accent, var(--border-color));
+    border-radius: 3px;
+    padding: 0 4px;
+  }
+
+  /* The process in front on its desktop: what a taskbar's active tab used to say. */
+  .node.foreground {
+    background: var(--bg-hover, var(--bg-tertiary));
+  }
+
   .node {
     position: relative;
     display: flex;

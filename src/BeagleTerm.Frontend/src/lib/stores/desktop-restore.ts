@@ -47,7 +47,8 @@ import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
-import { mergeRules, planTileRestart, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, planTileRestart, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { followBackgroundRefusal } from './inline-pty-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import {
   rebuildExecutionsFromHistory,
@@ -1784,6 +1785,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
           unverified.push(rec);
           continue;
         }
+        // A verdict at last: whatever "could not verify" was said (or is being retried quietly)
+        // about this record is over. Cleared before any restart casualty below re-marks it.
+        interruptions.clearSession(rec.sessionId);
         settled.add(rec.sessionId);
         if (restarted) {
           lost.push(rec.sessionId);
@@ -1807,6 +1811,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         deps.forgetInlinePtySession(rec.sessionId);
         continue;
       }
+      // Proven alive: an earlier "could not verify" for it is over (quiet recovery's evidence).
+      interruptions.clearSession(rec.sessionId);
       // Adopt before rendering: this page never spawned the process, so without
       // an entry the terminal's foreground/input/resize calls no-op and route to
       // the default session manager instead of this desktop's host.
@@ -1897,7 +1903,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
         ownerProcessId,
         retry: () => reattachPtySessions(
           ownerProcessId, sessionManagerId, unverified, isDesktopFallbackOwner, desktopId),
-        retire: (sessionId) => deps.forgetInlinePtySession(sessionId)
+        retire: (sessionId) => deps.forgetInlinePtySession(sessionId),
+        // Usually a host still coming up: re-verified quietly first, shown only if it stays so.
+        recoverQuietly: true
       });
     }
 
@@ -2146,6 +2154,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           x.id === daemonProcessId && x.state !== 'exited' && x.state !== 'stopped');
 
         if (alive) {
+          // Proven alive: an earlier "could not verify" for it is over (quiet recovery's evidence).
+          interruptions.clearSession(daemonProcessId);
           // Adopt before rendering, as for an inline PTY: this page never spawned the process,
           // so without an entry its input/resize/kill route to the default session manager.
           processStore.adoptProcess(daemonProcessId, sessionManagerId, command);
@@ -2171,6 +2181,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // The backend's verdict on the tile's process (restore-verdict.ts). The record verified is
         // the one sent above; a tile rebound meanwhile returned already (daemonProcessId check).
         const verdict = verdictFor(outcome.value.verdicts, daemonProcessId);
+        // Proven either way: an unverified report for it is over before the verdict re-marks it.
+        if (verdict.verdict === 'exited' || verdict.verdict === 'daemon-restarted') {
+          interruptions.clearSession(daemonProcessId);
+        }
 
         if (verdict.verdict === 'exited') {
           // Proven exited on the daemon that owned it: forget the row, or a dead tile comes back
@@ -2196,6 +2210,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             ownerProcessId: processId,
             detail: verdict.verdict === 'unverified' ? verdict.reason ?? undefined : undefined,
             retry: () => verifyDesktopPty(desktopId, processId),
+            // Usually a host still coming up: re-verified quietly first, shown only if it stays so.
+            recoverQuietly: true,
             retire: (sessionId) => {
               const still = ctx.getDesktops().find((d) => d.id === desktopId)
                 ?.processes.find((x) => x.id === processId);
@@ -2254,10 +2270,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
             if (!plan.ok) return { ok: false, message: plan.message };
             restarted = true;
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
-            exec.createDesktopPtyTerminal(
+            // On the tile's CURRENT session manager: by the time Restart is clicked the tab has
+            // usually reconnected under a new one and the backend has retired the one this loss
+            // was verified against.
+            const current = ctx.getDesktops().find((d) => d.id === desktopId)
+              ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+            const spawnInTile = (run: RestartInvocation) => exec.createDesktopPtyTerminal(
               processId,
-              { command: plan.run.command, args: plan.run.args },
-              { sessionManagerId, ...(plan.run.cwd ? { cwd: plan.run.cwd } : {}) });
+              { command: run.command, args: run.args },
+              { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}) });
+            const executionId = spawnInTile(plan.run);
+            // A `claude --continue` refused because its conversation runs in the background is
+            // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
+            if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
             flushSync();
             return { ok: true };
           }

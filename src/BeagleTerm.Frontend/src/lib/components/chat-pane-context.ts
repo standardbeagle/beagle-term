@@ -13,8 +13,12 @@ export interface ChatPaneControls {
   readonly split: boolean;
   /** Show the chat beside its terminal, or alone again. */
   toggleSplit(): void;
+  /** True while the chat's process is docked — shown from its card, still on the dock. */
+  readonly docked: boolean;
   /** Dock the chat's process: a card on the dock, still running. */
   dock(): void;
+  /** Take the chat's process off the dock and keep it in front. */
+  undock(): void;
   /**
    * Escape with nothing to stop: leave the chat for the terminal. Split, the other pane takes the
    * keyboard and the chat stays on screen; alone, the process it was opened from comes to the

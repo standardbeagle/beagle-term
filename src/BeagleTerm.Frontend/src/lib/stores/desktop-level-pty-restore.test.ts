@@ -277,6 +277,25 @@ describe('desktop-level PTY restore', () => {
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
   });
 
+  it('a restart spawns on the tile\'s CURRENT session manager, not the one the loss was verified on', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-pwsh', daemonInstanceId: 'daemon-A', sessionKey: 'tile', command: 'pwsh', args: []
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-pwsh': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+    // The host's daemon was replaced: the tab reconnected under a new manager before the click.
+    desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile')!.sessionManagerId = 'sm-replaced';
+
+    interruptions.entryFor('p-pwsh')?.restart?.('p-pwsh');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', sessionManagerId: 'sm-replaced' });
+  });
+
   it('a legacy record with no args restarts from its command line (the /x prefix stripped)', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({
@@ -446,6 +465,7 @@ describe('desktop-level PTY restore', () => {
     expect(tile()).toBeDefined();
     expect(mockDisconnect).not.toHaveBeenCalled();
     expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId)).toBe(false);
+    interruptions.endQuietRecovery();
     expect(interruptions.reasonFor('p-htop')).toBe('unverified');
     expect(interruptions.entryFor('p-htop')).toMatchObject({ ownerProcessId: 'tile', what: 'terminal' });
     expect(interruptions.entryFor('p-htop')?.retry).toBeDefined();
@@ -649,6 +669,16 @@ describe('recording a desktop-level PTY', () => {
 
     // Rebound, not doubled: a second block's process:attach would take the pipe.
     expect(tileBlock().ptyExecutions).toHaveLength(1);
+  });
+
+  it('a block answered by a different session manager than it asked addresses that one from then on', () => {
+    // A restart asked of a manager the backend has retired is answered by the process's new one;
+    // a remount that attached through the old id was told "Process … not found".
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-old', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-new' });
+
+    expect(tileBlock().first.outputs[0]).toMatchObject({ type: 'pty', attachSessionId: 'p-htop', sessionManagerId: 'sm-new' });
   });
 
   it('a reconnect re-attaches the mounted terminal: the daemon released its stream with the old link', async () => {

@@ -37,7 +37,7 @@ import {
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
-const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 

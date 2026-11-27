@@ -27,12 +27,9 @@ public sealed class PluginService
 
     public PluginService()
     {
-        _pluginsDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".beagleterm", "plugins");
-        _configPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".beagleterm", "plugins.kdl");
+        var settings = Utilities.PathSettings.Current;
+        _pluginsDir = Utilities.BeagleTermPaths.PluginsDirectory(settings);
+        _configPath = Utilities.BeagleTermPaths.PluginsConfigPath(settings);
     }
 
     /// <summary>Test seam: scan an explicit directory instead of the user's profile.</summary>

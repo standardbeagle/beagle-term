@@ -199,6 +199,39 @@ public class ProcessSpawnTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task ProcessSpawn_ReplyNamesTheRepository_TheProgramStartedIn()
+    {
+        // A tile launched straight into a directory is grouped by where IT runs; no shell may ever
+        // have reported that repository, so the spawn reply is the only place the GUI can learn it.
+        SkipIfNoUnixShell();
+        var smId = await CreateSessionManagerAsync();
+        var repo = Directory.CreateTempSubdirectory("spawn-repo-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(repo, ".git"));
+            File.WriteAllText(Path.Combine(repo, ".git", "HEAD"), "ref: refs/heads/feature-x\n");
+            File.WriteAllText(Path.Combine(repo, ".git", "config"),
+                "[remote \"origin\"]\n\turl = git@github.com:acme/spawn-repo.git\n");
+            var inside = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+
+            var spawned = await _bridge.SendRequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "-c", "true" }, cols = 80, rows = 24, cwd = inside
+            });
+            Assert.False(spawned.IsError, spawned.Error?.Message);
+
+            var identity = spawned.Result!.Value.GetProperty("repo");
+            Assert.Equal("repo", identity.GetProperty("state").GetString());
+            Assert.Equal("feature-x", identity.GetProperty("branch").GetString());
+            Assert.Equal("github.com/acme/spawn-repo", identity.GetProperty("originUrl").GetString());
+        }
+        finally
+        {
+            Directory.Delete(repo, recursive: true);
+        }
+    }
+
+    [SkippableFact]
     public async Task ProcessSpawn_InheritsCwd()
     {
         // Windows ConPTY does not reliably relay one-shot pwsh -Command output

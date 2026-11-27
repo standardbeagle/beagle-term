@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { STALL_AFTER_MS } from './activity-state';
 import {
   aggregateNodes,
   buildDesktopNodes,
@@ -8,6 +9,11 @@ import {
   countPhrase,
   isBlockedBy,
   isBlockedNode,
+  isStalled,
+  LEAF_ORB,
+  LEAF_TONE,
+  liveLeafOrb,
+  lostReason,
   leafStatus,
   visibleChildren,
   shortAge,
@@ -237,10 +243,21 @@ describe('visibleChildren', () => {
     expect(visibleChildren(many(10))).toMatchObject({ hidden: 0 });
   });
 
+  // The same rows as command turns: what the fold applies to (a process is never folded, below).
+  const asTurns = (nodes: RailNode[]): RailNode[] => nodes.map((n) => ({
+    ...n, kind: 'terminal', executionId: n.key, ownerProcessId: 'sh', pty: false, activityId: null
+  }) as RailNode);
+
   it('shows the first ten in position order plus blocked children beyond them, never re-sorted', () => {
-    const { shown, hidden } = visibleChildren(many(14, [12, 3]));
+    const { shown, hidden } = visibleChildren(asTurns(many(14, [12, 3])));
     expect(shown.map((n) => n.key)).toEqual([...Array.from({ length: 10 }, (_, i) => `process:p${i}`), 'process:p12']);
     expect(hidden).toBe(3);
+  });
+
+  it('never folds a desktop process away: the rail is where processes are switched', () => {
+    const { shown, hidden } = visibleChildren(many(14));
+    expect(shown).toHaveLength(14);
+    expect(hidden).toBe(0);
   });
 });
 
@@ -318,5 +335,37 @@ describe('row text (§5.3, §7.4)', () => {
     const base = nodes[0];
     expect(nodeSince({ ...base, status: 'needs', blockedSince: 50, startedAt: 10 } as RailNode)).toBe(50);
     expect(nodeSince({ ...base, status: 'working', blockedSince: 50, startedAt: 10 } as RailNode)).toBe(10);
+  });
+});
+
+describe('stalled is drawn, not stored (§2.4)', () => {
+  const now = 10_000_000;
+  it('draws a working leaf silent past STALL_AFTER_MS as stalled, as the tab ring does', () => {
+    expect(liveLeafOrb('working', now - STALL_AFTER_MS - 1, now)).toBe('stalled');
+    expect(liveLeafOrb('working', now - STALL_AFTER_MS, now)).toBe('working');
+    expect(isStalled('working', now - STALL_AFTER_MS - 1, now)).toBe(true);
+  });
+  it('never calls a leaf with no output time, or one that is not working, stalled', () => {
+    expect(liveLeafOrb('working', null, now)).toBe('working');
+    expect(liveLeafOrb('working', undefined, now)).toBe('working');
+    expect(liveLeafOrb('needs', 0, now)).toBe('needs');
+    expect(liveLeafOrb('quiet', 0, now)).toBeNull();
+  });
+});
+
+describe('one orb and one tone per leaf state (§7.5)', () => {
+  it('maps every state to the orb the tile draws', () => {
+    expect(LEAF_ORB).toEqual({
+      needs: 'needs', working: 'working', quiet: null, done: 'done', failed: 'fail',
+      exited: 'exit', lost: 'fail', disconnected: 'off', unverified: 'unv'
+    });
+  });
+  it('tones lost like failed', () => {
+    expect(LEAF_TONE.lost).toBe(LEAF_TONE.failed);
+  });
+  it('says why a leaf is lost only when it is', () => {
+    expect(lostReason({ status: 'lost', interruption: 'daemon-restarted', facts: {} })).toBe('daemon restarted');
+    expect(lostReason({ status: 'lost', facts: { interruption: 'daemon-restarted' } })).toBe('daemon restarted');
+    expect(lostReason({ status: 'disconnected', interruption: 'daemon-restarted', facts: {} })).toBeNull();
   });
 });

@@ -496,4 +496,95 @@ public class ActivityClassifierTests
         // asserted by the outcome above, not by a wall-clock ceiling.
         Assert.True(sw.Elapsed >= TimeSpan.Zero);
     }
+
+    // --- Claude asking the user (AskUserQuestion) and plan approval --------------------------------
+
+    private const string ClaudeQuestion = """
+        ● I can do this two ways.
+
+        ────────────────────────────────────────────────────────────
+         ☐ Storage
+
+        Where should the session tokens be kept?
+
+        ❯ 1. In the OS keychain
+             Survives a reinstall; needs a keychain on Linux.
+          2. In the app's database
+             Simplest; readable by anything running as the user.
+          3. In memory only
+             Lost on restart; nothing written to disk.
+          4. Type something.
+
+        Enter to select · ↑/↓ to navigate · Esc to cancel
+        """;
+
+    [Fact]
+    public void AQuestionClaudeAsks_NeedsTheUser_AndSaysWhatItAsked()
+    {
+        var verdict = Decide("claude", ClaudeQuestion, Quiet);
+        Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
+        Assert.Equal("Where should the session tokens be kept?", verdict.Evidence);
+    }
+
+    [Fact]
+    public void ATallQuestionDialog_IsStillRead_FromItsFooter()
+    {
+        // Options with long descriptions push the question past the usual 14-row window.
+        var tall = ClaudeQuestion.Replace("  4. Type something.",
+            string.Join("\n", Enumerable.Range(4, 8).Select(i => $"  {i}. Option {i}\n     Described at length.")));
+        Assert.Equal(ActivityClassifier.NeedsInput, Decide("claude", tall, Quiet).State);
+    }
+
+    [Fact]
+    public void AQuestionInClaudesReply_IsNotAPrompt_WithoutTheDialogFooter()
+    {
+        var screen = """
+            ● Should the cache be cleared on logout?
+              I left it as is for now.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ? for shortcuts
+            """;
+        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, TimeSpan.FromSeconds(10)).State);
+    }
+
+    [Fact]
+    public void AnAnsweredQuestion_ScrolledAwayBehindWork_IsWorking()
+    {
+        var screen = ClaudeQuestion + """
+
+            ● Using the OS keychain.
+            ✻ Cooking… (4s)
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              esc to interrupt
+            """;
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", screen, Quiet).State);
+    }
+
+    [Fact]
+    public void APlanAwaitingApproval_NeedsTheUser()
+    {
+        var screen = """
+            ╭──────────────────────────────────────────────╮
+            │ Ready to code?                               │
+            │ Here is Claude's plan: …                     │
+            │ Would you like to proceed?                   │
+            │ ❯ 1. Yes, and auto-accept edits              │
+            │   2. Yes, and manually approve edits         │
+            │   3. No, keep planning                       │
+            ╰──────────────────────────────────────────────╯
+            """;
+        var verdict = Decide("claude", screen, Quiet);
+        Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
+        Assert.Equal("Would you like to proceed?", verdict.Evidence);
+    }
+
+    [Fact]
+    public void APermissionPrompt_KeepsItsOwnQuestion_BesideTheLooseRule()
+        => Assert.Equal("Do you want to proceed?", Decide("claude", ClaudePrompt, Quiet).Evidence);
 }

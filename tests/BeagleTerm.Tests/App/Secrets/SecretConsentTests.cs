@@ -186,6 +186,33 @@ public sealed class SecretConsentTests
     }
 
     [Fact]
+    public async Task Service_AStoreQuestion_SaysSo_AndTakesOnlyItsOwnAnswers()
+    {
+        var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
+        var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
+
+        var ask = service.AskStoreAsync(Host, ["B2_KEY"], ["B2_KEY"], CancellationToken.None);
+        var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
+        Assert.Equal("store", request.GetProperty("kind").GetString());
+        Assert.Equal("B2_KEY", request.GetProperty("replacing")[0].GetString());
+        var id = request.GetProperty("correlationId").GetString();
+
+        // A lend answer to a store question is no answer at all.
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = id, answer = "allow-host" }));
+        Assert.Equal(SecretConsentAnswer.NotNow, await ask.WaitAsync(Bound));
+
+        var store = service.AskStoreAsync(Host, ["B2_KEY"], [], CancellationToken.None);
+        var id2 = sent.Last(m => m.Type == "secret:consentRequested").Payload.GetProperty("correlationId").GetString();
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = id2, answer = "store" }));
+        Assert.Equal(SecretConsentAnswer.Store, await store.WaitAsync(Bound));
+
+        var lend = service.AskAsync(Host, ["WILD"], CancellationToken.None);
+        var id3 = sent.Last(m => m.Type == "secret:consentRequested").Payload.GetProperty("correlationId").GetString();
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = id3, answer = "store" }));
+        Assert.Equal(SecretConsentAnswer.NotNow, await lend.WaitAsync(Bound));
+    }
+
+    [Fact]
     public async Task Service_Unanswered_IsNotNow_NeverDeny()
     {
         var time = new FakeTimeProvider();

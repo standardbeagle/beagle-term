@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
-const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 const panels = (page: Page) => page.locator(`${active} .browser-panel`);
 

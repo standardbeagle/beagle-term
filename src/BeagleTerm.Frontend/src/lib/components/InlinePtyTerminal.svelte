@@ -29,14 +29,16 @@
    * chats use. Before this, switching PowerShell tabs within a desktop unmounted
    * every inline terminal of the old tab and the cleanup killed each live one.
    */
-  import { onMount } from 'svelte';
-  import { openPage } from '$lib/stores/browser-open';
+  import { onMount, untrack } from 'svelte';
+  import { openLink, linkMenu, targetFromModifiers, type LinkOrigin } from '$lib/stores/link-open.svelte';
+  import { linksOnScreen } from '$lib/utils/link-scan';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { imagePasteText } from '$lib/stores/image-paste';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
-  import { computeLiveFitHeight, nextMaxCursorY } from '$lib/utils/pty-shrink';
+  import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
@@ -50,6 +52,7 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
+  import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
 
   interface Props {
     command?: string;
@@ -82,10 +85,71 @@
   let wrapperRef: HTMLDivElement;
   let pty: PtyInstance | null = null;
   let processId: string | null = $state(null);
+  /**
+   * The session manager that answered this block's spawn, when it is not the one the block was
+   * mounted with: a spawn refused by a retired manager is resent on the process's new one
+   * (desktopStore.respawnAfterSessionManagerGone), and input sent through the prop's old id was
+   * refused as "unknown session manager" — keystrokes went nowhere.
+   */
+  let answeringManager: string | undefined;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
+
+  /*
+   * Until the program first draws, the block is one row of nothing — a thin outline that reads as
+   * broken. Programs can legitimately take seconds to draw: opencode asks the terminal where its
+   * cursor is (ESC[6n) several times and waits for each answer before it paints (~1.9s measured
+   * with nobody answering), and a reattach waits on the daemon. So a block that has not drawn
+   * after WAIT_SHOW_MS says what it is waiting for, animated, and the strip goes on first paint.
+   * "Drawn" is text on screen or the alternate screen: opencode paints with coloured blanks.
+   */
+  const WAIT_SHOW_MS = 300;
+  const WAIT_SLOW_MS = 4000;
+  let painted = $state(false);
+  let waitShown = $state(false);
+  let waitSlow = $state(false);
+  let waitPhase = $state<'starting' | 'attaching' | 'reattaching'>(
+    untrack(() => (attachSessionId ? 'attaching' : 'starting')));
+  let waitTimers: ReturnType<typeof setTimeout>[] = [];
+  const programName = $derived((command ?? '').trim().split(/\s+/)[0]?.split(/[\\/]/).pop() || 'the program');
+  const waitLabel = $derived(
+    waitPhase === 'starting'
+      ? (waitSlow ? `Waiting for ${programName} to draw…` : `Starting ${programName}…`)
+      : waitPhase === 'attaching'
+        ? (waitSlow ? `Still attaching to ${programName}…` : `Attaching to ${programName}…`)
+        : (waitSlow ? `Still reconnecting to ${programName}…` : `Reconnecting to ${programName}…`));
+
+  function startWaiting(phase: typeof waitPhase): void {
+    for (const t of waitTimers) clearTimeout(t);
+    painted = false;
+    waitShown = false;
+    waitSlow = false;
+    waitPhase = phase;
+    waitTimers = [
+      setTimeout(() => { waitShown = true; }, WAIT_SHOW_MS),
+      setTimeout(() => { waitSlow = true; }, WAIT_SLOW_MS),
+    ];
+  }
+
+  /** After a write has been parsed: has the program put anything on screen yet? */
+  function notePainted(): void {
+    if (painted || !pty) return;
+    if (!hasDrawn(pty.terminal.buffer.active)) return;
+    painted = true;
+    for (const t of waitTimers) clearTimeout(t);
+    waitTimers = [];
+  }
+
+  $effect(() => {
+    if (completed) return;
+    untrack(() => startWaiting(waitPhase));
+    return () => { for (const t of waitTimers) clearTimeout(t); waitTimers = []; };
+  });
+
   /** Set when the backend could not spawn this process at all (see process:error). */
   let spawnFailure = $state<string | null>(null);
+  /** The waiting strip is up (see WAIT_SHOW_MS). */
+  const waiting = $derived(waitShown && !painted && !exited && !completed && !spawnFailure);
   let focused = $state(false);
   let cellWidth = 0;
   let cellHeight = 0;
@@ -114,6 +178,10 @@
   let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
   let effectRefitTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let shrinkTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** The wait for output to go quiet before an exit is reported (publishExitWhenQuiet). */
+  let exitPublishTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** When output last arrived, for that wait. */
+  let lastOutputAt = 0;
   let destroyed = false;
   let ignoreResizeUntil = 0;
   let pendingWrites = 0;
@@ -126,6 +194,30 @@
   let pendingContext: { cwd?: string; title?: string } = {};
   let contextTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const CONTEXT_REPORT_MS = 500;
+  /** A link printed here is this terminal's host's address: its session forwards a localhost port first. */
+  function linkOrigin(): LinkOrigin {
+    const source = processId ?? attachSessionId;
+    return { ...(sessionManagerId ? { sessionManagerId } : {}), ...(source ? { processId: source } : {}) };
+  }
+
+  /**
+   * How this block's links open — live or replayed alike. A link printed on a remote host (a dev
+   * server's "Local: http://localhost:5173") is that host's address: forwarded first, then opened
+   * in the user's browser. Shift / Ctrl names where it opens; a right click or the keyboard offers
+   * both (link-open.svelte.ts).
+   */
+  function linkContext() {
+    return {
+      onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
+      onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
+      onLinksRequested: (rows: string[], at: { x: number; y: number }) => {
+        const urls = linksOnScreen(rows);
+        if (urls.length > 0) linkMenu.pick(urls, linkOrigin(), at);
+        else notificationStore.showToast('No links on screen', 'This terminal shows no web addresses right now.', 'info');
+      }
+    };
+  }
+
   function reportContext(update: { cwd?: string; title?: string }) {
     if (destroyed) return;
     pendingContext = { ...pendingContext, ...update };
@@ -165,9 +257,7 @@
   };
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
-    cellWidth = 0;
-    cellHeight = 0;
-    const result = fitTerminal();
+    const result = refitMeasured();
     if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
       lastCols = result.cols;
       lastRows = result.rows;
@@ -207,9 +297,7 @@
             wrapperRef.style.minHeight = 'auto';
           }
         } else {
-          cellWidth = 0;
-          cellHeight = 0;
-          const result = fitTerminal();
+          const result = refitMeasured();
           if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
             lastCols = result.cols;
             lastRows = result.rows;
@@ -274,8 +362,10 @@
    */
   function replayScreen(xterm: XtermModule, screen: NonNullable<ExecutionRenderState['screen']>) {
     if (!containerRef) return;
-    // A record never streams again: no WebGL context for it (gpu-renderer.ts).
-    pty = createPtyInstance(xterm, containerRef, undefined, undefined, false);
+    // A record never streams again: no WebGL context for it (gpu-renderer.ts). Its links still open
+    // the way a live terminal's do — without them the addon's own handler called window.open, which
+    // in the desktop window is a bare WebView or nothing, so a URL in a finished block was dead.
+    pty = createPtyInstance(xterm, containerRef, undefined, linkContext(), false);
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
     if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
@@ -309,8 +399,29 @@
     liveFullHeight = containerHeight;
     containerRef.style.height = `${containerHeight}px`;
     wrapperRef.style.minHeight = '0';
-    wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, wrapperBorderH(), containerHeight + wrapperBorderH())}px`;
+    const chrome = wrapperBorderH() + aboveTerminalH();
+    wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, chrome, containerHeight + chrome)}px`;
   }
+
+  /**
+   * What sits in the block above the terminal — the interruption marker ("session lost", with
+   * Restart and Dismiss). The live fit sized the block from terminal rows alone, so a marker
+   * pushed the rows down and the block's own overflow cut off the bottom: the "Could not attach"
+   * line under it showed half a row until the block was dragged larger.
+   */
+  function aboveTerminalH(): number {
+    return containerRef?.offsetTop ?? 0;
+  }
+
+  // The marker comes and goes on its own (an interruption reported or dismissed) with no output to
+  // trigger a grow, so a change to the block's children re-fits it.
+  $effect(() => {
+    const el = wrapperRef;
+    if (!el || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => scheduleGrowLiveFit());
+    observer.observe(el, { childList: true });
+    return () => observer.disconnect();
+  });
 
   // A flood calls back once per parsed chunk — hundreds a second — and growLiveFit scans the buffer
   // from the bottom and touches layout. Its answer only matters once per painted frame.
@@ -353,8 +464,8 @@
     if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
     const buf = pty.terminal.buffer.active;
     const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
-    const borderH = wrapperBorderH();
-    const next = computeLiveFitHeight(usedLines, cellHeight, borderH, liveFullHeight + borderH, buf.type === 'alternate');
+    const chrome = wrapperBorderH() + aboveTerminalH();
+    const next = computeLiveFitHeight(usedLines, cellHeight, chrome, liveFullHeight + chrome, buf.type === 'alternate');
     if (next > (parseFloat(wrapperRef.style.height) || 0)) wrapperRef.style.height = `${next}px`;
   }
 
@@ -416,6 +527,29 @@
   }
 
   /**
+   * Fit again with the cell size measured afresh. A terminal with no box (parked behind another
+   * process, on a hidden desktop) cannot be measured, and it keeps the cell size it had: zeroing it
+   * and failing left `cellHeight` at 0, and a running block — which starts one row tall and grows
+   * with its output (live fit) — could then never grow. An idle program (agy at its prompt) showed
+   * as a thin focused outline with nothing in it until it printed again. A fit that works also
+   * catches the block up to what it already holds, for the same idle program.
+   */
+  function refitMeasured(): { cols: number; rows: number } | null {
+    const prevWidth = cellWidth;
+    const prevHeight = cellHeight;
+    cellWidth = 0;
+    cellHeight = 0;
+    const result = fitTerminal();
+    if (!result) {
+      cellWidth = prevWidth;
+      cellHeight = prevHeight;
+      return null;
+    }
+    growLiveFit();
+    return result;
+  }
+
+  /**
    * True when the last fit had to estimate the cell size (xterm had not measured its cells yet).
    * The estimate runs narrow on a HiDPI screen, so that fit has a few columns too many: a long line
    * wrapped past the pane's right edge (measured: 270 columns where 268 fit). Plain: nothing renders it.
@@ -435,9 +569,7 @@
       estimateRefit = null;
       if (destroyed || !pty) return;
       if (!processId) { refitOnceMeasured(); return; }
-      cellWidth = 0;
-      cellHeight = 0;
-      const result = fitTerminal();
+      const result = refitMeasured();
       if (cellsEstimated) refitOnceMeasured();
       if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
       lastCols = result.cols;
@@ -493,6 +625,7 @@
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
+      if (exitPublishTimeoutId !== null) clearTimeout(exitPublishTimeoutId);
       if (contextTimeoutId !== null) clearTimeout(contextTimeoutId);
       contextTimeoutId = null;
       if (liveFitFrameId !== null) cancelAnimationFrame(liveFitFrameId);
@@ -599,9 +732,7 @@
       }, {
         onCwd: (cwd) => reportContext({ cwd }),
         onTitle: (title) => reportContext({ title }),
-        // A link printed on a remote host (a dev server's "Local: http://localhost:5173") is that
-        // host's address: forwarded first, then opened in the user's browser.
-        onLink: (uri) => { void openPage({ url: uri, sessionManagerId, processId: processId ?? attachSessionId }); },
+        ...linkContext(),
         // A screenshot pasted here goes to this terminal's host; its path is what the program gets.
         onImagePaste: (image) => {
           // A reattached terminal knows only its process; the desktop says whose it is.
@@ -637,6 +768,44 @@
         return outputFlow;
       }
 
+      /**
+       * The normal screen's text, scrollback included, trailing blanks dropped. A row the terminal
+       * wrapped is joined to the one before it without a break: a long line wraps wherever the
+       * pane's width puts it, and a break there split words and ids (a session id cut in two at
+       * the edge of a narrow pane was not found).
+       */
+      function readScreen(): string {
+        const buffer = pty?.terminal.buffer.normal;
+        if (!buffer) return '';
+        const lines: string[] = [];
+        for (let i = 0; i < buffer.length; i++) {
+          const line = buffer.getLine(i);
+          const text = line?.translateToString(true) ?? '';
+          if (line?.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+          else lines.push(text);
+        }
+        return lines.join('\n').trimEnd();
+      }
+
+      /**
+       * Hands the final screen to whoever waits on this block, once output has been quiet for a
+       * moment. The exit and the last output travel on nothing that orders them (output is flow
+       * controlled, the exit is not), so the screen at the instant of the exit can lack the very
+       * line that says why — a refusal printed as the program quit. Bounded: a stream that never
+       * goes quiet is published as it stands.
+       */
+      const EXIT_QUIET_MS = 250;
+      const EXIT_SETTLE_MAX_MS = 3000;
+      function publishExitWhenQuiet(exitCode: number, since = Date.now()) {
+        if (destroyed || !isInlinePtyExitWatched(_executionId)) return;
+        const quiet = pendingWrites === 0 && Date.now() - lastOutputAt >= EXIT_QUIET_MS;
+        if (quiet || Date.now() - since >= EXIT_SETTLE_MAX_MS) {
+          publishInlinePtyExited(_executionId, { exitCode, screen: readScreen() });
+          return;
+        }
+        exitPublishTimeoutId = setTimeout(() => publishExitWhenQuiet(exitCode, since), 50);
+      }
+
       function handleExit(exitCode: number) {
         exited = true;
         // The program is gone: no reader left to free, and nothing more streams in.
@@ -668,6 +837,9 @@
             else pty?.gpuRenderer.release();
             shrinkToContent();
             shrinkTimeoutId = null;
+            // Output has drained and the normal screen is back: what it says is final, once
+            // nothing more is arriving.
+            publishExitWhenQuiet(exitCode);
           }
         }
         shrinkTimeoutId = setTimeout(waitAndShrink, 50);
@@ -681,6 +853,23 @@
        * screen as if onto a fresh terminal, so the terminal is reset first — through the write
        * queue, so it lands after whatever old output is still being parsed and before the paint.
        */
+      /**
+       * A line of our own on a block that stays live (an attach that failed but is not proven gone).
+       * It goes through the parse queue like output and grows the live fit the same way: written
+       * bare, it landed below a block one row tall and showed cut off until the block was dragged
+       * larger.
+       */
+      function writeNotice(line: string) {
+        if (!pty) return;
+        pendingWrites++;
+        pty.terminal.writeln(line, () => {
+          pendingWrites--;
+          if (pty) maxCursorY = nextMaxCursorY(maxCursorY, pty.terminal.buffer.active);
+          notePainted();
+          scheduleGrowLiveFit();
+        });
+      }
+
       function listenForReattach(id: string) {
         unsubReattach?.();
         unsubReattach = ptyReattach.on(id, () => {
@@ -690,6 +879,7 @@
           outputFlow?.end(false);
           outputFlow = null;
           maxCursorY = 0;
+          startWaiting('reattaching');
           pendingWrites++;
           pty.terminal.write('\x1bc', () => { pendingWrites--; });
           attachCorrelationId = processStore.attachProcess(id, undefined, lastCols, lastRows);
@@ -702,6 +892,7 @@
         // tail of), "paint" is xterm's write callback — the first moment the character is
         // actually on screen. The gap between them is frontend render cost.
         const arrivedAt = perfEnabled() ? performance.now() : 0;
+        lastOutputAt = Date.now();
         const sid = processId ?? '';
         perfOutputReceived(sid);
         pendingWrites++;
@@ -711,6 +902,7 @@
           flow?.parsed(data.length);
           if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
           maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
+          notePainted();
           scheduleGrowLiveFit();
         });
       }
@@ -806,6 +998,7 @@
         if (payload.correlationId !== spawnCorrelationId) return;
 
         processId = payload.processId;
+        if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
 
@@ -815,6 +1008,11 @@
         listenForReattach(payload.processId);
 
         onSessionCreated?.(payload.processId, spawnedLaunch(payload));
+
+        // Its exit outran this reply (a program that quits at once): `process:exited` named an
+        // id this block did not have yet, so it is claimed here or the block runs forever.
+        const early = processStore.takeEarlyExit(payload.processId);
+        if (early && !exited) handleExit(early.exitCode ?? -1);
       });
 
       unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
@@ -842,7 +1040,7 @@
             handleExit(-1);
           } else if (verdict === 'failed') {
             // Not proven gone — a transient fault. Say so on the block and keep it.
-            pty?.terminal.writeln(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
+            writeNotice(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
           }
           return;
         }
@@ -878,7 +1076,7 @@
           // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
           // feels: serialize → socket → backend → transport → shell → echo back → paint.
           perfInputSent(processId);
-          processStore.sendInput(processId, data, sessionManagerId);
+          processStore.sendInput(processId, data, answeringManager ?? sessionManagerId);
         }
       });
 
@@ -983,6 +1181,14 @@
       aria-label={`Started with secrets: ${secretNames.join(', ')}`}
       title={`Started with ${secretNames.join(', ')}`}>🔑</span>
   {/if}
+  <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
+       block grows to show it, and it is gone the moment the program draws. -->
+  {#if waiting}
+    <div class="pty-waiting" role="status" aria-live="polite" data-testid="pty-waiting">
+      <span class="pty-waiting-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="pty-waiting-label">{waitLabel}</span>
+    </div>
+  {/if}
   <div class="pty-container" bind:this={containerRef}></div>
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
@@ -1045,6 +1251,43 @@
     overflow: hidden;
     margin: var(--spacing-xs) 0;
     transition: border-color 0.15s;
+  }
+
+  .pty-waiting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .pty-waiting-dots {
+    display: inline-flex;
+    gap: 3px;
+  }
+
+  .pty-waiting-dots i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent-blue, var(--accent, #4a9eff));
+    animation: pty-waiting-pulse 1.1s ease-in-out infinite;
+  }
+
+  .pty-waiting-dots i:nth-child(2) { animation-delay: 0.15s; }
+  .pty-waiting-dots i:nth-child(3) { animation-delay: 0.3s; }
+
+  @keyframes pty-waiting-pulse {
+    0%, 80%, 100% { opacity: 0.25; transform: scale(0.8); }
+    40% { opacity: 1; transform: scale(1); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pty-waiting-dots i { animation: none; opacity: 0.7; }
   }
 
   .inline-pty.fullscreen {

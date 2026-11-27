@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeShrinkHeight, computeLiveFitHeight, nextMaxCursorY, type ShrinkBuffer } from './pty-shrink';
+import { computeShrinkHeight, computeLiveFitHeight, nextMaxCursorY, hasDrawn, type ShrinkBuffer } from './pty-shrink';
 
 describe('nextMaxCursorY', () => {
   it('tracks the furthest row on the normal screen', () => {
@@ -150,5 +150,25 @@ describe('computeLiveFitHeight', () => {
 
   it('falls back to the full height until a cell has been measured', () => {
     expect(computeLiveFitHeight(3, 0, 2, 500)).toBe(500);
+  });
+});
+
+describe('hasDrawn', () => {
+  const buffer = (lines: string[], type?: 'normal' | 'alternate') => ({
+    type,
+    length: lines.length,
+    getLine: (y: number) => (y < lines.length ? { translateToString: () => lines[y] } : undefined),
+  });
+
+  it('is false while only queries have arrived (opencode before its cursor reports are answered)', () => {
+    expect(hasDrawn(buffer(['', '   ', '']))).toBe(false);
+  });
+
+  it('is true once any line holds text', () => {
+    expect(hasDrawn(buffer(['', ' > ', '']))).toBe(true);
+  });
+
+  it('counts the alternate screen as drawn: a full-screen program paints coloured blanks', () => {
+    expect(hasDrawn(buffer(['   ', '   '], 'alternate'))).toBe(true);
   });
 });

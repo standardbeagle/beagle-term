@@ -190,7 +190,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Count process entries in taskbar (Desktop 1 should have exactly 2: powershell + pty)
-    const taskbar = page.locator('.process-taskbar .process-entry');
+    const taskbar = page.locator('.children[data-active] [data-testid="process-row"]');
     const initialCount = await taskbar.count();
 
     // Create Desktop 2

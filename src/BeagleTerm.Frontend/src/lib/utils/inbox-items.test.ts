@@ -1,0 +1,341 @@
+import { describe, expect, it } from 'vitest';
+import { buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxSources } from './inbox-items';
+import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
+import type { HostCell } from '$lib/stores/rail-cells';
+
+const NOW = 1_000_000;
+
+function node(over: Partial<RailNode> & { key: string; kind: RailNode['kind'] }): RailNode {
+  const base = {
+    desktopId: 'd1',
+    hostKey: 'local',
+    hostLabel: null,
+    title: over.key,
+    status: 'quiet',
+    facts: {},
+    project: { repoPath: null },
+    activate: { to: 'process', desktopId: over.desktopId ?? 'd1', processId: 'p1' }
+  };
+  const byKind: Record<string, object> = {
+    process: { processId: 'p1', tile: false, activityId: 'p1' },
+    terminal: { executionId: 'e1', ownerProcessId: 'p1', pty: false, activityId: null },
+    agent: { threadKey: over.key, slotId: 's1', provider: 'claude', ownerProcessId: 'p1' },
+    task: { taskId: 't1', worker: 'live' },
+    panel: { panelId: 'w1', repoPath: '/r' }
+  };
+  return { ...base, ...byKind[over.kind], ...over } as RailNode;
+}
+
+const host = (state: HostCell['state'], over: Partial<HostCell> = {}): HostCell => ({
+  state,
+  attempt: null,
+  maxAttempts: null,
+  olderServer: false,
+  failureReason: null,
+  error: null,
+  stageMessage: null,
+  ...over
+});
+
+function sources(over: Partial<InboxSources> & { nodes?: Record<string, RailNode[]> } = {}): InboxSources {
+  const nodes = over.nodes ?? {};
+  return {
+    desktops: [{ id: 'd1', name: 'api-server' }, { id: 'd2', name: 'web' }],
+    nodesOf: (id) => nodes[id] ?? [],
+    credentials: [],
+    credentialDialogOpen: true,
+    replaces: [],
+    replaceDialogOpen: true,
+    hosts: [],
+    unowned: [],
+    daemonStops: [],
+    returnedAt: (_k, fallback) => fallback,
+    now: NOW,
+    ...over
+  };
+}
+
+describe('buildInbox', () => {
+  it('lists a blocked agent in Needs you with its desktop, and nothing quiet', () => {
+    const lists = buildInbox(sources({
+      nodes: {
+        d1: [
+          node({ key: 'agent:a', kind: 'agent', title: 'fix the login redirect', status: 'needs', facts: { chatBlockedOnUser: true }, blockedSince: NOW - 60_000 }),
+          node({ key: 'process:p1', kind: 'process', status: 'quiet' })
+        ]
+      }
+    }));
+    expect(lists.needs.map((e) => e.title)).toEqual(['fix the login redirect']);
+    expect(lists.needs[0].where).toEqual(['api-server']);
+    // The asker is named once: no trailing "· Claude".
+    expect(lists.needs[0].phrases).toEqual(['Claude is waiting on you']);
+    expect(lists.review).toEqual([]);
+    expect(lists.working).toEqual([]);
+  });
+
+  it('orders Needs you by kind, then oldest first', () => {
+    const lists = buildInbox(sources({
+      nodes: {
+        d1: [node({ key: 'process:p1', kind: 'process', status: 'needs', facts: { activity: 'needs-input' }, blockedSince: NOW - 900_000 })],
+        d2: [
+          node({ key: 'agent:new', kind: 'agent', desktopId: 'd2', status: 'needs', facts: { chatBlockedOnUser: true }, blockedSince: NOW - 10_000 }),
+          node({ key: 'agent:old', kind: 'agent', desktopId: 'd2', status: 'needs', facts: { chatBlockedOnUser: true }, blockedSince: NOW - 20_000 })
+        ]
+      },
+      credentials: [{ requestId: 'r1', prompt: 'Password:', connectionKey: 'u@devbox:22', hostLabel: 'devbox' }]
+    }));
+    expect(lists.needs.map((e) => e.key)).toEqual(['thread:agent:old', 'thread:agent:new', 'thread:process:p1', 'auth:r1']);
+  });
+
+  it('gives a terminal asking for input "Go to terminal", never an answer', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [node({ key: 'process:p1', kind: 'process', status: 'needs', facts: { activity: 'needs-input' } })] }
+    }));
+    expect(lists.needs[0].act?.act).toBe('go-terminal');
+    expect(lists.needs[0].open?.act).toBe('open');
+  });
+
+  it('lists a running terminal program the daemon cannot call busy, but not a shell at its prompt', () => {
+    const old = NOW - MIN_TURN_MS;
+    const devServer = node({ key: 'terminal:pty:x', kind: 'terminal', pty: true, startedAt: old, facts: { activity: 'unknown' } });
+    const tile = node({ key: 'process:t1', kind: 'process', tile: true, facts: {} });
+    const shellTile = node({ key: 'process:t2', kind: 'process', tile: true, facts: { activity: 'idle' } });
+    const young = node({ key: 'terminal:pty:y', kind: 'terminal', pty: true, startedAt: NOW - 1000 });
+    const plainShell = node({ key: 'process:p9', kind: 'process', tile: false });
+    const lists = buildInbox(sources({ nodes: { d1: [devServer, tile, shellTile, young, plainShell] } }));
+    expect(lists.working.map((e) => e.key)).toEqual(['thread:terminal:pty:x', 'thread:process:t1']);
+    expect(lists.working[0].phrases[0]).toBe('running');
+    // Its own mark: alive, not busy. The working arc stays for work the daemon can vouch for.
+    expect(lists.working.map((e) => e.orb)).toEqual(['running', 'running']);
+  });
+
+  it('lists a working turn only after MIN_TURN_MS, and never the shell it runs in', () => {
+    const shell = node({ key: 'process:p1', kind: 'process', status: 'working' });
+    const young = node({ key: 'terminal:e1', kind: 'terminal', status: 'working', startedAt: NOW - 1000 });
+    expect(buildInbox(sources({ nodes: { d1: [shell, young] } })).working).toEqual([]);
+    const old = node({ key: 'terminal:e1', kind: 'terminal', status: 'working', startedAt: NOW - MIN_TURN_MS });
+    expect(buildInbox(sources({ nodes: { d1: [shell, old] } })).working.map((e) => e.key)).toEqual(['thread:terminal:e1']);
+  });
+
+  it('puts a lost or unverified node in To review, as that node and not a second row', () => {
+    const lists = buildInbox(sources({
+      nodes: {
+        d1: [
+          node({ key: 'terminal:e1', kind: 'terminal', status: 'lost', interruption: 'daemon-restarted' }),
+          node({ key: 'agent:b', kind: 'agent', status: 'unverified', interruption: 'unverified' })
+        ]
+      }
+    }));
+    expect(lists.review.map((e) => e.key).sort()).toEqual(['thread:agent:b', 'thread:terminal:e1']);
+    expect(lists.needs).toEqual([]);
+  });
+
+  it('orders To review by when each first appeared, newest first, and keeps that order', () => {
+    const seen = new Map([['thread:terminal:a', 100], ['thread:terminal:b', 300]]);
+    const lists = buildInbox(sources({
+      nodes: {
+        d1: [
+          node({ key: 'terminal:a', kind: 'terminal', status: 'lost', interruption: 'daemon-restarted' }),
+          node({ key: 'terminal:b', kind: 'terminal', status: 'lost', interruption: 'daemon-restarted' })
+        ]
+      },
+      returnedAt: (k, f) => seen.get(k) ?? f
+    }));
+    expect(lists.review.map((e) => e.key)).toEqual(['thread:terminal:b', 'thread:terminal:a']);
+  });
+
+  it('folds threads on an unreachable host under one host card', () => {
+    const lists = buildInbox(sources({
+      nodes: {
+        d1: [node({ key: 'agent:x', kind: 'agent', hostKey: 'u@prod:22', status: 'disconnected', facts: { chatBlockedOnUser: true } })],
+        d2: [node({ key: 'process:q', kind: 'process', hostKey: 'u@prod:22', status: 'disconnected', desktopId: 'd2' })]
+      },
+      hosts: [{ key: 'u@prod:22', label: 'prod-db', cell: host('disconnected'), inUse: true }]
+    }));
+    expect(lists.needs).toEqual([]);
+    expect(lists.review).toHaveLength(1);
+    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod:22', title: 'prod-db unreachable', foldedNeeds: 1 });
+    expect(lists.review[0].act).toEqual({ act: 'reconnect', hostKey: 'u@prod:22' });
+  });
+
+  it('lists a reconnecting host in Working, and ignores hosts no open desktop uses', () => {
+    const lists = buildInbox(sources({
+      hosts: [
+        { key: 'u@prod:22', label: 'prod-db', cell: host('reconnecting', { attempt: 3, maxAttempts: 5 }), inUse: true },
+        { key: 'u@idle:22', label: 'idle', cell: host('failed'), inUse: false }
+      ]
+    }));
+    expect(lists.working.map((e) => e.title)).toEqual(['Reconnecting to prod-db']);
+    expect(lists.working[0].phrases).toEqual(['try 3 of 5']);
+    expect(lists.review).toEqual([]);
+  });
+
+  it('one host, one card: a question beats the outage and carries its connection line', () => {
+    const lists = buildInbox(sources({
+      hosts: [{ key: 'u@staging:22', label: 'staging', cell: host('connecting'), inUse: true }],
+      replaces: [{ requestId: 'q1', connectionKey: 'u@staging:22', hostLabel: 'staging', localVersion: '0.9.4', remoteVersion: '0.9.2', deadline: NOW + 38_000 }]
+    }));
+    expect(lists.working).toEqual([]);
+    expect(lists.needs).toHaveLength(1);
+    expect(lists.needs[0]).toMatchObject({ key: 'replace:q1', status: 'Dialog open', act: null, deadline: NOW + 38_000 });
+    expect(lists.needs[0].hostLine).toEqual(['Connecting to staging']);
+  });
+
+  it('offers Show dialog for a put-off replace question, and nothing while a password dialog is in front', () => {
+    const put = buildInbox(sources({
+      replaceDialogOpen: false,
+      replaces: [{ requestId: 'q1', connectionKey: 'k', localVersion: '1', remoteVersion: '0' }]
+    }));
+    expect(put.needs[0].act).toEqual({ act: 'show-dialog', requestId: 'q1' });
+    const behind = buildInbox(sources({
+      replaceDialogOpen: false,
+      credentials: [{ requestId: 'c1', prompt: 'Password:' }],
+      replaces: [{ requestId: 'q1', connectionKey: 'k', localVersion: '1', remoteVersion: '0' }]
+    }));
+    const card = behind.needs.find((e) => e.key === 'replace:q1')!;
+    expect(card.act).toBeNull();
+    expect(card.status).toBe('Dialog open · waiting behind the password dialog');
+  });
+
+  it('names a credential card by host (B7), and says so when the host is unknown', () => {
+    const lists = buildInbox(sources({
+      credentials: [
+        { requestId: 'c1', prompt: 'Password:', connectionKey: 'u@devbox:22', hostLabel: 'devbox' },
+        { requestId: 'c2', prompt: 'Passphrase:' }
+      ]
+    }));
+    expect(lists.needs.map((e) => [e.title, e.status, e.act])).toEqual([
+      ['devbox needs a password', 'Authentication dialog open', null],
+      ['A host is asking for a password', 'Waiting behind another password dialog', null]
+    ]);
+  });
+
+  it('files one daemon-stopped notice per host and one older-server notice', () => {
+    const lists = buildInbox(sources({
+      daemonStops: [
+        { id: 'i1', hostKey: 'u@devbox:22', hostLabel: 'devbox' },
+        { id: 'i2', hostKey: 'u@devbox:22', hostLabel: 'devbox' }
+      ],
+      hosts: [{ key: 'u@staging:22', label: 'staging', cell: host('connected', { olderServer: true }), inUse: true }]
+    }));
+    expect(lists.review.map((e) => e.title).sort()).toEqual([
+      'The session server on devbox was stopped',
+      'staging kept its older server'
+    ]);
+    expect(lists.review.find((e) => e.key.startsWith('notice:older'))?.act).toEqual({ act: 'replace-now', hostKey: 'u@staging:22' });
+  });
+
+  it('lists an unclaimed interruption as a standalone return, with Retry when it can be verified again', () => {
+    const lists = buildInbox(sources({
+      unowned: [
+        { id: 'u1', reason: 'unverified', what: 'terminal', at: 5 },
+        { id: 'u2', reason: 'daemon-restarted', what: '/acp agent chat', at: 9 }
+      ]
+    }));
+    expect(lists.review.map((e) => [e.title, e.act?.act ?? null])).toEqual([
+      ['/acp agent chat', null],
+      ['Terminal', 'retry']
+    ]);
+  });
+});
+
+/**
+ * The state table: one meaning per leaf state, the same in the Inbox, on the rail row and on the
+ * desktop tile. Orb and section per status; the words lead with the rail's state word.
+ */
+describe('the state table', () => {
+  const row = (n: RailNode) => {
+    const lists = buildInbox(sources({ nodes: { d1: [n] } }));
+    const all = [...lists.needs, ...lists.review, ...lists.working];
+    return all.length === 0 ? null : { section: all[0].section, orb: all[0].orb, phrases: all[0].phrases };
+  };
+  const old = NOW - MIN_TURN_MS - 1;
+
+  it.each<[string, Partial<RailNode>, ReturnType<typeof row>]>([
+    ['agent needs you', { status: 'needs', facts: { chatBlockedOnUser: true } },
+      { section: 'needs', orb: 'needs', phrases: ['Claude is waiting on you'] }],
+    ['agent held in another window', { status: 'needs', interruption: 'held-elsewhere', facts: { interruption: 'held-elsewhere' } },
+      { section: 'needs', orb: 'needs', phrases: ['held in another window', 'Claude'] }],
+    ['agent working', { status: 'working', startedAt: old },
+      { section: 'working', orb: 'working', phrases: ['working', 'Claude'] }],
+    ['agent lost', { status: 'lost', interruption: 'daemon-restarted' },
+      { section: 'review', orb: 'fail', phrases: ['lost', 'daemon restarted', 'Claude'] }],
+    ['agent unverified', { status: 'unverified', interruption: 'unverified' },
+      { section: 'review', orb: 'unv', phrases: ["can't verify — may still be running", 'Claude'] }],
+    // Disconnected threads fold into their host's card; ended turns file no row until 2b-ii.
+    ['agent disconnected', { status: 'disconnected' }, null],
+    ['agent quiet', { status: 'quiet' }, null],
+    ['agent finished', { status: 'done' }, null],
+    ['agent failed', { status: 'failed' }, null],
+    ['agent exited', { status: 'exited' }, null]
+  ])('%s', (_name, over, expected) => {
+    expect(row(node({ key: 'agent:a', kind: 'agent', ...over }))).toEqual(expected);
+  });
+
+  it('draws every listed thread with its leaf orb, so the Inbox and the rail cannot disagree', () => {
+    const listed: LeafStatus[] = ['needs', 'working', 'lost', 'unverified'];
+    for (const status of listed) {
+      const r = row(node({ key: 'terminal:e', kind: 'terminal', status, startedAt: old, facts: { activity: 'needs-input' } }));
+      expect(r?.orb, status).toBe(LEAF_ORB[status]);
+    }
+  });
+
+  it('draws lost as failed, never as disconnected (§7.5: failed / lost share the × square)', () => {
+    expect(LEAF_ORB.lost).toBe('fail');
+    expect(LEAF_ORB.lost).not.toBe(LEAF_ORB.disconnected);
+    const lists = buildInbox(sources({ unowned: [{ id: 'u', reason: 'daemon-restarted', what: 'terminal', at: 1 }] }));
+    expect(lists.review[0]).toMatchObject({ orb: 'fail', phrases: ['lost', 'daemon restarted'] });
+  });
+
+  it('words a terminal and a task as the rail does, naming each once', () => {
+    expect(row(node({ key: 'terminal:e', kind: 'terminal', status: 'needs', facts: { activity: 'needs-input' } }))?.phrases)
+      .toEqual(['terminal waits for input']);
+    expect(row(node({ key: 'task:t', kind: 'task', status: 'needs', facts: { activity: 'needs-input' } }))?.phrases)
+      .toEqual(['worker is waiting on you', 'task']);
+    expect(row(node({ key: 'terminal:e', kind: 'terminal', status: 'lost', interruption: 'daemon-restarted' }))?.phrases)
+      .toEqual(['lost', 'daemon restarted']);
+  });
+
+  it('leads a credential card with the host\'s own prompt, not the word "credential"', () => {
+    const lists = buildInbox(sources({
+      credentials: [{ requestId: 'c1', prompt: '[sudo] password for andy:' }, { requestId: 'c2', prompt: '' }]
+    }));
+    expect(lists.needs.map((e) => e.phrases)).toEqual([['[sudo] password for andy:'], ['password']]);
+  });
+
+  it('draws an older-server notice as a check-this ring, not as an exited process', () => {
+    const lists = buildInbox(sources({
+      hosts: [{ key: 'k', label: 'staging', cell: host('connected', { olderServer: true }), inUse: true }]
+    }));
+    expect(lists.review[0].orb).toBe('unv');
+    expect(lists.review[0].orb).not.toBe(LEAF_ORB.exited);
+  });
+});
+
+describe('eligibility and the cursor', () => {
+  const lists = buildInbox(sources({
+    nodes: {
+      d1: [
+        node({ key: 'agent:a', kind: 'agent', status: 'needs', facts: { chatBlockedOnUser: true }, blockedSince: 1 }),
+        node({ key: 'agent:b', kind: 'agent', status: 'needs', facts: { chatBlockedOnUser: true }, blockedSince: 2 }),
+        node({ key: 'terminal:c', kind: 'terminal', status: 'lost', interruption: 'daemon-restarted' })
+      ]
+    }
+  }));
+
+  it('counts only blocked items', () => {
+    expect(eligibleOf(lists).map((e) => e.key)).toEqual(['thread:agent:a', 'thread:agent:b']);
+    expect(lists.review.every((e) => !isEligible(e))).toBe(true);
+  });
+
+  it('walks Needs you in order and wraps', () => {
+    expect(nextEligible(lists, null)?.key).toBe('thread:agent:a');
+    expect(nextEligible(lists, 'thread:agent:a')?.key).toBe('thread:agent:b');
+    expect(nextEligible(lists, 'thread:agent:b')?.key).toBe('thread:agent:a');
+    expect(nextEligible(lists, 'gone')?.key).toBe('thread:agent:a');
+  });
+
+  it('has nowhere to go with nothing blocked', () => {
+    expect(nextEligible(buildInbox(sources()), null)).toBeUndefined();
+  });
+});

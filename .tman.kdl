@@ -340,6 +340,16 @@ alias "install-win" {
     max-time "10m"
 }
 
+// From a Linux box: build the Windows app here, then install and restart it on a Windows
+// machine's desktop over its WSL distro's ssh (default tablet, or BEAGLE_PUSH_HOST).
+//   tman push-win                 tman push-win --no-build          tman push-win buildhost1
+alias "push-win" {
+    command "bash"
+    args "scripts/push-windows.sh"
+    max-time "40m"
+    stall "10m"
+}
+
 // Check a package is shippable (app, frontend, PS SDK, local daemon, remote payloads +
 // hashes, not single-file). publish-win runs this automatically; use it directly to audit
 // an already-built or installed directory:

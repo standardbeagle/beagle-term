@@ -15,14 +15,14 @@ test.beforeEach(async ({ localPage }) => {
 async function addSecondProcess(page: import('@playwright/test').Page) {
   // The app state outlives a test, so count what is there rather than assume one terminal.
   // The taskbar is hidden while there is a single terminal, so 0 tabs means 1 terminal.
-  const before = Math.max(1, await page.locator('.process-tab').count());
+  const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
   // Shift+Alt+N opens the new-process popup; `local` in its autocomplete adds a local terminal.
   await page.keyboard.press('Shift+Alt+N');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');
   await auto.press('Enter');
-  await expect(page.locator('.process-tab')).toHaveCount(before + 1, { timeout: 30_000 });
+  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(before + 1, { timeout: 30_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * The interruptions store finally has consumers — a pane marker and a tombstone — and both of
@@ -31,7 +31,7 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
-import { interruptions, describeInterruption } from './interruptions.svelte';
+import { interruptions, describeInterruption, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 
 beforeEach(() => {
@@ -338,5 +338,106 @@ describe('a refused daemon notification', () => {
     expect(notificationStore.showToast).toHaveBeenCalledWith(
       'Server busy', expect.any(String), 'warning'
     );
+  });
+});
+
+/**
+ * Quiet recovery: an `unverified` casualty whose reporter can retry is retried first, and shown
+ * only when every attempt failed. Most are blips, and a marker for each trained users to ignore
+ * them. Still on evidence — only the reporter's `clearSession` counts as recovered.
+ */
+describe('quiet recovery of an unverified casualty', () => {
+  const total = QUIET_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(notificationStore.showToast).mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function quietReport(retry: () => void | Promise<unknown>, onSurface = vi.fn()) {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['s1'], reason: 'unverified', ownerProcessId: 'p1',
+      retry, recoverQuietly: true, onSurface
+    });
+    return onSurface;
+  }
+
+  it('shows nothing while it retries, and nothing at all once the reporter proves it back', async () => {
+    const retry = vi.fn(() => { interruptions.clearSession('s1'); });
+    const onSurface = quietReport(retry);
+
+    expect(interruptions.reasonFor('s1')).toBeUndefined();
+    expect(interruptions.isRecovering('s1')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(total * 2);
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(interruptions.isRecovering('s1')).toBe(false);
+    expect(interruptions.reasonFor('s1')).toBeUndefined();
+    expect(interruptions.interruptions).toHaveLength(0);
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
+    expect(onSurface).not.toHaveBeenCalled();
+  });
+
+  it('surfaces exactly as an immediate report would once every attempt failed', async () => {
+    const retry = vi.fn();
+    const onSurface = quietReport(retry);
+
+    await vi.advanceTimersByTimeAsync(total - 1);
+    expect(interruptions.reasonFor('s1')).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(retry).toHaveBeenCalledTimes(QUIET_RETRY_DELAYS_MS.length);
+    expect(interruptions.reasonFor('s1')).toBe('unverified');
+    expect(interruptions.forOwner('p1')).toBe('unverified');
+    expect(notificationStore.showToast).toHaveBeenCalledTimes(1);
+    expect(onSurface).toHaveBeenCalledTimes(1);
+    // The marker's Retry is the reporter's, as before.
+    expect(interruptions.entryFor('s1')?.retry).toBe(retry);
+  });
+
+  it('waits for each attempt to settle, so two attaches never race', async () => {
+    let settle: () => void = () => {};
+    const retry = vi.fn(() => new Promise<void>((r) => { settle = r; }));
+    quietReport(retry);
+
+    await vi.advanceTimersByTimeAsync(total * 3);
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    settle();
+    await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS[1]);
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
+
+  it('a repeat while recovering keeps the schedule, so a flapping link cannot hide forever', async () => {
+    const retry = vi.fn();
+    quietReport(retry);
+    await vi.advanceTimersByTimeAsync(total - 100);
+    quietReport(retry);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(interruptions.reasonFor('s1')).toBe('unverified');
+    expect(interruptions.interruptions).toHaveLength(1);
+  });
+
+  it('stays hidden once dismissed during the window', async () => {
+    const onSurface = quietReport(vi.fn());
+    interruptions.dismissSession('s1');
+    await vi.advanceTimersByTimeAsync(total * 2);
+    expect(interruptions.reasonFor('s1')).toBeUndefined();
+    expect(onSurface).not.toHaveBeenCalled();
+  });
+
+  it('never hides a verdict: other reasons, and a report with no retry, show at once', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['s2'], reason: 'unverified', recoverQuietly: true
+    });
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['s3'], reason: 'held-elsewhere', retry: vi.fn(), recoverQuietly: true
+    });
+    expect(interruptions.reasonFor('s2')).toBe('unverified');
+    expect(interruptions.reasonFor('s3')).toBe('held-elsewhere');
   });
 });

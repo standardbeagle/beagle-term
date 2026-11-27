@@ -299,3 +299,35 @@ export function planTileRestart(
   const run = restartParts(argv, cwd, rules);
   return { ok: true, run };
 }
+
+/**
+ * Claude Code refuses to continue a conversation that is still running as one of its background
+ * sessions, and exits:
+ *
+ *   Your most recent conversation is running in the background (session 3de68b43-…). Use `claude
+ *   agents` to find and attach to it, or `claude --resume` to pick another session.
+ *
+ * That is exactly what a restart's `claude --continue` meets when the conversation outlived the
+ * daemon (a `--bg` session, or one Claude Code backgrounded itself). The session id it names is
+ * the one to attach to. Null when `screen` says nothing of the kind.
+ */
+export function backgroundSessionIn(screen: string): string | null {
+  // The message wraps at the terminal's width, so whitespace between words may be a line break.
+  const flat = screen.replace(/\s+/g, ' ');
+  const m = /running in the background \(session ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/i.exec(flat);
+  return m ? m[1] : null;
+}
+
+/**
+ * `claude attach <id>` in place of a resumed `claude` that found its conversation running in the
+ * background (see {@link backgroundSessionIn}): same prefix (`env X=1 …`), same program, same
+ * directory. The original arguments go — `attach` takes none of a session's options, the session
+ * already has them. Null when `run` does not run claude.
+ */
+export function attachToBackgroundSession(run: RestartInvocation, sessionId: string): RestartInvocation | null {
+  const parts = [...(run.command ? [run.command] : []), ...run.args];
+  const at = programIndex(parts);
+  if (at < 0 || programName(parts[at]) !== 'claude') return null;
+  const argv = [...parts.slice(0, at + 1), 'attach', sessionId];
+  return { label: argv.join(' '), command: argv[0], args: argv.slice(1), cwd: run.cwd, ruleId: run.ruleId };
+}

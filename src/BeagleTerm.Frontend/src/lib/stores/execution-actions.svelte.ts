@@ -21,7 +21,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
-import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
+import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, type EndReason } from './desktop-shared';
@@ -52,6 +52,10 @@ interface SmCompletePayload {
    * really ends, and later commands queue behind it.
    */
   abandoned?: boolean;
+  /** The repository `cwd` is in, read by the daemon after the command (B1). */
+  repo?: RepoIdentity;
+  /** The session's command sequence `repo` rides on; an older delivery is dropped. */
+  repoSeq?: number;
 }
 
 interface SmExecStartedPayload {
@@ -1182,6 +1186,33 @@ export function createExecutionActions(ctx: DesktopContext) {
     );
 
     /**
+     * `sm:terminal` — a program of a running command needs a terminal (`htop`, `vim`, the `htop` of
+     * `clear && htop`). The daemon opened one for the command as a process of its session and runs every
+     * such program of the command on it; the block shows it inline, in order with the command's other
+     * output, attached rather than spawned. Its process exits when the command ends.
+     */
+    unsubs.push(
+      on<{ sessionId: string; executionId: string; processId: string }>('sm:terminal', function onSmTerminal(payload) {
+        if (!payload.executionId || !payload.processId) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmTerminal(payload));
+        // Adopt before rendering: this page never spawned it, so without an entry its input, resize
+        // and kill would route to the default session manager rather than the command's host.
+        const command = ctx.getProcessState(processId)?.executions
+          .find((e) => e.id === payload.executionId)?.command ?? '';
+        processStore.adoptProcess(payload.processId, payload.sessionId, command);
+        bufferOutput(processId, payload.executionId, [{
+          type: 'pty',
+          command,
+          args: [],
+          attachSessionId: payload.processId,
+          sessionManagerId: payload.sessionId
+        }]);
+      })
+    );
+
+    /**
      * `sm:exec:complete` — a command the backend settled without running it in the session: `cls`
      * (`terminal:clear` first, then this for the cls block). Nothing listened, so the cls id stayed
      * pending and mapped. Settles whatever is left of it: the block (if a clear did not take it),
@@ -1305,10 +1336,14 @@ export function createExecutionActions(ctx: DesktopContext) {
           const proc = ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === processId);
           const sessionId = proc?.sessionId;
           const cwd = payload.cwd;
-          // setCwd mutates environmentStore $state from a WebSocket on() handler, so
-          // it must run inside flushSync — otherwise the status-bar/prompt cwd doesn't
-          // repaint until the next Svelte-driven event (flush-sync rule).
-          if (sessionId) flushSync(() => environmentStore.setCwd(sessionId, cwd));
+          // setCwd mutates environmentStore $state from a WebSocket on() handler, so it is
+          // flushed — otherwise the status-bar/prompt cwd doesn't repaint until the next
+          // Svelte-driven event (flush-sync rule; mutated outside, so it also runs under vitest).
+          // The repository identity rides in the same message, or the git fields are cleared.
+          if (sessionId) {
+            environmentStore.setCwd(sessionId, cwd, { repo: payload.repo, repoSeq: payload.repoSeq });
+            flushSync();
+          }
         }
       })
     );

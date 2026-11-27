@@ -48,10 +48,25 @@ describe('authPromptStore', () => {
     expect(authPromptStore.credential).toEqual({
       requestId: 'r3', prompt: 'Password', connectionKey: 'u@devbox:2232', hostLabel: 'devbox'
     });
+    authPromptStore.cancel('r3');
     // A raw ssh:// PTY has no connection key: null is "none", not a key.
     emit('auth:required', { requestId: 'r4', prompt: 'Password', connectionKey: null, hostLabel: 'devbox' });
     expect(authPromptStore.credential).toEqual({ requestId: 'r4', prompt: 'Password', hostLabel: 'devbox' });
     authPromptStore.cancel('r4');
+  });
+
+  it('queues a second credential behind the first instead of overwriting it (B7)', () => {
+    emit('auth:required', { requestId: 'a', prompt: 'Password for devbox', connectionKey: 'u@devbox:22' });
+    emit('auth:required', { requestId: 'b', prompt: 'Password for staging', connectionKey: 'u@staging:22' });
+    expect(authPromptStore.credentials.map((c) => c.requestId)).toEqual(['a', 'b']);
+    expect(authPromptStore.credential?.requestId).toBe('a');
+    authPromptStore.respond('a', 'x');
+    expect(authPromptStore.credential?.requestId).toBe('b');
+    // A re-raised request (a resync) keeps its place.
+    emit('auth:required', { requestId: 'b', prompt: 'Password for staging (again)' });
+    expect(authPromptStore.credentials).toHaveLength(1);
+    authPromptStore.cancel('b');
+    expect(authPromptStore.credential).toBeNull();
   });
 
   it('a cancel answers the request and takes the dialog down', () => {

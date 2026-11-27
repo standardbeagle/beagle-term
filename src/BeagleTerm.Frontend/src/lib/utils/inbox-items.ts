@@ -1,0 +1,533 @@
+/**
+ * The Inbox's items (spec v11 §2.4, §3.1, §3.2), projected from what the rail already knows. Pure:
+ * the store (`inbox.svelte.ts`) hands it the open desktops' nodes, the questions the backend is
+ * asking, the hosts and the interruptions no node claimed, and gets back three ordered sections.
+ *
+ * Phase 2a is read-only. Nothing here writes a mark: an ended turn files no row yet (2b-ii), a
+ * row cannot be settled or snoozed (2b-i / 2b-ii), so "eligible" is "blocked". To review holds
+ * only interruptions and notices until 2b.
+ *
+ * One fact, one row:
+ *   - a node an interruption overrides is that node's row, never a second "lost" row beside it;
+ *   - one host, one card: a question the host is asking beats its outage and carries the
+ *     connection line; threads on an unreachable host fold under its card ("1 question waiting");
+ *   - a shell and the command turn running in it are one thread: the turn is listed, the shell
+ *     is not, unless the shell itself is what asks (a prompt read at its cursor).
+ */
+import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
+import { isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
+import type { HostCell } from '$lib/stores/rail-cells';
+import { hostLabelOf, hostPhrases } from './connection-summary';
+
+// --- The model (§2.4) ---------------------------------------------------------------------------
+
+export type InboxRequestKind = 'credential' | 'replace' | 'held';
+export type InboxNoticeKind = 'daemon-stopped' | 'older-server';
+
+export type InboxItem =
+  | { kind: 'thread'; key: string; node: RailNode }
+  | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
+  | { kind: 'host'; key: string; hostKey: string }
+  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
+  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null };
+
+export type InboxSection = 'needs' | 'review' | 'working';
+
+/** What a card's or row's one button does. Answering is never one of them in 2a (§3.6). */
+export type InboxAct =
+  | { act: 'open'; ref: ActivateRef }
+  | { act: 'go-terminal'; ref: ActivateRef }
+  | { act: 'answer-in-chat'; ref: ActivateRef }
+  | { act: 'show-dialog'; requestId: string }
+  | { act: 'reconnect'; hostKey: string }
+  | { act: 'replace-now'; hostKey: string }
+  | { act: 'retry'; interruptionId: string }
+  | { act: 'restart'; interruptionId: string };
+
+export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
+
+export interface InboxEntry {
+  key: string;
+  item: InboxItem;
+  section: InboxSection;
+  title: string;
+  orb: InboxOrb;
+  /** The meta line, led by the state word: ["needs you", "Claude"]. */
+  phrases: string[];
+  /** Where it is (§3.6 "minimum identity"): the desktop, then the host. Never dropped. */
+  where: string[];
+  /** A card's status sentence ("Authentication dialog open"); absent on a plain row. */
+  status?: string;
+  /** Epoch ms the row's age is read from; absent when nothing is known. */
+  since?: number;
+  /** For a card with a deadline: when the backend stops waiting. */
+  deadline?: number;
+  /** The visible button. Null for a status-only card (a dialog is up and in front of it). */
+  act: InboxAct | null;
+  /** What Enter / a click on the body does: open, never approve (§3.6 Safety). */
+  open: InboxAct | null;
+  /** Threads on this host that wait on you but cannot be answered while it is down. */
+  foldedNeeds?: number;
+  /** A host or replace card: the connection line it carries. */
+  hostLine?: string[];
+}
+
+export interface InboxLists {
+  needs: InboxEntry[];
+  review: InboxEntry[];
+  working: InboxEntry[];
+}
+
+// --- Inputs -------------------------------------------------------------------------------------
+
+export interface InboxDesktop {
+  id: string;
+  name: string;
+}
+
+export interface InboxCredential {
+  requestId: string;
+  prompt: string;
+  connectionKey?: string | null;
+  hostLabel?: string | null;
+}
+
+export interface InboxReplace {
+  requestId: string;
+  connectionKey: string;
+  hostLabel?: string;
+  localVersion: string;
+  remoteVersion: string;
+  deadline?: number;
+}
+
+/** An interruption no open desktop's node claimed: the Inbox's standalone return record. */
+export interface InboxUnowned {
+  id: string;
+  reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere';
+  what?: string;
+  at?: number;
+}
+
+/** A daemon-wide stop (`daemon-stopped`): one notice per host, never a row per session. */
+export interface InboxDaemonStop {
+  id: string;
+  hostKey: string | null;
+  hostLabel: string | null;
+  at?: number;
+}
+
+export interface InboxHost {
+  key: string;
+  label: string | null;
+  cell: HostCell;
+  /** An open desktop runs something on it: an outage there is the user's business. */
+  inUse: boolean;
+}
+
+export interface InboxSources {
+  /** Open desktops, in the user's order. */
+  desktops: readonly InboxDesktop[];
+  nodesOf(desktopId: string): readonly RailNode[];
+  credentials: readonly InboxCredential[];
+  /** The head credential has its modal dialog up (it always does while one is queued). */
+  credentialDialogOpen: boolean;
+  replaces: readonly InboxReplace[];
+  /** The replace-server dialog is up (§3.6: not put off with Decide later). */
+  replaceDialogOpen: boolean;
+  hosts: readonly InboxHost[];
+  unowned: readonly InboxUnowned[];
+  daemonStops: readonly InboxDaemonStop[];
+  /** When a review row first appeared: its order key, set once (§3.2). */
+  returnedAt(key: string, fallback: number): number;
+  now: number;
+}
+
+/** A command turn shorter than this, unwatched, creates nothing (§3.1). Working is listed from it. */
+export const MIN_TURN_MS = 5_000;
+
+// --- Wording ------------------------------------------------------------------------------------
+
+const PROVIDER_NAME: Record<AgentProvider, string> = { claude: 'Claude', acp: 'Agent', copilot: 'Copilot' };
+
+/**
+ * A thread's orb is its leaf's orb (`LEAF_ORB`), so a row reads the same in the Inbox, the rail
+ * and on its desktop's tile. Only a quiet leaf has none, and a quiet thread is never listed.
+ */
+function orbOf(status: LeafStatus): InboxOrb {
+  return (LEAF_ORB[status] as InboxOrb | null) ?? 'working';
+}
+
+/**
+ * The phrases a thread's meta line leads with: its state, then what it is. A card that already
+ * names the asker ("Claude is waiting on you") does not name it again ("· Claude"), and a lost
+ * thread says why in the rail's words ("lost · daemon restarted").
+ */
+function threadPhrases(n: RailNode): string[] {
+  if (n.status === 'needs') {
+    if (n.interruption === 'held-elsewhere' || n.facts.interruption === 'held-elsewhere') {
+      return ['held in another window', ...detailOf(n)];
+    }
+    if (n.kind === 'agent') return [`${PROVIDER_NAME[n.provider]} is waiting on you`];
+    if (n.kind === 'task') return ['worker is waiting on you', 'task'];
+    return ['terminal waits for input'];
+  }
+  if (n.status === 'lost') {
+    const why = lostReason(n);
+    return ['lost', ...(why ? [why] : []), ...detailOf(n)];
+  }
+  if (n.status === 'unverified') return ["can't verify — may still be running", ...detailOf(n)];
+  return [STATUS_WORD[n.status] || 'working', ...detailOf(n)];
+}
+
+/**
+ * A terminal program that is running but that the daemon cannot call busy. Its classifier asserts
+ * `working` only for agent CLIs it has a rule for; a dev server, `htop` or a build in a PTY is
+ * `unknown` however long it runs, so its node is `quiet` and Working never listed it. It is running
+ * work all the same, until it exits; a shell sitting at its prompt (`idle`) is not.
+ */
+function isRunningPty(n: RailNode): boolean {
+  if (n.status !== 'quiet' || n.facts.activity === 'idle') return false;
+  return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
+}
+
+function detailOf(n: RailNode): string[] {
+  if (n.kind === 'agent') return [PROVIDER_NAME[n.provider]];
+  if (n.kind === 'task') return [n.worker === 'live' ? 'task · worker' : 'task'];
+  return [];
+}
+
+/** The act a thread's card offers (§3.6): a question is answered in its chat, a terminal at its prompt. */
+function threadAct(n: RailNode): InboxAct {
+  if (n.status === 'needs' && (n.interruption === 'held-elsewhere' || n.facts.interruption === 'held-elsewhere')) {
+    return { act: 'open', ref: n.activate };
+  }
+  if (n.status === 'needs' && (n.kind === 'process' || n.kind === 'terminal')) return { act: 'go-terminal', ref: n.activate };
+  if (n.status === 'needs' && n.kind === 'agent') return { act: 'open', ref: n.activate };
+  return { act: 'open', ref: n.activate };
+}
+
+/** Kind rank within Needs you (§3.2): approval/question, terminal input, credential, decision. */
+function needsRank(e: InboxEntry): number {
+  const it = e.item;
+  if (it.kind === 'thread') {
+    if (it.node.kind === 'agent' || it.node.kind === 'task') return 0;
+    if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
+    return 1;
+  }
+  if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
+  if (it.kind === 'host') return 2;
+  return 4;
+}
+
+// --- The projection -----------------------------------------------------------------------------
+
+export function buildInbox(src: InboxSources): InboxLists {
+  const needs: InboxEntry[] = [];
+  const review: InboxEntry[] = [];
+  const working: InboxEntry[] = [];
+
+  const hostByKey = new Map(src.hosts.map((h) => [h.key, h]));
+  const labelOf = (key: string | null | undefined, label?: string | null): string | null =>
+    key ? hostLabelOf(key, label ?? hostByKey.get(key)?.label ?? null) : label ?? null;
+
+  // Hosts with a card of their own this pass: a question beats an outage (one host, one card).
+  const hostsWithQuestion = new Set<string>();
+  for (const c of src.credentials) if (c.connectionKey) hostsWithQuestion.add(c.connectionKey);
+  for (const r of src.replaces) if (r.connectionKey) hostsWithQuestion.add(r.connectionKey);
+
+  /** Waiting threads on a down host, counted under its card instead of listed. */
+  const folded = new Map<string, number>();
+
+  for (const d of src.desktops) {
+    const nodes = src.nodesOf(d.id);
+
+    for (const n of nodes) {
+      if (n.kind === 'panel') continue;
+      if (n.status === 'disconnected') {
+        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, (folded.get(n.hostKey) ?? 0) + 1);
+        continue;
+      }
+      const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
+      const where = [d.name, ...(host ? [host] : [])];
+      const base = {
+        key: `thread:${n.key}`,
+        item: { kind: 'thread' as const, key: n.key, node: n },
+        title: n.title,
+        orb: orbOf(n.status),
+        where,
+        open: { act: 'open', ref: n.activate } as InboxAct
+      };
+
+      if (n.status === 'needs') {
+        needs.push({
+          ...base,
+          section: 'needs',
+          phrases: threadPhrases(n),
+          since: n.blockedSince ?? n.startedAt,
+          act: threadAct(n)
+        });
+      } else if (n.status === 'lost' || n.status === 'unverified') {
+        const key = base.key;
+        review.push({
+          ...base,
+          section: 'review',
+          phrases: threadPhrases(n),
+          since: src.returnedAt(key, src.now),
+          act: { act: 'open', ref: n.activate }
+        });
+      } else if (n.status === 'working' || isRunningPty(n)) {
+        // A shell is working because a turn runs in it, and the turn is its own row.
+        if (n.kind === 'process' && !n.tile) continue;
+        if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
+        working.push({
+          ...base,
+          section: 'working',
+          ...(n.status === 'working' ? {} : { orb: 'running' as const }),
+          phrases: n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)],
+          since: n.startedAt,
+          act: null
+        });
+      }
+    }
+  }
+
+  // --- Requests (§3.6): each has a dialog, which is the only place it is answered -----------------
+
+  src.credentials.forEach((c, i) => {
+    const host = labelOf(c.connectionKey ?? null, c.hostLabel);
+    const head = i === 0;
+    needs.push({
+      key: `auth:${c.requestId}`,
+      item: { kind: 'request', key: `auth:${c.requestId}`, request: 'credential', requestId: c.requestId, hostKey: c.connectionKey ?? null },
+      section: 'needs',
+      title: host ? `${host} needs a password` : 'A host is asking for a password',
+      orb: 'needs',
+      // The title already says it is a password; the meta line carries the host's own prompt.
+      phrases: c.prompt ? [c.prompt] : ['password'],
+      where: host ? [host] : [],
+      status: head && src.credentialDialogOpen ? 'Authentication dialog open' : 'Waiting behind another password dialog',
+      act: null,
+      open: null,
+      hostLine: c.connectionKey ? hostLineOf(c.connectionKey) : undefined,
+      foldedNeeds: c.connectionKey ? takeFolded(c.connectionKey) : undefined
+    });
+  });
+
+  for (const r of src.replaces) {
+    const host = labelOf(r.connectionKey, r.hostLabel) ?? 'A host';
+    const behindCredential = src.credentials.length > 0;
+    needs.push({
+      key: `replace:${r.requestId}`,
+      item: { kind: 'request', key: `replace:${r.requestId}`, request: 'replace', requestId: r.requestId, hostKey: r.connectionKey, deadline: r.deadline },
+      section: 'needs',
+      title: `${host}: replace the session server?`,
+      orb: 'needs',
+      phrases: [`running v${r.remoteVersion}`, `this app is v${r.localVersion}`],
+      where: [host],
+      status: behindCredential
+        ? 'Dialog open · waiting behind the password dialog'
+        : src.replaceDialogOpen ? 'Dialog open' : undefined,
+      deadline: r.deadline,
+      act: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
+      open: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
+      hostLine: hostLineOf(r.connectionKey),
+      foldedNeeds: takeFolded(r.connectionKey)
+    });
+  }
+
+  // --- Hosts (§3.1): an incident on a host an open desktop uses ---------------------------------
+
+  for (const h of src.hosts) {
+    if (!h.inUse || h.key === 'local' || hostsWithQuestion.has(h.key)) continue;
+    const label = labelOf(h.key, h.label) ?? h.key;
+    const s = h.cell.state;
+    if (s === 'connected') continue;
+    const phrases = hostPhrases(label, { ...h.cell });
+    const entry: InboxEntry = {
+      key: `host:${h.key}`,
+      item: { kind: 'host', key: `host:${h.key}`, hostKey: h.key },
+      section: s === 'connecting' || s === 'reconnecting' ? 'working' : 'review',
+      title: phrases[0] ?? label,
+      orb: s === 'connecting' || s === 'reconnecting' ? 'working' : 'off',
+      phrases: phrases.slice(1),
+      where: [label],
+      act: s === 'disconnected' || s === 'failed' ? { act: 'reconnect', hostKey: h.key } : null,
+      open: s === 'disconnected' || s === 'failed' ? { act: 'reconnect', hostKey: h.key } : null,
+      foldedNeeds: takeFolded(h.key)
+    };
+    if (entry.section === 'review') entry.since = src.returnedAt(entry.key, src.now);
+    (entry.section === 'review' ? review : working).push(entry);
+  }
+
+  // Threads waiting on a host with no card of its own (it is up as far as the rail knows, but the
+  // node says disconnected): they still must not vanish, so they get the host's card.
+  for (const [key, count] of folded) {
+    if (count <= 0) continue;
+    const label = labelOf(key) ?? key;
+    review.push({
+      key: `host:${key}`,
+      item: { kind: 'host', key: `host:${key}`, hostKey: key },
+      section: 'review',
+      title: `${label} unreachable`,
+      orb: 'off',
+      phrases: ['sessions kept'],
+      where: [label],
+      since: src.returnedAt(`host:${key}`, src.now),
+      act: { act: 'reconnect', hostKey: key },
+      open: { act: 'reconnect', hostKey: key },
+      foldedNeeds: count
+    });
+  }
+
+  // --- Returns and notices (§3.1): what no node claimed ----------------------------------------
+
+  for (const u of src.unowned) {
+    const key = `return:${u.id}`;
+    const what = u.what ?? 'session';
+    if (u.reason === 'held-elsewhere') {
+      needs.push({
+        key,
+        item: { kind: 'return', key, interruptionId: u.id, reason: u.reason },
+        section: 'needs',
+        title: capitalise(what),
+        orb: 'needs',
+        phrases: ['held in another window'],
+        where: [],
+        since: u.at,
+        act: null,
+        open: null
+      });
+      continue;
+    }
+    review.push({
+      key,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason },
+      section: 'review',
+      title: capitalise(what),
+      // The same orb and words as a lost or unverifiable leaf (LEAF_ORB, threadPhrases).
+      orb: u.reason === 'unverified' ? 'unv' : 'fail',
+      phrases: u.reason === 'unverified' ? ["can't verify — may still be running"] : ['lost', 'daemon restarted'],
+      where: [],
+      since: src.returnedAt(key, u.at ?? src.now),
+      act: u.reason === 'unverified' ? { act: 'retry', interruptionId: u.id } : null,
+      open: null
+    });
+  }
+
+  const stoppedHosts = new Set<string>();
+  for (const s of src.daemonStops) {
+    const hostKey = s.hostKey ?? null;
+    const dedupe = hostKey ?? '';
+    if (stoppedHosts.has(dedupe)) continue;
+    stoppedHosts.add(dedupe);
+    const label = labelOf(hostKey, s.hostLabel) ?? 'this PC';
+    const key = `notice:daemon-stopped:${hostKey ?? 'unknown'}`;
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'daemon-stopped', hostKey },
+      section: 'review',
+      title: `The session server on ${label} was stopped`,
+      orb: 'off',
+      phrases: ['stopped'],
+      where: [label],
+      since: src.returnedAt(key, s.at ?? src.now),
+      act: null,
+      open: null
+    });
+  }
+
+  for (const h of src.hosts) {
+    if (!h.cell.olderServer || hostsWithQuestion.has(h.key)) continue;
+    const label = labelOf(h.key, h.label) ?? h.key;
+    const key = `notice:older-server:${h.key}`;
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'older-server', hostKey: h.key },
+      section: 'review',
+      title: `${label} kept its older server`,
+      // Not 'exit': the hollow square means an exited process, and this host's server is up and
+      // serving. The ring + ? is the rail's "check this, nothing is broken" (warn tone).
+      orb: 'unv',
+      phrases: ['older server'],
+      where: [label],
+      since: src.returnedAt(key, src.now),
+      act: { act: 'replace-now', hostKey: h.key },
+      open: { act: 'replace-now', hostKey: h.key }
+    });
+  }
+
+  // --- Order (§3.2): keys are immutable, the list changes by insert and remove only -------------
+
+  needs.sort((a, b) => needsRank(a) - needsRank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
+  review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || cmp(a.key, b.key));
+  working.sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
+
+  return { needs, review, working };
+
+  function hostLineOf(key: string): string[] | undefined {
+    const h = hostByKey.get(key);
+    if (!h || h.cell.state === 'connected') return undefined;
+    return hostPhrases(labelOf(key, h.label) ?? key, { ...h.cell });
+  }
+
+  function takeFolded(key: string): number | undefined {
+    const n = folded.get(key);
+    if (!n) return undefined;
+    folded.set(key, 0);
+    return n;
+  }
+}
+
+function capitalise(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// --- Predicates (§2.4) --------------------------------------------------------------------------
+
+export function isBlocked(item: InboxItem): boolean {
+  switch (item.kind) {
+    case 'thread':
+      return isBlockedNode(item.node);
+    case 'request':
+      return true;
+    case 'return':
+      return item.reason === 'held-elsewhere';
+    default:
+      return false;
+  }
+}
+
+/**
+ * Counts toward the pulse, the Inbox count, Ctrl+Alt+J and attention. Snooze arrives in 2b-ii;
+ * until then every blocked item is eligible.
+ */
+export function isEligible(entry: InboxEntry): boolean {
+  return entry.section === 'needs' && isBlocked(entry.item);
+}
+
+/** The eligible items in Inbox order. */
+export function eligibleOf(lists: InboxLists): InboxEntry[] {
+  return lists.needs.filter(isEligible);
+}
+
+/**
+ * The next eligible item after the cursor, in Inbox order, wrapping (§2.4: replaces the old
+ * terminal-only walk Ctrl+Alt+J used to take). A cursor no longer listed starts from the top; with one item
+ * that is the cursor, it is returned again, since there is nowhere else to go and the user asked.
+ */
+export function nextEligible(lists: InboxLists, cursorKey: string | null): InboxEntry | undefined {
+  const all = eligibleOf(lists);
+  if (all.length === 0) return undefined;
+  const at = cursorKey ? all.findIndex((e) => e.key === cursorKey) : -1;
+  return all[(at + 1) % all.length];
+}
+
+/** "3 need you" — the pulse's first phrase. */
+export function needsCountText(n: number): string {
+  return `${n} ${n === 1 ? 'needs' : 'need'} you`;
+}

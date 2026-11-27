@@ -15,6 +15,7 @@
 
 import { tryRequest } from './rpc';
 import { parseCommandLine } from '$lib/utils/command-line';
+import type { RepoIdentity } from '$lib/types/terminal';
 
 export interface LaunchArgv {
   command: string | undefined;
@@ -57,11 +58,28 @@ export interface SpawnedLaunch {
   command?: string;
   args?: string[];
   cwd?: string;
+  /** The repository `cwd` is in, as the daemon read it at the spawn; absent from an older daemon. */
+  repo?: RepoIdentity;
+  /**
+   * The session manager that answered the spawn. It can differ from the one asked: a spawn refused
+   * because its manager was retired (the host's daemon was replaced) is resent on the process's new
+   * one, and whatever later addresses this process must use the manager it actually lives under.
+   */
+  sessionManagerId?: string;
 }
 
-export function spawnedLaunch(payload: { command?: unknown; args?: unknown; cwd?: unknown }): SpawnedLaunch | undefined {
+export function spawnedLaunch(payload: { command?: unknown; args?: unknown; cwd?: unknown; repo?: unknown; sessionManagerId?: unknown }): SpawnedLaunch | undefined {
   const command = typeof payload.command === 'string' && payload.command ? payload.command : undefined;
   const args = Array.isArray(payload.args) && payload.args.every((a) => typeof a === 'string') ? (payload.args as string[]) : undefined;
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : undefined;
-  return command || cwd ? { command, args: command ? args ?? [] : undefined, cwd } : undefined;
+  const repo = cwd ? repoIdentityOf(payload.repo) : undefined;
+  const sessionManagerId = typeof payload.sessionManagerId === 'string' && payload.sessionManagerId ? payload.sessionManagerId : undefined;
+  if (!command && !cwd) return sessionManagerId ? { sessionManagerId } : undefined;
+  return { command, args: command ? args ?? [] : undefined, cwd, ...(repo ? { repo } : {}), ...(sessionManagerId ? { sessionManagerId } : {}) };
+}
+
+function repoIdentityOf(value: unknown): RepoIdentity | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const state = (value as { state?: unknown }).state;
+  return state === 'repo' || state === 'none' || state === 'error' ? (value as RepoIdentity) : undefined;
 }

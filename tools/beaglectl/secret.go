@@ -20,9 +20,10 @@ import (
 // arrived. `secret run` is for everything else: a terminal older than the secret, an `on-request`
 // secret, or a script that must not depend on the shell it was started from. The value goes from the
 // daemon straight into the child's environment — never onto a command line, into stdout, or through
-// the caller — which is why there is deliberately no verb that prints one.
+// the caller — which is why there is deliberately no verb that prints one. Values go IN through
+// `secret set` / `import` (secret_store.go), which never take one as an argument.
 
-const secretUsage = `beaglectl secret — use the keys the user stored in BeagleTerm (Settings > Secrets)
+const secretUsage = `beaglectl secret — use and add the keys the user stores in BeagleTerm (Settings > Secrets)
 
   beaglectl secret list [--json]                  what this host holds: names, variables, delivery, expiry — never values
   beaglectl secret has <name>                     exit 0 if held here, 1 if not (by secret name or variable name)
@@ -32,11 +33,21 @@ const secretUsage = `beaglectl secret — use the keys the user stored in Beagle
   beaglectl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]
                                                   answer <cmd>'s ssh / sudo -A / git password prompts with <name>
                                                   instead of putting it in the environment
+  beaglectl secret set <name> [--from-env VAR] [--env VAR] [--description d] [--delivery auto|on-request]
+                    [--hosts scope,...] [--replace]
+                                                  add a secret to the vault; the value comes from VAR, a pipe on stdin, or a
+                                                  prompt that does not echo — never an argument. On a WSL/SSH host the
+                                                  BeagleTerm window asks you to approve it, and it is allowed on this computer
+                                                  and that host unless --hosts says otherwise (local, host:<key>, hosts:*)
+  beaglectl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]
+                                                  store each variable from this environment under its own name:
+                                                  devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
   beaglectl secret git-helper [--secret <name>] [--username <u>] get
                                                   a git credential helper: git config credential.https://github.com.helper
                                                   '!beaglectl secret git-helper --secret GITHUB_TOKEN'
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
+Exit codes for set/import: 2 a variable is not set, 3 already stored (use --replace), 4 declined or unanswered.
 Every "secret" command takes --host wsl://… | ssh://… like "term", for listing another host.`
 
 func cmdSecret(args []string) {
@@ -48,8 +59,8 @@ func cmdSecret(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
-	if args[0] == "run" && host != "" {
-		fatal("secret run uses this host's secrets; --host is for list and has")
+	if (args[0] == "run" || args[0] == "set" || args[0] == "import") && host != "" {
+		fatal("secret " + args[0] + " works on this host; --host is for list and has")
 	}
 	c, err := connectForOp(host)
 	if err != nil {
@@ -139,6 +150,9 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 			}
 		}
 		return 1
+
+	case "set", "import":
+		return runSecretStore(c, sub, args, defaultStoreInput(), out, errOut)
 
 	case "git-helper":
 		return runGitHelper(c, args, readStdin, stdoutIsTerminal(), out, errOut)

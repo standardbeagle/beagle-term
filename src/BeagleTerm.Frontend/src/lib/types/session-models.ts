@@ -2,6 +2,8 @@
 // These types exist alongside the old types in desktop.ts and index.ts.
 // They will be adopted incrementally by later slices.
 
+import type { RepoIdentity } from './terminal';
+
 export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker';
 
 export type SessionManagerState = 'connected' | 'reconnecting' | 'disconnected' | 'failed';
@@ -42,6 +44,15 @@ export interface SessionManagerModel {
    * connects through the same profile, not through a reparse of its URI.
    */
   profileId?: string;
+  /**
+   * The repository the manager's cwd is in, as the daemon last delivered it (`sm:connected`,
+   * `sm:complete`; backend B1). Undefined until one arrives — unknown, never guessed. Per
+   * process it is read through `environmentStore.getSessionInfo(process.sessionId)?.repo`,
+   * which is seeded from here when a process's session binds.
+   */
+  repo?: RepoIdentity;
+  /** The session command sequence {@link repo} was delivered under. */
+  repoSeq?: number;
 }
 
 export interface ProcessModel {

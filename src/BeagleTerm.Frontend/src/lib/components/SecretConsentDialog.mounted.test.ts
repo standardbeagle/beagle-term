@@ -131,6 +131,35 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
   });
 });
 
+describe('a host asking to STORE secrets (beaglectl secret set / import)', () => {
+  const askStore = (replacing: string[] = []) =>
+    emit('secret:consentRequested', { correlationId: 's1', connectionKey: 'beagle@buildhost3:22', names: ['B2_KEY'],
+      kind: 'store', replacing, timeoutMs: 60_000 });
+
+  it('says it adds to the vault, with only Store and Don\'t store', async () => {
+    askStore(['B2_KEY']);
+    await tick();
+    const text = host!.textContent ?? '';
+    expect(text).toContain('Store B2_KEY from beagle@buildhost3?');
+    expect(text).toContain('add this secret to your vault');
+    expect(host!.querySelector('[data-testid="secret-store-replacing"]')?.textContent).toContain('B2_KEY');
+    expect(host!.querySelector('[data-testid="secret-consent-allow-host"]')).toBeNull();
+    // Focus starts on the refusal: Enter on a question that appeared mid-typing must not store.
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-store-deny');
+  });
+
+  it.each([
+    ['secret-store-accept', 'store'],
+    ['secret-store-deny', 'deny']
+  ])('%s answers %s', async (testId, answer) => {
+    askStore();
+    await tick();
+    (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+    await tick();
+    expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 's1', answer });
+  });
+});
+
 describe('the asked host\'s terminals (SPEC §6.2)', () => {
   it('wait on the user while the question is open, and not after', async () => {
     processActivity.reset();

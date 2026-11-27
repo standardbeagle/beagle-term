@@ -16,9 +16,12 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public class RemoteHostLayoutTests
 {
+    // The historical layout, now the unconfigured branch: same directories, with the temp root
+    // read from TMPDIR (default /tmp) as the daemon's Path.GetTempPath() does. Behaviour against a
+    // real shell is pinned by RemoteHostLayoutShellTests.
     private const string HistoricPrologue =
         "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
+        "_BD=\"${_BD:-$_T/beagle-term-$(id -un)}\"; " +
         "SOCK=\"$_BD/session-server.sock\"";
 
     // ---- the default instance: exactly today's paths --------------------------------------
@@ -31,7 +34,7 @@ public class RemoteHostLayoutTests
         Assert.True(layout.IsDefault);
         Assert.Equal(".beagle-term", layout.ServerDirName);
         Assert.Equal("_LOCK=\"$HOME/.beagle-term.deploy.lock\"", layout.DeployLockPathScript);
-        Assert.StartsWith(HistoricPrologue, layout.SocketPathPrologue, StringComparison.Ordinal);
+        Assert.Contains(HistoricPrologue, layout.SocketPathPrologue, StringComparison.Ordinal);
         Assert.Same(layout, RemoteHostLayout.For("default"));
         Assert.Same(layout, RemoteHostLayout.For("  "));
     }
@@ -41,7 +44,7 @@ public class RemoteHostLayoutTests
     {
         using var _ = RemoteHostLayout.UseForTest("default");
 
-        Assert.StartsWith(HistoricPrologue, RemoteConnectionBase.RemoteSocketPathPrologue, StringComparison.Ordinal);
+        Assert.Contains(HistoricPrologue, RemoteConnectionBase.RemoteSocketPathPrologue, StringComparison.Ordinal);
         Assert.Equal(".beagle-term", RemoteConnectionBase.RemoteServerDirName);
         Assert.Contains("find ~/.beagle-term -mindepth 1 ", WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term/.version"));
         Assert.Contains("cat ~/.beagle-term/.version ", WslConnection.ProbeScript);
@@ -60,7 +63,8 @@ public class RemoteHostLayoutTests
         Assert.Equal(".beagle-term-dev", layout.ServerDirName);
         Assert.Equal("_LOCK=\"$HOME/.beagle-term-dev.deploy.lock\"", layout.DeployLockPathScript);
         Assert.Contains("${XDG_RUNTIME_DIR}/beagle-term-dev}", layout.SocketPathPrologue);
-        Assert.Contains("/tmp/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
+        Assert.Contains("$_T/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
+        Assert.Contains("_BD=\"$_RT/dev\"", layout.SocketPathPrologue);
         Assert.Contains("-dev.log", layout.DaemonLogPath);
         // The daemon's own log is inside its own directory, not the default instance's.
         Assert.Equal("$HOME/.beagle-term-dev/server.log", layout.ServerLogPath);
@@ -87,7 +91,7 @@ public class RemoteHostLayoutTests
             RemoteHostLayout.For(null).SocketPathPrologue);
         Assert.Contains($"beagle-term{SocketPathBuilder.CompactInstanceSuffixFor("a-rather-long-instance-n")}}}",
             named.SocketPathPrologue);
-        Assert.DoesNotContain("beagle-term-", RemoteHostLayout.For(null).SocketPathPrologue.Replace("/tmp/beagle-term-$(id -un)", ""));
+        Assert.DoesNotContain("beagle-term-", RemoteHostLayout.For(null).SocketPathPrologue.Replace("$_T/beagle-term-$(id -un)", ""));
     }
 
     [Fact]

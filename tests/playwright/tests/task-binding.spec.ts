@@ -37,7 +37,7 @@ test.describe.configure({ mode: 'serial' });
 const active = '.desktop-content:not(.hidden) ';
 const cards = (page: Page) => page.locator('aside.dock-sidebar [data-testid="task-card"]');
 // The taskbar is the active desktop's, rendered outside `.desktop-content`.
-const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 
 type HoldMode = 'off' | 'reverse' | 'drop-wsl';
 

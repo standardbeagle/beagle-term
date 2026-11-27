@@ -571,9 +571,13 @@
           onclick={() => pane.openTerminalBeside()}
           title={`Open a terminal beside this chat${pane.cwd ? ` in ${pane.cwd}` : ''} (or type /term)`}
         >Terminal</button>
-        <button type="button" class="background-btn" data-testid="chat-background" onclick={() => pane.dock()} title="Dock this chat: a card on the right, still running">
-          Dock
-        </button>
+        <!-- A docked chat can still be in front (its dock card was clicked); the button then says
+             what it is and takes it off the dock, like Split/Unsplit beside it. -->
+        <button type="button" class="background-btn" data-testid="chat-background"
+          aria-pressed={pane.docked}
+          onclick={() => (pane.docked ? pane.undock() : pane.dock())}
+          title={pane.docked ? 'Take this chat off the dock' : 'Dock this chat: a card on the right, still running'}
+        >{pane.docked ? 'Undock' : 'Dock'}</button>
       {:else}
         <button type="button" class="background-btn" data-testid="chat-background" onclick={() => onBackground?.()} title="Background this session">
           Background

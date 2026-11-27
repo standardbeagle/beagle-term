@@ -13,12 +13,12 @@ internal sealed class BrowserMessageHandler : IMessageHandler
     private readonly BrowserHub _hub;
     private readonly Action<string> _launch;
 
-    /// <param name="launch">Opens an address in the system browser; a test seam, the shell by default.</param>
+    /// <param name="launch">Opens an address in the system browser; a test seam, <see cref="SystemBrowser.Open"/> by default.</param>
     public BrowserMessageHandler(MessageSender sender, BrowserHub hub, Action<string>? launch = null)
     {
         _sender = sender;
         _hub = hub;
-        _launch = launch ?? LaunchWithShell;
+        _launch = launch ?? SystemBrowser.Open;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -69,9 +69,6 @@ internal sealed class BrowserMessageHandler : IMessageHandler
             _sender.ReplyError("browser:openExternal", ids, "The browser could not be opened");
         }
     }
-
-    private static void LaunchWithShell(string url)
-        => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
 
     private void HandleProxy(JsonElement payload)
     {

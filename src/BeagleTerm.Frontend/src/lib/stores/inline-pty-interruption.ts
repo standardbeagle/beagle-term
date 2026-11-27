@@ -39,6 +39,12 @@ export interface InlinePtyInterruptionDeps {
   /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. */
   spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string):
     RestartResult | Promise<RestartResult>;
+  /**
+   * Takes a lost block off its owner once a restart has started its replacement. The restart's
+   * block is the terminal now; the dead one above it, still showing its last screen, read as a
+   * second terminal that had been appended instead of the first one restarted.
+   */
+  removeBlock(ownerProcessId: string, executionId: string): void;
 }
 
 export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
@@ -52,7 +58,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
     const wanted = new Set(ids);
 
     // owner process -> sessions lost under it, with the command line each block ran.
-    const byOwner = new Map<string, { sessionId: string; command: string }[]>();
+    const byOwner = new Map<string, { sessionId: string; command: string; executionId: string }[]>();
     for (const [ownerProcessId, state] of deps.processStates()) {
       for (const e of state.executions) {
         if (e.endTime || e.lostSessionId) continue;
@@ -64,7 +70,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         if (!sessionId) continue;
         deps.completePtyExecution(e.id, null);
         const list = byOwner.get(ownerProcessId) ?? [];
-        list.push({ sessionId, command: e.command });
+        list.push({ sessionId, command: e.command, executionId: e.id });
         byOwner.set(ownerProcessId, list);
       }
     }
@@ -80,7 +86,16 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         retire: (sessionId) => deps.forgetRecord(sessionId),
         restart: (sessionId) => {
           const entry = lost.find((l) => l.sessionId === sessionId);
-          return deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
+          // Replaced only once the new one started: a refused restart leaves the lost block, and
+          // its marker says why.
+          const replaced = (result: RestartResult): RestartResult => {
+            if (result.ok) {
+              for (const l of lost) if (l.sessionId === sessionId) deps.removeBlock(ownerProcessId, l.executionId);
+            }
+            return result;
+          };
+          const result = deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
+          return result instanceof Promise ? result.then(replaced) : replaced(result);
         }
       });
     }

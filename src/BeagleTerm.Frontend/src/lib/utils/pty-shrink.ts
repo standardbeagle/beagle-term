@@ -89,3 +89,16 @@ export function computeShrinkHeight(
   const height = Math.ceil(usedLines * cellHeight + borderH);
   return { usedLines, height };
 }
+
+/**
+ * Whether a program has put anything on screen yet: text on some line, or the alternate screen
+ * (a full-screen program such as opencode paints with coloured blanks, which read as empty text).
+ * Until it has, the block shows what it is waiting for (InlinePtyTerminal's waiting strip).
+ */
+export function hasDrawn(buf: ShrinkBuffer & { readonly type?: 'normal' | 'alternate' }): boolean {
+  if (buf.type === 'alternate') return true;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf.getLine(i)?.translateToString(true).trim()) return true;
+  }
+  return false;
+}

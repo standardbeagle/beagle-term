@@ -21,6 +21,7 @@ import { send, on } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { remoteConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { environmentStore } from '$lib/stores/environment.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -114,13 +115,19 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       return 'removed';
     }
 
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
     // The id the casualty is reported under: the session the pane holds, or the process itself
     // when it never got one back (never blank — a blank id matches every other blank id).
     const reportedAs = proc.sessionId ?? processId;
+    // Set now, not on surface: a quiet retry that binds is what clears it (`clearFailedConnect`).
     failedConnects.set(processId, reportedAs);
-    const retry = () => { void deps.rebindProcess(processId); };
-    restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry });
+    const retry = () => deps.rebindProcess(processId);
+    // The tab's failed mark and the restore banner appear with the marker, after quiet recovery
+    // has had its turn — until then the tab keeps saying it is connecting, which it is.
+    const showFailure = () => {
+      if (failedConnects.get(processId) !== reportedAs) return;
+      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
+      restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry: () => { void retry(); } });
+    };
     interruptions.report({
       sessionManagerId: proc.sessionManagerId ?? '',
       sessionIds: [reportedAs],
@@ -130,7 +137,9 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       ownerProcessId: processId,
       // No `retire`: nothing here proves the session is gone, so dismissing hides the marker
       // and leaves the record (same rule as pty-unverified.ts).
-      retry
+      retry,
+      recoverQuietly: true,
+      onSurface: showFailure
     });
     return 'kept';
   }
@@ -171,6 +180,14 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // absence of a remote source, not `source.kind === 'local'`.
     if (previousSessionId && (!proc.source || proc.source.kind === 'local')) {
       send('closeSession', { sessionId: previousSessionId });
+    }
+    // The repository the manager's connect reply named (B1), under the id the rest of the page
+    // reads per-session info by. Seeded only when the connect carried one: without it the
+    // repository stays unknown rather than borrowed from elsewhere.
+    const manager = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+    if (manager?.repo && manager.cwd) {
+      environmentStore.setCwd(sessionId, manager.cwd, { repo: manager.repo, repoSeq: manager.repoSeq });
+      flushSync();
     }
     send('getEnvironment', { sessionId });
     send('getHistory', { sessionId });

@@ -887,7 +887,7 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
     await cards.first().locator(".dock-restore").click();
-    const tab = page.locator(".process-taskbar .process-tab.active");
+    const tab = page.locator('.children[data-active] [data-testid="process-row"][data-foreground]');
     await tab.click({ button: "right" });
     await page.locator(".context-menu .context-menu-item", { hasText: /^Close$/ }).click();
     await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
@@ -1019,7 +1019,7 @@ export async function resetAppState(page: Page): Promise<void> {
 
   // A chat is a desktop process now: a docked one is off screen but still a tab, and would ride
   // into the next spec on this shared page. Middle-click ends a tab's process (and its chat).
-  const agentTabs = page.locator('.process-taskbar [data-testid="process-tab"][data-process-type="agent"]');
+  const agentTabs = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
   for (let n = await agentTabs.count(); n > 0; n--) {
     await agentTabs.first().click({ button: "middle" });
     await expect(agentTabs).toHaveCount(n - 1, { timeout: 5_000 });

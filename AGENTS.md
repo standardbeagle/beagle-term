@@ -295,6 +295,39 @@ The first `dev` start copies the default `sessions.db` (and WAL) into `instances
 never a move. Debug logs follow the instance too: `%APPDATA%\BeagleTerm` for `default`,
 `%APPDATA%\BeagleTerm\instances\<name>` otherwise (`DiagnosticLog.DirectoryFor`).
 
+**Every location has one owner: `BeagleTermPaths`, reading `PathSettings`** (`BeagleTerm.Core/Utilities`).
+A user can move each folder (runtime, data, state, logs, crash, transcripts, history, plugins). They do it
+with a `BEAGLE_*_DIR` variable or a line in `~/.config/beagleterm/paths.conf` (or the file `BEAGLE_PATHS_FILE`
+names). A variable takes precedence over the file, and the file over the default. A named instance gets
+`<root>/instances/<name>` under each configured root; under the runtime root it gets `<root>/<name>`,
+because that path counts against the socket limit. Never compute an app location anywhere else. Add a
+setting to `PathSettings.All`, put its rule on `BeagleTermPaths`, and call that.
+
+Socket paths fall back in a fixed order (`SocketPathBuilder.Build`/`CandidateDirectories`):
+
+1. The natural name.
+2. A digest name.
+3. For a named instance, a compact instance directory.
+4. A `bt-<8 hex>` short folder beside the default one.
+5. `SocketPathTooLongException`, which the crash screen explains (set `runtime`).
+
+A configured runtime root is never fallen back from. Three implementations must agree:
+
+- the C# rules;
+- `beaglectl`'s Go mirror (`tools/beaglectl/paths.go`);
+- the host prologue (`RemoteHostLayout.BuildSocketPathPrologue`), which reads the host's own `runtime` key with `sed` and computes the `bt-` digest with `sha256sum`.
+
+All three are held to `tests/fixtures/paths-vectors.json`:
+
+- `PathSettingsTests`;
+- `paths_test.go`;
+- `RemoteHostLayoutShellTests`, which runs the prologue in a real `sh`.
+
+Change the rule, the vectors and all three together. The test assembly and the Go `TestMain` point
+`BEAGLE_PATHS_FILE` at a missing file, so a developer's own `paths.conf` can't steer the suite.
+To see where every location is and which setting decided it, run `BeagleTerm.SessionServer --paths`
+or `beaglectl paths`.
+
 **Tests must never construct `SessionStore()` or `ServiceContainer(sm)` without a store.** The
 parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessions.db` and runs
 migrations against it. `ServiceContainerTests` and `EventBridgeDisposeTests` did exactly that, so

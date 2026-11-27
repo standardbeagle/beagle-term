@@ -78,6 +78,8 @@ func main() {
 		cmdMsg(args)
 	case "secret":
 		cmdSecret(args)
+	case "paths":
+		cmdPaths(args)
 	case "surface":
 		cmdSurface(args)
 	case "docs":
@@ -126,7 +128,7 @@ Usage:
   beaglectl plugin export|path [--dir <path>]   Write the plugin's marketplace out / print where it goes
   beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all> [--scope user|project] [--dry-run]
                                 Register the MCP server and skills with those agent CLIs (keeps your config, saves backups)
-  beaglectl secret list|has|run    Use keys the user stored in Settings > Secrets: "secret run [<name>...] -- <cmd>"
+  beaglectl secret list|has|run|set|import  Use and add keys the user stored in Settings > Secrets: "secret run [<name>...] -- <cmd>"
                                 runs <cmd> with them in its environment (values are never printed)
   beaglectl op list [--running]     List operations the session server knows (works with the GUI closed)
   beaglectl op get <id>             Read one operation: state, exit code, output tail
@@ -153,6 +155,7 @@ Usage:
   beaglectl tmux <tmux command>     The tmux personality: split-window, send-keys, capture-pane, list-panes,
                                 kill-pane, display-message -p … against this terminal's panes. Terminals
                                 find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
+  beaglectl paths                   Where BeagleTerm keeps things, and the daemon beaglectl finds
   beaglectl version                 Print version
   beaglectl help                   Show this help
 

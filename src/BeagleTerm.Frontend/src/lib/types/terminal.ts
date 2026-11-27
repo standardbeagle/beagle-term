@@ -156,6 +156,29 @@ export interface HistoryEntry {
 }
 
 // Environment info
+/**
+ * What repository a session's directory is in NOW, as the session daemon read it from the
+ * host's files (backend B1; `RepoIdentity` in BeagleTerm.Capabilities). Normalised daemon-side:
+ * `root` / `mainRoot` are canonical paths on the session's host, `originUrl` is scheme- and
+ * credential-free (`github.com/Acme/Repo`). `state: 'none'` is "not in a repository"; `'error'`
+ * is "there is a `.git` that could not be read". An identity that has not arrived is
+ * `undefined` — "unknown repository", never a guess.
+ */
+export interface RepoIdentity {
+  state: 'repo' | 'none' | 'error';
+  /** The working tree's root (the directory holding `.git`). Present only for `repo`. */
+  root?: string;
+  /** The main checkout's root: `root` itself unless this is a linked worktree. */
+  mainRoot?: string;
+  /** The checked-out branch; absent when HEAD is detached (or not `repo`). */
+  branch?: string;
+  isLinkedWorktree?: boolean;
+  /** Normalised `remote "origin"` url; absent when there is no origin. */
+  originUrl?: string;
+  /** HEAD names a commit, not a branch. */
+  detached?: boolean;
+}
+
 export interface EnvironmentInfo {
   user: string;
   hostname: string;
@@ -163,6 +186,13 @@ export interface EnvironmentInfo {
   home: string;
   gitBranch?: string;
   gitRepo?: string;
+  /**
+   * The repository identity delivered with the session's cwd (`sm:complete`, `sm:connected`).
+   * Read it as `environmentStore.getSessionInfo(id)?.repo`.
+   */
+  repo?: RepoIdentity;
+  /** The session command sequence `repo` was delivered under; an older delivery is dropped. */
+  repoSeq?: number;
   pythonVersion?: string;
   platform: string;
   powerShellVersion: string;

@@ -101,6 +101,16 @@ internal static class CrashExplainer
                 "Close some other applications and start BeagleTerm again.");
         }
 
+        if (cause is Utilities.SocketPathTooLongException tooLong)
+        {
+            return new CrashExplanation(
+                "BeagleTerm could not create its session server's address",
+                tooLong.Configured
+                    ? $"The runtime folder you configured ({tooLong.Directory}) is too long for a local socket address, which is limited to about 100 characters."
+                    : $"The folder BeagleTerm uses for its session server ({tooLong.Directory}) is too long for a local socket address, which is limited to about 100 characters. This happens when TEMP or your user profile is in an unusually deep location.",
+                "Choose a short folder (for example C:\\bt) and either set the BEAGLE_RUNTIME_DIR environment variable to it, or add the line \"runtime = C:\\bt\" to %USERPROFILE%\\.config\\beagleterm\\paths.conf. Then start BeagleTerm again.");
+        }
+
         if (cause is UnauthorizedAccessException)
         {
             return new CrashExplanation(
