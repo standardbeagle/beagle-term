@@ -1,6 +1,7 @@
 <script lang="ts">
   import { frontKindOf } from '$lib/utils/placeholder';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
+  import { dockStore } from '$lib/stores/dock.svelte';
   import { hasLivePty } from '$lib/stores/desktop-executions';
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
@@ -1164,7 +1165,7 @@ import type { Execution } from '$lib/types';
   // and filled only on a second activation. So the request waits while its process stays in
   // front, and is dropped when the process leaves the front or after FILL_WAIT_MS — a process
   // with no live terminal (it exited) must not go full screen later out of nowhere.
-  const FILL_WAIT_MS = 15_000;
+  const FILL_WAIT_MS = 30_000;
   /** The request whose process has been in front at least once (plain: compared, never rendered). */
   let fillSeenInFront: typeof ptyFillRequest.current = null;
   $effect(() => {
@@ -1190,6 +1191,26 @@ import type { Execution } from '$lib/types';
         ptyRefreshToken++;
       }
     });
+  });
+
+  // A docked terminal in front fills, whatever put it there. The dock card's click was the only
+  // asker, so a docked terminal that was in front when the window opened (restore) came up as a
+  // 300px inline block until the user clicked another card and back. Asked once per arrival in
+  // front — leaving full screen by hand is not undone — and again whenever the dock list lands
+  // later (it is a persisted preference, loaded after the layout).
+  let fillAskedFor: string | null = null;
+  $effect(() => {
+    const fg = foregroundId;
+    if (!desktopId || !fg) { fillAskedFor = null; return; }
+    if (fillAskedFor !== null && fillAskedFor !== fg) fillAskedFor = null;
+    const proc = desktopForSplit?.processes.find((p) => p.id === fg);
+    if (proc?.type !== 'pty' || splitActive || !dockStore.isDocked(desktopId, fg)) return;
+    if (fillAskedFor === fg) return;
+    fillAskedFor = fg;
+    const pending = untrack(() => ptyFillRequest.current);
+    if (pending?.desktopId !== desktopId || pending.processId !== fg) {
+      untrack(() => ptyFillRequest.request(desktopId!, fg));
+    }
   });
 
   function handlePtyFocus(executionId: string) {
