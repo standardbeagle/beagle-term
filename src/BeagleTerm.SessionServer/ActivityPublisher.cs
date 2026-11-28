@@ -44,7 +44,7 @@ internal sealed class ActivityPublisher : IDisposable
     // a GUI that reconnects is a new owner and has heard nothing, so it is told the current state
     // again — a prompt that went unanswered while the GUI was closed must still be there on reopen.
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
-    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface)> _sent = new();
+    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background)> _sent = new();
     private Timer? _timer;
     private int _polling;
 
@@ -124,8 +124,9 @@ internal sealed class ActivityPublisher : IDisposable
                 var surface = process.CurrentSurface();
                 var had = _sent.TryGetValue(id, out var previous);
                 if (had ? previous.State == verdict.State && previous.Owner == ownerId && previous.Surface == surface
+                          && previous.Background == verdict.Background
                         : verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
-                _sent[id] = (verdict.State, ownerId, surface);
+                _sent[id] = (verdict.State, ownerId, surface, verdict.Background);
                 if (owner is null) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
                 {
@@ -138,6 +139,7 @@ internal sealed class ActivityPublisher : IDisposable
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
                     title = surface.Title,
+                    background = BackgroundPayload(verdict.Background),
                 });
                 _ = owner.WriteLineAsync(notification, CancellationToken.None);
             }
@@ -154,6 +156,10 @@ internal sealed class ActivityPublisher : IDisposable
             Volatile.Write(ref _polling, 0);
         }
     }
+
+    /// <summary>What the agent still has running behind its turn, on the wire; null when nothing.</summary>
+    internal static object? BackgroundPayload(ActivityClassifier.BackgroundWork? work) =>
+        work is { Any: true } w ? new { agents = w.Agents, shells = w.Shells, monitors = w.Monitors } : null;
 
     public void Dispose() { _timer?.Dispose(); _timer = null; }
 }

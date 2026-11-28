@@ -25,6 +25,18 @@ export interface ProcessActivity {
   progressState?: string;
   /** The window title the program set (OSC 0/2) — for Claude Code, what the session is about. */
   title?: string;
+  /** What an agent CLI still has running behind its turn, as its footer counts it. */
+  background?: BackgroundWork;
+}
+
+/**
+ * Work an agent started that outlives its turn: background agents (which wake it again, so they keep
+ * it working) and shells and monitors (a dev server runs until killed, so they never do).
+ */
+export interface BackgroundWork {
+  agents: number;
+  shells: number;
+  monitors: number;
 }
 
 interface ActivityPayload {
@@ -36,6 +48,18 @@ interface ActivityPayload {
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
+  background?: Partial<BackgroundWork> | null;
+}
+
+function backgroundOf(b: Partial<BackgroundWork> | null | undefined): BackgroundWork | undefined {
+  if (!b) return undefined;
+  const n = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0);
+  const work = { agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors) };
+  return work.agents || work.shells || work.monitors ? work : undefined;
+}
+
+function sameBackground(a: BackgroundWork | undefined, b: BackgroundWork | undefined): boolean {
+  return a === b || (!!a && !!b && a.agents === b.agents && a.shells === b.shells && a.monitors === b.monitors);
 }
 
 /** A program's own notification (`process:notify`). `seq` makes two identical ones distinct. */
@@ -68,7 +92,8 @@ export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
-    && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title;
+    && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
+    && sameBackground(a.background, b.background);
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -130,7 +155,8 @@ function createProcessActivityStore() {
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
-      title: payload.title ?? undefined
+      title: payload.title ?? undefined,
+      background: backgroundOf(payload.background)
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;

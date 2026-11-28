@@ -16,6 +16,7 @@ import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
+import { processActivity } from './process-activity.svelte';
 import {
   buildInbox,
   eligibleOf,
@@ -71,6 +72,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     unowned,
     daemonStops,
     outcomes: turnOutcomes.all,
+    backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     returnedAt,
     now: railClock.now
   };

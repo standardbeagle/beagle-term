@@ -48,9 +48,27 @@ internal static class ActivityClassifier
     /// program is never called working (its output proves nothing about what it is doing), so recent
     /// output turns a generic match into unknown, not working.
     /// </param>
-    internal sealed record Verdict(string State, string? Evidence = null, bool Generic = false)
+    /// <param name="Marked">
+    /// The program draws a busy marker (<see cref="BusyMarkers"/>), so an idle verdict is the screen's own
+    /// word, not a guess from silence: the marker is gone, the turn is over. Its repaints at the idle
+    /// prompt (a footer clock, a resize, the user's typing) are then not a new turn.
+    /// </param>
+    /// <param name="Background">What the agent's chrome says it still has running — read on every verdict.</param>
+    internal sealed record Verdict(string State, string? Evidence = null, bool Generic = false,
+        bool Marked = false, BackgroundWork? Background = null)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
+    }
+
+    /// <summary>
+    /// Work an agent CLI started that outlives its turn, as its footer counts it: background agents
+    /// (which wake it with a new turn, so they keep it working), shells and monitors (a dev server or a
+    /// watch runs until killed, so they never do). Shown with the row so "finished" says what is still
+    /// running behind it.
+    /// </summary>
+    internal sealed record BackgroundWork(int Agents, int Shells, int Monitors)
+    {
+        public bool Any => Agents > 0 || Shells > 0 || Monitors > 0;
     }
 
     /// <summary>
@@ -106,6 +124,14 @@ internal static class ActivityClassifier
         new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
         {
             ["claude"] = R(@"\b(\d+) (?:background )?agents?\b", RegexOptions.IgnoreCase),
+        };
+
+    /// <summary>The footer's shell and monitor counts ("7 shells, 2 monitors"), keyed like <see cref="BackgroundMarkers"/>.</summary>
+    private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors)> BackgroundTasks =
+        new Dictionary<string, (Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude"] = (R(@"\b(\d+) (?:background )?shells?\b", RegexOptions.IgnoreCase),
+                          R(@"\b(\d+) monitors?\b", RegexOptions.IgnoreCase)),
         };
 
     /// <summary>
@@ -239,9 +265,13 @@ internal static class ActivityClassifier
                 if (lastQuestion is null || candidate.Index > lastQuestion.Index) lastQuestion = candidate;
             }
 
+            var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
+            var background = BackgroundOf(program, live, chromeFrom);
+            var marked = BusyMarkers.TryGetValue(program, out var busy);
+
             var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
-            if (BusyMarkers.TryGetValue(program, out var busy) && busy.IsMatch(text[busyFrom..]))
-                return new Verdict(Working);
+            if (marked && busy!.IsMatch(text[busyFrom..]))
+                return new Verdict(Working, Marked: true, Background: background);
 
             // The question must be matched on the same live region as its OWN rule's choices. Each rule
             // is asked on its own, the latest question with its choices below it winning: a loose rule
@@ -270,21 +300,35 @@ internal static class ActivityClassifier
                 }
             }
             if (asked is not null)
-                return new Verdict(NeedsInput, QuestionText(asked));
+                return new Verdict(NeedsInput, QuestionText(asked), Marked: marked, Background: background);
 
-            var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
-            if (chromeFrom >= 0 && BackgroundMarkers.TryGetValue(program, out var background)
-                && background.Match(string.Join('\n', live[(chromeFrom + 1)..])) is { Success: true } agents
-                && int.TryParse(agents.Groups[1].Value, out var count) && count > 0)
-                return new Verdict(Working, count == 1 ? "1 background agent running" : $"{count} background agents running");
+            if (background is { Agents: > 0 and var count })
+                return new Verdict(Working, count == 1 ? "1 background agent running" : $"{count} background agents running",
+                    Marked: marked, Background: background);
 
-            return new Verdict(Idle, LastReply(program, live, chromeFrom));
+            return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
         }
         catch (RegexMatchTimeoutException)
         {
             // A pathological screen must cost a bounded 250ms and fall back to "unknown".
             return Verdict.UnknownVerdict;
         }
+    }
+
+    /// <summary>
+    /// The counts in the chrome below the last horizontal rule — the footer and the agent panel under the
+    /// input box — so a reply that says "2 agents" is not read as one. Null when it shows none.
+    /// </summary>
+    private static BackgroundWork? BackgroundOf(string program, string[] live, int chromeFrom)
+    {
+        if (chromeFrom < 0) return null;
+        var chrome = string.Join('\n', live[(chromeFrom + 1)..]);
+        static int Count(Regex? r, string text) =>
+            r?.Match(text) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
+        BackgroundMarkers.TryGetValue(program, out var agents);
+        var tasks = BackgroundTasks.TryGetValue(program, out var t) ? t : default;
+        var work = new BackgroundWork(Count(agents, chrome), Count(tasks.Shells, chrome), Count(tasks.Monitors, chrome));
+        return work.Any ? work : null;
     }
 
     /// <summary>What was asked: the rule's captured question when it has one, the matched text otherwise.</summary>
@@ -378,12 +422,18 @@ internal static class ActivityClassifier
         if (sinceOutput is not { } quiet) return Verdict.UnknownVerdict;
         // The agent's own busy marker: working until it is gone, however quiet.
         if (match.State == Working) return match;
+        // No marker on a program that draws one: the turn is over. Settled once quiet briefly (the
+        // reply's last rows land as the marker goes), and an idle prompt's own repaints keep it idle.
+        // Reading every repaint as "output, so working" for QuietBeforeIdle flipped an idle Claude to
+        // working and back all day, and each flip retracted the "finished" row it had earned.
+        if (match is { State: Idle, Marked: true })
+            return previous is { State: Idle } || quiet >= QuietBeforePrompt ? match : match with { State = Working, Evidence = null };
         if (match.State == NeedsInput && previous is { State: NeedsInput } held && held.Evidence == match.Evidence)
             return match;
 
-        if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : new Verdict(Working);
+        if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : match with { State = Working, Evidence = null };
         if (match.State == NeedsInput) return match;
         // Idle keeps what the match found (the agent's last words) for the "finished" notice.
-        return quiet >= QuietBeforeIdle ? match : new Verdict(Working);
+        return quiet >= QuietBeforeIdle ? match : match with { State = Working, Evidence = null };
     }
 }

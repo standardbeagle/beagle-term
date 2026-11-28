@@ -17,6 +17,7 @@
 import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
 import { isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
+import type { BackgroundWork } from '$lib/stores/process-activity.svelte';
 import { hostLabelOf, hostPhrases } from './connection-summary';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
@@ -155,6 +156,8 @@ export interface InboxSources {
   daemonStops: readonly InboxDaemonStop[];
   /** Ended agent turns nobody has opened yet (`turn-outcomes.svelte.ts`). */
   outcomes?: readonly InboxOutcome[];
+  /** What an agent terminal still has running behind its turn (its footer's counts), by daemon id. */
+  backgroundOf?(activityId: string): BackgroundWork | undefined;
   /** When a review row first appeared: its order key, set once (§3.2). */
   returnedAt(key: string, fallback: number): number;
   now: number;
@@ -208,6 +211,21 @@ function isRunningPty(n: RailNode): boolean {
   return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
 }
 
+/** "2 agents, 7 shells, 1 monitor" — what a row adds about work running behind the turn. */
+export function backgroundPhrase(b: BackgroundWork | undefined): string | null {
+  if (!b) return null;
+  const parts: string[] = [];
+  const say = (count: number, one: string) => { if (count > 0) parts.push(`${count} ${one}${count === 1 ? '' : 's'}`); };
+  say(b.agents, 'agent');
+  say(b.shells, 'shell');
+  say(b.monitors, 'monitor');
+  return parts.length ? parts.join(', ') : null;
+}
+
+function activityIdOf(n: RailNode): string | null {
+  return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : null;
+}
+
 function detailOf(n: RailNode): string[] {
   if (n.kind === 'agent') return [PROVIDER_NAME[n.provider]];
   if (n.kind === 'task') return [n.worker === 'live' ? 'task · worker' : 'task'];
@@ -256,6 +274,12 @@ export function buildInbox(src: InboxSources): InboxLists {
   /** Waiting threads on a down host, counted under its card instead of listed. */
   const folded = new Map<string, number>();
 
+  const backgroundOfNode = (n: RailNode): string[] => {
+    const id = activityIdOf(n);
+    const said = id ? backgroundPhrase(src.backgroundOf?.(id)) : null;
+    return said ? [said] : [];
+  };
+
   for (const d of src.desktops) {
     const nodes = src.nodesOf(d.id);
 
@@ -301,7 +325,7 @@ export function buildInbox(src: InboxSources): InboxLists {
           ...base,
           section: 'working',
           ...(n.status === 'working' ? {} : { orb: 'running' as const }),
-          phrases: n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)],
+          phrases: [...(n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)]), ...backgroundOfNode(n)],
           since: n.startedAt,
           act: null
         });
@@ -323,6 +347,8 @@ export function buildInbox(src: InboxSources): InboxLists {
     const host = node.hostKey && node.hostKey !== 'local' ? labelOf(node.hostKey, node.hostLabel) : null;
     const said = o.said && o.said.length > OUTCOME_SAID_MAX ? `${o.said.slice(0, OUTCOME_SAID_MAX - 1)}…` : o.said;
     const open: InboxAct = { act: 'open', ref: node.activate, settles: o.daemonProcessId };
+    // Finished, but a dev server or a watch it started is still going: said, so "finished" is not read as "nothing runs".
+    const still = backgroundPhrase(src.backgroundOf?.(o.daemonProcessId));
     review.push({
       key,
       item: { kind: 'outcome', key, daemonProcessId: o.daemonProcessId, outcome: o.kind, node },
@@ -330,7 +356,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       title: o.about ? `${node.title} (${o.about})` : node.title,
       // A question is the user's move even though nothing blocks: it takes the needs orb.
       orb: o.kind === 'asked' ? 'needs' : 'done',
-      phrases: [o.kind === 'asked' ? 'asked' : 'finished', ...(said ? [said] : [])],
+      phrases: [o.kind === 'asked' ? 'asked' : 'finished', ...(said ? [said] : []), ...(still ? [`${still} still running`] : [])],
       where: [d.name, ...(host ? [host] : [])],
       since: o.at,
       act: open,

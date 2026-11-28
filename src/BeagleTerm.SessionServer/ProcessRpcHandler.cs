@@ -508,6 +508,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 state = verdict?.State ?? ActivityClassifier.Unknown,
                 startedAt = m.StartedAt.ToString("O"),
                 evidence = verdict?.Evidence,
+                background = ActivityPublisher.BackgroundPayload(verdict?.Background),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
             });
         }

@@ -421,12 +421,99 @@ public class ActivityClassifierTests
     }
 
     [Fact]
-    public void ARecognisedProgramWithNoPrompt_IsIdleOnlyAfterALongQuiet()
+    public void AnAgentWithNoBusyMarker_IsIdleOnlyAfterALongQuiet()
     {
+        // opencode draws nothing the table reads as busy: silence is all there is to go on.
         const string screen = "> \n  ? for shortcuts";
 
-        Assert.Equal(ActivityClassifier.Working, Decide("claude", screen, TimeSpan.FromSeconds(2)).State);
-        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, ActivityClassifier.QuietBeforeIdle).State);
+        Assert.Equal(ActivityClassifier.Working, Decide("opencode", screen, TimeSpan.FromSeconds(2)).State);
+        Assert.Equal(ActivityClassifier.Idle, Decide("opencode", screen, ActivityClassifier.QuietBeforeIdle).State);
+    }
+
+    // ---- a program that draws a busy marker: its absence ends the turn ---------------------------
+
+    private const string ClaudeIdle = """
+        ● Done. All 14 tests pass.
+
+        ────────────────────────────────────────
+        ❯
+        ────────────────────────────────────────
+          ⏵⏵ bypass permissions on (shift+tab to cycle)
+        """;
+
+    [Fact]
+    public void ClaudesTurnEnds_WhenItsMarkerHasBeenGoneBriefly_NotAfterTheLongQuiet()
+    {
+        var justBefore = ActivityClassifier.QuietBeforePrompt - TimeSpan.FromMilliseconds(1);
+
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", ClaudeIdle, justBefore).State);
+        Assert.Equal(ActivityClassifier.Idle, Decide("claude", ClaudeIdle, ActivityClassifier.QuietBeforePrompt).State);
+    }
+
+    [Fact]
+    public void AnIdleClaudeRepaintingItsPrompt_StaysIdle()
+    {
+        // The footer, a resize or the user's typing repaint the idle prompt. Each one used to read as a
+        // new turn for four seconds: the Inbox row ping-ponged into Working, and the "finished" row it
+        // had earned was retracted by the first repaint and never filed again.
+        var idle = Decide("claude", ClaudeIdle, ActivityClassifier.QuietBeforePrompt);
+        for (var i = 0; i < 5; i++)
+        {
+            idle = Decide("claude", ClaudeIdle, TimeSpan.FromMilliseconds(50), previous: idle);
+            Assert.Equal(ActivityClassifier.Idle, idle.State);
+            Assert.Equal("Done. All 14 tests pass.", idle.Evidence);
+        }
+    }
+
+    [Fact]
+    public void AnIdleClaudeGivenAPrompt_IsWorkingOnceItsMarkerShows()
+    {
+        var idle = Decide("claude", ClaudeIdle, ActivityClassifier.QuietBeforePrompt);
+        Assert.Equal(ActivityClassifier.Working, Decide("claude", ClaudeWorking, TimeSpan.FromMilliseconds(50), previous: idle).State);
+    }
+
+    // ---- what is still running behind the turn ---------------------------------------------------
+
+    [Fact]
+    public void TheFooterSays_WhatRunsBehindTheTurn()
+    {
+        var working = Decide("claude", ClaudeWorking, Quiet);
+        Assert.Equal(new ActivityClassifier.BackgroundWork(2, 7, 2), working.Background);
+
+        var between = Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5));
+        Assert.Equal(new ActivityClassifier.BackgroundWork(2, 7, 2), between.Background);
+    }
+
+    [Fact]
+    public void AFinishedTurn_StillCarriesItsShells()
+    {
+        var screen = """
+            ● The dev server is up on :5173.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on · 1 shell · ↓ to manage
+            """;
+
+        var verdict = Decide("claude", screen, TimeSpan.FromMinutes(5));
+        Assert.Equal(ActivityClassifier.Idle, verdict.State);
+        Assert.Equal(new ActivityClassifier.BackgroundWork(0, 1, 0), verdict.Background);
+    }
+
+    [Fact]
+    public void CountsInTheReply_AreNotBackgroundWork()
+    {
+        var screen = """
+            ● I killed 3 shells and 2 monitors; 4 agents reviewed it.
+
+            ────────────────────────────────────────
+            ❯
+            ────────────────────────────────────────
+              ⏵⏵ bypass permissions on (shift+tab to cycle)
+            """;
+
+        Assert.Null(Decide("claude", screen, TimeSpan.FromMinutes(5)).Background);
     }
 
     [Fact]

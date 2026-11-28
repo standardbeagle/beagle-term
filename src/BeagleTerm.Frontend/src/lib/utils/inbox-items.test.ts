@@ -393,6 +393,23 @@ describe('ended turns in To review', () => {
     expect(lists.review[0].phrases).toEqual(['asked', 'Want me to push it?']);
   });
 
+  it('says what still runs behind a finished turn', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude()] },
+      outcomes: [outcome()],
+      backgroundOf: (id) => (id === 'dp-1' ? { agents: 0, shells: 1, monitors: 2 } : undefined)
+    }));
+    expect(lists.review[0].phrases).toEqual(['finished', 'Done. All 14 tests pass.', '1 shell, 2 monitors still running']);
+  });
+
+  it('says what a working agent has running in the background', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },
+      backgroundOf: () => ({ agents: 2, shells: 7, monitors: 0 })
+    }));
+    expect(lists.working[0].phrases).toContain('2 agents, 7 shells');
+  });
+
   it('drops an outcome whose terminal is gone, or is working or asking again', () => {
     expect(buildInbox(sources({ nodes: { d1: [] }, outcomes: [outcome()] })).review).toEqual([]);
     expect(buildInbox(sources({ nodes: { d1: [claude({ status: 'working' })] }, outcomes: [outcome()] })).review).toEqual([]);
