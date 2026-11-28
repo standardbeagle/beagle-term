@@ -168,3 +168,86 @@ test.describe('fake tmux: a terminal is a tmux pane', () => {
     }
   });
 });
+
+test.describe('fake tmux: windows are desktops, and panes tile', () => {
+  test.setTimeout(240_000);
+
+  test('new-window opens a desktop; six panes split into it are titled and tiled, all visible', async ({ browser }) => {
+    const token = randomUUID().slice(0, 8);
+    const window = `fleet-${token}`;
+    const hosts = ['web', 'db', 'cache', 'q1', 'q2'];
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const layoutPanes = () => page.locator(`${active} [data-testid="layout-pane"]`);
+
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const desktopsBefore = await tabs(page).count();
+
+      const leaderScript = Buffer.from(`Write-Output 'leader-${token}'`, 'utf16le').toString('base64');
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${leaderScript}`);
+      await textarea(page).press('Enter');
+      const leader = await terminalShowing(page, `leader-${token}`);
+
+      // The user's script, as one line: a window, five split into it each titled, then tiled.
+      // Each pane runs a pwsh that prints its host, standing in for `ssh -tt $h htop`.
+      const splits = hosts.map((h) =>
+        `tmux split-window -t ${window} "pwsh -NoLogo -NoProfile -NoExit -Command Write-Output pane-${h}-${token}"; tmux select-pane -T ${h}`)
+        .join('; ');
+      await typeIn(page, leader,
+        `tmux new-window -n ${window} "pwsh -NoLogo -NoProfile -NoExit -Command Write-Output pane-lead-${token}"; ${splits}; `
+        + `tmux select-layout -t ${window} tiled; "layout=$LASTEXITCODE"`);
+      await expect.poll(() => allText(page), { timeout: 60_000, message: 'the script did not finish' }).toMatch(/layout=0/);
+
+      // A desktop appeared for the window (active if the window had focus, lit otherwise).
+      await expect(tabs(page)).toHaveCount(desktopsBefore + 1, { timeout: 30_000 });
+      const fleetTab = tabs(page).filter({ hasText: window });
+      await expect(fleetTab).toHaveCount(1, { timeout: 15_000 });
+      await fleetTab.click();
+      await expect(fleetTab).toHaveClass(/active/, { timeout: 10_000 });
+
+      // Six panes, every one on screen — not two and four taskbar tabs.
+      await expect(layoutPanes(), 'the window does not show six panes').toHaveCount(6, { timeout: 45_000 });
+      await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveAttribute('data-pane-count', '6');
+      for (const pane of await layoutPanes().all()) await expect(pane).toBeVisible();
+      await expect(terminals(page)).toHaveCount(6, { timeout: 30_000 });
+      for (const h of ['lead', ...hosts]) {
+        await expect.poll(() => allText(page), { timeout: 30_000, message: `pane ${h} never drew` }).toContain(`pane-${h}-${token}`);
+      }
+
+      // Each split pane carries its title in its header.
+      const titles = await page.locator(`${active} [data-testid="pane-title"]`).allInnerTexts();
+      for (const h of hosts) expect(titles.map((t) => t.trim())).toContain(h);
+
+      // Tiled: a 3x2 grid — the boxes cover the area without overlapping.
+      const boxes = (await Promise.all((await layoutPanes().all()).map((p) => p.boundingBox()))).filter((b) => b !== null);
+      expect(boxes).toHaveLength(6);
+      expect(new Set(boxes.map((b) => Math.round(b!.y))).size).toBe(2);
+      expect(new Set(boxes.map((b) => Math.round(b!.x))).size).toBe(3);
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i]!, b = boxes[j]!;
+          const overlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 2
+            && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 2;
+          expect(overlap, `panes ${i} and ${j} overlap`).toBe(false);
+        }
+      }
+
+      // list-windows reflects the desktop; the leader's desktop kept only the leader.
+      await tabs(page).first().click();
+      const lead = await terminalShowing(page, `leader-${token}`);
+      await typeIn(page, lead, `tmux list-windows -F '#{window_name}=#{window_panes}' | Select-String ${window}`);
+      await expect.poll(() => allText(page), { timeout: 30_000 }).toContain(`${window}=6`);
+    } catch (error) {
+      const seen = await readTerminals(page).catch(() => [] as string[]);
+      console.log(`[fake-tmux layout] ${seen.length} terminal(s) on the active desktop at failure\n`
+        + seen.map((t, i) => `--- terminal ${i} ---\n${t.trimEnd().slice(-1500)}`).join('\n'));
+      throw error;
+    } finally {
+      await context.close();
+      await closeAllSessions().catch(() => {});
+    }
+  });
+});

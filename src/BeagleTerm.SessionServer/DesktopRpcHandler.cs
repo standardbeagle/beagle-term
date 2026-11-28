@@ -129,6 +129,26 @@ internal sealed class DesktopRpcHandler : RpcHandlerBase
         return map;
     }
 
+    /// <summary>
+    /// A desktop for a tmux window (<c>new-window</c>, <c>break-pane</c>; ProcessRpcHandler.Panes):
+    /// its id, or null at the desktop limit or when the store fails. The GUI opens it as a tab when
+    /// told (<c>process.windowOpened</c>).
+    /// </summary>
+    internal string? CreateForWindow(string name)
+    {
+        try
+        {
+            if (_layout.ListDesktops().Desktops.Count >= MaxDesktops) return null;
+            var clean = new string(name.Where(c => !char.IsControl(c)).Take(MaxNameChars).ToArray()).Trim();
+            return _layout.CreateDesktop(clean.Length > 0 ? clean : "window", Guid.NewGuid().ToString());
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop for a tmux window failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
     private Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return Task.CompletedTask;

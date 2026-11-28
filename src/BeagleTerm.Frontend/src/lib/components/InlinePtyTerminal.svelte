@@ -1316,6 +1316,7 @@
   class:fullscreen={isFullscreen}
   class:focused
   class:exited
+  style:--pty-bg={textTheme.background}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
@@ -1474,9 +1475,14 @@
     .pty-waiting-dots i { animation: none; opacity: 0.7; }
   }
 
+  /* Fills its box (a full-screen block, a docked panel, a pane of a layout) to the bottom edge:
+     no fixed height and no minimum leak in, and the fraction of a row the fit leaves under the
+     last row is the terminal's own background, never the app's (pty-fill.test.ts). */
   .inline-pty.fullscreen {
     height: auto;
-    flex: 1;
+    flex: 1 1 0;
+    min-height: 0;
+    background: var(--pty-bg, transparent);
     border: none;
     border-radius: 0;
     margin: 0;
@@ -1495,6 +1501,7 @@
   .pty-container {
     width: 100%;
     height: 100%;
+    background: var(--pty-bg, transparent);
     overflow: hidden;
     contain: strict;
     position: relative;

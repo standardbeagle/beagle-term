@@ -45,7 +45,7 @@ export function isLiveExecution(execution: Execution): boolean {
 export interface PaneExecution {
   execution: Execution;
   parked: boolean;
-  pane: 'main' | 'split' | 'parked';
+  pane: string;
 }
 
 /**
@@ -56,7 +56,7 @@ export interface PaneExecution {
  */
 export function liveExecutionsOutOfView(
   rendered: readonly PaneExecution[],
-  pane: 'main' | 'split',
+  pane: string,
   isHidden: (executionId: string) => boolean
 ): Execution[] {
   const out: Execution[] = [];

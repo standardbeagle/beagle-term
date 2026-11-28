@@ -385,12 +385,15 @@ describe('shutting a desktop down ends its work', () => {
     ], [{ id: 'proc-a' }]);
     desktopStore.splitWith('d-two', 'proc-b');
     desktopStore.setSplitRatio('d-two', 0.3);
-    expect(localStorage.getItem('beagle.split.d-two')).not.toBeNull();
+    // The layout is saved with the desktop, on its host (a `panes` attachment), not in this page.
+    expect(sent('desktop:recordAttachment').at(-1)).toMatchObject({ desktopId: 'd-two', kind: 'panes', id: 'panes:d-two' });
+    expect(localStorage.getItem('beagle.split.d-two')).toBeNull();
 
-    // Detaching keeps both: they are how the desktop is shown, and a reattach brings it back.
+    // Detaching keeps them: they are how the desktop is shown, and a reattach brings them back (the
+    // layout with the desktop's attachments).
     desktopStore.closeDesktop('d-two');
     expect(dockStore.dockedFor('d-two')).toEqual(['proc-b']);
-    expect(desktopStore.splitRatio('d-two')).toBe(0.3);
+    expect(sent('desktop:forgetAttachment').filter((p) => p.id === 'panes:d-two')).toEqual([]);
     expect(taskStore.tasksFor('d-two')).toHaveLength(1);
 
     const shutdown = desktopStore.shutdownDesktop('d-two');

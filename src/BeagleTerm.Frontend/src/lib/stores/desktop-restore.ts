@@ -220,6 +220,8 @@ export interface RestoreDeps {
    * it: the same act serves the backend's `process:interrupted` path).
    */
   restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+  /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
+  restorePaneLayout?(desktopId: string, payload: unknown): void;
 }
 
 /** A recorded argv, only when it is a non-empty list of strings. */
@@ -600,6 +602,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       // A browser panel is an address: nothing to verify, nothing that can be "gone".
       browserPanelStore.restore(d.id, attachments);
+
+      // The pane layout is a binding over process ids: nothing to verify; a pane whose process
+      // did not come back is pruned when the layout is read.
+      const panes = attachments.find((a) => a.kind === 'panes');
+      if (panes) deps.restorePaneLayout?.(d.id, panes.payload);
 
       // A task is a binding too (a worktree on a host): restored at once, status re-derived, and a
       // worktree that has vanished comes back marked missing rather than dropped. Each task waits

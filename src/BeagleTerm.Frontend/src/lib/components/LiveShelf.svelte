@@ -31,7 +31,7 @@
   interface Props {
     /** The desktop's rendered blocks; the shelf keeps only this pane's. */
     rendered: readonly PaneExecution[];
-    pane: 'main' | 'split';
+    pane: string;
     /** The process this pane shows (null when unknown: no chats are attributed). */
     paneProcessId: string | null;
     foregroundProcessId: string | null;

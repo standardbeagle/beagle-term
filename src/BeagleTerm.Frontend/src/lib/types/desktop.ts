@@ -1,3 +1,4 @@
+import type { PaneLayout } from '$lib/utils/pane-layout';
 // Desktop session model types
 // Each tab is a "desktop" that hosts multiple processes with a unified output stream.
 
@@ -113,8 +114,11 @@ export interface Desktop {
   sortOrder?: number;
   processes: DesktopProcess[];
   foregroundProcessId: string | null;
-  /** A second process shown beside the foreground one. Frontend-only; see desktopStore.splitWith. */
-  splitProcessId?: string | null;
+  /**
+   * The desktop's live panes (pane-layout.ts / desktop-panes.ts): undefined = never set this page
+   * (a restore or the legacy two-way split decides), null = no layout.
+   */
+  paneLayout?: PaneLayout | null;
   outputStream: OutputBlock[];
   createdAt: string;
 }

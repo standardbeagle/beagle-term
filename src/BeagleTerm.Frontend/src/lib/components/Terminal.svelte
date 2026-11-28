@@ -5,6 +5,7 @@
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { hasLivePty } from '$lib/stores/desktop-executions';
+  import { handles, leaves, rects, type PaneHandle } from '$lib/utils/pane-layout';
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -908,29 +909,44 @@ import type { Execution } from '$lib/types';
       : scopedExecutions.map((execution) => ({ execution, parked: false, pane: 'main' as const, processId: '' }))
   );
 
-  // A split shows two processes side by side; the clicked one becomes the foreground (and so the
-  // target of the command input). Empty when the desktop is not split.
-  const splitPair = $derived(desktopId ? desktopStore.splitPairFor(desktopId) : null);
-  const splitActive = $derived(splitPair !== null);
-  const mainList = $derived(renderedExecutions.filter((r) => r.pane === 'main'));
-  const splitList = $derived(renderedExecutions.filter((r) => r.pane === 'split'));
+  // A pane layout shows several processes at once, each in its own box (desktop-panes.ts,
+  // pane-layout.ts); the clicked one becomes the foreground (and so the target of the command
+  // input). Null when the desktop shows one process.
+  const paneLayout = $derived(desktopId ? desktopStore.visiblePaneLayout(desktopId) : null);
+  const splitActive = $derived(paneLayout !== null);
+  // Every pane of the layout, zoomed or not: a pane hidden by a zoom stays mounted (its terminal
+  // keeps running and is not repainted from a snapshot when the zoom ends).
+  const paneIds = $derived(leaves(paneLayout?.root));
+  const paneBoxes = $derived(new Map(rects(paneLayout).map((r) => [r.id, r])));
+  const paneHandles = $derived(handles(paneLayout));
+  const paneLists = $derived.by(() => {
+    const lists = new Map<string, Execution[]>();
+    for (const r of renderedExecutions) {
+      if (r.pane === 'main' || r.pane === 'parked') continue;
+      const list = lists.get(r.pane);
+      if (list) list.push(r.execution);
+      else lists.set(r.pane, [r.execution]);
+    }
+    return lists;
+  });
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
-  // Panes are positional: the process earlier in the desktop's order is on the left.
-  const mainPaneProcessId = $derived(splitPair?.main ?? null);
-  const splitPaneProcessId = $derived(splitPair?.split ?? null);
+  const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
   // An agent process (a chat) has no executions: its pane is the chat itself (AgentHost).
   const agentIds = $derived(new Set(
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'agent').map((p) => p.id)));
   const isAgent = (processId: string | null) => !!processId && agentIds.has(processId);
   const agentInFront = $derived(!splitActive && isAgent(foregroundId));
-  const splitRatio = $derived(desktopId ? desktopStore.splitRatio(desktopId) : 0.5);
+  /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
+  const fillsPane = (processId: string, execution: Execution) =>
+    processById.get(processId)?.type === 'pty' && hasLivePty(execution);
   let panesEl: HTMLDivElement | undefined = $state();
-  let mainPaneEl: HTMLDivElement | undefined = $state();
-  let splitPaneEl: HTMLDivElement | undefined = $state();
+  // The pane scrollers, by process: follow-the-bottom and the live shelf address them.
+  const paneEls: Record<string, HTMLDivElement> = $state({});
 
-  function startSplitDrag(event: PointerEvent) {
+  /** A drag on a pane border: live while it moves, saved once on release. */
+  function startBorderDrag(event: PointerEvent, handle: PaneHandle) {
     if (!desktopId || !panesEl) return;
     event.preventDefault();
     const id = desktopId;
@@ -938,29 +954,46 @@ import type { Execution } from '$lib/types';
     // Pointer capture keeps the gesture on the handle, so the listeners live and die with it: a
     // cancelled gesture or a desktop switch mid-drag (which destroys the handle) cannot leave
     // window-level listeners resizing the pane on every later mouse move.
-    const handle = event.currentTarget as HTMLElement;
-    handle.setPointerCapture?.(event.pointerId);
+    const el = event.currentTarget as HTMLElement;
+    el.setPointerCapture?.(event.pointerId);
     let last = -1;
     const move = (e: PointerEvent) => {
-      last = (e.clientX - box.left) / box.width;
-      desktopStore.setSplitRatio(id, last, false);
+      last = handle.dir === 'h'
+        ? ((e.clientX - box.left) / box.width - handle.parent.x) / handle.parent.w
+        : ((e.clientY - box.top) / box.height - handle.parent.y) / handle.parent.h;
+      desktopStore.dragPaneBorder(id, handle.path, handle.index, last, false);
     };
     const end = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', end);
-      handle.removeEventListener('pointercancel', end);
-      handle.removeEventListener('lostpointercapture', end);
-      if (last >= 0) desktopStore.setSplitRatio(id, last); // persist once, not on every move
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', end);
+      el.removeEventListener('pointercancel', end);
+      el.removeEventListener('lostpointercapture', end);
+      if (last >= 0) desktopStore.dragPaneBorder(id, handle.path, handle.index, last, true); // persist once
     };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
-    handle.addEventListener('lostpointercapture', end);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', end);
+  }
+
+  /** The border's position inside its split, for the keyboard and aria-valuenow. */
+  const borderAt = (h: PaneHandle) => (h.dir === 'h' ? (h.x - h.parent.x) / h.parent.w : (h.y - h.parent.y) / h.parent.h);
+
+  function nudgeBorder(e: KeyboardEvent, h: PaneHandle) {
+    if (!desktopId) return;
+    const back = h.dir === 'h' ? 'ArrowLeft' : 'ArrowUp';
+    const forward = h.dir === 'h' ? 'ArrowRight' : 'ArrowDown';
+    if (e.key !== back && e.key !== forward) return;
+    e.preventDefault();
+    desktopStore.dragPaneBorder(desktopId, h.path, h.index, borderAt(h) + (e.key === back ? -0.05 : 0.05), true);
   }
 
   function focusPane(processId: string | null) {
     if (desktopId && processId && processId !== foregroundId) desktopStore.focusSplitPane(desktopId, processId);
   }
+
+  /** The test id a pane has: the first two keep the two-way split's names. */
+  const paneTestId = (i: number) => (i === 0 ? 'pane-main' : i === 1 ? 'pane-split' : `pane-${i}`);
 
   /**
    * The foreground process of THIS terminal's desktop, when its pty-space session has been
@@ -1388,7 +1421,7 @@ import type { Execution } from '$lib/types';
     lastExecCount = execs.length;
 
     tick().then(() => {
-      for (const el of [outputContainer, mainPaneEl, splitPaneEl]) {
+      for (const el of [outputContainer, ...Object.values(paneEls)]) {
         if (!el || (!newCommand && followsBottom.get(el) === false)) continue;
         el.scrollTop = el.scrollHeight;
         followsBottom.set(el, true);
@@ -1403,7 +1436,7 @@ import type { Execution } from '$lib/types';
   // shelf grows the scroller without a scroll event (followsAfterResize).
   function repinFollowing() {
     tick().then(() => {
-      for (const el of [outputContainer, mainPaneEl, splitPaneEl]) {
+      for (const el of [outputContainer, ...Object.values(paneEls)]) {
         if (!el) continue;
         const follow = followsAfterResize(el, followsBottom.get(el), BOTTOM_SLACK_PX);
         followsBottom.set(el, follow);
@@ -1422,13 +1455,13 @@ import type { Execution } from '$lib/types';
     if (shelfActive) untrack(() => liveShelfVisibility.rescan());
   });
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
-  let splitShelf: { jumpFirst: () => boolean } | undefined = $state();
+  const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
     if (!shelfActive) return false;
-    const shelf = splitActive && foregroundId === splitPaneProcessId ? splitShelf : mainShelf;
+    const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
   }
 
@@ -1634,10 +1667,11 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
-    {#snippet execSlot(execution: Execution, parked: boolean)}
+    {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false)}
       <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
       <ExecutionBlock
         {execution}
+        {fillsPane}
         isFullscreen={fullscreenExecutionId === execution.id}
         refreshToken={ptyRefreshToken}
         onToggleFullscreen={() => toggleFullscreen(execution.id)}
@@ -1655,45 +1689,44 @@ import type { Execution } from '$lib/types';
       </div>
     {/snippet}
     {#if splitActive}
-      <div class="panes" data-testid="split-panes" bind:this={panesEl}>
-        <!-- Each side is a column: its shelf pinned above its own scroller. -->
-        <!-- The column takes the pointer, so a click on this pane's shelf focuses this pane too. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="pane-col" style:flex="{splitRatio} 1 0" onpointerdown={() => focusPane(mainPaneProcessId)}>
-          <SurfaceStrip processId={mainPaneProcessId} />
-          <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={mainPaneProcessId}
-            foregroundProcessId={foregroundId} scroller={() => mainPaneEl} {liveSessionOf} {overlay}
-            active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+      <div class="panes" data-testid="split-panes" data-pane-count={paneIds.length} bind:this={panesEl}>
+        <!-- One box per pane, absolutely placed from the layout, keyed by process: a split, a
+             select-layout or a drag moves boxes and never remounts a running terminal. -->
+        {#each paneIds as processId, i (processId)}
+          {@const box = paneBoxes.get(processId)}
+          {@const list = paneLists.get(processId) ?? []}
+          {@const fills = list.length > 0 && list.every((e) => fillsPane(processId, e))}
+          <!-- The column takes the pointer, so a click on this pane's header or shelf focuses it too. -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="pane" class:focused={mainPaneProcessId === foregroundId} data-testid="pane-main"
-            bind:this={mainPaneEl} onscroll={trackFollow}>
-            {#if isAgent(mainPaneProcessId)}<AgentHost processId={mainPaneProcessId!} {desktopId} {overlay} />{/if}
-            {#each mainList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
+          <div class="pane-col" class:zoomed-out={!box} data-testid="layout-pane" data-process-id={processId}
+            style:left="{(box?.x ?? 0) * 100}%" style:top="{(box?.y ?? 0) * 100}%"
+            style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
+            onpointerdown={() => focusPane(processId)}>
+            <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
+              title={processById.get(processId)?.name ?? ''}>{processById.get(processId)?.name ?? ''}</div>
+            <SurfaceStrip {processId} />
+            <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
+              foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
+              active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="pane" class:focused={processId === foregroundId} class:fill={fills} data-testid={paneTestId(i)}
+              bind:this={paneEls[processId]} onscroll={trackFollow}>
+              {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
+              {#each list as execution (execution.id)}{@render execSlot(execution, false, fills)}{/each}
+            </div>
           </div>
-        </div>
+        {/each}
         <!-- A focusable separator is the ARIA window-splitter pattern. -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-        <div class="split-handle" data-testid="split-handle" role="separator" aria-orientation="vertical"
-          tabindex="0" aria-valuenow={Math.round(splitRatio * 100)}
-          onpointerdown={startSplitDrag}
-          onkeydown={(e) => {
-            if (!desktopId) return;
-            if (e.key === 'ArrowLeft') { e.preventDefault(); desktopStore.setSplitRatio(desktopId, splitRatio - 0.05); }
-            if (e.key === 'ArrowRight') { e.preventDefault(); desktopStore.setSplitRatio(desktopId, splitRatio + 0.05); }
-          }}></div>
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="pane-col" style:flex="{1 - splitRatio} 1 0" onpointerdown={() => focusPane(splitPaneProcessId)}>
-          <SurfaceStrip processId={splitPaneProcessId} />
-          <LiveShelf bind:this={splitShelf} rendered={renderedExecutions} pane="split" paneProcessId={splitPaneProcessId}
-            foregroundProcessId={foregroundId} scroller={() => splitPaneEl} {liveSessionOf} {overlay}
-            active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="pane" class:focused={splitPaneProcessId === foregroundId} data-testid="pane-split"
-            bind:this={splitPaneEl} onscroll={trackFollow}>
-            {#if isAgent(splitPaneProcessId)}<AgentHost processId={splitPaneProcessId!} {desktopId} {overlay} />{/if}
-            {#each splitList as { execution } (execution.id)}{@render execSlot(execution, false)}{/each}
-          </div>
-        </div>
+        {#each paneHandles as h (h.path.join('.') + ':' + h.index)}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+          <div class="split-handle" class:horizontal={h.dir === 'v'} data-testid="split-handle" role="separator"
+            aria-orientation={h.dir === 'h' ? 'vertical' : 'horizontal'}
+            tabindex="0" aria-valuenow={Math.round(borderAt(h) * 100)}
+            style:left="{h.x * 100}%" style:top="{h.y * 100}%"
+            style:width={h.dir === 'h' ? null : `${h.w * 100}%`} style:height={h.dir === 'h' ? `${h.h * 100}%` : null}
+            onpointerdown={(e) => startBorderDrag(e, h)}
+            onkeydown={(e) => nudgeBorder(e, h)}></div>
+        {/each}
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
       </div>
     {:else}
@@ -1779,12 +1812,21 @@ import type { Execution } from '$lib/types';
   /* A chat in front fills the area and scrolls itself; parked blocks beside it take no room. */
   .output-container.agent { display: flex; flex-direction: column; overflow: hidden; }
   .pane:has(> :global(.agent-host)) { display: flex; flex-direction: column; overflow: hidden; }
-  .panes { flex: 1; display: flex; gap: var(--spacing-sm); min-height: 0; }
-  .split-handle { flex: 0 0 6px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0.5; }
-  .split-handle:hover, .split-handle:focus-visible { opacity: 1; }
-  .pane-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  /* The layout's boxes are placed absolutely from pane-layout.ts's rects; each pane column is a
+     flex column (title, strip, shelf, scroller) whose scroller takes the rest down to the box's
+     bottom edge exactly. */
+  .panes { flex: 1; position: relative; min-height: 0; }
+  .pane-col { position: absolute; box-sizing: border-box; padding: 3px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .pane-col.zoomed-out { display: none; }
+  .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pane-title.focused { color: var(--fg-primary, inherit); }
+  .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
+  .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
+  .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }
   .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
   .pane.focused { border-color: var(--accent, var(--border-color)); }
+  /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
+  .pane.fill { position: relative; overflow: hidden; padding: 0; }
   .output-container {
     flex: 1;
     overflow-y: auto;

@@ -56,7 +56,8 @@ import { dockStore } from './dock.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
-import { effectiveSplit, paneOf, renderableExecutions } from './desktop-executions';
+import { renderableExecutions } from './desktop-executions';
+import { createDesktopPanes } from './desktop-panes';
 import { railSources } from './rail-sources';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -214,99 +215,23 @@ function createDesktopStore() {
       d.processes.map((p) => p.id),
       d.foregroundProcessId ?? null,
       (id) => processStates.get(id)?.executions,
-      splitPartnerOf(d)
+      panes.visiblePanes(desktopId)
     );
   }
 
-  // A split is a view preference, so it lives in this browser profile rather than in the layout the
-  // backend owns: { partner, ratio } per desktop. Process ids are layout-persisted, so a stored
-  // partner is still meaningful after a reload; one that no longer exists simply is not a split.
-  const SPLIT_KEY = 'beagle.split.';
-  let splitRatios = $state<Record<string, number>>({});
-  function readSplitPref(desktopId: string): { partner: string | null; anchor: string | null; ratio: number } {
-    try {
-      const raw = localStorage.getItem(SPLIT_KEY + desktopId);
-      if (raw) {
-        const v = JSON.parse(raw) as { partner?: unknown; anchor?: unknown; ratio?: unknown };
-        return {
-          partner: typeof v.partner === 'string' ? v.partner : null,
-          anchor: typeof v.anchor === 'string' ? v.anchor : null,
-          // A damaged stored value must not become a negative flex basis.
-          ratio: typeof v.ratio === 'number' && Number.isFinite(v.ratio) ? Math.min(0.8, Math.max(0.2, v.ratio)) : 0.5
-        };
-      }
-    } catch { /* storage unavailable or damaged: an unsplit desktop */ }
-    return { partner: null, anchor: null, ratio: 0.5 };
-  }
-  function writeSplitPref(desktopId: string, partner: string | null, anchor: string | null, ratio: number) {
-    try { localStorage.setItem(SPLIT_KEY + desktopId, JSON.stringify({ partner, anchor, ratio })); } catch { /* best effort */ }
-  }
-  /** The partner to use for a desktop: what this session set, else what the last session left. */
-  function splitPartnerOf(d: Desktop): string | null {
-    if (d.splitProcessId !== undefined) return d.splitProcessId;
-    // After a reload the foreground may be either member of the stored pair; the partner is the other.
-    const pref = readSplitPref(d.id);
-    return d.foregroundProcessId && d.foregroundProcessId === pref.partner ? pref.anchor : pref.partner;
-  }
-  /** The two processes a desktop shows side by side (left first), or null when it is not split. */
-  function splitPairFor(desktopId: string): { main: string; split: string } | null {
-    const d = desktops.find((x) => x.id === desktopId);
-    if (!d || !d.foregroundProcessId) return null;
-    const ids = d.processes.map((p) => p.id);
-    const partner = effectiveSplit(ids, d.foregroundProcessId, splitPartnerOf(d));
-    if (!partner) return null;
-    const mainId = paneOf(ids, d.foregroundProcessId, partner, d.foregroundProcessId) === 'main' ? d.foregroundProcessId : partner;
-    return { main: mainId, split: mainId === partner ? d.foregroundProcessId : partner };
-  }
+  // The desktop's live panes — a layout tree per desktop, persisted with it (desktop-panes.ts).
+  const panes = createDesktopPanes({
+    getDesktops: () => desktops,
+    updateDesktop: (id, updater) => updateDesktop(id, updater),
+    send: (type, payload) => send(type, payload)
+  });
+  const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
 
-  /** Width share of the left pane, 0.2..0.8. */
-  function splitRatio(desktopId: string): number {
-    return splitRatios[desktopId] ?? readSplitPref(desktopId).ratio;
-  }
-  function setSplitRatio(desktopId: string, ratio: number, persist = true) {
-    const clamped = Math.min(0.8, Math.max(0.2, ratio));
-    splitRatios = { ...splitRatios, [desktopId]: clamped };
-    if (!persist) return; // a drag persists once, on release
-    const d = desktops.find((x) => x.id === desktopId);
-    writeSplitPref(desktopId, d ? splitPartnerOf(d) : null, d?.foregroundProcessId ?? null, clamped);
-  }
-
-  /** Show `processId` beside the foreground process. */
-  function splitWith(desktopId: string, processId: string) {
-    const target = desktops.find((x) => x.id === desktopId);
-    // Refused (unknown process, or it is the foreground): change nothing, and do not overwrite a
-    // valid stored split with a pairing that never happened.
-    if (!target || !target.processes.some((p) => p.id === processId) || target.foregroundProcessId === processId) return;
-    updateDesktop(desktopId, (d) => ({ ...d, splitProcessId: processId }));
-    writeSplitPref(desktopId, processId, desktops.find((x) => x.id === desktopId)?.foregroundProcessId ?? null, splitRatio(desktopId));
-  }
-
-  /**
-   * Focus one side of a split. The side leaving focus becomes the partner, so the split survives
-   * (the foreground can never be its own partner) and the panes stay where they are.
-   */
+  /** Focus one pane of the layout: it becomes the foreground; the layout stays as it is. */
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
-    setForeground(desktopId, processId); // swaps the partner when processId is the split side
-  }
-
-  function closeSplit(desktopId: string) {
-    updateDesktop(desktopId, (d) => ({ ...d, splitProcessId: null }));
-    writeSplitPref(desktopId, null, null, splitRatio(desktopId));
-  }
-
-  /** Open or close the split on the active desktop; with none open, pair the foreground with the next process. */
-  function toggleSplit(desktopId: string) {
-    const d = desktops.find((x) => x.id === desktopId);
-    if (!d) return;
-    if (effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, splitPartnerOf(d))) {
-      closeSplit(desktopId);
-      return;
-    }
-    const fgIndex = d.processes.findIndex((p) => p.id === d.foregroundProcessId);
-    if (fgIndex < 0 || d.processes.length < 2) return;
-    splitWith(desktopId, d.processes[(fgIndex + 1) % d.processes.length].id);
+    setForeground(desktopId, processId);
   }
 
   // --- Immutable update helpers ---
@@ -335,6 +260,7 @@ function createDesktopStore() {
       fallback = fallbackForegroundProcessId(processes);
       return { ...d, processes, foregroundProcessId: fallback };
     });
+    panes.forgetProcess(desktopId, processId);
     retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
     sendLayoutCommand('desktop:removeProcess', { processId });
@@ -435,18 +361,35 @@ function createDesktopStore() {
     sendLayoutCommand('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
   }
 
+  /**
+   * Moves a process to another open desktop with its terminal still running (tmux break-pane /
+   * join-pane). Its pane leaves the old layout; the backend's AddProcess moves the row.
+   */
+  function moveProcessToDesktop(processId: string, toDesktopId: string): boolean {
+    const owner = membership.ownerOf(processId);
+    if (!owner || owner.detached || owner.desktopId === toDesktopId) return false;
+    if (!desktops.some((d) => d.id === toDesktopId)) return false;
+    const process = owner.process;
+    panes.forgetProcess(owner.desktopId, processId);
+    let fallback: string | null = null;
+    updateDesktop(owner.desktopId, (d) => {
+      const processes = d.processes.filter((p) => p.id !== processId);
+      if (d.foregroundProcessId !== processId) return { ...d, processes };
+      fallback = fallbackForegroundProcessId(processes);
+      return { ...d, processes, foregroundProcessId: fallback };
+    });
+    updateDesktop(toDesktopId, (d) => ({
+      ...d, processes: [...d.processes, process], foregroundProcessId: d.foregroundProcessId ?? process.id
+    }));
+    sendLayoutCommand('desktop:addProcess', { desktopId: toDesktopId, process: backendProcessPayload(process) });
+    if (fallback) send('desktop:setForeground', { desktopId: owner.desktopId, processId: fallback });
+    return true;
+  }
+
   /** Sets a desktop's foreground process (optimistic local + backend command). */
   function setForeground(desktopId: string, processId: string | null) {
-    // Foregrounding the split partner by ANY route (tab click, shortcut, toast) hands the pane over
-    // instead of collapsing the split: the foreground can never be its own partner, so without the
-    // swap the split vanished and Terminal.svelte remounted every live block.
-    const d = desktops.find((x) => x.id === desktopId);
-    if (d && processId && d.foregroundProcessId && d.foregroundProcessId !== processId
-        && effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId, splitPartnerOf(d)) === processId) {
-      const previous = d.foregroundProcessId;
-      updateDesktop(desktopId, (x) => ({ ...x, splitProcessId: previous }));
-      writeSplitPref(desktopId, previous, processId, splitRatio(desktopId));
-    }
+    // Foregrounding a pane of the layout keeps the layout (desktop-panes.ts): it is drawn while the
+    // foreground is one of its panes, so no swap is needed.
     updateDesktop(desktopId, (d) => ({ ...d, foregroundProcessId: processId }));
     if (processId) send('desktop:setForeground', { desktopId, processId });
   }
@@ -730,11 +673,13 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
-    splitPartner: (desktopId) => {
-      const d = desktops.find((x) => x.id === desktopId);
-      return d ? effectiveSplit(d.processes.map((p) => p.id), d.foregroundProcessId ?? null, splitPartnerOf(d)) : null;
-    },
-    splitWith,
+    panes,
+    createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
+    moveProcess: moveProcessToDesktop,
+    windowFocused: () => typeof document === 'undefined' || document.hasFocus(),
+    lightDesktop: (desktopId, reason) => attentionStore.request(desktopId, `tmux-window:${desktopId}`, reason, {
+      durable: false, kind: 'finished', desktopName: desktops.find((d) => d.id === desktopId)?.name
+    }),
     renameProcess: (desktopId, processId, name) => proc.renameProcess(desktopId, processId, name),
     daemonInstanceOf: (sessionManagerId) => sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
     on,
@@ -763,7 +708,8 @@ function createDesktopStore() {
     },
     forgetAgentSession,
     forgetInlinePtySession,
-    restartInlinePty: restartInline
+    restartInlinePty: restartInline,
+    restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
 
   // --- Initialization: restore persisted desktops ---
@@ -804,11 +750,7 @@ function createDesktopStore() {
 
   /** Forgets a desktop's split preference, in this page and in the browser profile. */
   function forgetSplitPref(desktopId: string) {
-    if (desktopId in splitRatios) {
-      const { [desktopId]: _gone, ...rest } = splitRatios;
-      splitRatios = rest;
-    }
-    try { localStorage.removeItem(SPLIT_KEY + desktopId); } catch { /* best effort */ }
+    try { localStorage.removeItem('beagle.split.' + desktopId); } catch { /* best effort */ }
   }
 
   /**
@@ -1778,7 +1720,6 @@ function createDesktopStore() {
     abandonedInlineSpawns.clear();
     processStates = new Map();
     desktopUnreadCounts = new Map();
-    splitRatios = {};
     desktops = [];
     railSources.syncDesktops([]);
     activeDesktopId = null;
@@ -1816,6 +1757,13 @@ function createDesktopStore() {
     focusSplitPane,
     closeSplit,
     splitPairFor,
+    /** The live pane layout drawn for a desktop, or null (desktop-panes.ts). */
+    visiblePaneLayout: (desktopId: string) => panes.visibleLayout(desktopId),
+    /** A drag on a pane border; saved once, on release. */
+    dragPaneBorder: panes.dragBorder,
+    selectPaneLayout: panes.selectLayout,
+    togglePaneZoom: panes.zoom,
+    paneNeighbor: panes.neighborOf,
     splitRatio,
     setSplitRatio,
     toggleSplit,

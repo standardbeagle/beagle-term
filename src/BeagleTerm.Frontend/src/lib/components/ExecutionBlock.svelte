@@ -54,13 +54,21 @@
      * terminal is not one, so this was the terminal nothing could dock.
      */
     onDock?: () => void;
+    /**
+     * The block is the live terminal of a pane in a desktop's pane layout: it fills the pane edge to
+     * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
+     */
+    fillsPane?: boolean;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, fillsPane = false
   }: Props = $props();
+
+  // Drawn full size: the user's Fullscreen, or a pane the block fills.
+  const filled = $derived(isFullscreen || fillsPane);
 
   let collapsed = $state(false);
 
@@ -178,7 +186,8 @@
 <!-- data-execution-id: a `pending-…` id means the daemon has not started the command yet. -->
 <div
   class="execution-block"
-  class:fullscreen={isFullscreen}
+  class:fullscreen={filled}
+  class:fills-pane={fillsPane}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
@@ -298,7 +307,7 @@
           Dock
         </button>
       {/if}
-      {#if hasPty}
+      {#if hasPty && !fillsPane}
         {#if isFullscreen}
           <button type="button" class="ctrl-btn" data-action="fullscreen" onclick={onToggleFullscreen} title="Standard size">
             Standard
@@ -319,7 +328,7 @@
     Non-PTY outputs are cheap to keep mounted while hidden.
   -->
   {#if hasPty || !collapsed}
-    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && isFullscreen}>
+    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
       {#each groupOutputs(execution.outputs) as group (group.key)}
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
@@ -354,7 +363,7 @@
             sessionManagerId={group.sessionManagerId}
             cwd={group.cwd}
             executionId={execution.id}
-            isFullscreen={isFullscreen}
+            isFullscreen={filled}
             {refreshToken}
             completed={!!execution.endTime}
             onSessionCreated={(sid, launch) => onPtySessionCreated?.(execution.id, sid, launch)}
