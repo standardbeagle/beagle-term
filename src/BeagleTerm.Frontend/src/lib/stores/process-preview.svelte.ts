@@ -13,6 +13,7 @@ import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { pageVisibility } from './page-visibility.svelte';
 import type { PreviewRun } from '$lib/utils/preview-style';
+import { isUserTyping } from '$lib/terminal/input-activity';
 
 /** The terminal's visible panel at its own geometry — what a proportional miniature is drawn from. */
 export interface PreviewScreen {
@@ -42,6 +43,13 @@ interface PreviewReply {
 
 export const PREVIEW_INTERVAL_MS = 2000;
 const PREVIEW_TIMEOUT_MS = 5000;
+/**
+ * The longest the poll waits for the user to stop typing. A tick that lands mid-typing is skipped:
+ * its reply is a screenful per docked terminal, and its re-render (an `htop` card is hundreds of
+ * styled runs) is main-thread work in the frame the keystroke's echo needs. A card is a glance,
+ * so it can be a few seconds behind; it is never frozen for longer than this.
+ */
+export const PREVIEW_MAX_TYPING_DEFER_MS = 8000;
 
 function createProcessPreviewStore() {
   let byProcess = $state<Record<string, ProcessPreview>>({});
@@ -51,6 +59,14 @@ function createProcessPreviewStore() {
   let inFlight = false;
   /** A card started watching while a poll was in flight: ask again as soon as it lands, not a tick later. */
   let again = false;
+  /** When the last poll was sent (ms, Date.now): bounds the typing deferral. */
+  let lastPollAt = 0;
+
+  /** The timer's tick: the same poll, except that it gives way to typing (bounded). */
+  function tick(): void {
+    if (isUserTyping() && Date.now() - lastPollAt < PREVIEW_MAX_TYPING_DEFER_MS) return;
+    void poll();
+  }
 
   async function poll(): Promise<void> {
     // Nobody can see a card while the window is minimized or the page hidden: each poll is a
@@ -62,6 +78,7 @@ function createProcessPreviewStore() {
       return;
     }
     inFlight = true;
+    lastPollAt = Date.now();
     try {
       const bySm = new Map<string, { sm?: string; ids: string[] }>();
       for (const w of watched.values()) {
@@ -115,7 +132,7 @@ function createProcessPreviewStore() {
 
   function ensureTimer() {
     if (timer || watched.size === 0) return;
-    timer = setInterval(() => void poll(), PREVIEW_INTERVAL_MS);
+    timer = setInterval(tick, PREVIEW_INTERVAL_MS);
   }
 
   function stopTimerIfIdle() {
@@ -157,12 +174,18 @@ function createProcessPreviewStore() {
       timer = null;
       inFlight = false;
       again = false;
+      lastPollAt = 0;
       byProcess = {};
     }
   };
 }
 
 function samePreview(a: ProcessPreview, b: ProcessPreview): boolean {
+  // Nothing was written since the last answer and the geometry is the same: the same screen. Saves
+  // serialising two screenfuls of styled runs per idle card per poll.
+  if (a.lastOutputAt && a.lastOutputAt === b.lastOutputAt
+      && a.screen?.cols === b.screen?.cols && a.screen?.rows === b.screen?.rows
+      && (a.screen?.fg ?? null) === (b.screen?.fg ?? null) && (a.screen?.bg ?? null) === (b.screen?.bg ?? null)) return true;
   return JSON.stringify(a) === JSON.stringify(b);
 }
 

@@ -36,6 +36,10 @@
   import { imagePasteText } from '$lib/stores/image-paste';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
+  import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
+  import { isUserTyping } from '$lib/terminal/input-activity';
+  import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
+  import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
@@ -190,6 +194,16 @@
    * to stop counting, or a program it was holding waits out the daemon's stall limit first.
    */
   let outputFlow: OutputFlow | null = null;
+  /**
+   * How fast output reaches xterm, by whether anyone can see this terminal (terminal/output-gate.ts):
+   * at once while it has the keyboard, coalesced while it is merely on screen, held and batched
+   * (or dropped and resynced from the daemon's screen) while it is not. Keeps terminals nobody is
+   * looking at off the main thread the keystroke and its echo need.
+   */
+  let outputGate: OutputGate | null = null;
+  let releaseGate: (() => void) | null = null;
+  /** The container intersects the viewport and has a box (the GPU observer's verdict). */
+  let onScreen = true;
   let gpuObserver: IntersectionObserver | null = null;
   /** Re-measures the DOM renderer when the terminal gets a box back (`pty.remeasure`). */
   let boxObserver: ResizeObserver | null = null;
@@ -468,7 +482,9 @@
       if (destroyed || !gpuVisibility) return;
       const entry = entries[entries.length - 1];
       const r = entry.boundingClientRect;
-      gpuVisibility.setVisible(entry.isIntersecting && r.width > 0 && r.height > 0);
+      onScreen = entry.isIntersecting && r.width > 0 && r.height > 0;
+      gpuVisibility.setVisible(onScreen);
+      updateGateMode();
     }, { threshold: 0 });
     gpuObserver.observe(containerRef);
 
@@ -486,6 +502,21 @@
     });
     boxObserver.observe(containerRef);
   }
+
+  function gateMode(): OutputGateMode {
+    if (!onScreen || !pageVisibility.isVisible()) return 'hidden';
+    return focused ? 'live' : 'visible';
+  }
+
+  function updateGateMode() {
+    outputGate?.setMode(gateMode());
+  }
+
+  // Focus moves the gate between live and visible.
+  $effect(() => {
+    void focused;
+    untrack(updateGateMode);
+  });
 
   function growLiveFit() {
     if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
@@ -641,6 +672,7 @@
     let unsubSpawnResent: (() => void) | null = null;
     let unsubProcessOutput: (() => void) | null = null;
     let unsubReattach: (() => void) | null = null;
+    let unsubPageVisibility: (() => void) | null = null;
     /** The bound-but-blank resync (RESYNC_UNPAINTED_MS), cleared on teardown. */
     let unpaintedResyncId: ReturnType<typeof setTimeout> | null = null;
 
@@ -665,6 +697,13 @@
       boxObserver = null;
       gpuVisibility?.dispose();
       gpuVisibility = null;
+      // What the gate still holds goes into the terminal before its screen is captured below.
+      outputGate?.flush();
+      outputGate?.dispose();
+      outputGate = null;
+      releaseGate?.();
+      releaseGate = null;
+      unsubPageVisibility?.();
       outputFlow?.end();
       outputFlow = null;
       unsubProcessSpawned?.();
@@ -775,6 +814,22 @@
         },
       });
       watchGpuVisibility();
+      outputGate = createOutputGate({
+        write: (data) => writeOutputData(data),
+        // Dropped unparsed: acknowledged at once, so the daemon never stalls a hidden program.
+        discard: (bytes) => flowFor(processId)?.parsed(bytes),
+        resync: () => { if (processId) resyncFromScreen(processId, 'gap'); },
+        isTyping: () => isUserTyping()
+      });
+      releaseGate = registerOutputGate(outputGate);
+      unsubPageVisibility = pageVisibility.subscribe(() => updateGateMode());
+      updateGateMode();
+
+      /** Every chunk of this terminal's output enters here, and the gate decides when xterm sees it. */
+      function receiveOutput(data: Uint8Array) {
+        if (outputGate) outputGate.push(data);
+        else writeOutputData(data);
+      }
 
       let spawnCorrelationId: string | null = null;
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
@@ -838,6 +893,9 @@
       }
 
       function handleExit(exitCode: number) {
+        // What the gate holds is the program's last words: written before the flow ends. A hidden
+        // terminal that overflowed has no screen left to resync from, so it says what it skipped.
+        if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
@@ -918,6 +976,8 @@
       function resyncFromScreen(id: string, reason: 'reattach' | 'gap' | 'unpainted') {
         if (destroyed || exited || !pty || processId !== id) return;
         clearUnpaintedResync();
+        // Whatever the gate still holds predates the reset below; the paint replaces it.
+        outputGate?.reset();
         // The daemon starts a new flow-control window with every claim; the next output opens a
         // new one here too (flowFor), acked from zero.
         outputFlow?.end(false);
@@ -947,7 +1007,10 @@
         if (destroyed) return;
         unpaintedResyncId = setTimeout(() => {
           unpaintedResyncId = null;
-          if (!painted) resyncFromScreen(id, 'unpainted');
+          if (painted) return;
+          // Hidden output is held by the gate, not lost: ask again once it could have been written.
+          if (outputGate?.mode === 'hidden') { armUnpaintedResync(id); return; }
+          resyncFromScreen(id, 'unpainted');
         }, RESYNC_UNPAINTED_MS);
       }
 
@@ -970,6 +1033,7 @@
         pty.terminal.write(data, () => {
           pendingWrites--;
           flow?.parsed(data.length);
+          inputLatency.outputParsed(sid);
           if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
           maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
           notePainted();
@@ -1005,9 +1069,7 @@
           // part of the attach, so the listener must be registered first or the replay is dropped
           // (the attach path previously never subscribed — attaching showed nothing).
           // No onGap: the attach below paints the daemon's screen, which covers any gap.
-          unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
-            writeOutputData(data);
-          });
+          unsubProcessOutput = processStore.onOutput(attachSessionId, receiveOutput);
           // attach, NOT foreground. Only process.attach rebinds the server-side
           // ManagedProcess._attachedClient to this connection; foreground merely flips state and
           // drains into whatever client is bound — which, after an app restart, is nothing at all.
@@ -1074,9 +1136,7 @@
         handleSessionReady();
 
         const boundId = payload.processId;
-        unsubProcessOutput = processStore.onOutput(boundId, (data) => {
-          writeOutputData(data);
-        }, () => resyncFromScreen(boundId, 'gap'));
+        unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));
         listenForReattach(boundId);
         armUnpaintedResync(boundId);
 
@@ -1149,6 +1209,9 @@
           // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
           // feels: serialize → socket → backend → transport → shell → echo back → paint.
           perfInputSent(processId);
+          // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
+          // terminal's batch can provoke: only input from a focused terminal under a key counts.
+          if (focused && isUserTyping()) inputLatency.inputSent(processId);
           processStore.sendInput(processId, data, answeringManager ?? sessionManagerId);
         }
       });

@@ -254,7 +254,8 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
 
     expect(sent('process:spawn')).toHaveLength(0);
     expect(sent('process:attach')[0]).toMatchObject({ processId: 'proc-2', cols: 99, rows: 18 });
-    expect(FakeTerminal.instances[0].written.join('')).toBe('screen');
+    // Unfocused, so the output gate coalesces it into the next frame's write (output-gate.ts).
+    await vi.waitFor(() => expect(FakeTerminal.instances[0].written.join('')).toBe('screen'));
   });
 
   /**
