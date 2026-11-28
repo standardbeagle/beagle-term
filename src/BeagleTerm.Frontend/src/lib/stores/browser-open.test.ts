@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard,
+  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -246,10 +246,10 @@ describe('where a page opens (the setting and explicit targets)', () => {
   });
 
   it('a sign-in redirect is forwarded but never rewritten when it opens in a panel either', async () => {
-    const auth = 'https://accounts.example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F';
+    const auth = 'https://accounts.example.com/auth?client_id=cli&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F';
     const { d, calls } = deps({ 8085: { localPort: 8085, forwarded: true } });
     d.defaultTarget = () => 'panel';
-    await handleUrlRequested({ url: auth, sessionManagerId: 'sm-ssh' }, d);
+    await handleUrlRequested({ url: auth, sessionManagerId: 'sm-ssh', target: 'panel' }, d);
     expect(calls.ensured).toEqual([['sm-ssh', 8085]]);
     expect(calls.panels).toEqual([['d1', auth]]);
     expect(calls.notes[0].title).toBe('Opened in a browser panel');
@@ -322,5 +322,55 @@ describe('installWindowOpenGuard', () => {
     expect(native).toHaveBeenCalledWith('about:blank', '_blank', undefined);
     uninstall();
     expect(win.open).toBe(native);
+  });
+});
+
+describe('sign-in pages open in the system browser', () => {
+  // agy's own sign-in link, as it prints it on a host reached over SSH (the out-of-band flow: the
+  // page shows a code to paste back). client_id and challenge shortened.
+  const agy = 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=107-x.apps.googleusercontent.com'
+    + '&code_challenge=abc&code_challenge_method=S256&prompt=consent'
+    + '&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code'
+    + '&scope=openid&state=s';
+  // The same CLI on a host with a browser path: a localhost callback.
+  const loopback = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fauth%2Fcallback&state=s';
+
+  it('recognises an OAuth authorization request, and nothing else', () => {
+    expect(isSignInUrl(agy)).toBe(true);
+    expect(isSignInUrl(loopback)).toBe(true);
+    expect(isSignInUrl('https://github.com/login/oauth/authorize?client_id=Iv1&response_type=code')).toBe(true);
+    expect(isSignInUrl('https://example.com/docs?client_id=abc')).toBe(false);
+    expect(isSignInUrl('https://example.com/?redirect_uri=x')).toBe(false);
+    expect(isSignInUrl('http://localhost:5173/')).toBe(false);
+    expect(isSignInUrl('ftp://h/?client_id=a&response_type=code')).toBe(false);
+    expect(isSignInUrl('not a url')).toBe(false);
+  });
+
+  it('a sign-in page with no target goes to the system browser even when the setting is the panel', () => {
+    const panelSetting = { defaultTarget: (): OpenTarget => 'panel' };
+    expect(resolveOpenTarget(undefined, panelSetting, agy)).toBe('system');
+    expect(resolveOpenTarget('default', panelSetting, agy)).toBe('system');
+    expect(resolveOpenTarget(undefined, panelSetting, 'https://example.com/')).toBe('panel');
+    // An explicit choice is still the user's.
+    expect(resolveOpenTarget('panel', panelSetting, agy)).toBe('panel');
+  });
+
+  it('a clicked sign-in link from a remote terminal opens in the system browser untouched', async () => {
+    const { d, calls } = deps();
+    d.defaultTarget = () => 'panel';
+    await handleUrlRequested({ url: agy, sessionManagerId: 'sm-ssh', processId: 'p-on-d2' }, d);
+    expect(calls.external).toEqual([agy]);
+    expect(calls.panels).toEqual([]);
+    expect(calls.ensured).toEqual([]);
+    expect(calls.notes).toEqual([]);
+  });
+
+  it('a localhost callback sign-in is forwarded from the host and opened in the system browser', async () => {
+    const { d, calls } = deps({ 43123: { localPort: 43123, forwarded: true } });
+    d.defaultTarget = () => 'panel';
+    await handleUrlRequested({ url: loopback, target: 'default', sessionManagerId: 'sm-ssh' }, d);
+    expect(calls.ensured).toEqual([['sm-ssh', 43123]]);
+    expect(calls.external).toEqual([loopback]);
+    expect(calls.panels).toEqual([]);
   });
 });

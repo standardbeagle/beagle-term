@@ -8,8 +8,8 @@
  * WHERE is decided here and only here (`resolveOpenTarget`): a request that names a target —
  * `beaglectl open --panel|--system`, `beaglectl browser open` (always a panel), a panel's own "Open
  * in system browser" — keeps it; one that does not (`$BROWSER`, bare `beaglectl open`, every in-app
- * link) goes where the user's "Open web pages in" setting says (`defaultTarget`, the system browser
- * unless changed). The daemon carries a target through and never chooses one; call sites never
+ * link) goes to the system browser if it is a sign-in page (`isSignInUrl`), else where the user's
+ * "Open web pages in" setting says (`defaultTarget`, the system browser unless changed). The daemon carries a target through and never chooses one; call sites never
  * choose one either. Forwarding and rewriting below apply to both targets alike.
  *
  * An address on the host's loopback means nothing here until it is reachable here, so each loopback
@@ -115,18 +115,38 @@ export function withPort(url: string, port: number): string {
 }
 
 /**
- * The one place a page's destination is decided: the request's own target when it names one, else
- * the user's setting, else the system browser.
+ * Whether an address is an OAuth authorization request — the page a CLI's sign-in sends you to
+ * (`agy`, `gh auth login --web`, `gcloud auth login`, an MCP server's OAuth). RFC 6749 §4.1.1 makes
+ * `client_id` and `response_type` the required parameters; `redirect_uri` is what every CLI sends
+ * besides, so either one with `client_id` is enough.
  */
-export function resolveOpenTarget(requested: string | undefined | null, deps: Pick<BrowserOpenDeps, 'defaultTarget'>): OpenTarget {
+export function isSignInUrl(url: string): boolean {
+  const u = parse(url);
+  if (!isWebUrl(u)) return false;
+  const q = u.searchParams;
+  return q.has('client_id') && (q.has('response_type') || q.has('redirect_uri'));
+}
+
+/**
+ * The one place a page's destination is decided: the request's own target when it names one, else
+ * the system browser for a sign-in page, else the user's setting, else the system browser.
+ *
+ * A sign-in page goes to the system browser even when the setting says "BeagleTerm browser",
+ * because that is the only place the sign-in can work: the user's own browser has their accounts and
+ * passkeys, and Google refuses to sign in inside an embedded WebView ("This browser or app may not be
+ * secure"), which is what a panel is. An explicit `--panel` / Shift+click still opens it in a panel.
+ */
+export function resolveOpenTarget(requested: string | undefined | null, deps: Pick<BrowserOpenDeps, 'defaultTarget'>,
+  url?: string): OpenTarget {
   if (requested === 'panel' || requested === 'system') return requested;
+  if (url !== undefined && isSignInUrl(url)) return 'system';
   return deps.defaultTarget?.() === 'panel' ? 'panel' : 'system';
 }
 
 export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
   const original = typeof payload.url === 'string' ? payload.url : '';
   if (!isWebUrl(parse(original))) return;
-  const panel = resolveOpenTarget(payload.target, deps) === 'panel';
+  const panel = resolveOpenTarget(payload.target, deps, original) === 'panel';
   const source = payload.sourceId || payload.processId || null;
   const sessionManagerId = payload.sessionManagerId || payload.sessionId
     || (source ? deps.sessionManagerOf?.(source) : undefined) || null;

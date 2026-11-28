@@ -13,9 +13,10 @@ description: Open web pages and files from any BeagleTerm host in the user's own
 
 Without a flag the page goes where Settings > General > "Open web pages in" points: "System
 browser" (the default) or "BeagleTerm browser" (a panel). The same setting applies to `$BROWSER`
-and to links the user clicks in the window. Use `--system` for a sign-in or OAuth page (the user's
-logins and passkeys live in their own browser) and `--panel` when you mean to drive the page with
-`beaglectl browser`. A panel has an "Open in system browser" button that hands its current page
+and to links the user clicks in the window. An OAuth sign-in page (an address carrying
+`client_id` with `response_type` or `redirect_uri`) opens in the system browser whatever the
+setting says: the user's logins and passkeys live there, and Google refuses sign-in in an embedded
+browser. Use `--panel` when you mean to drive a page with `beaglectl browser`. A panel has an "Open in system browser" button that hands its current page
 to the user's browser.
 
 On a WSL or SSH host a `localhost` address is forwarded to the user's machine first, so a dev

@@ -11,6 +11,8 @@
  * "Open in system browser" — keeps its target whatever this says. The daemon never sees it.
  *
  * The default is the system browser: what every one of those routes did before the setting existed.
+ * A sign-in page (an OAuth authorization request) ignores a "panel" choice and opens in the system
+ * browser (`isSignInUrl`): Google refuses sign-in inside an embedded WebView, which a panel is.
  */
 import { contributePreference } from '$lib/stores/preferences.svelte';
 import type { OpenTarget } from '$lib/stores/browser-open';
@@ -32,7 +34,8 @@ export const browserOpenPagesIn = contributePreference({
     'Where a page opens when a program in a terminal opens one ($BROWSER, xdg-open, a dev server\'s ' +
     '--open, "beaglectl open <url>") or you click a link in the window. "System browser" has your ' +
     'sign-ins and passkeys; "BeagleTerm browser" opens a panel on the desktop, which has a button to ' +
-    'hand its page to the system browser. "beaglectl open --panel" and "--system" always open there.',
+    'hand its page to the system browser. Sign-in pages (OAuth) always open in the system browser, ' +
+    'where your accounts are. "beaglectl open --panel" and "--system" always open there.',
   type: 'enum',
   default: 'system',
   values: OPEN_TARGET_CHOICES,
