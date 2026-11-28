@@ -26,7 +26,7 @@ afterEach(async () => {
 function render(
   help: CommandHelpAtCursor,
   onDismiss?: () => void,
-  extra: { placement?: 'above' | 'below'; maxHeight?: number } = {},
+  extra: { placement?: 'above' | 'below'; maxHeight?: number; mode?: 'command' | 'parameter' } = {},
 ) {
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -90,6 +90,16 @@ describe('CommandHelpPopup', () => {
     expect(detail.textContent).toContain('required');
     expect(detail.textContent).toContain('position 0');
     expect(detail.textContent).toContain('The widget to spin.');
+  });
+
+  it('once the command is entered, shows just the parameter under its name', () => {
+    const el = render(widget({ positionalIndex: 0, onCommandName: false }), undefined, { mode: 'parameter' });
+
+    expect(el.dataset.mode).toBe('parameter');
+    expect(el.textContent).toContain('Invoke-Widget');
+    expect(el.textContent).not.toContain('Spins a widget.');
+    expect(el.querySelectorAll('.syntax-line')).toHaveLength(0);
+    expect(el.querySelector('[data-testid="command-help-parameter"]')?.textContent).toContain('The widget to spin.');
   });
 
   it('opens above by default and below when the bar is at the top', () => {

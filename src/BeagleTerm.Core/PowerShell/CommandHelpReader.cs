@@ -20,6 +20,12 @@ public sealed class CommandHelpAtCursor
     /// to type) a bare argument rather than a named parameter or its value.
     /// </summary>
     public int? PositionalIndex { get; init; }
+
+    /// <summary>
+    /// The caret is on the command's name, so the command is still being chosen: the popup says what it is. Past
+    /// the name the command has been entered, and the popup is about the argument being typed instead.
+    /// </summary>
+    public bool OnCommandName { get; init; }
 }
 
 /// <summary>A command's schema (parameter sets, types, attributes) and its help text.</summary>
@@ -128,6 +134,7 @@ public sealed class CommandHelpReader
             Command = help,
             ActiveParameter = active,
             PositionalIndex = active is not null ? null : located.PositionalIndex ?? located.NextPositional,
+            OnCommandName = located.OnCommandName,
         };
     }
 
@@ -137,7 +144,7 @@ public sealed class CommandHelpReader
     /// </param>
     internal sealed record LocatedCommand(
         string CommandName, string? TypedParameter, bool CaretInParameter, int? PositionalIndex,
-        int? NextPositional = null);
+        int? NextPositional = null, bool OnCommandName = false);
 
     /// <summary>
     /// The innermost command whose extent holds the caret, the parameter the caret is typing or
@@ -222,7 +229,7 @@ public sealed class CommandHelpReader
         if (cursorPosition <= nameAst.Extent.EndOffset)
         {
             // On the command name itself: describe it, but no argument is current.
-            return new LocatedCommand(name, null, false, null);
+            return new LocatedCommand(name, null, false, null, OnCommandName: true);
         }
 
         return new LocatedCommand(name, typedParameter, caretInParameter,

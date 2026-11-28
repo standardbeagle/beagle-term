@@ -42,6 +42,17 @@ public class CommandHelpLocateTests
     }
 
     [Theory]
+    [InlineData("cd", 2, true)]            // still typing the name
+    [InlineData("Get-Ch", 3, true)]        // caret inside it
+    [InlineData("cd ", 3, false)]          // the name is entered: on to its argument
+    [InlineData("cd wo", 5, false)]
+    [InlineData("Get-ChildItem -Rec", 18, false)]
+    public void LocateCommand_SaysWhetherTheNameIsStillBeingTyped(string input, int cursor, bool onName)
+    {
+        Assert.Equal(onName, CommandHelpReader.LocateCommand(input, cursor)!.OnCommandName);
+    }
+
+    [Theory]
     [InlineData("", 0)]
     [InlineData("   ", 2)]
     [InlineData("$x = 1", 6)]          // an assignment, not a command

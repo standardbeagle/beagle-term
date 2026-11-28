@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { CommandHelpAtCursor, CommandHelpInfo, ParameterHelp } from '$lib/types/command-help';
 import {
   currentParameter,
+  helpMode,
+  helpShows,
   orderedSets,
   parameterSignature,
   sameHelp,
@@ -122,5 +124,39 @@ describe('sameHelp', () => {
     expect(sameHelp(at({ activeParameter: 'Path' }), at({ activeParameter: 'Filter' }))).toBe(false);
     expect(sameHelp(null, at({}))).toBe(false);
     expect(sameHelp(null, null)).toBe(true);
+  });
+});
+
+describe('helpMode / helpShows', () => {
+  const quiet = { listOpen: false, answered: true, offered: [] as string[] };
+
+  it('says which command while its name is typed, and yields only to an open list', () => {
+    const naming = at({ onCommandName: true });
+    expect(helpMode(naming)).toBe('command');
+    expect(helpShows(naming, quiet)).toBe(true);
+    expect(helpShows(naming, { ...quiet, answered: false, offered: ['command'] })).toBe(true);
+    expect(helpShows(naming, { ...quiet, listOpen: true })).toBe(false);
+  });
+
+  it('switches to the parameter once the command is entered', () => {
+    expect(helpMode(at({ onCommandName: false, positionalIndex: 0 }))).toBe('parameter');
+    // Entered, but nothing under the caret to describe: no popup at all.
+    expect(helpMode(at({ onCommandName: false }))).toBeNull();
+  });
+
+  it('gets out of the way of a directory lookup, and does not flash up before one', () => {
+    const path = at({ onCommandName: false, positionalIndex: 0 });
+    expect(helpShows(path, { ...quiet, offered: ['providerContainer'] })).toBe(false);
+    expect(helpShows(path, { ...quiet, answered: false })).toBe(false);
+    expect(helpShows(path, quiet)).toBe(true);
+  });
+
+  it('stays up while the parameter name itself is completed', () => {
+    const typing = at({ onCommandName: false, activeParameter: 'Recurse' });
+    expect(helpShows(typing, { ...quiet, offered: ['parameterName'] })).toBe(true);
+  });
+
+  it('keeps the old popup for a daemon that does not say where the caret is', () => {
+    expect(helpMode(at({ positionalIndex: 0 }))).toBe('command');
   });
 });

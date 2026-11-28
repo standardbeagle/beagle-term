@@ -11,7 +11,7 @@
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
   import { fetchCommandHelp } from '$lib/stores/command-help';
-  import { sameHelp } from '$lib/utils/command-help';
+  import { helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import CommandHelpPopup from './CommandHelpPopup.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -147,6 +147,9 @@
   // character. Only the paint is retained: `completions`/`completionResult` are cleared at once so
   // no key can apply a list whose offsets belong to the previous input.
   let ghostCompletions = $state<CompletionItem[]>([]);
+  // Whether the engine has answered for the input as it is now. Parameter help waits for it: until then the
+  // answer may be a list of directories, which is what the user is looking for.
+  let completionsAnswered = $state(false);
   // The completion request currently in flight. Superseded on every keystroke: a request the
   // user has already typed past is not merely stale, it is wrong, so it is aborted rather than
   // left to race the new one.
@@ -228,8 +231,14 @@
 
   // Shown while typing in the bar, out of the completion list's way (they share the space above
   // the input, and the list is the thing a Tab is about to act on).
+  // While the name is typed it says which command this is; once the command is entered it describes the
+  // parameter being typed, and gets out of the way of any lookup of the value (`cd wo` wants directories).
   const helpVisible = $derived(
-    !!commandHelp?.command && inputFocused && !(showDropdown && completions.length > 1) && ghostCompletions.length <= 1,
+    inputFocused && helpShows(commandHelp, {
+      listOpen: (showDropdown && completions.length > 1) || ghostCompletions.length > 1,
+      answered: completionsAnswered,
+      offered: [...completions, ...ghostCompletions].map((c) => c.resultType),
+    }),
   );
 
   // A submitted or cleared line has no command under the caret.
@@ -312,6 +321,7 @@
 
   /** Applies a completion reply. Split out so the await in `requestCompletions` stays readable. */
   function applyCompletions(result: CompletionsResultPayload['result']): void {
+    completionsAnswered = true;
     if (!result || result.completions.length === 0) {
       flushSync(() => clearCompletions());
       return;
@@ -480,7 +490,7 @@
     if (!outcome.ok) {
       // A failed completion must not look like "no matches" forever, but it is also not worth
       // interrupting typing over — clear the popup and let the next keystroke retry.
-      if (outcome.error.code !== 'aborted') flushSync(() => clearCompletions());
+      if (outcome.error.code !== 'aborted') flushSync(() => { clearCompletions(); completionsAnswered = true; });
       return;
     }
     applyCompletions(outcome.value.result);
@@ -748,6 +758,7 @@
       clearCompletions();
       if (shown) ghostCompletions = shown;
     }
+    completionsAnswered = false;
 
     if (value.trim()) scheduleCommandHelp(); else clearCommandHelp();
 
@@ -969,6 +980,7 @@
   {#if helpVisible && commandHelp}
     <CommandHelpPopup
       help={commandHelp}
+      mode={helpMode(commandHelp) ?? 'command'}
       placement={helpPlacement}
       maxHeight={helpMaxHeight}
       onDismiss={dismissCommandHelp}

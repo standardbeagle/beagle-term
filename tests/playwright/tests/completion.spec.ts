@@ -113,12 +113,19 @@ test('the help popup describes the command and the parameter being typed', async
   await expect(ta).toHaveValue('', { timeout: 10_000 });
 
   await ta.click();
-  await ta.pressSequentially('Invoke-E2eHelp -Spe', { delay: 20 });
+  // While the name is typed it says which command this is...
+  await ta.pressSequentially('Invoke-E2eHelp', { delay: 20 });
   const popup = page.locator('.desktop-content:not(.hidden) [data-testid="command-help"]');
   await expect(popup).toBeVisible({ timeout: 10_000 });
+  await expect(popup).toHaveAttribute('data-mode', 'command');
   await expect(popup).toHaveAttribute('data-command', 'Invoke-E2eHelp');
   await expect(popup).toContainText('Spins the e2e widget.');
+
+  // ...and once it is entered, it is about the parameter being typed.
+  await ta.pressSequentially(' -Spe', { delay: 20 });
+  await expect(popup).toHaveAttribute('data-mode', 'parameter', { timeout: 10_000 });
   await expect(popup).toHaveAttribute('data-parameter', 'Speed');
+  await expect(popup).not.toContainText('Spins the e2e widget.');
   await expect(popup.getByTestId('command-help-parameter')).toContainText('How fast.');
   await expect(popup.getByTestId('command-help-parameter')).toContainText('required');
   await expect(popup.locator('.valid-values')).toContainText('Slow');

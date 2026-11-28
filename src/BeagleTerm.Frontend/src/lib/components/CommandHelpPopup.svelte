@@ -9,6 +9,7 @@
    */
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import {
+    type HelpMode,
     MAX_SHOWN_SETS,
     currentParameter,
     orderedSets,
@@ -18,13 +19,18 @@
 
   interface Props {
     help: CommandHelpAtCursor;
+    /**
+     * `command` (the name is being typed): what the command is — synopsis, path, its syntax. `parameter` (the
+     * command is entered): just the parameter under the caret, under a one-line name.
+     */
+    mode?: HelpMode;
     /** Which side of the bar it opens on; the bar measures this (it can sit at the top). */
     placement?: 'above' | 'below';
     /** The room on that side, in px. Unset, it falls back to a share of the viewport. */
     maxHeight?: number;
     onDismiss?: () => void;
   }
-  let { help, placement = 'above', maxHeight, onDismiss }: Props = $props();
+  let { help, mode = 'command', placement = 'above', maxHeight, onDismiss }: Props = $props();
 
   const command = $derived(help.command!);
   const current = $derived(currentParameter(help));
@@ -36,11 +42,13 @@
 <div
   class="command-help"
   class:placement-below={placement === 'below'}
+  class:compact={mode === 'parameter'}
   role="tooltip"
   data-testid="command-help"
   data-command={command.name}
   data-parameter={current?.name ?? ''}
   data-placement={placement}
+  data-mode={mode}
   style:max-height={maxHeight != null ? `${maxHeight}px` : undefined}
 >
   <div class="header">
@@ -55,15 +63,15 @@
     {/if}
   </div>
 
-  {#if command.synopsis}
+  {#if mode === 'command' && command.synopsis}
     <div class="synopsis">{command.synopsis}</div>
   {/if}
 
-  {#if command.path}
+  {#if mode === 'command' && command.path}
     <div class="path" title={command.path}>{command.path}</div>
   {/if}
 
-  {#if shownSets.length > 0}
+  {#if mode === 'command' && shownSets.length > 0}
     <div class="syntax">
       {#each shownSets as set (set.name)}
         <div class="syntax-line" class:default={set.isDefault} title={`Parameter set: ${set.name}`}>
@@ -98,7 +106,7 @@
         </div>
       {/if}
     </div>
-  {:else if command.description && !command.synopsis}
+  {:else if mode === 'command' && command.description && !command.synopsis}
     <div class="synopsis">{command.description}</div>
   {/if}
 </div>
@@ -130,6 +138,11 @@
     margin-top: 4px;
     box-shadow: 0 4px 12px var(--scrim-overlay);
   }
+
+  /* Parameter help: one line naming the command, then the parameter — no synopsis, path or syntax. */
+  .command-help.compact { padding: 4px 8px; }
+  .command-help.compact .kind { display: none; }
+  .command-help.compact .parameter { margin-top: 2px; }
 
   .header {
     display: flex;

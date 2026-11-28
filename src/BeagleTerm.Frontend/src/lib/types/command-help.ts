@@ -39,4 +39,9 @@ export interface CommandHelpAtCursor {
   command: CommandHelpInfo | null;
   activeParameter: string | null;
   positionalIndex: number | null;
+  /**
+   * The caret is on the command's name: the command is still being chosen. Past it, the command has been
+   * entered and the popup is about the argument being typed. Absent from a daemon older than the field.
+   */
+  onCommandName?: boolean;
 }

@@ -105,11 +105,50 @@ export function syntaxSegments(syntax: string, parameterName: string | null): Sy
   return segments;
 }
 
+/**
+ * What the popup is for. `command` while the name is being typed: which command this is. `parameter` once the
+ * command is entered: the argument being typed, and only when there is a parameter to describe. A daemon that does
+ * not say where the caret is gets the old popup, which was always the command's.
+ */
+export type HelpMode = 'command' | 'parameter';
+
+export function helpMode(help: CommandHelpAtCursor | null): HelpMode | null {
+  if (!help?.command) return null;
+  if (help.onCommandName ?? true) return 'command';
+  return currentParameter(help) ? 'parameter' : null;
+}
+
+/** What the completion engine is showing for the word under the caret. */
+export interface CompletionView {
+  /** A list of choices is on screen (it shares the space above the bar with the popup). */
+  listOpen: boolean;
+  /** The engine has answered for the current input; until then its answer may be a list. */
+  answered: boolean;
+  /** The kinds of what it offered (`providerContainer`, `parameterName`, …). */
+  offered: readonly string[];
+}
+
+/**
+ * Whether the popup shows. The command's identity yields only to an open list. Parameter help yields to any
+ * lookup of the VALUE being typed — `cd wo` is looking for a directory, and the directories are the answer, not
+ * the description of -Path — and waits for the engine, so it never flashes up over a list about to open. Only
+ * a parameter NAME being completed leaves it up: that is the parameter it describes.
+ */
+export function helpShows(help: CommandHelpAtCursor | null, view: CompletionView): boolean {
+  const mode = helpMode(help);
+  if (mode === 'command') return !view.listOpen;
+  if (mode === 'parameter') {
+    return !view.listOpen && view.answered && view.offered.every((kind) => kind === 'parameterName');
+  }
+  return false;
+}
+
 /** Same answer, same popup: lets a reply that changes nothing skip the repaint. */
 export function sameHelp(a: CommandHelpAtCursor | null, b: CommandHelpAtCursor | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.activeParameter === b.activeParameter
+    && !!a.onCommandName === !!b.onCommandName
     && a.positionalIndex === b.positionalIndex
     && a.command?.name === b.command?.name
     && a.command?.aliasOf === b.command?.aliasOf
