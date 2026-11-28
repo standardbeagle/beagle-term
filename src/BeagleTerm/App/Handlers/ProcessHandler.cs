@@ -530,6 +530,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?> { ["processId"] = processId };
         if (payload.TryGetProperty("forget", out var forgetEl) && forgetEl.ValueKind == JsonValueKind.True)
             rpcParams["forget"] = true;
+        if (payload.TryGetProperty("includeArchive", out var archiveEl) && archiveEl.ValueKind == JsonValueKind.True)
+            rpcParams["includeArchive"] = true;
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.transcript", rpcParams, scope);
         if (reply.Answered) return;

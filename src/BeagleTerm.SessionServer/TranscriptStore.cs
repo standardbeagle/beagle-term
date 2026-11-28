@@ -28,10 +28,15 @@ internal sealed record TranscriptHeader
 }
 
 /// <summary>A transcript read back from disk: its header, its lines, and when it last grew.</summary>
+/// <param name="ArchivedLineCount">
+/// How many of <paramref name="Lines"/> came from the transcript's archive (its older part, moved
+/// aside when the live file reached the cap). Zero unless the read asked for the archive.
+/// </param>
 internal sealed record RecoveredTranscript(
     TranscriptHeader Header,
     IReadOnlyList<string> Lines,
-    DateTime LastWriteUtc);
+    DateTime LastWriteUtc,
+    int ArchivedLineCount = 0);
 
 /// <summary>
 /// Durable, bounded, line-oriented storage for what the daemon would otherwise hold only in
@@ -56,12 +61,25 @@ internal sealed record RecoveredTranscript(
 /// and counts it, it never blocks a PTY read loop.
 /// </para>
 /// <para>
-/// Bounds, because a file that grows forever is the OOM in a new place: each file is capped
-/// (<see cref="MaxFileBytes"/>) and compacted to its newer half when it overflows; a single line
-/// over <see cref="MaxLineBytes"/> is dropped; files untouched for longer than the retention
-/// window are deleted when the daemon starts. Everything is also deleted the moment the user
-/// ends the thing it describes (a closed chat, a shut-down desktop) — retention is for the
-/// transcripts nobody came back for.
+/// A transcript is core data, so nothing here throws one away on a limit. The LIVE file is what
+/// replay and attach read whole into memory, and that is what is bounded: when an append would
+/// take it past <see cref="MaxFileBytes"/>, its older half is moved to an ARCHIVE beside it
+/// (<c>&lt;hash&gt;.archive</c>, appended to and never truncated) and the live file is rewritten
+/// holding the newer half. Archive plus live is every line ever written, in order. Nothing is
+/// deleted by age. A transcript goes only when the user ends the thing it describes (a closed
+/// chat, a killed process, a shut-down desktop), and that delete takes the archive with it. The
+/// only line refused is one over <see cref="MaxLineBytes"/> — a framing bound, not a storage one.
+/// </para>
+/// <para>
+/// Crash safety of the move: the older lines are appended to the archive and flushed to disk
+/// BEFORE the live file is replaced (temp file, flushed, renamed over it). A crash between the
+/// two leaves those lines in both files; the next overflow archives them again, so the archive
+/// may hold a run of duplicated lines but can never be missing one. A torn tail (a crash
+/// mid-append) is cut back to the last complete line before the next append — that fragment is
+/// by construction still whole in the live file. If archiving fails (disk full, I/O error) the
+/// live file is left exactly as it was and the append proceeds past the cap: a transcript that
+/// is larger than intended is the price, never a hole in it. The next attempt is made after
+/// <see cref="ArchiveRetryDelay"/>.
 /// </para>
 /// </summary>
 internal sealed class TranscriptStore : IAsyncDisposable
@@ -69,13 +87,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
     internal const string DirectoryEnvVar = "BEAGLE_TRANSCRIPT_DIR";
     internal const string DisabledValue = "off";
 
-    /// <summary>Per-file cap; the file is compacted to its newer half past this.</summary>
+    /// <summary>
+    /// Live-file size at which archiving starts: past this, the older half moves to the archive.
+    /// Bounds what a replay or attach loads, not what is kept.
+    /// </summary>
     internal static readonly long MaxFileBytes = ParseEnvLong("BEAGLE_TRANSCRIPT_FILE_BYTES", 8L * 1024 * 1024);
-    /// <summary>A single line larger than this is dropped rather than written.</summary>
+    /// <summary>A single line larger than this is refused: a framing bound, not a storage one.</summary>
     internal const int MaxLineBytes = 4 * 1024 * 1024;
-    /// <summary>Files untouched this long are swept at daemon start.</summary>
-    internal static readonly TimeSpan Retention =
-        TimeSpan.FromDays(Math.Clamp(ParseEnvLong("BEAGLE_TRANSCRIPT_RETENTION_DAYS", 7), 1, 365));
+    /// <summary>The archive beside a live transcript: <c>&lt;hash&gt;.archive</c> (deliberately not <c>*.jsonl</c>).</summary>
+    internal const string ArchiveExtension = ".archive";
+    /// <summary>How long after a failed archive move before the next one is attempted for that file.</summary>
+    internal static readonly TimeSpan ArchiveRetryDelay = TimeSpan.FromSeconds(30);
+    /// <summary>A leftover rewrite temp file older than this is a dead writer's, and is swept at start.</summary>
+    internal static readonly TimeSpan LeftoverTempAge = TimeSpan.FromMinutes(10);
     private const int QueueCapacity = 65536;
 
     /// <summary>
@@ -104,6 +128,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private readonly Channel<Op> _queue;
     private readonly Task _writer;
     private readonly Dictionary<string, long> _sizes = new(StringComparer.Ordinal);
+    /// <summary>Live path → when an archive move may next be tried, after one failed. Writer task only.</summary>
+    private readonly Dictionary<string, DateTime> _archiveRetryAt = new(StringComparer.Ordinal);
     private readonly long _maxQueuedAppendBytes;
     private readonly long _maxQueuedControlBytes;
     private long _queuedAppendBytes;
@@ -134,7 +160,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private sealed record DeleteOp(string Path) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
     private sealed record FlushOp(TaskCompletionSource Done) : Op;
-    private sealed record ReadOp(string Path, TaskCompletionSource<RecoveredTranscript?> Done) : Op;
+    private sealed record ReadOp(string Path, TaskCompletionSource<RecoveredTranscript?> Done, bool IncludeArchive = false) : Op;
     private sealed record ReadAllOp(string Directory, TaskCompletionSource<IReadOnlyList<RecoveredTranscript>> Done,
         List<RecoveredTranscript> Partial) : Op;
 
@@ -235,7 +261,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
             return;
         }
         var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
-        if (bytes.Length > MaxLineBytes || bytes.Length > _maxFileBytes)
+        // A line over the live-file cap but under the framing bound is written: it is archived
+        // with the rest on the next overflow, never refused for being large.
+        if (bytes.Length > MaxLineBytes)
         {
             Interlocked.Increment(ref _dropped);
             return;
@@ -252,7 +280,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw)
     {
         var encoded = (long)System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(raw.Length) + 1;
-        if (encoded > MaxLineBytes || encoded > _maxFileBytes)
+        if (encoded > MaxLineBytes)
         {
             Interlocked.Increment(ref _dropped);
             return;
@@ -263,10 +291,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
         Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
     }
 
+    /// <summary>Deletes a transcript: its live file and its archive.</summary>
     public void Delete(string kind, string key) => Enqueue(new DeleteOp(PathFor(kind, key)));
 
     /// <summary>
-    /// Deletes a transcript and completes when the file is gone; faults with the I/O failure if
+    /// Deletes a transcript (live file and archive) and completes when both are gone; faults with the I/O failure if
     /// it could not be removed. Use this when the caller keeps state it can only drop once the
     /// delete has actually happened.
     /// </summary>
@@ -312,11 +341,23 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// Reads one transcript in queue order, before later writes can change it.
     /// Null when there is none, or when the file is not a transcript of ours.
     /// Read failures propagate: callers must not replace a transcript they could not read.
+    /// Reads the LIVE file only — what replay and attach hold in memory, bounded by the cap.
     /// </summary>
-    public async Task<RecoveredTranscript?> LoadAsync(string kind, string key, CancellationToken ct = default)
+    public Task<RecoveredTranscript?> LoadAsync(string kind, string key, CancellationToken ct = default)
+        => LoadAsync(kind, key, includeArchive: false, ct);
+
+    /// <summary>
+    /// <see cref="LoadAsync(string,string,CancellationToken)"/>, with <paramref name="includeArchive"/>
+    /// putting the archive's lines (oldest first) ahead of the live file's: the whole transcript.
+    /// Unbounded by the live cap, so only for a reader that asked for everything. The archive can
+    /// hold a run of lines twice after a crash mid-move (see the class remarks); it is never
+    /// missing one.
+    /// </summary>
+    public async Task<RecoveredTranscript?> LoadAsync(string kind, string key, bool includeArchive,
+        CancellationToken ct = default)
     {
         var tcs = new TaskCompletionSource<RecoveredTranscript?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Enqueue(new ReadOp(PathFor(kind, key), tcs));
+        Enqueue(new ReadOp(PathFor(kind, key), tcs, includeArchive));
         return await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
@@ -413,13 +454,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private static void SortOldestFirst(List<RecoveredTranscript> list)
         => list.Sort((a, b) => a.Header.Created.CompareTo(b.Header.Created));
 
-    /// <summary>Deletes transcripts untouched for longer than <see cref="Retention"/>. Returns the count.</summary>
-    public int SweepStale(DateTime? nowUtc = null)
+    /// <summary>
+    /// Deletes rewrite temp files (<c>*.jsonl.tmp</c>) a dead writer left behind, older than
+    /// <see cref="LeftoverTempAge"/>. Returns the count. Transcripts themselves are never swept:
+    /// they are core data and go only by the user's own act. A temp file is incidental — the
+    /// rename it was written for either happened (the live file holds it) or did not (the live
+    /// file still holds what it replaced).
+    /// </summary>
+    public int SweepLeftovers(DateTime? nowUtc = null)
     {
         if (!Directory.Exists(_root)) return 0;
-        var cutoff = (nowUtc ?? DateTime.UtcNow) - Retention;
+        var cutoff = (nowUtc ?? DateTime.UtcNow) - LeftoverTempAge;
         var swept = 0;
-        foreach (var file in Directory.EnumerateFiles(_root, "*.jsonl", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(_root, "*.jsonl.tmp", SearchOption.AllDirectories))
         {
             try
             {
@@ -429,7 +476,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                ServerLog.Log($"Transcript sweep skipped {Path.GetFileName(file)}: {ex.GetType().Name}");
+                ServerLog.Log($"Transcript temp sweep skipped {Path.GetFileName(file)}: {ex.GetType().Name}");
             }
         }
         return swept;
@@ -494,7 +541,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return Path.Combine(_root, SafeKind(kind), hash + ".jsonl");
     }
 
-    private RecoveredTranscript? ReadFile(string path)
+    /// <summary>The archive beside a live transcript path: <c>&lt;hash&gt;.archive</c>.</summary>
+    internal static string ArchivePathOf(string livePath) => Path.ChangeExtension(livePath, ArchiveExtension);
+
+    private RecoveredTranscript? ReadFile(string path, bool includeArchive = false)
     {
         Stream stream;
         // Exists masks access and I/O errors as absence. Open the path to distinguish them.
@@ -511,20 +561,48 @@ internal sealed class TranscriptStore : IAsyncDisposable
             catch (JsonException) { return null; }
             if (header is null || header.BeagleTranscript != 1) return null;
 
-            var lines = new List<string>();
+            var lines = includeArchive ? ReadArchive(ArchivePathOf(path)) : new List<string>();
+            var archived = lines.Count;
             string? line;
             while ((line = reader.ReadLine()) is not null)
             {
                 if (line.Length == 0) continue;
                 lines.Add(Unescape(line));
             }
-            return new RecoveredTranscript(header, lines, File.GetLastWriteTimeUtc(path));
+            return new RecoveredTranscript(header, lines, File.GetLastWriteTimeUtc(path), archived);
         }
         catch (Exception ex)
         {
             ServerLog.Log($"Transcript read failed for {Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
             throw;
         }
+    }
+
+    /// <summary>
+    /// An archive's lines, oldest first; empty when there is none. Its first line is the header it
+    /// was created under and is skipped. A torn last line (a crash mid-append) is skipped too: it
+    /// is a fragment of a line the live file still held whole when the move was interrupted.
+    /// </summary>
+    private List<string> ReadArchive(string archivePath)
+    {
+        Stream stream;
+        try { stream = _openRead(archivePath); }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        string text;
+        using (var reader = new StreamReader(stream, Encoding.UTF8)) text = reader.ReadToEnd();
+        var lines = new List<string>();
+        var start = text.IndexOf('\n');
+        if (start < 0) return lines;
+        start++;
+        while (start < text.Length)
+        {
+            var end = text.IndexOf('\n', start);
+            if (end < 0) break; // torn tail
+            if (end > start) lines.Add(Unescape(text[start..end]));
+            start = end + 1;
+        }
+        return lines;
     }
 
     // Lines are opaque to the store but the file is line-framed, so an embedded newline in a
@@ -582,7 +660,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         switch (op)
         {
             case ReadOp read:
-                read.Done.TrySetResult(ReadFile(read.Path));
+                read.Done.TrySetResult(ReadFile(read.Path, read.IncludeArchive));
                 break;
 
             case ReadAllOp readAll:
@@ -600,12 +678,14 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
             case DeleteOp del:
                 _sizes.Remove(del.Path);
+                _archiveRetryAt.Remove(del.Path);
                 // No Exists guard: Exists answers false for an access or I/O error too, which
                 // acknowledged a delete that never happened. Delete is already a no-op for a
                 // missing file; only a missing DIRECTORY throws, and that is absence as well.
-                try { File.Delete(del.Path); }
-                catch (DirectoryNotFoundException) { }
-                catch (FileNotFoundException) { }
+                // The archive is the same transcript's older part, so it goes with it; a failure
+                // on either faults the delete, and a retry finds the other already gone.
+                DeleteIfPresent(del.Path);
+                DeleteIfPresent(ArchivePathOf(del.Path));
                 break;
 
             case ResetOp reset:
@@ -631,18 +711,14 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     return;
                 }
                 var bytes = append.Bytes;
-                if (size + bytes.Length > _maxFileBytes)
+                if (size + bytes.Length > _maxFileBytes && ArchiveAllowed(append.Path))
                 {
-                    // Compact leaves room for the incoming record rather than assuming that
-                    // halving the file does.
-                    Compact(append.Path, bytes.Length);
+                    // The move leaves room for the incoming record rather than assuming that
+                    // moving half the file does. Whether or not it could, the record is written:
+                    // a live file past the cap is the price of a failed move, never a lost line.
+                    ArchiveOlder(append.Path, bytes.Length);
                     size = SizeOf(append.Path);
                     if (size < 0) return;
-                    if (size + bytes.Length > _maxFileBytes)
-                    {
-                        Interlocked.Increment(ref _dropped);
-                        return;
-                    }
                 }
                 using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
                     fs.Write(bytes);
@@ -678,52 +754,97 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return info.Length;
     }
 
+    /// <summary>
+    /// Writes a live transcript whole — header plus <paramref name="lines"/> — via a temp file and
+    /// a rename. Lines that do not fit the cap (from the front: at least up to
+    /// <paramref name="minKeepFrom"/>, then whatever else the budget needs) are first appended to
+    /// the archive. If that archive append fails, <paramref name="abandonOnArchiveFailure"/>
+    /// decides: true leaves the live file as it was and rethrows (an overflow move — nothing is
+    /// lost by not making it); false writes every line into the live file uncapped (a reset — the
+    /// caller's lines must land somewhere, and dropping them is what this store no longer does).
+    /// </summary>
     /// <param name="lineChunks">
-    /// The lines are base64 chunks of a line protocol (kind <c>pipes</c>), so whatever is dropped
-    /// from the front takes the rest of its last protocol line with it — see <see cref="LineChunks"/>.
+    /// The lines are base64 chunks of a line protocol (kind <c>pipes</c>), so the live file must
+    /// begin on a protocol line: the archive takes the rest of its last line with it, splitting a
+    /// chunk where needed so that archive + live is the same byte stream — see <see cref="LineChunks"/>.
     /// </param>
-    /// <param name="droppedBefore">The chunk the caller already dropped just ahead of <paramref name="lines"/>.</param>
     private void WriteWhole(string path, string header, IReadOnlyList<string> lines, long reserve = 0,
-        bool lineChunks = false, string? droppedBefore = null)
+        bool lineChunks = false, int minKeepFrom = 0, bool abandonOnArchiveFailure = false)
     {
         var dir = Path.GetDirectoryName(path)!;
         EnsureDirectory(dir);
+
+        // Keep the newest lines that fit the cap; the older ones move to the archive.
+        // Budgeted on what is WRITTEN — the escaped line plus its newline — not on the raw line:
+        // escaping grows a line, and the platform's NewLine is not one byte on Windows.
+        var budget = _maxFileBytes - Encoding.UTF8.GetByteCount(header) - 1 - reserve;
+        var start = 0;
+        long total = 0;
+        var escaped = new string[lines.Count];
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            escaped[i] = Escape(lines[i]);
+            if (start > 0) continue;
+            var len = Encoding.UTF8.GetByteCount(escaped[i]) + 1;
+            if (total + len > budget) { start = i + 1; continue; }
+            total += len;
+        }
+        start = Math.Max(start, Math.Min(minKeepFrom, lines.Count));
+
+        string? archivedHead = null;
+        string? keptFirst = null;
+        if (lineChunks && start > 0)
+        {
+            // A cut at a chunk boundary is a cut wherever a read happened to end. If the chunk
+            // archived last did not end a protocol line, archive through the next newline.
+            var torn = !LineChunks.EndsWithNewline(lines[start - 1]);
+            while (torn && start < lines.Count)
+            {
+                var cut = LineChunks.TrimThroughNewline(lines[start], out var rest, out var restBytes);
+                if (cut == LineChunks.Cut.Partial)
+                {
+                    var raw = Convert.FromBase64String(lines[start]);
+                    archivedHead = Convert.ToBase64String(raw, 0, raw.Length - restBytes);
+                    keptFirst = rest;
+                }
+                else start++;
+                torn = cut == LineChunks.Cut.NoNewline;
+            }
+        }
+
+        var archived = start > 0 || archivedHead is not null;
+        if (archived)
+        {
+            var toArchive = new List<string>(start + 1);
+            for (var i = 0; i < start; i++) toArchive.Add(escaped[i]);
+            if (archivedHead is not null) toArchive.Add(archivedHead);
+            try
+            {
+                AppendToArchive(ArchivePathOf(path), header, toArchive);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Log($"!! Transcript archive failed for {Path.GetFileName(path)}; " +
+                    $"keeping every line in the live file: {ex.GetType().Name}: {ex.Message}");
+                if (abandonOnArchiveFailure) throw;
+                start = 0;
+                keptFirst = null;
+                archived = false;
+            }
+        }
+
         var temp = path + ".tmp";
         long written;
         using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
         using (var w = new StreamWriter(fs, new UTF8Encoding(false)) { NewLine = "\n" })
         {
             w.WriteLine(header);
-            // Keep the newest lines that fit the cap; the oldest are the ones a reader misses least.
-            // Budgeted on what is WRITTEN — the escaped line plus its newline — not on the raw line:
-            // escaping grows a line, and the platform's NewLine is not one byte on Windows.
-            var budget = _maxFileBytes - Encoding.UTF8.GetByteCount(header) - 1 - reserve;
-            var start = 0;
-            long total = 0;
-            var escaped = new string[lines.Count];
-            for (var i = lines.Count - 1; i >= 0; i--)
-            {
-                escaped[i] = Escape(lines[i]);
-                var len = Encoding.UTF8.GetByteCount(escaped[i]) + 1;
-                if (total + len > budget) { start = i + 1; break; }
-                total += len;
-            }
-            if (lineChunks)
-            {
-                // A cut at a chunk boundary is a cut wherever a read happened to end. If the
-                // chunk dropped last did not end a protocol line, drop through the next newline.
-                var before = start > 0 ? lines[start - 1] : droppedBefore;
-                var torn = before is not null && !LineChunks.EndsWithNewline(before);
-                while (torn && start < lines.Count)
-                {
-                    var cut = LineChunks.TrimThroughNewline(lines[start], out var rest, out _);
-                    if (cut == LineChunks.Cut.Partial) escaped[start] = rest;
-                    else start++;
-                    torn = cut == LineChunks.Cut.NoNewline;
-                }
-            }
-            for (var i = start; i < lines.Count; i++) w.WriteLine(escaped[i]);
+            for (var i = start; i < lines.Count; i++)
+                w.WriteLine(i == start && keptFirst is not null ? keptFirst : escaped[i]);
             w.Flush();
+            // Lines were just moved out of this file: the replacement must be durable before it
+            // takes the old file's name, or a crash could leave neither copy of the kept half.
+            if (archived) fs.Flush(flushToDisk: true);
             written = fs.Length;
         }
         File.Move(temp, path, overwrite: true);
@@ -731,16 +852,95 @@ internal sealed class TranscriptStore : IAsyncDisposable
         TrackSize(path, written);
     }
 
-    /// <summary>Rewrites a file that hit the cap keeping its header and the newer half of its lines.</summary>
-    private void Compact(string path, long reserve = 0)
+    /// <summary>
+    /// Appends escaped lines to an archive and flushes them to disk. A new archive starts with the
+    /// header it was created under, so it is self-describing. A torn tail from an interrupted
+    /// append is cut back to the last complete line first (that fragment is still whole in the
+    /// live file, which is only rewritten after this returns). A failure rolls the archive back to
+    /// its length before this call — those lines are all still in the live file — and rethrows.
+    /// </summary>
+    private static void AppendToArchive(string archivePath, string header, IReadOnlyList<string> escapedLines)
+    {
+        var created = !File.Exists(archivePath);
+        using var fs = new FileStream(archivePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        if (created) RestrictMode(archivePath);
+        var original = fs.Length;
+        try
+        {
+            var completeLength = original == 0 ? 0 : LastCompleteLineEnd(fs);
+            if (completeLength != original)
+            {
+                fs.SetLength(completeLength);
+                original = completeLength;
+            }
+            fs.Seek(0, SeekOrigin.End);
+            using (var w = new StreamWriter(fs, new UTF8Encoding(false), 64 * 1024, leaveOpen: true) { NewLine = "\n" })
+            {
+                if (fs.Length == 0) w.WriteLine(header);
+                foreach (var line in escapedLines) w.WriteLine(line);
+                w.Flush();
+            }
+            fs.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            try { fs.SetLength(original); fs.Flush(flushToDisk: true); }
+            catch { /* best effort; a duplicated run is the worst case, never a missing line */ }
+            throw;
+        }
+    }
+
+    /// <summary>The length of <paramref name="fs"/> up to and including its last newline (0 if none).</summary>
+    private static long LastCompleteLineEnd(FileStream fs)
+    {
+        var buffer = new byte[64 * 1024];
+        var end = fs.Length;
+        while (end > 0)
+        {
+            var count = (int)Math.Min(buffer.Length, end);
+            fs.Seek(end - count, SeekOrigin.Begin);
+            fs.ReadExactly(buffer, 0, count);
+            var at = Array.LastIndexOf(buffer, (byte)'\n', count - 1);
+            if (at >= 0) return end - count + at + 1;
+            end -= count;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// A live file reached the cap: moves the older half of its lines (more if the incoming
+    /// <paramref name="reserve"/> needs it) to the archive and rewrites the live file with the
+    /// rest. A failed move leaves the live file untouched and defers the next attempt by
+    /// <see cref="ArchiveRetryDelay"/>, so a full disk is not re-read on every append.
+    /// </summary>
+    private void ArchiveOlder(string path, long reserve)
     {
         var current = ReadFile(path);
         if (current is null) { _sizes.Remove(path); return; }
-        var keepFrom = current.Lines.Count / 2;
-        var kept = current.Lines.Skip(keepFrom).ToList();
-        WriteWhole(path, SerializeHeader(current.Header), kept, reserve,
-            lineChunks: current.Header.Kind == ManagedProcess.TranscriptKind,
-            droppedBefore: keepFrom > 0 ? current.Lines[keepFrom - 1] : null);
+        if (current.Lines.Count == 0) return; // only the header: nothing to move; the record goes in past the cap
+        try
+        {
+            WriteWhole(path, SerializeHeader(current.Header), current.Lines, reserve,
+                lineChunks: current.Header.Kind == ManagedProcess.TranscriptKind,
+                minKeepFrom: current.Lines.Count / 2, abandonOnArchiveFailure: true);
+            _archiveRetryAt.Remove(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Logged by WriteWhole when the archive failed; the live file is as it was.
+            if (_archiveRetryAt.Count >= _maxTrackedSizes) _archiveRetryAt.Clear();
+            _archiveRetryAt[path] = DateTime.UtcNow + ArchiveRetryDelay;
+        }
+    }
+
+    private bool ArchiveAllowed(string path)
+        => !_archiveRetryAt.TryGetValue(path, out var at) || DateTime.UtcNow >= at;
+
+    private static void DeleteIfPresent(string path)
+    {
+        try { File.Delete(path); }
+        catch (DirectoryNotFoundException) { }
+        catch (FileNotFoundException) { }
     }
 
     private static void EnsureDirectory(string dir)

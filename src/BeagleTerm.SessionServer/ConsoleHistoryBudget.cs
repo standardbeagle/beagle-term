@@ -43,7 +43,7 @@ internal static class ConsoleHistoryBudget
 {
     /// <summary>
     /// Per-timeline budget, in bytes of managed memory (<c>BEAGLE_CONSOLE_HISTORY_BYTES</c>).
-    /// Matches the transcript file cap, which compacts past 8 MB anyway.
+    /// Matches the transcript live-file cap, past which older lines move to the archive.
     /// </summary>
     internal static readonly long MaxBytes = ParseEnvLong("BEAGLE_CONSOLE_HISTORY_BYTES", 8L * 1024 * 1024);
 

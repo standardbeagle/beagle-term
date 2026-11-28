@@ -560,10 +560,11 @@ exited-and-`recovered` entries: `*.list` reports them, `*.attach` replays them, 
 conversation with a standing notice instead of a "lost" toast. `/claude` has no journal, so
 restore reopens a proven casualty over `process.transcript` instead. A recovered chat is not swept
 by the exited TTL — that window is for a client that missed an exit by minutes — it goes when the
-user closes it (`acp.close` / `copilot.kill` / `process.transcript {forget}` delete the file) or
-when the store's retention (`BEAGLE_TRANSCRIPT_RETENTION_DAYS`, 7) does. The user's own end of a
-session is the only other delete: `sm.disconnect` (close process / shut down desktop) and
-`process.kill`. The abandonment sweep never deletes a transcript.
+user closes it (`acp.close` / `copilot.kill` / `process.transcript {forget}` delete the file). The
+user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
+desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
+limits are for incidental data: there is no retention window (the start-up sweep removes only
+leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 
 Writes go through one bounded channel and one writer task. A full queue drops append operations
 and counts them without blocking a PTY read loop. Flush, reset, header, and delete operations
@@ -571,9 +572,16 @@ fail explicitly if the queue cannot accept them, and a control that then fails o
 `DeleteAsync` and the next `FlushAsync` — a green flush means the controls before it landed. Callers
 must preserve retryable state on rejection or failure (`sm.stop`, `process.kill`, `process.transcript
 {forget}` await the delete);
-a failed transcript read is not evidence that no transcript exists. Files are capped
-(`BEAGLE_TRANSCRIPT_FILE_BYTES`, 8 MB) and compacted to their newer half; file names are hashes of
-the key, never the key (an index key or a client-supplied id is not a path component). Switch it
+a failed transcript read is not evidence that no transcript exists. The LIVE file is bounded
+(`BEAGLE_TRANSCRIPT_FILE_BYTES`, 8 MB) because replay and attach read it whole; past that its older
+half is MOVED to `<hash>.archive` beside it (appended, never truncated) — archive + live is every
+line in order. The move appends and fsyncs the archive before replacing the live file (flushed temp
++ rename), so a crash between the two can duplicate a run of lines in the archive, never lose one;
+an archive that cannot be written (disk full) leaves the live file untouched and the append goes in
+past the cap. Readers see the live file only, except `process.transcript {includeArchive: true}`
+(and `LoadAsync(…, includeArchive: true)`), which returns archive + live with `archivedChunks`.
+Only a line over 4 MB (`MaxLineBytes`, a framing bound) is refused; deletes take the archive too.
+File names are hashes of the key, never the key (an index key or a client-supplied id is not a path component). Switch it
 off with `BEAGLE_TRANSCRIPT_DIR=off`, or point it elsewhere with a path. An in-process test daemon
 (nonzero port) gets a private temp directory removed on dispose — the `SessionStore()` trap, not
 repeated. Interruptions now carry `ownerProcessId`, so a docked process's card (`DockCard`) shows

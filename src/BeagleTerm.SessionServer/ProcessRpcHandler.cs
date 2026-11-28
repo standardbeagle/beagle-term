@@ -740,7 +740,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)
         {
-            try { transcript = await store.LoadAsync(ManagedProcess.TranscriptKind, processId, cancellationToken); }
+            // The live file by default: bounded by the store's cap, which is what a recovered chat
+            // replays. `includeArchive: true` asks for the whole transcript (archive + live, in
+            // order); it is unbounded by that cap, so it is opt-in — no reply frame is made larger
+            // than a caller asked for.
+            var includeArchive = request.GetParam("includeArchive") is { ValueKind: System.Text.Json.JsonValueKind.True };
+            try { transcript = await store.LoadAsync(ManagedProcess.TranscriptKind, processId, includeArchive, cancellationToken); }
             catch (Exception ex)
             {
                 await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.transcript", ex,
@@ -773,6 +778,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // The ring's own encoding: base64 per chunk, in order, so a client feeds them
             // through the same decoder a live process.output goes through.
             chunks = transcript.Lines,
+            // How many leading chunks came from the archive (0 unless includeArchive).
+            archivedChunks = transcript.ArchivedLineCount,
         }, cancellationToken);
     }
 
