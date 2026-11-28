@@ -1299,8 +1299,21 @@ function createDesktopStore() {
     if (blocks.length === 0 && !live) return false;
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
     forgetInlinePtySession(sessionId);
-    for (const ownerId of owners) retireExitedTile(ownerId);
+    // The tile is done only when nothing runs in it any more. A restart puts a new terminal in the
+    // same tile, and the replaced process's exit can land after it: a server replace at startup
+    // reattached each tile to its process on the old daemon, the replace killed those, and the
+    // tiles restarted their `claude` — then the old exits marked all five tiles exited while their
+    // new terminals ran. The dock still drew them; the Inbox, which skips an exited process,
+    // listed none, until a reload rebuilt the state with no old daemon to report.
+    for (const ownerId of owners) if (!holdsRunningTerminal(ownerId)) retireExitedTile(ownerId);
     return true;
+  }
+
+  /** An open terminal block in this process: spawning, live, or attached — not ended, not a tombstone. */
+  function holdsRunningTerminal(ownerId: string): boolean {
+    const state = processStates.get(ownerId);
+    return !!state?.executions.some((e) =>
+      !e.endTime && !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
   }
 
   /** Every still-open block bound to daemon process `sessionId`: by its live spawn, or by a restore's attach. */

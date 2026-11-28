@@ -953,6 +953,29 @@ describe('the front after a tile ends', () => {
     expect(sent('desktop:setForeground')).toContainEqual(expect.objectContaining({ processId: 'd1-p0' }));
   });
 
+  it('keeps a tile running when the process it replaced exits after its restart', () => {
+    // A server replace at startup: the tile was reattached to its process on the old daemon, the
+    // replace killed it, the tile restarted its program — and the old exit arrived last. All five
+    // restarted tiles were marked exited, so the Inbox (which skips exited processes) listed none.
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    const restart = desktopStore.createPtyExecutionOn({ desktopId: 'd1', processId: 'tile-1' }, 'claude',
+      { command: 'claude', args: [], sessionManagerId: 'sm-tile' })!;
+    desktopStore.registerInlineSpawn(restart, 'corr-restart');
+    emit('process:spawned', { correlationId: 'corr-restart', processId: 'process:tile-1-new', pid: 2, sessionManagerId: 'sm-tile' });
+
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 143 });
+
+    const tile = () => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile-1');
+    expect(tile()?.state).toBe('running');
+    expect(front()).toBe('tile-1');
+
+    // Its own program ending still retires it.
+    emit('process:exited', { processId: 'process:tile-1-new', exitCode: 0 });
+    expect(tile()?.state).toBe('exited');
+    expect(front()).toBe('d1-p0');
+  });
+
   it('never hands the front to another tile that has already exited', () => {
     restoreTwoDesktops();
     spawnTile('tile-1');
