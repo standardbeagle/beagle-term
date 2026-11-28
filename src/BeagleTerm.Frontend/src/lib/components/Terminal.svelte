@@ -1,5 +1,7 @@
 <script lang="ts">
   import { frontKindOf } from '$lib/utils/placeholder';
+  import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
+  import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { hasLivePty } from '$lib/stores/desktop-executions';
@@ -1004,6 +1006,49 @@ import type { Execution } from '$lib/types';
     commandInputRef?.focus();
   }
 
+  // --- The center's keyboard (center-focus.svelte.ts) -----------------------------------------
+  let terminalEl: HTMLDivElement | undefined = $state();
+
+  /**
+   * What takes the keyboard when someone comes back to this desktop: the foreground's own input.
+   * A chat's composer; a terminal process's live xterm; for a console, a terminal that is filling
+   * the view or is still running as the newest block (a TUI started from the prompt), else the
+   * command input.
+   */
+  const centerSpec = $derived.by((): CenterFocusSpec => {
+    const fg = desktopForSplit?.processes.find((p) => p.id === foregroundId) ?? null;
+    const front = frontKindOf(fg);
+    if (!fg || front === 'none') return { kind: 'none' };
+    if (front === 'chat') return { kind: 'chat', processId: fg.id };
+    const mine = renderedExecutions.filter((r) => r.processId === fg.id && !r.parked);
+    const full = fullscreenExecutionId !== null
+      ? mine.find((r) => r.execution.id === fullscreenExecutionId && hasLivePty(r.execution))
+      : undefined;
+    if (full) return { kind: 'xterm', executionId: full.execution.id };
+    const newest = mine[mine.length - 1];
+    if (front === 'terminal') {
+      const live = mine.filter((r) => hasLivePty(r.execution));
+      return { kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null };
+    }
+    if (newest && hasLivePty(newest.execution)) return { kind: 'xterm', executionId: newest.execution.id };
+    return { kind: 'input' };
+  });
+
+  serveCenterFocus({
+    desktopId: () => desktopId ?? desktopStore.activeDesktopId,
+    isActive: () => (!desktopId || desktopId === desktopStore.activeDesktopId) && !layerHidden,
+    root: () => terminalEl,
+    spec: () => centerSpec
+  });
+
+  /**
+   * Put the keyboard in this desktop's foreground process — whatever kind it is — once it is
+   * mounted and on screen. The way back to the work from anywhere (rail, dock, an overlay closing).
+   */
+  export function focusForeground() {
+    centerFocus.request(desktopId ?? desktopStore.activeDesktopId);
+  }
+
   // --- Keyboard navigation through the history blocks ---------------------------------------
   // Focus is the cursor (a DOM fact that is meaningless across a desktop switch, so it is not
   // kept in a store); each block's header is the focus target. See KEYMAP.blocks.
@@ -1551,6 +1596,8 @@ import type { Execution } from '$lib/types';
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="terminal"
+  bind:this={terminalEl}
+  data-center-root={desktopId ?? ''}
   class:input-top={settingsStore.inputPosition === 'top'}
   onclick={handleTerminalClick}
   ondragenter={handleDragEnter}

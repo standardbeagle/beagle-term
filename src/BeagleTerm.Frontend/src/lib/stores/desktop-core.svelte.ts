@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { centerFocus } from './center-focus.svelte';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -163,6 +164,9 @@ export function createDesktopCore(ctx: DesktopContext) {
         // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
         // bootstrap once per window. Only the window that asked renders it.
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? []);
+        // Back as a tab: its foreground takes the keyboard once it is on screen (a request for a
+        // desktop that is not the active one simply waits, then ages out).
+        centerFocus.request(id);
         return;
       }
       // A silence timeout is not a failure REPORT, so nothing is deleted — but it is still a

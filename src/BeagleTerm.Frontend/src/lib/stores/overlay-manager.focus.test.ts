@@ -48,6 +48,7 @@ import { tick } from 'svelte';
 import { withEffectRoot } from '$lib/utils/effect-root.svelte';
 import { createOverlayManager as create } from './overlay-manager.svelte';
 import { desktopStore } from './desktop.svelte';
+import { centerFocus } from './center-focus.svelte';
 
 /** Under happy-dom svelte is its client build, where the manager's `$effect` needs a root. */
 const roots: (() => void)[] = [];
@@ -108,17 +109,24 @@ describe('overlay focus return', () => {
     expect(focusInput).not.toHaveBeenCalled();
   });
 
-  it('falls back to the command input when nothing returnable had focus', async () => {
+  it('falls back to the desktop\'s foreground process when nothing returnable had focus', async () => {
+    emit('desktop:restored', {
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [], attachments: [] }]
+    });
     const manager = createOverlayManager(() => {});
+    await settle();
     const overlay = manager.getOrCreateOverlay('d1');
     const focusInput = vi.fn();
     overlay.terminalRef = { focusInput } as never;
+    centerFocus.reset();
 
     manager.openViewer(overlay, '/srv/a.txt');
     manager.closeViewer(overlay);
     await settle();
 
-    expect(focusInput).toHaveBeenCalled();
+    // The center owner decides what that is (chat, terminal or command input), not focusInput.
+    expect(centerFocus.current?.desktopId).toBe('d1');
+    expect(focusInput).not.toHaveBeenCalled();
   });
 
   it('an explicit returnFocus wins over whatever is focused', async () => {

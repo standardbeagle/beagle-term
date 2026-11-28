@@ -245,6 +245,11 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     await dockCards(page).first().locator('.dock-restore').click();
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
     await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 20_000 });
+    // Back from the dock, the keyboard is the terminal's: no click needed before typing
+    // (center-focus.svelte.ts — the command bar is hidden while a terminal is in front).
+    await expect(
+      page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .xterm-helper-textarea').last()
+    ).toBeFocused({ timeout: 10_000 });
 
     await focusXterm(page);
     await page.keyboard.type('exit\n');

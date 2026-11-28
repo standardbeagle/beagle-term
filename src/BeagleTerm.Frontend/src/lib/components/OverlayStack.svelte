@@ -15,7 +15,8 @@
   import { projectPath } from '$lib/stores/code-intel.svelte';
   import BrowserPanel from '$lib/components/BrowserPanel.svelte';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
-  import { tick, untrack } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { untrack } from 'svelte';
   import { onMount } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
   import { type AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
@@ -254,8 +255,9 @@
     return null;
   }
 
+  /** The chat stepped aside (docked): whatever is now in front takes the keyboard. */
   function focusTerminalSoon() {
-    void tick().then(() => overlay.terminalRef?.focusInput());
+    if (desktopId) centerFocus.request(desktopId);
   }
 
   /** The controls a terminal process has, for a chat: split, dock, step aside. */
@@ -289,7 +291,7 @@
         // The dock card's Restore: off the dock, and in front, since it is being looked at.
         dockStore.undock(desktopId, pid);
         desktopStore.foregroundProcess(desktopId, pid);
-        slot.session.requestFocus();
+        centerFocus.request(desktopId);
       },
       leave() {
         if (!desktopId) return;
@@ -488,7 +490,7 @@
             {panel}
             onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
             onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
-            onClose={(id) => widgetPanelStore.close(desktopId!, id)}
+            onClose={(id) => { widgetPanelStore.close(desktopId!, id); centerFocus.request(desktopId); }}
             onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
             onOpen={(id, path, line) => openFromPanel(id, path, line)}
             onSpawn={(id, kind, args) => {
@@ -504,7 +506,7 @@
     {#if desktopId && browserPanels.length > 0}
       <div class="widget-panels browser-panels">
         {#each browserPanels as panel (panel.id)}
-          <BrowserPanel {panel} onClose={(id) => browserPanelStore.close(id)} />
+          <BrowserPanel {panel} onClose={(id) => { browserPanelStore.close(id); if (desktopId) centerFocus.request(desktopId); }} />
         {/each}
       </div>
     {/if}

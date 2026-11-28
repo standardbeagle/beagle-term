@@ -2,6 +2,7 @@
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -134,6 +135,13 @@
   // keeps no view of the desktop list.
   $effect(() => {
     attentionStore.noteActiveDesktop(desktopStore.activeDesktopId);
+  });
+
+  // A desktop switch (tab, Ctrl+Tab, Ctrl+1..9, reattach) hands the keyboard to the new desktop's
+  // foreground when it was in the old one's center or nowhere — never out of the rail or a field.
+  $effect(() => {
+    const id = desktopStore.activeDesktopId;
+    untrack(() => centerFocus.noteActiveDesktop(id));
   });
 
   let isEmptyDesktop = $derived(
@@ -342,8 +350,8 @@
   /** Back from the rail to where the user came from, else this desktop's command input. */
   function leaveRail() {
     const back = railStore.takeReturn();
-    if (back) back.focus();
-    else terminalRef?.focusInput();
+    if (back?.isConnected) back.focus();
+    if (!back || document.activeElement !== back) centerFocus.request(desktopStore.activeDesktopId);
   }
 
   /** Ctrl+Shift+B: into the rail, remembering where from; from the rail, back there. */
@@ -363,8 +371,10 @@
    */
   function focusWork() {
     railStore.rememberReturn(null);
+    // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
+    // a docked terminal's block re-attached) — whatever kind of process is in front.
+    centerFocus.request(desktopStore.activeDesktopId);
     void tick().then(() => {
-      terminalRef?.focusInput();
       if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
     });
   }
@@ -384,13 +394,9 @@
     if (!proc) return;
 
     desktopStore.foregroundProcess(desktopId, processId);
-
-    if (proc.type === 'powershell') {
-      tick().then(() => terminalRef?.focusInput());
-    } else if (proc.type === 'agent') {
-      // A chat in front takes the keyboard, as a shell does (its input focuses on the request).
-      overlayManager.overlayStates.get(desktopId)?.chatForProcess(processId)?.session.requestFocus();
-    }
+    // Whatever it is — console, terminal, chat — the process brought to the front takes the
+    // keyboard (a dock card's Show / Restore, a taskbar pick).
+    centerFocus.request(desktopId);
   }
 
   // --- Initialization ---
@@ -493,7 +499,7 @@
 
   onMount(() => {
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
-    setFocusTrapFallback(() => terminalRef?.focusInput());
+    setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // Per-host recovery state, before anything that recovers against a host subscribes.
     const stopHostRecovery = hostRecovery.init({ lookupManager: (id) => sessionManagerStore.getSessionManager(id) });
     // The user's names for their hosts: loaded before anything is named, saved on each rename.
@@ -616,6 +622,8 @@
     // store so the store keeps no view of the desktop list.
     function handleWindowFocus() {
       attentionStore.noteWindowFocus(true, desktopStore.activeDesktopId);
+      // Back from another application with focus nowhere: the center takes it.
+      centerFocus.noteWindowFocus(desktopStore.activeDesktopId);
     }
     function handleWindowBlur() {
       attentionStore.noteWindowFocus(false, null);
@@ -640,7 +648,7 @@
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
       if (target === document.body || target === document.documentElement) {
-        terminalRef?.focusInput();
+        centerFocus.request(desktopStore.activeDesktopId);
       }
     }
     document.addEventListener('focusin', handleFocusIn);
@@ -975,7 +983,7 @@
       activeDesktopId={desktopStore.activeDesktopId}
       initialStates={gotoStates}
       initialQuery={gotoQuery}
-      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showGoto = false; }}
+      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showGoto = false; }}
       onClose={() => { showGoto = false; }}
       resolveProject={() => { ensureBuiltinSearchSources(); return currentCodeProject(); }}
       onActivate={(activate, project) => activateSearchHit(activate, project, overlayManager)}
@@ -985,8 +993,8 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); showDesktopOverview = false; }}
-      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
       onKillProcess={(did, pid) => desktopStore.killProcess(did, pid)}

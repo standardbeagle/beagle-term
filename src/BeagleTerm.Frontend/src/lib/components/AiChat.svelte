@@ -193,7 +193,12 @@
   // request lives on the session, so it also reaches a chat that is mounting right now.
   $effect(() => {
     if (session.focusRequest === 0) return;
-    tick().then(() => inputRef?.focus());
+    // Mid-turn the composer is disabled and cannot take focus; the chat root can (Ctrl+C and
+    // Escape are handled there), so the keyboard is still this agent's rather than the page's.
+    tick().then(() => {
+      if (inputRef && !inputRef.disabled) inputRef.focus();
+      else rootRef?.focus({ preventScroll: true });
+    });
   });
 
   /**

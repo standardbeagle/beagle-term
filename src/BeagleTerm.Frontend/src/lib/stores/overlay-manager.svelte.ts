@@ -12,6 +12,7 @@ import {
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
+import { centerFocus } from './center-focus.svelte';
 import { send } from './messages';
 import { sendLayoutCommand } from './layout-commands';
 import { railSources } from './rail-sources';
@@ -555,13 +556,17 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   /**
    * Focus back to what opened the layer — the row, the button, the menu's opener — or, when that
-   * is gone or was nothing, the command input. This is the one place every overlay close returns
-   * focus, so a widget gets it back without doing anything itself.
+   * is gone or was nothing, the desktop's foreground process (its command input, terminal or chat;
+   * center-focus.svelte.ts). This is the one place every overlay close returns focus, so a widget
+   * gets it back without doing anything itself.
    */
   function returnFocus(overlay: DesktopOverlayState, layer: FocusLayer): void {
     const target = takeFocusReturn(overlay, layer);
     tick().then(() => {
-      if (!restoreFocusReturn(target)) overlay.terminalRef?.focusInput();
+      if (restoreFocusReturn(target)) return;
+      const desktopId = desktopIdFor(overlay);
+      if (desktopId) centerFocus.request(desktopId);
+      else overlay.terminalRef?.focusInput();
     });
   }
 
@@ -751,6 +756,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   function releaseIframe(overlay: DesktopOverlayState): void {
     overlay.iframeState = null;
+    // The embedded page covered the center; the center has the keyboard back.
+    centerFocus.request(desktopIdFor(overlay));
   }
 
   function updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void {

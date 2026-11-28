@@ -81,7 +81,9 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
         const now = document.activeElement;
         if (now && now !== document.body && now.isConnected && !node.contains(now)) return;
         if (opener?.isConnected && !node.contains(opener)) opener.focus();
-        else (fallback ?? appFallback)?.();
+        // An opener that cannot take focus any more (it is display:none now — the command input
+        // while a terminal or chat is in front, or another desktop's) is no opener at all.
+        if (!opener || document.activeElement !== opener) (fallback ?? appFallback)?.();
       });
     }
   };
