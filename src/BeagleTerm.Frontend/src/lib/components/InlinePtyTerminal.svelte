@@ -53,6 +53,9 @@
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
+  import { screenRuns, type ScreenRow } from '$lib/terminal/screen-text';
+  import { themeStore } from '$lib/theme/theme.svelte';
+  import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
 
   interface Props {
@@ -95,6 +98,25 @@
   let answeringManager: string | undefined;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
+
+  /*
+   * A finished block is shown as text, not as its canvas: the browser cannot select into a canvas, so
+   * a drag across blocks could not take part of one's output (screen-text.ts). Its program is gone, so
+   * the screen never changes again and the text is derived from the buffer once it is final — at
+   * shrinkToContent, which a live exit and a replayed record both end with. Nothing is kept on the
+   * DOM: a remount replays the record and derives it again. A picture a program drew exists only on
+   * the canvas, so a block holding one keeps it; fullscreen shows the canvas too.
+   */
+  /** Bumped when the exited block's screen is final (shrinkToContent); 0 until then. */
+  let finalScreen = $state(0);
+  /** The terminal's row height, so the text's rows sit where the canvas drew them. */
+  let textLineHeight = $state(0);
+  const textRows: ScreenRow[] | null = $derived.by(() => {
+    if (!exited || finalScreen === 0 || !pty || pty.hasImages()) return null;
+    return screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme());
+  });
+  const textShown = $derived(exited && !isFullscreen && textRows !== null);
+  const textTheme = $derived(themeStore.getXtermTheme());
 
   /*
    * Until the program first draws, the block is one row of nothing — a thin outline that reads as
@@ -343,6 +365,10 @@
     const screen = captureScreen();
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
+    if (exited) {
+      textLineHeight = cellHeight;
+      finalScreen++;
+    }
   }
 
   /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
@@ -618,14 +644,8 @@
     /** The bound-but-blank resync (RESYNC_UNPAINTED_MS), cleared on teardown. */
     let unpaintedResyncId: ReturnType<typeof setTimeout> | null = null;
 
-    // Its text is on a canvas: a copy across blocks asks for it here (block-copy.ts).
-    const unregisterCopy = wrapperRef
-      ? registerCopySource(wrapperRef, () => (pty ? bufferText(pty.terminal.buffer.active) : ''))
-      : null;
-
     const teardown = () => {
       destroyed = true;
-      unregisterCopy?.();
       estimateRefit?.dispose();
       estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
@@ -1201,6 +1221,25 @@
     window.addEventListener('mouseup', onUp);
   }
 
+  // While its text is on a canvas, a copy across blocks asks for it here (block-copy.ts). Once the
+  // finished block is shown as text, the text in the DOM is what a selection takes, partly or whole.
+  $effect(() => {
+    if (!wrapperRef || textShown) return;
+    return registerCopySource(wrapperRef, () => (pty ? bufferText(pty.terminal.buffer.active) : ''));
+  });
+
+  /** A link in the text view opens the way the canvas's do (linkContext). */
+  function openTextLink(event: MouseEvent, href: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    void openLink(href, linkOrigin(), targetFromModifiers(event));
+  }
+  function textLinkMenu(event: MouseEvent, href: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    linkMenu.show(href, linkOrigin(), { x: event.clientX, y: event.clientY });
+  }
+
   // A drag in flight when the component goes away would otherwise leave two window
   // listeners behind for every resized terminal (`.claude/rules/cleanup-on-destroy`).
   $effect(() => () => stopHeightDrag?.());
@@ -1242,7 +1281,26 @@
       <span class="pty-waiting-label">{waitLabel}</span>
     </div>
   {/if}
-  <div class="pty-container" bind:this={containerRef}></div>
+  <div class="pty-container" class:behind-text={textShown} bind:this={containerRef}></div>
+  {#if textShown && textRows}
+    <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
+         the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
+    <pre
+      class="pty-text"
+      data-testid="pty-text"
+      style:font-family={typographyStore.current.monoFamily}
+      style:font-size="{typographyStore.current.terminalSize}px"
+      style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
+      style:background={textTheme.background}
+      style:color={textTheme.foreground}
+    >{#each textRows as row, i}{#if i > 0}{#if row.wrapped}<span class="pty-wrap">{'\n'}</span>{:else}{'\n'}{/if}{/if}{#each row.runs as run}{#if run.href}<a
+      href={run.href}
+      style={run.style || null}
+      draggable="false"
+      onclick={(e) => openTextLink(e, run.href!)}
+      oncontextmenu={(e) => textLinkMenu(e, run.href!)}
+    >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
+  {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
   {/if}
@@ -1382,6 +1440,34 @@
   .exited .pty-container {
     contain: none;
     overflow: visible;
+  }
+
+  /* Kept in the layout at its size, so swapping the canvas for the text moves nothing. */
+  .pty-container.behind-text {
+    visibility: hidden;
+  }
+
+  .pty-text {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+    white-space: pre;
+    tab-size: 8;
+    user-select: text;
+    cursor: text;
+    font-variant-ligatures: none;
+  }
+
+  .pty-text a {
+    color: inherit;
+    text-decoration: underline dotted;
+    cursor: pointer;
+  }
+
+  .pty-text a:hover {
+    text-decoration-style: solid;
   }
 
   /* OSC 133;D exit-status dot: a thin bar down the left edge of the finished command's prompt line. */

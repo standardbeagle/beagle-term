@@ -68,6 +68,35 @@ describe('composeBlockCopy', () => {
     expect(composeBlockCopy(r, el)).toBe('two\n$ pwd\n/home');
   });
 
+  /** A finished terminal shown as text, the way InlinePtyTerminal renders it. */
+  const textView = (inner: string) =>
+    `<div class="inline-pty exited"><span class="secret-badge">🔑</span><div class="pty-container"></div><pre class="pty-text">${inner}</pre></div>`;
+
+  it('takes just the selected part of a finished terminal shown as text, then the next block', () => {
+    const el = mountBlocks(
+      block('a', 'git log --oneline', textView('<span style="color:#c4a000">abc123</span> first\n<span style="color:#c4a000">def456</span> second')) +
+      block('b', 'devkey approve runpod', '<div class="inline-pty"></div>'),
+    );
+    registerCopySource(el.querySelectorAll('.inline-pty')[1], () => 'vars: RUNPOD_API_KEY');
+    const second = el.querySelector('pre')!.childNodes[1] as Text; // " first\n"
+    const r = document.createRange();
+    r.setStart(second, 1); // "first"
+    r.setEndAfter(el.querySelectorAll('[data-execution-id]')[1]);
+    expect(composeBlockCopy(r, el)).toBe('first\ndef456 second\n$ devkey approve runpod\nvars: RUNPOD_API_KEY');
+  });
+
+  it('copies a whole finished block with its command, and none of the terminal\'s chrome', () => {
+    const el = mountBlocks(block('a', 'echo hi', textView('hi')) + block('b', 'pwd', '<pre>/home</pre>'));
+    const blocks = el.querySelectorAll('[data-execution-id]');
+    expect(composeBlockCopy(rangeOver(blocks[0], blocks[1]), el)).toBe('$ echo hi\nhi\n$ pwd\n/home');
+  });
+
+  it('rejoins the rows a finished terminal wrapped, even inside one block', () => {
+    const el = mountBlocks(block('a', 'cat id', textView('session: 0123<span class="pty-wrap">\n</span>4567\nend')));
+    const pre = el.querySelector('pre')!;
+    expect(composeBlockCopy(rangeOver(pre, pre), el)).toBe('session: 01234567\nend');
+  });
+
   it('leaves a selection inside one block of plain text to the browser', () => {
     const el = mountBlocks(block('a', 'echo hi', '<pre>one\ntwo</pre>'));
     const pre = el.querySelector('pre')!;

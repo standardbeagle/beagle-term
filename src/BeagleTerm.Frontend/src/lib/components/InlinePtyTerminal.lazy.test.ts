@@ -37,10 +37,29 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 }, canvas: { height: 64 } } } } };
     /** Set by a test: the next terminal has not measured its cells (a fresh xterm before its first render). */
     static unmeasured = false;
+    /** Set by a test: the rows the next terminal's buffer holds, as plain cells. */
+    static screen: string[] | null = null;
     renderListeners = new Set<() => void>();
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
       if (FakeTerminal.unmeasured) this._core = { _renderService: { dimensions: undefined } };
+      if (FakeTerminal.screen) {
+        const rows = FakeTerminal.screen;
+        const cellOf = (ch: string) => ({
+          getWidth: () => 1, getChars: () => ch, getFgColor: () => 0, getBgColor: () => 0,
+          isFgRGB: () => false, isBgRGB: () => false, isFgPalette: () => false, isBgPalette: () => false,
+          isBold: () => 0, isItalic: () => 0, isDim: () => 0, isUnderline: () => 0,
+          isInverse: () => 0, isInvisible: () => 0, isStrikethrough: () => 0,
+        });
+        (this.buffer as { active: unknown }).active = {
+          type: 'normal', baseY: 0, cursorY: 0, length: rows.length,
+          getLine: (y: number) => rows[y] === undefined ? undefined : {
+            length: rows[y].length, isWrapped: false,
+            getCell: (x: number) => cellOf(rows[y][x]),
+            translateToString: () => rows[y],
+          },
+        };
+      }
       FakeTerminal.instances.push(this);
     }
     onRender(listener: () => void) {
@@ -446,6 +465,38 @@ describe('an inline terminal\'s screen across a remount', () => {
     await vi.waitFor(() =>
       expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99 })
     );
+  });
+
+  it('shows a completed block as selectable text over its hidden canvas, and the text is what a copy takes', async () => {
+    renderStates.set('exec-text', { shrunkHeight: '34px', screen: { data: 'x', cols: 40 } });
+    FakeTerminal.screen = ['$ curl https://a.io/x', 'done'];
+    try {
+      const { host } = mountBlock({ executionId: 'exec-text', command: 'curl', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      const pre = host.querySelector('.pty-text') as HTMLElement;
+      expect(pre.textContent).toBe('$ curl https://a.io/x\ndone');
+      expect(pre.querySelector('a')?.getAttribute('href')).toBe('https://a.io/x');
+      expect(pre.style.lineHeight).toBe('16px');
+      expect(host.querySelector('.pty-container')?.classList.contains('behind-text')).toBe(true);
+
+      // A selection across it and a plain block takes its text from the DOM, not from a registered reader.
+      const { composeBlockCopy } = await import('$lib/utils/block-copy');
+      const root = document.createElement('div');
+      root.innerHTML = '<div data-execution-id="e"><div data-block-header><span class="command">curl</span></div><div class="content"></div></div>' +
+        '<div data-execution-id="f"><div data-block-header><span class="command">pwd</span></div><div class="content"><pre>/home</pre></div></div>';
+      document.body.appendChild(root);
+      root.querySelector('.content')!.appendChild(host);
+      const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+      let first = walker.nextNode();
+      while (first && !first.textContent) first = walker.nextNode();
+      const r = document.createRange();
+      r.setStart(first!, 2); // "curl https://…"
+      r.setEndAfter(root.lastElementChild!);
+      expect(composeBlockCopy(r, root)).toBe('curl https://a.io/x\ndone\n$ pwd\n/home');
+      root.remove();
+    } finally {
+      FakeTerminal.screen = null;
+    }
   });
 
   it('a completed block with nothing kept still mounts, as an empty record', async () => {

@@ -8,6 +8,11 @@
  * A terminal registers how to read its own text (`registerCopySource`). When a selection touches one, or spans
  * more than one block, the copy is composed here: each block as `$ command` followed by its output, the way
  * it reads on screen. A selection inside one block's plain-text output is left to the browser.
+ *
+ * A finished terminal is shown as text instead (`.pty-text`, screen-text.ts) and unregisters: the DOM is its
+ * source then, so a selection that takes part of it copies just that part. Its rows are one per terminal row,
+ * and a break the terminal made by wrapping (`.pty-wrap`) is dropped from the copy, so a long line comes out
+ * whole, as a canvas terminal's does.
  */
 
 /** The part of an xterm buffer read here. */
@@ -43,23 +48,46 @@ export function copySourcesIn(range: Range, root: Element): Element[] {
   return [...root.querySelectorAll('.inline-pty')].filter((el) => sources.has(el) && range.intersectsNode(el));
 }
 
-function clampedText(range: Range, el: Node): string {
+/** `range` narrowed to the contents of `el`. */
+function clampedRange(range: Range, el: Node): Range {
   const r = el.ownerDocument!.createRange();
   r.selectNodeContents(el);
   if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0) r.setStart(range.startContainer, range.startOffset);
   if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0) r.setEnd(range.endContainer, range.endOffset);
-  return r.toString();
+  return r;
+}
+
+function clampedText(range: Range, el: Node): string {
+  return clampedRange(range, el).toString();
+}
+
+/** The selected part of a finished terminal's text view, wrapped rows rejoined. */
+function terminalText(range: Range, text: Element): string {
+  const fragment = clampedRange(range, text).cloneContents();
+  for (const wrap of fragment.querySelectorAll('.pty-wrap')) wrap.remove();
+  return fragment.textContent ?? '';
 }
 
 function contentText(range: Range, node: Element): string[] {
   const read = sources.get(node);
   if (read) return [read()];
+  if (node.matches('.inline-pty')) {
+    // Shown as text: the selected part of it. Neither (an empty record): nothing — not its chrome.
+    const textView = node.querySelector('.pty-text');
+    const text = textView && range.intersectsNode(textView) ? terminalText(range, textView).replace(/\n+$/, '') : '';
+    return text ? [text] : [];
+  }
   // An element holding a terminal deeper down (a group wrapper) is walked; anything else is its selected text.
   if (node.querySelector('.inline-pty')) {
     return [...node.children].filter((c) => range.intersectsNode(c)).flatMap((c) => contentText(range, c));
   }
   const text = clampedText(range, node).replace(/\n+$/, '');
   return text ? [text] : [];
+}
+
+/** Whether `range` takes text from a finished terminal's text view, whose wrapped rows the browser would split. */
+function touchesTextView(range: Range, block: Element): boolean {
+  return [...block.querySelectorAll('.pty-text')].some((el) => range.intersectsNode(el));
 }
 
 /**
@@ -69,7 +97,9 @@ function contentText(range: Range, node: Element): string[] {
 export function composeBlockCopy(range: Range, root: Element): string | null {
   const blocks = [...root.querySelectorAll('[data-execution-id]')].filter((b) => range.intersectsNode(b));
   if (blocks.length === 0) return null;
-  if (blocks.length === 1 && copySourcesIn(range, blocks[0]).length === 0) return null;
+  if (blocks.length === 1 && copySourcesIn(range, blocks[0]).length === 0 && !touchesTextView(range, blocks[0])) {
+    return null;
+  }
 
   const parts: string[] = [];
   for (const block of blocks) {

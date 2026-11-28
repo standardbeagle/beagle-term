@@ -68,6 +68,8 @@ export interface PtyInstance {
    * again, before paint (a ResizeObserver callback). A no-op on WebGL, which measures its own.
    */
   remeasure: () => void;
+  /** Whether the terminal holds a picture a program drew (sixel, iTerm2): those exist only on its canvas. */
+  hasImages: () => boolean;
   dispose: () => void;
 }
 
@@ -185,7 +187,8 @@ export function createPtyInstance(
   // `imgcat`, matplotlib's sixel backend) render in place. Kept per terminal, so the store is
   // bounded well below the addon's 128 MB default: a desktop holds many terminals. They are a live
   // view only — a reattach repaints the daemon's text screen, which holds no pixels.
-  if (ImageAddon) terminal.loadAddon(new ImageAddon({ storageLimit: 32 }));
+  const imageAddon = ImageAddon ? new ImageAddon({ storageLimit: 32 }) : null;
+  if (imageAddon) terminal.loadAddon(imageAddon);
 
   // Answers what xterm.js does not when a program asks which terminal this is (XTVERSION), from
   // the same identity the daemon puts in the environment. See terminal-identity.ts.
@@ -393,6 +396,7 @@ export function createPtyInstance(
       // Not paused while hidden, unlike a refresh: it resets the spacing before this frame paints.
       (terminal as any)._core?._renderService?.handleCharSizeChanged?.();
     },
+    hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
