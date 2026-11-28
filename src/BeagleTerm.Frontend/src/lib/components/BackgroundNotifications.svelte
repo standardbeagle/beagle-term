@@ -1,6 +1,7 @@
 <script lang="ts">
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import NotificationSourceAction from './NotificationSourceAction.svelte';
+  import NotificationMembers from './NotificationMembers.svelte';
 </script>
 
 {#if notificationStore.notifications.length > 0}
@@ -48,6 +49,7 @@
           <div class="meta">
             <span class="notification-message">{notification.message}</span>
           </div>
+          <NotificationMembers {notification} />
           <div class="source-row">
             <NotificationSourceAction {notification} />
           </div>

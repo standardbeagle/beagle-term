@@ -225,6 +225,39 @@ describe('buildInbox', () => {
     expect(lists.review.find((e) => e.key.startsWith('notice:older'))?.act).toEqual({ act: 'replace-now', hostKey: 'u@staging:22' });
   });
 
+  it('files the session servers stopped on several hosts as ONE notice naming them', () => {
+    const lists = buildInbox(sources({
+      daemonStops: [
+        { id: 'i1', hostKey: 'u@devbox:22', hostLabel: 'devbox', at: 1 },
+        { id: 'i2', hostKey: 'u@buildhost3:22', hostLabel: 'buildhost3', at: 2 },
+        { id: 'i3', hostKey: 'u@devbox:22', hostLabel: 'devbox', at: 3 }
+      ]
+    }));
+    expect(lists.review).toHaveLength(1);
+    expect(lists.review[0]).toMatchObject({
+      key: 'notice:daemon-stopped:*',
+      title: 'The session servers on 2 hosts were stopped',
+      phrases: ['stopped', 'buildhost3, devbox']
+    });
+  });
+
+  it('files a burst of daemon-restart casualties as one row, keeping each unverified one with its Retry', () => {
+    const lists = buildInbox(sources({
+      unowned: [
+        { id: 'u1', reason: 'daemon-restarted', what: 'terminal', at: 5 },
+        { id: 'u2', reason: 'daemon-restarted', what: '/acp agent chat', at: 9 },
+        { id: 'u3', reason: 'daemon-restarted', what: 'terminal', at: 7 },
+        { id: 'u4', reason: 'unverified', what: 'terminal', at: 6 }
+      ]
+    }));
+    expect(lists.review.map((e) => [e.title, e.act?.act ?? null])).toEqual([
+      ['3 sessions lost', null],
+      ['Terminal', 'retry']
+    ]);
+    expect(lists.review[0].phrases).toEqual(['lost', 'daemon restarted', '/acp agent chat, terminal']);
+    expect(lists.review[0].item).toMatchObject({ kind: 'notice', notice: 'daemon-restarted', interruptionIds: ['u1', 'u2', 'u3'] });
+  });
+
   it('lists an unclaimed interruption as a standalone return, with Retry when it can be verified again', () => {
     const lists = buildInbox(sources({
       unowned: [

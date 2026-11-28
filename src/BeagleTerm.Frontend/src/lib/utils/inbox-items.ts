@@ -23,14 +23,14 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
 export type InboxRequestKind = 'credential' | 'replace' | 'held';
-export type InboxNoticeKind = 'daemon-stopped' | 'older-server';
+export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restarted';
 
 export type InboxItem =
   | { kind: 'thread'; key: string; node: RailNode }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
-  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[] }
+  | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode };
 
 export type InboxSection = 'needs' | 'review' | 'working';
@@ -463,7 +463,31 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // --- Returns and notices (§3.1): what no node claimed ----------------------------------------
 
+  // A daemon restart (an upgrade restarts every host's at once) leaves one casualty per pane, and
+  // none of those rows has anything to do — Restart is the pane's act. Two or more are ONE row
+  // naming what was lost, like Replace all: a row per pane made one event a page of them. An
+  // unverified return keeps its own row, because each has its own Retry.
+  const restarted = src.unowned.filter((u) => u.reason === 'daemon-restarted');
+  if (restarted.length > 1) {
+    const key = 'return:daemon-restarted:*';
+    const whats = [...new Set(restarted.map((u) => u.what ?? 'session'))].sort(cmp);
+    const latest = restarted.reduce<number | undefined>((m, u) => (u.at !== undefined && (m === undefined || u.at > m) ? u.at : m), undefined);
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'daemon-restarted', hostKey: null, interruptionIds: restarted.map((u) => u.id).sort(cmp) },
+      section: 'review',
+      title: `${restarted.length} sessions lost`,
+      orb: 'fail',
+      phrases: ['lost', 'daemon restarted', whats.join(', ')],
+      where: [],
+      since: src.returnedAt(key, latest ?? src.now),
+      act: null,
+      open: null
+    });
+  }
+
   for (const u of src.unowned) {
+    if (restarted.length > 1 && u.reason === 'daemon-restarted') continue;
     const key = `return:${u.id}`;
     const what = u.what ?? 'session';
     if (u.reason === 'held-elsewhere') {
@@ -496,12 +520,16 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
-  const stoppedHosts = new Set<string>();
+  // One notice per stopped host; two or more hosts are ONE row naming them (an install stops
+  // every daemon it owns at once, and nothing on these rows is the user's to do).
+  const stops = new Map<string, InboxDaemonStop>();
   for (const s of src.daemonStops) {
+    const dedupe = s.hostKey ?? '';
+    if (!stops.has(dedupe)) stops.set(dedupe, s);
+  }
+  if (stops.size === 1) {
+    const s = [...stops.values()][0];
     const hostKey = s.hostKey ?? null;
-    const dedupe = hostKey ?? '';
-    if (stoppedHosts.has(dedupe)) continue;
-    stoppedHosts.add(dedupe);
     const label = labelOf(hostKey, s.hostLabel) ?? 'this PC';
     const key = `notice:daemon-stopped:${hostKey ?? 'unknown'}`;
     review.push({
@@ -513,6 +541,24 @@ export function buildInbox(src: InboxSources): InboxLists {
       phrases: ['stopped'],
       where: [label],
       since: src.returnedAt(key, s.at ?? src.now),
+      act: null,
+      open: null
+    });
+  } else if (stops.size > 1) {
+    const all = [...stops.values()];
+    const labels = all.map((s) => labelOf(s.hostKey ?? null, s.hostLabel) ?? 'this PC').sort(cmp);
+    const latest = all.reduce<number | undefined>((m, s) => (s.at !== undefined && (m === undefined || s.at > m) ? s.at : m), undefined);
+    const key = 'notice:daemon-stopped:*';
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'daemon-stopped', hostKey: null,
+        hostKeys: all.map((s) => s.hostKey).filter((k): k is string => !!k).sort(cmp) },
+      section: 'review',
+      title: `The session servers on ${all.length} hosts were stopped`,
+      orb: 'off',
+      phrases: ['stopped', labels.join(', ')],
+      where: [],
+      since: src.returnedAt(key, latest ?? src.now),
       act: null,
       open: null
     });

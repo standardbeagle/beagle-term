@@ -41,6 +41,7 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import { serverReplacePromptStore, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -718,6 +719,9 @@
       onGoto={(q) => openGoto([], q)}
     />
     <main class="main">
+      <!-- The app's header line for hosts on an older session server: one question after an
+           upgrade, asked above every desktop rather than on whichever tab is open. -->
+      <ReplaceServersBar />
       <!--
         The restore surface. It renders above the tabs so the blank-window case — no layout ever
         arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and

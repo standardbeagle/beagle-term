@@ -1,6 +1,7 @@
 <script lang="ts">
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import NotificationSourceAction from './NotificationSourceAction.svelte';
+  import NotificationMembers from './NotificationMembers.svelte';
   import type { FrontendNotification } from '$lib/types';
   import { openPage } from '$lib/stores/browser-open';
 
@@ -73,6 +74,7 @@
             </button>
           </div>
           <div class="toast-message">{n.message}</div>
+          <NotificationMembers notification={n} />
           <div class="toast-actions">
             {#if n.payload?.$type === 'serverReady' && n.payload.url}
               {@const url = n.payload.url}

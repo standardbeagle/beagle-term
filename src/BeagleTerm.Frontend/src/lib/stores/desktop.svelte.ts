@@ -15,6 +15,8 @@ import { environmentStore } from '$lib/stores/environment.svelte';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages';
+import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
@@ -1546,33 +1548,33 @@ function createDesktopStore() {
           }
         });
 
-        const hostname = connectionKey.includes('@')
-          ? connectionKey.split('@')[1]?.split(':')[0] ?? connectionKey
-          : connectionKey;
+        const hostname = hostLabelOf(connectionKey);
 
-        // Grouped across hosts, not per host. Starting the app and having it reconnect to six
-        // machines is ONE event to the user however many it is to us \u2014 ungrouped, it buried
-        // whatever they had actually done under six announcements.
+        // Coalesced across hosts, each host a line: starting the app (or an upgrade) reconnects
+        // six machines at once, and that is ONE event to the user however many it is to us.
+        // Ungrouped it buried what they had actually done under six announcements; grouped by a
+        // bare count it named only the last host.
         if (alive.length > 0) {
-          const plural = alive.length === 1 ? 'session' : 'sessions';
           notificationStore.showToast(
             'Reconnected',
-            `Reconnected to ${hostname} \u2014 ${alive.length} ${plural} restored`,
+            `Reconnected to ${hostname} \u2014 ${alive.length} ${alive.length === 1 ? 'session' : 'sessions'} restored`,
             'success',
-            { demand: 'Outcome', groupKey: 'reconnect:restored' }
+            { demand: 'Outcome', groupKey: 'reconnect:restored', summarize: summarizeReconnected,
+              member: { id: connectionKey, label: hostname, count: alive.length } }
           );
         }
         const lostAndExited = lost.length + exited.length;
         if (lostAndExited > 0) {
-          const plural = lostAndExited === 1 ? 'session' : 'sessions';
           // A lost session is not merely news: the user has to decide whether to restart that
-          // work or let it go, so it stays until they say otherwise. Grouped separately from
-          // the successes \u2014 mixing them would let a count of restorations hide a loss.
+          // work or let it go, so it stays until they say otherwise — and each host's loss is a
+          // failure line of its own. Grouped separately from the successes: mixing them would
+          // let a count of restorations hide a loss.
           notificationStore.showToast(
             'Session lost',
-            `${lostAndExited} ${plural} lost on ${hostname}`,
+            `${lostAndExited} ${lostAndExited === 1 ? 'session' : 'sessions'} lost on ${hostname}`,
             'warning',
-            { demand: 'Decide', groupKey: 'reconnect:lost' }
+            { demand: 'Decide', groupKey: 'reconnect:lost', summarize: summarizeLost,
+              member: { id: connectionKey, label: hostname, count: lostAndExited, failed: true } }
           );
         }
       })

@@ -18,6 +18,9 @@ import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager } from '$lib/stores/host-recovery.svelte';
+import {
+  summarizeDaemonRestarted, summarizeDaemonStopped, summarizeInterrupted, summarizeReplaceRestart
+} from '$lib/utils/restart-messages';
 
 /**
  * Why live state went away.
@@ -332,12 +335,15 @@ function createInterruptionStore() {
           }
         }
         if (refused.length > 0) {
+          // One toast for the whole replace, however many hosts it covered; each host is a
+          // failure line of its own, with "Go to" its pane.
           notificationStore.showToast(
             'Not restarted after the replace',
-            `${refused.length === 1 ? 'A pane' : `${refused.length} panes`} on ${hostLabelOf(host)} could not be restarted: ${refused[0]}`,
+            refused[0],
             'warning',
-            { demand: 'Decide', groupKey: `sessions:replace-restart:${host}`,
-              ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) }
+            { demand: 'Decide', groupKey: 'sessions:replace-restart', summarize: summarizeReplaceRestart,
+              member: { id: host, label: hostLabelOf(host), detail: refused[0], count: refused.length, failed: true,
+                ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) } }
           );
         }
         flushSync();
@@ -482,12 +488,18 @@ function createInterruptionStore() {
         // Decide: the panes are dead and only the user can say whether that work should be
         // restarted. A five-second toast for it was how an interruption went unnoticed until
         // someone typed into a terminal that no longer existed.
-        // Grouped per host: six casualties of one daemon restart are one event, and a second
-        // host's losses are a different one the user must not see folded into the first.
-        { demand: 'Decide', groupKey: `sessions:interrupted:${hostOf(input)}`,
-          // The pane that holds the casualties, when the reporter named it: "Go to source" lands
-          // on the tombstones, where Restart and Dismiss are.
-          ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {}) }
+        // Coalesced across hosts: an upgrade interrupts every host at once, and that is one event
+        // to the user. Each host (and reason) stays its own named line, so a second host's losses
+        // are listed beside the first's rather than folded into a count.
+        { demand: 'Decide', groupKey: 'sessions:interrupted', summarize: summarizeInterrupted,
+          member: {
+            id: `${hostOf(input)}|${entry.reason}`,
+            label: input.connectionKey ? hostLabelOf(input.connectionKey) : (hostLabelOfSessionManager(input.sessionManagerId) ?? hostOf(input)),
+            detail: describeInterruption(entry),
+            // The pane that holds the casualties, when the reporter named it: "Go to" lands on
+            // the tombstones, where Restart and Dismiss are.
+            ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {})
+          } }
       );
     },
 
@@ -551,7 +563,9 @@ function createInterruptionStore() {
         'Session daemon stopped',
         describeInterruption(entry),
         'warning',
-        { demand: 'Decide', groupKey: 'sessions:daemon-stopped' }
+        { demand: 'Decide', groupKey: 'sessions:daemon-stopped', summarize: summarizeDaemonStopped,
+          member: { id: host, label: input.what ?? hostLabelOfSessionManager(input.sessionManagerId) ?? host,
+            detail: describeInterruption(entry) } }
       );
     },
 
@@ -573,7 +587,8 @@ function createInterruptionStore() {
         'Session daemon restarted',
         `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`,
         'warning',
-        { demand: 'Decide', groupKey: `sessions:interrupted:${input.connectionKey}` }
+        { demand: 'Decide', groupKey: 'sessions:daemon-restarted', summarize: summarizeDaemonRestarted,
+          member: { id: input.connectionKey, label: host } }
       );
     },
 

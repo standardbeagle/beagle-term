@@ -4,6 +4,10 @@ import type {
   NotificationOrigin
 } from '$lib/types';
 import type { NotificationTarget } from '$lib/stores/notification-target';
+import {
+  defaultSummary, joinsGroup, memberCount, mergeMember, strongerDemand, worseSeverity,
+  type CoalesceClock, type CoalesceMember, type CoalesceSummary
+} from '$lib/utils/notification-coalesce';
 
 /**
  * Resolving and going to a notification's source. Registered from App.svelte: it needs the desktop
@@ -21,6 +25,14 @@ export interface RaiseOptions {
   groupKey?: string;
   /** What this is about, when the raiser knows — gives the toast and drawer entry a "Go to". */
   origin?: NotificationOrigin;
+  /**
+   * Coalesce rather than count: with a `groupKey`, this report is one member of a burst (a host),
+   * and the burst is ONE toast and ONE drawer entry, updated in place as members arrive, listing
+   * each (`notification-coalesce.ts`). Same member id merges into its line.
+   */
+  member?: CoalesceMember;
+  /** Says the burst in one sentence from its members. Defaults to the title plus their names. */
+  summarize?: CoalesceSummary;
 }
 
 const MAX_NOTIFICATIONS = 200;
@@ -55,6 +67,9 @@ class NotificationStore {
   unreadCount = $derived(this.notifications.filter((n) => !n.read).length);
   errorCount = $derived(this.notifications.filter((n) => n.severity === 'error').length);
   hasInputRequests = $derived(this.notifications.some((n) => n.severity === 'inputRequired'));
+
+  /** Open coalesced groups, by group key: the entry they update and their window's clock. */
+  private groups = new Map<string, { notificationId: string; clock: CoalesceClock }>();
 
   private _initialized = false;
   private _unsubs: (() => void)[] = [];
@@ -154,6 +169,12 @@ class NotificationStore {
       }
     }
 
+    this.pushToast(notification);
+  }
+
+  /** Shows a notification as a new toast, without looking for a group to join. */
+  private pushToast(notification: FrontendNotification) {
+    if ((notification.demand ?? 'Outcome') === 'Ambient') return;
     const timeoutId = this.armDismiss(notification, notification.id);
 
     const toast: Toast = {
@@ -212,6 +233,7 @@ class NotificationStore {
 
   dismissAll() {
     this.notifications = [];
+    this.groups.clear();
     this.toasts.forEach((t) => clearTimeout(t.timeoutId));
     this.toasts = [];
     this.overflowCount = 0;
@@ -276,7 +298,104 @@ class NotificationStore {
     severity: FrontendNotification['severity'] = 'info',
     opts: Omit<RaiseOptions, 'severity'> = {}
   ) {
+    if (opts.groupKey && opts.member) {
+      this.coalesce(title, message, severity, opts as RaiseOptions & { groupKey: string; member: CoalesceMember });
+      return;
+    }
     this.addToast(this.record(title, message, { severity, ...opts }));
+  }
+
+  /**
+   * One member of a burst (see {@link RaiseOptions.member}). Joins the group's entry while its
+   * window is open — the drawer entry moves to the top with the new summary, and the toast is
+   * updated where it stands (or shown again, if it already faded or was closed: a new member is
+   * news). The merged entry is as severe and as demanding as its worst member, so a failure in a
+   * burst of successes keeps the toast up, and stays listed by name.
+   */
+  private coalesce(
+    title: string,
+    message: string,
+    severity: FrontendNotification['severity'],
+    opts: RaiseOptions & { groupKey: string; member: CoalesceMember }
+  ) {
+    const key = opts.groupKey;
+    const now = Date.now();
+    const summarize = opts.summarize ?? defaultSummary(title, message);
+    const group = this.groups.get(key);
+    const existing = group && joinsGroup(group.clock, now)
+      ? this.notifications.find((n) => n.id === group.notificationId)
+      : undefined;
+
+    if (!group || !existing) {
+      const members = mergeMember([], opts.member);
+      const said = summarize(members);
+      const origin = opts.origin ?? opts.member.origin;
+      const n: FrontendNotification = {
+        id: crypto.randomUUID(),
+        sourceId: 'frontend',
+        source: 'frontend',
+        severity,
+        title: said.title,
+        message: said.message,
+        timestamp: new Date(now).toISOString(),
+        read: false,
+        demand: opts.demand ?? 'Outcome',
+        groupKey: key,
+        groupCount: memberCount(members),
+        members,
+        ...(origin ? { origin } : {})
+      };
+      this.notifications = [n, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
+      this.groups.set(key, { notificationId: n.id, clock: { openedAt: now, lastAt: now } });
+      this.pushToast(n);
+      return;
+    }
+
+    const members = mergeMember(existing.members ?? [], opts.member);
+    const said = summarize(members);
+    const merged: FrontendNotification = {
+      ...existing,
+      title: said.title,
+      message: said.message,
+      severity: worseSeverity(existing.severity, severity),
+      demand: strongerDemand(existing.demand ?? 'Outcome', opts.demand ?? 'Outcome'),
+      members,
+      groupCount: memberCount(members),
+      timestamp: new Date(now).toISOString(),
+      read: false
+    };
+    // Several things have several places to go: each member's line carries its own "Go to".
+    if (members.length > 1) delete merged.origin;
+    group.clock.lastAt = now;
+    this.notifications = [merged, ...this.notifications.filter((n) => n.id !== existing.id)];
+
+    const toast = this.toasts.find((t) => t.notification.id === existing.id);
+    if (toast) {
+      clearTimeout(toast.timeoutId);
+      this.toasts = this.toasts.map((t) =>
+        t.id === toast.id ? { ...t, notification: merged, timeoutId: this.armDismiss(merged, toast.id) } : t
+      );
+    } else {
+      this.pushToast(merged);
+    }
+  }
+
+  /** Where one member of a coalesced notification leads now (its own origin). */
+  memberTarget(n: FrontendNotification, member: CoalesceMember): NotificationTarget {
+    if (!member.origin) return { kind: 'none' };
+    return this.targetOf({ ...n, origin: member.origin });
+  }
+
+  /** Goes to one member's source. Returns false, changing nothing, when it cannot be reached. */
+  focusMember(notificationId: string, memberId: string): boolean {
+    const n = this.notifications.find((x) => x.id === notificationId)
+      ?? this.toasts.find((t) => t.notification.id === notificationId)?.notification;
+    const member = n?.members?.find((m) => m.id === memberId);
+    if (!n || !member) return false;
+    const target = this.memberTarget(n, member);
+    if (target.kind !== 'focus') return false;
+    this.sourceFocus?.focus(target);
+    return true;
   }
 
   /**

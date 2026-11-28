@@ -50,7 +50,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       connectionStore.replaceOlderServer(act.hostKey);
       return;
     case 'replace-all':
-      for (const hostKey of act.hostKeys) connectionStore.replaceOlderServer(hostKey);
+      connectionStore.replaceOlderServers(act.hostKeys);
       ctx.say?.(`Replacing the server on ${act.hostKeys.length} hosts.`);
       return;
     case 'retry': {

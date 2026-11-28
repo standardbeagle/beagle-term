@@ -195,13 +195,44 @@ describe('connectionStore', () => {
       emit('connection:olderServerAttached', { connectionKey: 'b', reason: 'unanswered' });
 
       connectionStore.replaceOlderServer('a');
-      expect(mockSend).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a' });
+      expect(mockTryRequest).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a' });
       expect(connectionStore.getOlderServer('a')).toBeUndefined();
 
       mockSend.mockClear();
       connectionStore.dismissOlderServer('b');
       expect(mockSend).not.toHaveBeenCalled();
       expect(connectionStore.getOlderServer('b')).toBeUndefined();
+    });
+
+    it('Replace all tracks each host until it lands, keeping a failure with its reason', async () => {
+      mockTryRequest.mockClear();
+      mockTryRequest.mockResolvedValue({ ok: true, value: { started: true } });
+      for (const k of ['a', 'b', 'c']) emit('connection:olderServerAttached', { connectionKey: k, reason: 'unanswered' });
+
+      connectionStore.replaceOlderServers(['a', 'b', 'c', 'a']);
+      await Promise.resolve();
+      expect(mockTryRequest).toHaveBeenCalledTimes(3);
+      expect([...connectionStore.replacements.values()].map((i) => i.phase)).toEqual(['sent', 'sent', 'sent']);
+      expect(connectionStore.olderServers.size).toBe(0);
+
+      // a lands on the new server; b comes back on the old one (the upgrade failed there).
+      emit('connection:stateChanged', { connectionKey: 'a', state: 'reconnecting' });
+      emit('connection:stateChanged', { connectionKey: 'a', state: 'connected' });
+      emit('connection:stateChanged', { connectionKey: 'b', state: 'reconnecting' });
+      emit('connection:stateChanged', { connectionKey: 'b', state: 'connected' });
+      emit('connection:olderServerAttached', { connectionKey: 'b', reason: 'upgrade-failed', detail: 'no room' });
+      expect(connectionStore.replacements.get('a')?.phase).toBe('done');
+      expect(connectionStore.replacements.get('b')).toMatchObject({ phase: 'failed', error: 'no room' });
+
+      // c fails to reconnect: nothing is in flight, so what landed is dropped and failures stay.
+      emit('connection:stateChanged', { connectionKey: 'c', state: 'reconnecting' });
+      emit('connection:stateChanged', { connectionKey: 'c', state: 'failed', error: 'auth refused' });
+      expect([...connectionStore.replacements.keys()].sort()).toEqual(['b', 'c']);
+
+      connectionStore.dismissReplaceFailure('c');
+      expect(connectionStore.replacements.has('c')).toBe(false);
+      mockTryRequest.mockReset();
+      mockTryRequest.mockImplementation(async () => ({ ok: true, value: {} }));
     });
 
     it('ignores a notice with no connection key', () => {

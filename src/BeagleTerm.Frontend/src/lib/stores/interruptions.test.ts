@@ -472,11 +472,14 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(hostRecovery.recoveringOn('me@buildhost2:22')).toBe(0);
   });
 
-  it("groups the casualty toasts of one host, and keeps another host's apart", async () => {
+  it("coalesces the casualty toasts across hosts, each host its own named member", async () => {
+    vi.mocked(notificationStore.showToast).mockClear();
     interruptions.report({ sessionManagerId: 'a', connectionKey: 'h1', sessionIds: ['s1'], reason: 'daemon-restarted' });
     interruptions.report({ sessionManagerId: 'b', connectionKey: 'h2', sessionIds: ['s2'], reason: 'daemon-restarted' });
-    const keys = vi.mocked(notificationStore.showToast).mock.calls.map((c) => (c[3] as { groupKey?: string }).groupKey);
-    expect(keys).toEqual(['sessions:interrupted:h1', 'sessions:interrupted:h2']);
+    const opts = vi.mocked(notificationStore.showToast).mock.calls
+      .map((c) => c[3] as { groupKey?: string; member?: { id: string; label: string } });
+    expect(opts.map((o) => o.groupKey)).toEqual(['sessions:interrupted', 'sessions:interrupted']);
+    expect(opts.map((o) => o.member?.id)).toEqual(['h1|daemon-restarted', 'h2|daemon-restarted']);
   });
 
   it('stays hidden once dismissed during the window', async () => {

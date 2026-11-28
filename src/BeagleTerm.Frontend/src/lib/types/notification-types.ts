@@ -133,6 +133,12 @@ export interface FrontendNotification {
   /** How many events this entry stands for, once collapsed. */
   groupCount?: number;
   /**
+   * What a coalesced entry stands for, one per thing (a host), oldest first — so a merged
+   * "Reconnected to 3 hosts" still lists each one, and a failure among them keeps its own line.
+   * See `notification-coalesce.ts`.
+   */
+  members?: NotificationMember[];
+  /**
    * Where a FRONTEND-raised notification came from, when its raiser knows. Backend notifications
    * leave it unset: their `sourceId` already names the source, and the frontend resolves that.
    * See `notification-target.ts` for how either becomes a desktop and a pane.
@@ -154,6 +160,16 @@ export interface NotificationOrigin {
   daemonProcessId?: string;
   /** A session manager: the first process on a tab that uses it. */
   sessionManagerId?: string;
+}
+
+/** One member of a coalesced notification (`CoalesceMember` in `notification-coalesce.ts`). */
+export interface NotificationMember {
+  id: string;
+  label: string;
+  detail?: string;
+  count?: number;
+  failed?: boolean;
+  origin?: NotificationOrigin;
 }
 
 export interface NotificationNewPayload extends FrontendNotification {}

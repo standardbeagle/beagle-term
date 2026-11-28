@@ -16,6 +16,10 @@ import {
   type ConnectionStageEntry
 } from '$lib/utils/connection-stages';
 import { connectionKeyFromUri } from '$lib/utils/connection';
+import {
+  isInFlight, onOlderServerAgain, onReplaceReply, onReplaceState, onReplaceTimeout, startReplace,
+  REPLACE_ANSWER_CAP_MS, type ReplaceItem
+} from '$lib/utils/server-replacement';
 
 export type ConnectionStateName =
   | 'connected'
@@ -222,6 +226,10 @@ function createConnectionStore() {
   // change: the backend reports it right AFTER `connected`, so any other state means a new attempt
   // (which reports again if it keeps an older server) or a connection that is gone.
   let olderServers = $state<Map<string, OlderServerNotice>>(new Map());
+  // Replaces this page started, by key, until each lands (dropped once nothing is in flight) or
+  // fails (kept, with Retry, until retried or dismissed). The header's progress reads it.
+  let replacements = $state<Map<string, ReplaceItem>>(new Map());
+  const replaceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Status of the GUI↔backend transport link itself (distinct from per-host remote state above).
   // This is the single subscribe point for "did the backend link drop?" — the UI reads it for a
   // disconnected indicator, and it seeds from the bridge's current status at construction.
@@ -345,10 +353,64 @@ function createConnectionStore() {
    * holds. The outcome arrives as ordinary connection state.
    */
   function replaceOlderServer(connectionKey: string): void {
+    if (!connectionKey) return;
     // Asked for: what the replace ends restarts on its own, without a toast for each part of it.
     interruptions.expectReplacement([connectionKey]);
-    send('connection:replaceServer', { connectionKey });
     forgetOlderServer(connectionKey);
+    setReplacement(connectionKey, startReplace(connectionKey, Date.now()));
+    const prior = replaceTimers.get(connectionKey);
+    if (prior) clearTimeout(prior);
+    replaceTimers.set(connectionKey, setTimeout(() => {
+      replaceTimers.delete(connectionKey);
+      updateReplacement(connectionKey, onReplaceTimeout);
+    }, REPLACE_ANSWER_CAP_MS));
+    flushSync();
+    void tryRequest<{ started?: boolean }>('connection:replaceServer', { connectionKey }).then((r) => {
+      updateReplacement(connectionKey, (item) =>
+        onReplaceReply(item, r.ok ? { ok: true, started: r.value?.started !== false } : { ok: false, error: r.error.message }));
+    });
+  }
+
+  /**
+   * Replace all: THE way several hosts' older servers are replaced — the Inbox's Replace all and
+   * the header's button both end here, and each host goes through {@link replaceOlderServer}.
+   */
+  function replaceOlderServers(connectionKeys: readonly string[]): void {
+    const keys = [...new Set(connectionKeys.filter(Boolean))];
+    if (keys.length === 0) return;
+    interruptions.expectReplacement(keys);
+    for (const key of keys) replaceOlderServer(key);
+  }
+
+  function setReplacement(key: string, item: ReplaceItem | null): void {
+    const next = new Map(replacements);
+    if (item) next.set(key, item);
+    else next.delete(key);
+    if (!item || !isInFlight(item)) {
+      const timer = replaceTimers.get(key);
+      if (timer) { clearTimeout(timer); replaceTimers.delete(key); }
+    }
+    // A batch is over once nothing is in flight: what landed has nothing more to say; what failed
+    // stays, with Retry.
+    if (![...next.values()].some(isInFlight)) {
+      for (const [k, v] of next) if (v.phase === 'done') next.delete(k);
+    }
+    replacements = next;
+  }
+
+  function updateReplacement(key: string, fn: (item: ReplaceItem) => ReplaceItem | null): void {
+    const item = replacements.get(key);
+    if (!item) return;
+    const next = fn(item);
+    if (next === item) return;
+    setReplacement(key, next);
+    flushSync();
+  }
+
+  /** Hides a failed replace (the host's older-server notice, if it kept one, stays). */
+  function dismissReplaceFailure(connectionKey: string): void {
+    if (replacements.get(connectionKey)?.phase !== 'failed') return;
+    setReplacement(connectionKey, null);
     flushSync();
   }
 
@@ -478,6 +540,11 @@ function createConnectionStore() {
           });
           connectionStates = newStates;
           if (payload.state !== 'connected') forgetOlderServer(payload.connectionKey);
+          const replacing = replacements.get(payload.connectionKey);
+          if (replacing) {
+            const next = onReplaceState(replacing, payload.state, payload.error);
+            if (next !== replacing) setReplacement(payload.connectionKey, next);
+          }
         });
       })
     );
@@ -498,6 +565,9 @@ function createConnectionStore() {
         });
         // Mutate, then flush (see .claude/rules/flush-sync: the wrapped form never runs under vitest).
         olderServers = next;
+        // A host being replaced that comes back on the older server: the upgrade failed there.
+        const replacing = replacements.get(key);
+        if (replacing) setReplacement(key, onOlderServerAgain(replacing, payload.detail));
         flushSync();
       })
     );
@@ -515,6 +585,9 @@ function createConnectionStore() {
     cancelTimers.clear();
     connectionStates = new Map();
     olderServers = new Map();
+    for (const timer of replaceTimers.values()) clearTimeout(timer);
+    replaceTimers.clear();
+    replacements = new Map();
   }
 
   /**
@@ -578,7 +651,17 @@ function createConnectionStore() {
     getConnectionState,
     getOlderServer,
     replaceOlderServer,
+    replaceOlderServers,
     dismissOlderServer,
+    dismissReplaceFailure,
+    /** Every host this page knows is on an older server, by key. */
+    get olderServers(): ReadonlyMap<string, OlderServerNotice> {
+      return olderServers;
+    },
+    /** Replaces this page started that are in flight or failed. */
+    get replacements(): ReadonlyMap<string, ReplaceItem> {
+      return replacements;
+    },
     findConnectionStateForProfile,
     getProcessConnectionState,
     getAffectedProcessIds,
