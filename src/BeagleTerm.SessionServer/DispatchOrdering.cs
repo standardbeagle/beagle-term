@@ -228,11 +228,17 @@ internal static class DispatchOrdering
             // process's own chain (an input or attach stuck there would hold the reader).
             "process.ackOutput");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
+        // The chain is also what orders desktop.changed: a revision is minted inside the write.
         Add(Unordered, "desktop.list");
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
-            "desktop.recordAttachment", "desktop.forgetAttachment");
+            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement");
+        // Not writes to the store: a subscription, requests to windows, and a forward that waits up to 30s
+        // for a window — which must never hold the layout chain (the window's edit may land on it).
+        Add(Unordered,
+            "desktop.subscribe", "desktop.focus", "desktop.split", "desktop.directory", "desktop.forward",
+            "desktop.forwardResult");
         // Process messaging (MessageRpcHandler). A sender's messages stay in the order it sent them, one
         // chain per sender; different senders never wait on each other. A typed delivery writes the target's
         // terminal directly — never through the target's own process chain, which belongs to the client

@@ -1,0 +1,362 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.Layout;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// The live half of <see cref="DaemonDesktopBackend"/>: every bridge it reaches is subscribed to
+/// <c>desktop.changed</c> as a <b>window</b>, and what the daemons announce reaches the frontend —
+/// <c>desktop:changed</c> (a write some client made, with its resulting rows), and the requests only
+/// a window can act on, <c>desktop:focusRequested</c> / <c>desktop:splitRequested</c>.
+///
+/// <para>
+/// It is also the window's end of cross-host forwarding. A daemon that is asked to edit a desktop
+/// it does not own (a CLI on buildhost2 naming a desktop the Windows daemon owns) hands the request to
+/// this window as <c>desktop.forwardRequested</c>; this resolves the reference across every host it
+/// can reach, performs the edit on the owner, and answers <c>desktop.forwardResult</c>. Each daemon
+/// is also told which desktops the OTHER hosts own (<c>desktop.directory</c>), so its CLI can list
+/// them and, with no window attached, name the owner instead of just failing.
+/// </para>
+/// </summary>
+internal sealed partial class DaemonDesktopBackend : IDisposable
+{
+    private const string LocalKey = "local";
+    private static readonly TimeSpan DirectoryDebounce = TimeSpan.FromMilliseconds(500);
+
+    private readonly Action<string, object>? _notify;
+    private readonly object _liveGate = new();
+    private readonly Dictionary<string, (ISessionBridge Bridge, EventSubscriptionTracker Tracker)> _live = new(StringComparer.Ordinal);
+    // The last row seen of every desktop, by id, with its owner: what the directory is built from.
+    private readonly ConcurrentDictionary<string, (string? Host, DesktopSnapshot Row)> _rows = new();
+    private int _directoryScheduled;
+    private bool _disposed;
+
+    /// <summary>The hosts whose bridge is subscribed (tests and diagnostics).</summary>
+    internal IReadOnlyCollection<string> LiveHosts { get { lock (_liveGate) return _live.Keys.ToArray(); } }
+
+    private static object? WithOrigin(object? args)
+    {
+        var origin = DesktopOrigin.RequestId.Value;
+        if (origin is null || args is null) return args;
+        if (JsonSerializer.SerializeToNode(args, Json) is not JsonObject obj) return args;
+        obj["originRequestId"] = origin;
+        return obj;
+    }
+
+    /// <summary>
+    /// Subscribes a bridge the first time it is used. A host whose bridge was replaced (a reconnect,
+    /// a restarted daemon) is subscribed again on the new one; the old subscription is dropped.
+    /// </summary>
+    private void EnsureLive(string? host, ISessionBridge bridge)
+    {
+        if (_notify is null) return;
+        var key = host ?? LocalKey;
+        EventSubscriptionTracker tracker;
+        lock (_liveGate)
+        {
+            if (_disposed) return;
+            if (_live.TryGetValue(key, out var current))
+            {
+                if (ReferenceEquals(current.Bridge, bridge)) return;
+                current.Tracker.Dispose();
+            }
+            tracker = new EventSubscriptionTracker();
+            _live[key] = (bridge, tracker);
+        }
+
+        EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) => OnNotification(host, bridge, e);
+        EventHandler onClosed = (_, _) => DropLive(key, bridge);
+        tracker.Track(() => bridge.NotificationReceived += onNotification, () => bridge.NotificationReceived -= onNotification);
+        tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed);
+        _ = SubscribeAsync(host, bridge);
+    }
+
+    private void DropLive(string key, ISessionBridge bridge)
+    {
+        lock (_liveGate)
+        {
+            if (!_live.TryGetValue(key, out var current) || !ReferenceEquals(current.Bridge, bridge)) return;
+            current.Tracker.Dispose();
+            _live.Remove(key);
+        }
+    }
+
+    private async Task SubscribeAsync(string? host, ISessionBridge bridge)
+    {
+        try
+        {
+            var r = await bridge.SendRequestAsync("desktop.subscribe", new { window = true }).ConfigureAwait(false);
+            // An older daemon has no live updates: it keeps working exactly as before, unannounced.
+            if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe refused by {host ?? LocalKey}: {r.Error?.Code}"); return; }
+            // A fresh subscription may have missed changes: the frontend re-lists that host on the
+            // revision it gets back, the same way it does for a gap.
+            _notify?.Invoke("desktop:subscribed", new
+            {
+                host,
+                daemonInstanceId = r.Result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("daemonInstanceId", out var i) ? i.GetString() : null,
+                rev = r.Result is { ValueKind: JsonValueKind.Object } o2 && o2.TryGetProperty("rev", out var v) && v.TryGetInt64(out var n) ? n : 0,
+            });
+            ScheduleDirectory();
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe on {host ?? LocalKey} failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void OnNotification(string? host, ISessionBridge bridge, WorkspaceNotificationEventArgs e)
+    {
+        try
+        {
+            switch (e.Method)
+            {
+                case "desktop.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    OnChanged(host, bridge, p);
+                    break;
+                case "desktop.focusRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _notify?.Invoke("desktop:focusRequested", Relay(p, host));
+                    break;
+                case "desktop.splitRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _notify?.Invoke("desktop:splitRequested", Relay(p, host));
+                    break;
+                case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = PerformForwardAsync(bridge, p.Clone());
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] {e.Method} from {host ?? LocalKey} not handled: {ex}");
+        }
+    }
+
+    /// <summary>The daemon's params, as an object the frontend gets, with the host that sent them.</summary>
+    private static Dictionary<string, object?> Relay(JsonElement p, string? host)
+    {
+        var d = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var prop in p.EnumerateObject()) d[prop.Name] = prop.Value.Clone();
+        d["host"] = host;
+        return d;
+    }
+
+    private void OnChanged(string? host, ISessionBridge bridge, JsonElement p)
+    {
+        // Routing first: a later edit from this window must find the owner of what just appeared.
+        if (p.TryGetProperty("desktops", out var rows) && rows.ValueKind == JsonValueKind.Array)
+            Learn(host, rows.Deserialize<DesktopSnapshot[]>(Json) ?? []);
+        if (p.TryGetProperty("removed", out var removed) && removed.ValueKind == JsonValueKind.Array)
+            foreach (var id in removed.EnumerateArray())
+                if (id.GetString() is { } rid) ForgetDesktop(rid, null);
+
+        var relay = Relay(p, host);
+        // Made through THIS backend (any of its pages). The frontend still matches its own edits by
+        // requestId; `self` lets it skip an echo of an edit it made without one.
+        var originClient = p.TryGetProperty("origin", out var o) && o.ValueKind == JsonValueKind.Object
+            && o.TryGetProperty("clientId", out var c) ? c.GetString() : null;
+        relay["self"] = originClient is not null && originClient == bridge.ClientId;
+        _notify?.Invoke("desktop:changed", relay);
+
+        var op = p.TryGetProperty("op", out var opEl) ? opEl.GetString() : null;
+        if (op is "create" or "rename" or "detach" or "reattach" or "shutdown" or "addProcess" or "removeProcess"
+            or "moveProcess" or "updateProcess")
+            ScheduleDirectory();
+    }
+
+    // -- Directory --------------------------------------------------------------------------------
+
+    private void ScheduleDirectory()
+    {
+        if (Interlocked.Exchange(ref _directoryScheduled, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(DirectoryDebounce).ConfigureAwait(false);
+                Interlocked.Exchange(ref _directoryScheduled, 0);
+                await PublishDirectoryAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref _directoryScheduled, 0);
+                DiagnosticLog.Log($"[DaemonDesktopBackend] directory publish failed: {ex.GetType().Name}");
+            }
+        });
+    }
+
+    /// <summary>How a host is named to a CLI on another host. This computer's daemon has no URI of its own.</summary>
+    internal static string OwnerLabel(string? host) =>
+        host ?? $"{Environment.MachineName} (the computer running the BeagleTerm window)";
+
+    internal IReadOnlyList<object> DirectoryFor(string? exceptHost) =>
+        _rows.Values
+            .Where(r => r.Host != exceptHost)
+            .Take(1024)
+            .Select(r => (object)new
+            {
+                id = r.Row.Id,
+                name = r.Row.Name,
+                owner = OwnerLabel(r.Host),
+                detached = r.Row.DetachedAt is not null,
+                processes = r.Row.Processes.Take(512).Select(x => new { id = x.Id, daemonProcessId = x.DaemonProcessId, name = x.Name }),
+            })
+            .ToList();
+
+    private async Task PublishDirectoryAsync()
+    {
+        (string Key, ISessionBridge Bridge)[] targets;
+        lock (_liveGate) targets = _live.Select(kv => (kv.Key, kv.Value.Bridge)).ToArray();
+        foreach (var (key, bridge) in targets)
+        {
+            var host = key == LocalKey ? null : key;
+            try
+            {
+                using var cts = new CancellationTokenSource(_listBudget);
+                await bridge.SendRequestAsync("desktop.directory", new { entries = DirectoryFor(host) }, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.directory to {key} failed: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    // -- Forwarding -------------------------------------------------------------------------------
+
+    private async Task PerformForwardAsync(ISessionBridge from, JsonElement p)
+    {
+        var forwardId = p.TryGetProperty("forwardId", out var f) ? f.GetString() : null;
+        if (string.IsNullOrEmpty(forwardId)) return;
+        object answer;
+        try
+        {
+            // Not this window's edit, though this backend makes it: the echo must not read as one
+            // (the frontend skips its own edits, and `self` with no request id means "ours").
+            DesktopOrigin.RequestId.Value = "forward:" + forwardId;
+            answer = await ForwardAsync(p).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] forward failed: {ex}");
+            answer = new { ok = false, reason = ex is DesktopHostException { Message: "That host could not be reached" } ? "unreachable" : "refused" };
+        }
+        try
+        {
+            var body = JsonSerializer.SerializeToNode(answer, Json)!.AsObject();
+            body["forwardId"] = forwardId;
+            await from.SendRequestAsync("desktop.forwardResult", body).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.forwardResult not delivered: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Every desktop this window can reach, freshly listed; a host that cannot be asked is skipped.</summary>
+    private async Task<List<(string? Host, DesktopSnapshot Row)>> ReachableDesktopsAsync()
+    {
+        var hosts = new HashSet<string?> { null };
+        foreach (var h in _desktopHost.Values) hosts.Add(h);
+        lock (_liveGate) foreach (var k in _live.Keys) hosts.Add(k == LocalKey ? null : k);
+        var all = new List<(string? Host, DesktopSnapshot Row)>();
+        foreach (var host in hosts)
+        {
+            try { all.AddRange((await ListAsync(host).ConfigureAwait(false)).Select(d => (host, d))); }
+            catch (DesktopHostException) { /* unreachable: its desktops are simply not candidates */ }
+        }
+        return all;
+    }
+
+    internal enum Match { None, One, Many }
+
+    /// <summary>
+    /// Resolves a reference the way <c>beaglectl desktop</c> does on one host: exact id (and, for a
+    /// process, its daemon id), then a unique name (case-insensitive), then a unique id prefix of at
+    /// least four characters. Two matches at one step are ambiguous — never "pick the first".
+    /// </summary>
+    internal static (Match Match, T? Hit) Resolve<T>(IReadOnlyList<T> items, string reference,
+        Func<T, string> id, Func<T, string?> name, Func<T, string?>? altId = null) where T : class
+    {
+        static (Match, T?) One(List<T> hits) => hits.Count switch { 0 => (Match.None, null), 1 => (Match.One, hits[0]), _ => (Match.Many, null) };
+        var exact = items.Where(x => id(x) == reference || (altId?.Invoke(x) is { } a && a == reference)).ToList();
+        if (exact.Count > 0) return One(exact);
+        var named = items.Where(x => string.Equals(name(x), reference, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (named.Count > 0) return One(named);
+        if (reference.Length < 4) return (Match.None, null);
+        return One(items.Where(x => id(x).StartsWith(reference, StringComparison.Ordinal)).ToList());
+    }
+
+    private sealed record ProcessAt(string? Host, DesktopSnapshot Desktop, ProcessSnapshot Process);
+
+    private async Task<object> ForwardAsync(JsonElement p)
+    {
+        var method = p.TryGetProperty("method", out var m) ? m.GetString() : null;
+        var desktopRef = p.TryGetProperty("desktop", out var dr) && dr.ValueKind == JsonValueKind.String ? dr.GetString() : null;
+        var processRef = p.TryGetProperty("process", out var pr) && pr.ValueKind == JsonValueKind.String ? pr.GetString() : null;
+        var args = new JsonObject();
+        if (p.TryGetProperty("params", out var pa) && pa.ValueKind == JsonValueKind.Object)
+            foreach (var prop in pa.EnumerateObject()) args[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
+
+        var all = await ReachableDesktopsAsync().ConfigureAwait(false);
+
+        (string? Host, DesktopSnapshot Row)? desktop = null;
+        if (desktopRef is not null)
+        {
+            var rows = all.Select(x => x.Row).ToList();
+            var (match, hit) = Resolve(rows, desktopRef, d => d.Id, d => d.Name);
+            if (match == Match.Many) return new { ok = false, reason = "ambiguous" };
+            if (hit is not null) desktop = all.First(x => ReferenceEquals(x.Row, hit));
+            else if (processRef is null || method == "desktop.moveProcess") return new { ok = false, reason = "not-found" };
+        }
+
+        ProcessAt? process = null;
+        if (processRef is not null)
+        {
+            var procs = all.SelectMany(x => x.Row.Processes.Select(pp => new ProcessAt(x.Host, x.Row, pp))).ToList();
+            var (match, hit) = Resolve(procs, processRef, x => x.Process.Id, x => x.Process.Name, x => x.Process.DaemonProcessId);
+            if (match == Match.Many) return new { ok = false, reason = "ambiguous" };
+            if (hit is null) return new { ok = false, reason = "not-found" };
+            process = hit;
+        }
+
+        switch (method)
+        {
+            case "desktop.rename" or "desktop.detach" or "desktop.reattach" when desktop is { } d:
+                args["id"] = d.Row.Id;
+                return new { ok = true, owner = OwnerLabel(d.Host), result = await CallAsync(d.Host, method, args).ConfigureAwait(false) };
+            case "desktop.setPlacement" when process is not null:
+                args["processId"] = process.Process.Id;
+                return new { ok = true, owner = OwnerLabel(process.Host), result = await CallAsync(process.Host, method, args).ConfigureAwait(false) };
+            case "desktop.moveProcess" when process is not null && desktop is { } target:
+                await MoveProcessAsync(process.Process.Id, target.Row.Id).ConfigureAwait(false);
+                return new { ok = true, owner = OwnerLabel(target.Host), result = new { ok = true, fromDesktopId = process.Desktop.Id } };
+            default:
+                return new { ok = false, reason = desktop is null && process is null ? "not-found" : "unsupported" };
+        }
+    }
+
+    private async Task<ProcessSnapshot?> FindProcessAsync(string? host, string processId) =>
+        (await ListAsync(host).ConfigureAwait(false)).SelectMany(d => d.Processes).FirstOrDefault(p => p.Id == processId);
+
+    /// <summary>A listed process as the row <c>desktop.addProcess</c> takes.</summary>
+    private static object AsProcess(ProcessSnapshot p) => new
+    {
+        id = p.Id, name = p.Name, type = p.Type, command = p.Command, sourceKind = p.SourceKind, sourceUri = p.SourceUri,
+        cwd = p.Cwd, state = p.State, daemonProcessId = p.DaemonProcessId, daemonInstanceId = p.DaemonInstanceId,
+        sessionKey = p.SessionKey, args = p.Args,
+    };
+
+    public void Dispose()
+    {
+        lock (_liveGate)
+        {
+            _disposed = true;
+            foreach (var (_, live) in _live) live.Tracker.Dispose();
+            _live.Clear();
+        }
+    }
+}

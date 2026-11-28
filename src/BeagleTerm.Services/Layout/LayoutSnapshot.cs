@@ -1,3 +1,5 @@
+using BeagleTerm.Store;
+
 namespace BeagleTerm.Layout;
 
 /// <summary>
@@ -92,4 +94,7 @@ public sealed record ProcessSnapshot(
     string? SessionKey = null,
     // The argv a desktop-level PTY was started with, so a restart relaunches the same thing.
     // Null when none was recorded.
-    IReadOnlyList<string>? Args = null);
+    IReadOnlyList<string>? Args = null,
+    // Pane or drawer, and a pinned size. Null = never placed = a pane. Lives here, on the desktop
+    // that owns the process, so the CLI can dock from any host (it was a GUI preference).
+    ProcessPlacement? Placement = null);

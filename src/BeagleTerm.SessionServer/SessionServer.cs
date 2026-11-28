@@ -1141,6 +1141,7 @@ public sealed class SessionServer : IAsyncDisposable
         // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
+        RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)

@@ -1,0 +1,308 @@
+/**
+ * Live desktops: applies what OTHER clients did to the desktops the daemons own.
+ *
+ * A desktop belongs to its host's daemon, and the daemon now announces every write to it as
+ * `desktop.changed` — a revision, the op, who made it, and the full resulting rows. The backend
+ * relays each one here as `desktop:changed` with the host it came from. So a `beaglectl desktop new
+ * fleet` typed on an SSH host puts a tab in this window, a `desktop dock` from a script moves the
+ * card, and a second window sees this one's edits.
+ *
+ * Three rules, each the reason a piece of this exists:
+ *
+ * - **Never apply your own edit twice.** Every edit this window makes is already on screen
+ *   (optimistic), and carries an `originRequestId` the daemon echoes (layout-commands.ts). An echo
+ *   is recognised and skipped — by that id, or, for a write sent without one, by `self` (made
+ *   through this backend) with no id at all. A forwarded edit (a CLI's, performed by this backend)
+ *   carries an id of its own, so it is applied.
+ * - **A gap means re-list, never guess.** Revisions are per daemon (`daemonInstanceId`) and
+ *   consecutive. A skipped revision (a slow window's queue overflowed) or a restarted daemon is
+ *   answered by asking that host for its desktops again (`desktop:list`) and reconciling.
+ * - **Do not take the window over.** A desktop another client made opens as a tab without being
+ *   activated. A focus request (`beaglectl desktop focus`) switches tab only when the window already
+ *   has focus; otherwise the tab is lit (attention), so a script never steals the keyboard.
+ *
+ * Kept out of desktop.svelte.ts (god-objects rule): it talks to the desktop store only through
+ * `desktopStore.remote`, which applies a change without sending it back.
+ */
+
+import { flushSync } from 'svelte';
+import { on } from './messages';
+import { tryRequest } from './rpc';
+import { isOwnEdit } from './layout-commands';
+import { desktopStore } from './desktop.svelte';
+import { dockStore } from './dock.svelte';
+import { attentionStore } from './attention.svelte';
+import { applyWindowCommand, locateProcess } from './window-commands';
+import type { Desktop } from '$lib/types/desktop';
+
+interface Row {
+  id: string;
+  name: string;
+  detachedAt?: string | null;
+  processes?: Array<{ id: string; placement?: { kind?: string } | null }>;
+}
+
+export interface DesktopChanged {
+  host?: string | null;
+  daemonInstanceId?: string;
+  rev?: number;
+  op?: string;
+  origin?: { clientId?: string | null; requestId?: string | null };
+  self?: boolean;
+  desktopId?: string;
+  processId?: string;
+  fromDesktopId?: string;
+  desktops?: Row[];
+  removed?: string[];
+}
+
+export interface FocusRequested {
+  host?: string | null;
+  desktop?: string;
+  process?: string;
+}
+
+export interface SplitRequested {
+  host?: string | null;
+  process?: string;
+  beside?: string;
+  desktop?: string;
+  dir?: string;
+  off?: boolean;
+}
+
+/** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
+export interface DesktopSyncDeps {
+  desktops(): readonly Desktop[];
+  activeDesktopId(): string | null;
+  windowHasFocus(): boolean;
+  remote: typeof desktopStore.remote;
+  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined): void;
+  light(desktopId: string, reason: string, desktopName: string): void;
+  list(host: string | null): Promise<Row[] | null>;
+  split(req: SplitRequested): string | undefined;
+}
+
+const hostKey = (host: string | null | undefined) => host ?? '';
+
+export function createDesktopSync(deps: DesktopSyncDeps) {
+  /** Last revision seen per host, under the daemon instance that minted it. */
+  const seen = new Map<string, { instance: string; rev: number }>();
+  /** Hosts with a re-list in flight; a second gap waits for it rather than racing it. */
+  const relisting = new Map<string, Promise<void>>();
+
+  const isTab = (id: string) => deps.desktops().some((d) => d.id === id);
+
+  function applyPlacements(rows: readonly Row[]) {
+    for (const row of rows) {
+      for (const p of row.processes ?? []) deps.applyPlacement(row.id, p.id, p.placement?.kind);
+    }
+  }
+
+  /** Opens desktops that are attached on the daemon and are not tabs here, without activating. */
+  async function openNew(host: string | null, ids: string[]) {
+    if (ids.length === 0) return;
+    // The change carries rows without attachments; the listing is the full record restore needs.
+    const rows = await deps.list(host);
+    if (!rows) return;
+    for (const id of ids) {
+      if (isTab(id)) continue;
+      const row = rows.find((r) => r.id === id);
+      if (!row || row.detachedAt) continue;
+      deps.remote.open(id, rows);
+      if (isTab(id)) deps.light(id, 'Opened from another terminal', row.name);
+    }
+  }
+
+  /** Reconciles one host's desktops with a fresh listing: the answer to a gap or a new daemon. */
+  function relist(host: string | null): Promise<void> {
+    const key = hostKey(host);
+    const inFlight = relisting.get(key);
+    if (inFlight) return inFlight;
+    const run = (async () => {
+      const rows = await deps.list(host);
+      if (!rows) return;
+      const open: string[] = [];
+      for (const row of rows) {
+        if (row.detachedAt) {
+          if (isTab(row.id)) deps.remote.dropTab(row.id, detachedEntry(row));
+        } else if (isTab(row.id)) {
+          deps.remote.rename(row.id, row.name);
+        } else {
+          open.push(row.id);
+        }
+      }
+      applyPlacements(rows);
+      for (const id of open) {
+        if (!isTab(id)) deps.remote.open(id, rows);
+      }
+    })().finally(() => relisting.delete(key));
+    relisting.set(key, run);
+    return run;
+  }
+
+  function detachedEntry(row: Row) {
+    return { name: row.name, detachedAt: row.detachedAt ?? new Date().toISOString(), processCount: row.processes?.length ?? 0 };
+  }
+
+  /**
+   * True when this change follows the last one seen from its daemon. A change from a daemon not
+   * seen before is a baseline, not a gap: what happened before it was in the restore.
+   */
+  function inSequence(c: DesktopChanged): boolean {
+    const key = hostKey(c.host);
+    const prev = seen.get(key);
+    const instance = c.daemonInstanceId ?? '';
+    const rev = typeof c.rev === 'number' ? c.rev : NaN;
+    if (!Number.isFinite(rev)) return false;
+    seen.set(key, { instance, rev: prev && prev.instance === instance ? Math.max(prev.rev, rev) : rev });
+    if (!prev) return true;
+    if (prev.instance !== instance) return false;
+    if (rev <= prev.rev) return true; // a duplicate or late echo: nothing new, nothing lost
+    return rev === prev.rev + 1;
+  }
+
+  function isOwn(c: DesktopChanged): boolean {
+    const requestId = c.origin?.requestId;
+    if (isOwnEdit(requestId)) return true;
+    return c.self === true && !requestId;
+  }
+
+  async function onChanged(c: DesktopChanged): Promise<void> {
+    const host = c.host ?? null;
+    if (!inSequence(c)) {
+      await relist(host);
+      return;
+    }
+    if (isOwn(c)) return;
+    const rows = c.desktops ?? [];
+    switch (c.op) {
+      case 'create':
+      case 'reattach':
+        await openNew(host, rows.filter((r) => !r.detachedAt).map((r) => r.id));
+        break;
+      case 'rename':
+        for (const r of rows) if (isTab(r.id)) deps.remote.rename(r.id, r.name);
+        break;
+      case 'detach': {
+        const replacements: string[] = [];
+        for (const r of rows) {
+          if (r.detachedAt) deps.remote.dropTab(r.id, detachedEntry(r));
+          else if (!isTab(r.id)) replacements.push(r.id);
+        }
+        await openNew(host, replacements);
+        break;
+      }
+      case 'shutdown':
+        for (const id of c.removed ?? []) deps.remote.dropTab(id, null);
+        break;
+      case 'moveProcess':
+        // Both desktops are tabs here: the same process, shown on the other tab. Otherwise the
+        // tab that lost or gained it is reconciled from its host's listing.
+        if (!(c.processId && c.desktopId && deps.remote.relocateProcess(c.processId, c.desktopId))) {
+          await relist(host);
+        }
+        break;
+    }
+    applyPlacements(rows);
+    flushSync();
+  }
+
+  /** Resolves a desktop reference the way beaglectl does: id, unique name, unique 4+ prefix. */
+  function resolveDesktop(ref: string): Desktop | undefined {
+    const all = deps.desktops();
+    const exact = all.filter((d) => d.id === ref);
+    if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+    const named = all.filter((d) => d.name.toLowerCase() === ref.toLowerCase());
+    if (named.length) return named.length === 1 ? named[0] : undefined;
+    if (ref.length < 4) return undefined;
+    const prefixed = all.filter((d) => d.id.startsWith(ref));
+    return prefixed.length === 1 ? prefixed[0] : undefined;
+  }
+
+  function onFocusRequested(r: FocusRequested): void {
+    let desktopId: string | undefined;
+    let processId: string | undefined;
+    if (r.process) {
+      const at = locateProcess(deps.desktops(), r.process);
+      desktopId = at?.desktopId;
+      processId = at?.processId;
+    } else if (r.desktop) {
+      desktopId = resolveDesktop(r.desktop)?.id;
+      if (!desktopId) {
+        // Maybe it names a process after all (the CLI could not tell on its own host).
+        const at = locateProcess(deps.desktops(), r.desktop);
+        desktopId = at?.desktopId;
+        processId = at?.processId;
+      }
+    }
+    if (!desktopId) {
+      console.warn('[desktop:focusRequested] nothing here matches', r.desktop ?? r.process);
+      return;
+    }
+    if (deps.windowHasFocus()) {
+      deps.remote.focus(desktopId, processId);
+    } else {
+      const name = deps.desktops().find((d) => d.id === desktopId)?.name ?? '';
+      deps.light(desktopId, 'Asked for from another terminal', name);
+    }
+    flushSync();
+  }
+
+  function onSplitRequested(r: SplitRequested): void {
+    const why = deps.split(r);
+    if (why) console.warn('[desktop:splitRequested]', why);
+    flushSync();
+  }
+
+  function onSubscribed(s: { host?: string | null; daemonInstanceId?: string | null; rev?: number }): void {
+    const key = hostKey(s.host);
+    const prev = seen.get(key);
+    const instance = s.daemonInstanceId ?? '';
+    const rev = typeof s.rev === 'number' ? s.rev : 0;
+    seen.set(key, { instance, rev });
+    // A (re)subscription after changes this window may not have seen: re-list that host. The very
+    // first one needs nothing — the restore already rendered what the daemon held.
+    if (prev && (prev.instance !== instance || prev.rev !== rev)) void relist(s.host ?? null);
+  }
+
+  return { onChanged, onFocusRequested, onSplitRequested, onSubscribed, relist, resolveDesktop };
+}
+
+/** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
+export function startDesktopSync(): () => void {
+  const sync = createDesktopSync({
+    desktops: () => desktopStore.desktops,
+    activeDesktopId: () => desktopStore.activeDesktopId,
+    windowHasFocus: () => typeof document !== 'undefined' && document.hasFocus(),
+    remote: desktopStore.remote,
+    applyPlacement: (d, p, k) => dockStore.applyPlacement(d, p, k),
+    light: (desktopId, reason, desktopName) =>
+      attentionStore.request(desktopId, 'desktop-sync', reason, { durable: false, desktopName }),
+    list: async (host) => {
+      const outcome = await tryRequest<{ status?: string; desktops?: Row[] }>('desktop:list', { host }, {
+        resultTypes: ['desktop:listed']
+      });
+      return outcome.ok && outcome.value.status === 'ok' ? outcome.value.desktops ?? [] : null;
+    },
+    split: (r) =>
+      applyWindowCommand(
+        { cmd: 'split', process: r.process, desktop: r.desktop ? sync.resolveDesktop(r.desktop)?.id : undefined, off: r.off },
+        {
+          desktops: () => desktopStore.desktops,
+          activeDesktopId: () => desktopStore.activeDesktopId,
+          renameProcess: desktopStore.renameProcess,
+          splitWith: desktopStore.splitWith,
+          closeSplit: desktopStore.closeSplit,
+          openReport: () => {}
+        }
+      )
+  });
+  const unsubs = [
+    on<DesktopChanged>('desktop:changed', (c) => void sync.onChanged(c)),
+    on<FocusRequested>('desktop:focusRequested', (r) => sync.onFocusRequested(r)),
+    on<SplitRequested>('desktop:splitRequested', (r) => sync.onSplitRequested(r)),
+    on<{ host?: string | null; daemonInstanceId?: string | null; rev?: number }>('desktop:subscribed', (s) => sync.onSubscribed(s))
+  ];
+  return () => unsubs.forEach((u) => u());
+}

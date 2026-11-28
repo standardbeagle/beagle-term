@@ -424,7 +424,7 @@ export interface DesktopContext {
 
   // Renders a `desktop:reattached` reply — this window's, matched by correlation id in
   // core.reattachDesktop — through the restore pipeline, scoped to that one desktop.
-  renderReattachedDesktop(id: string, desktops: unknown[]): void;
+  renderReattachedDesktop(id: string, desktops: unknown[], opts?: { activate?: boolean }): void;
 
   // Output append (fast path)
   /**

@@ -464,6 +464,9 @@ public sealed class LayoutService
                         : prior?.DaemonInstanceId),
                 SessionKey = process.SessionKey ?? prior?.SessionKey,
                 Args = process.Args ?? prior?.Args,
+                // A re-add (rename, restore) never says where the process is shown; only
+                // SetPlacement does. Dropping it here would undock a process on every rename.
+                Placement = process.Placement ?? prior?.Placement,
             };
             target.Processes.Add(stored);
 
@@ -602,6 +605,73 @@ public sealed class LayoutService
                 if (!wasPending) _removedProcessIds.Remove(processId);
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// Moves a process to another desktop in ONE write: removing it here and adding it there were two
+    /// requests another client could interleave. Everything recorded about the process travels with
+    /// it (daemon linkage, args, placement). The source desktop's foreground hands over as a removal
+    /// would. Returns the desktop it came from, or null when the process or the target is unknown;
+    /// moving onto the desktop it is already on is a no-op that still answers its desktop.
+    /// </summary>
+    public string? MoveProcess(string processId, string toDesktopId)
+    {
+        lock (_lock)
+        {
+            Load();
+            var target = _desktops.FirstOrDefault(d => d.Id == toDesktopId);
+            if (target is null) return null;
+            var source = _desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
+            if (source is null) return null;
+            if (source.Id == target.Id) return source.Id;
+
+            var before = CaptureLocked();
+            var moving = source.Processes.First(p => p.Id == processId);
+            source.Processes.RemoveAll(p => p.Id == processId);
+            if (source.ForegroundProcessId == processId)
+                source.ForegroundProcessId = source.Processes.Count > 0 ? source.Processes[0].Id : null;
+            target.Processes.Add(moving with { DesktopId = target.Id, IsForeground = false });
+            target.ForegroundProcessId ??= moving.Id;
+            try
+            {
+                PersistLocked();
+            }
+            catch
+            {
+                RestoreLocked(before);
+                throw;
+            }
+            return source.Id;
+        }
+    }
+
+    /// <summary>
+    /// Sets where a process is shown (pane or drawer) and its pinned size. Null
+    /// <paramref name="size"/> / <paramref name="pinned"/> keep what was recorded. Returns the
+    /// process's desktop, or null when the process is unknown.
+    /// </summary>
+    public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null)
+    {
+        lock (_lock)
+        {
+            Load();
+            foreach (var d in _desktops)
+            {
+                var idx = d.Processes.FindIndex(p => p.Id == processId);
+                if (idx < 0) continue;
+                var p = d.Processes[idx];
+                var prior = p.Placement ?? new ProcessPlacement(ProcessPlacement.Pane);
+                var next = new ProcessPlacement(
+                    ProcessPlacement.IsKnownKind(kind) ? kind! : prior.Kind,
+                    size ?? prior.Size,
+                    pinned ?? prior.Pinned);
+                if (next == p.Placement) return d.Id;
+                d.Processes[idx] = p with { Placement = next };
+                PersistLocked(d.Id);
+                return d.Id;
+            }
+            return null;
         }
     }
 
@@ -830,7 +900,7 @@ public sealed class LayoutService
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
-                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args));
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

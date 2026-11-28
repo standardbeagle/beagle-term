@@ -25,6 +25,7 @@ State is one of needs-input, working, idle, exited. Ids are the processId values
     beaglectl term kill <id>
     beaglectl term rename <id> "build"          # the tab's label; needs the window running
     beaglectl term split <id>                   # show it beside the foreground terminal (--off closes)
+    beaglectl desktop new fleet                 # a new tab, from any host (desktop list|move|dock|focus ...)
 
 To answer an interactive program: send or key, then `term wait --after-change`, then read. If a call is
 refused because another client holds the terminal, say so rather than forcing it.
@@ -77,5 +78,5 @@ Inside BeagleTerm, also:
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets and
+beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets and
 beagleterm-widgets.

@@ -1,0 +1,58 @@
+---
+name: beagleterm-desktops
+description: Make, rename, close, reopen and shut down BeagleTerm desktops (the window's tabs), move terminals between them, dock a terminal in the drawer, and bring a desktop or terminal forward, with beaglectl desktop or the desktop_* MCP tools, from any host's terminal. Use when organising work into tabs, giving a team of agents its own desktop, parking a terminal out of the way, or showing the user a desktop.
+---
+
+# BeagleTerm desktops
+
+A desktop is one of the window's tabs. Each belongs to the session server (daemon) of the host it
+was made on: this computer, a WSL distro, an SSH host. `beaglectl desktop` talks to the daemon of
+the host you run it on (or `--host wsl://distro` / `--host ssh://user@host`), so it works from any
+BeagleTerm terminal, and every open window shows the change at once.
+
+## See them
+
+    beaglectl desktop list               # this host's desktops and their terminals (JSON)
+
+`desktops` are this host's. `elsewhere` lists other hosts' desktops with their `owner`, as the open
+window last reported them; it is empty while no window is open.
+
+## Make and change them
+
+    beaglectl desktop new fleet                 # a new desktop on this host; a tab appears
+    beaglectl desktop rename fleet "Fleet 2"
+    beaglectl desktop close fleet               # the tab goes; its terminals keep running
+    beaglectl desktop attach fleet              # bring a closed desktop back as a tab
+    beaglectl desktop shutdown fleet            # end it and everything in it (cannot be undone)
+
+A `<desktop>` is its id, its name (any case) or an id prefix of four or more characters. Two matches
+are an error: use the id.
+
+## Arrange terminals
+
+    beaglectl desktop move <process> fleet      # move a terminal to another desktop
+    beaglectl desktop dock <process>            # into the desktop's drawer (--size N, 1-100)
+    beaglectl desktop undock <process>          # back as a pane
+    beaglectl desktop pin <process>             # keep its size fixed (--off to stop)
+    beaglectl desktop split <process> --beside <other> [--down]   # show it beside another (--off closes)
+    beaglectl desktop focus fleet               # or a process: bring it forward
+
+A `<process>` is the `processId` from `beaglectl term list`, the desktop's own process id, a name or
+a prefix. `$BEAGLE_PROCESS_ID` is the terminal you are in.
+
+## Other hosts' desktops
+
+An edit of a desktop another host owns (a desktop on the Windows machine, from a terminal on an SSH
+host) goes through the open BeagleTerm window, which reaches every host. With no window open it
+fails and names the owner: run it there, or open the window. `shutdown` is never passed on.
+
+`focus` and `split` need the window. `focus` switches tab only if the window already has the
+keyboard; otherwise the tab is marked for attention, so a script never steals focus from the user.
+
+## MCP tools
+
+`desktop_list`, `desktop_new`, `desktop_rename`, `desktop_close`, `desktop_attach`,
+`desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane), `desktop_pin`,
+`desktop_focus` and `desktop_split` take the same references and an optional `host`.
+
+Exit status: 0 done, 125 nothing matched, 1 refused (the message says why).

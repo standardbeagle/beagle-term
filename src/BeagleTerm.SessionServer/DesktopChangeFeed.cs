@@ -1,0 +1,144 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// The <c>desktop.changed</c> stream: one monotonic revision per daemon process and a bounded,
+/// ordered queue to every subscribed client. Every successful <c>desktop.*</c> write publishes the
+/// RESULTING rows, never a patch, so applying a change twice is harmless and a client that misses
+/// one (a full queue, a reconnect) notices the revision gap and lists again. Nothing is buffered for
+/// a client that is not subscribed: a gap costs one <c>desktop.list</c>.
+///
+/// <para>
+/// Subscribers are of two kinds. Every subscriber gets <c>desktop.changed</c>. A subscriber that
+/// said it is a <b>window</b> (the GUI's bridge) also gets the requests only a window can act on —
+/// <c>desktop.focusRequested</c>, <c>desktop.splitRequested</c>, <c>desktop.forwardRequested</c> —
+/// and its presence is how the daemon knows whether "no BeagleTerm window is attached".
+/// </para>
+///
+/// <para>
+/// Writes to a client go through one drain task per subscriber, so the order a client sees is the
+/// order revisions were minted, and a slow client never stalls the <c>desktop:layout</c> chain: its
+/// queue fills, further changes are dropped for it, and its next change after the drop shows a gap.
+/// </para>
+/// </summary>
+internal sealed class DesktopChangeFeed
+{
+    internal const int MaxSubscribers = 64;
+    internal const int QueuePerSubscriber = 256;
+
+    private sealed class Subscriber(string clientId, bool window, Func<string, Task> write)
+    {
+        public string ClientId { get; } = clientId;
+        public bool Window { get; } = window;
+        public long Order { get; init; }
+        public Channel<string> Queue { get; } = Channel.CreateBounded<string>(
+            new BoundedChannelOptions(QueuePerSubscriber)
+            {
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.DropWrite,
+            });
+        public Func<string, Task> Write { get; } = write;
+    }
+
+    private readonly ConcurrentDictionary<string, Subscriber> _subscribers = new(StringComparer.Ordinal);
+    private long _rev;
+    private long _order;
+
+    /// <summary>The last revision published (0 before the first write).</summary>
+    public long Rev => Interlocked.Read(ref _rev);
+
+    /// <summary>True when at least one window is subscribed.</summary>
+    public bool HasWindow => _subscribers.Values.Any(s => s.Window);
+
+    /// <summary>
+    /// Subscribes (or re-subscribes, replacing the earlier entry) a client. Returns false when the
+    /// subscriber cap is reached. <paramref name="write"/> writes one framed line to the client; it
+    /// is only ever called from this subscriber's drain task, one line at a time.
+    /// </summary>
+    public bool Subscribe(string clientId, bool window, Func<string, Task> write)
+    {
+        if (!_subscribers.ContainsKey(clientId) && _subscribers.Count >= MaxSubscribers) return false;
+        var sub = new Subscriber(clientId, window, write) { Order = Interlocked.Increment(ref _order) };
+        if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Writer.TryComplete();
+        _subscribers[clientId] = sub;
+        _ = DrainAsync(sub);
+        return true;
+    }
+
+    public void Unsubscribe(string clientId)
+    {
+        if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Writer.TryComplete();
+    }
+
+    public bool IsWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.Window;
+
+    /// <summary>
+    /// Mints the next revision and queues <c>desktop.changed</c> to every subscriber. The payload is
+    /// <c>{daemonInstanceId, rev, origin:{clientId, requestId}, op, …fields}</c>. Called on the
+    /// <c>desktop:layout</c> chain, which is what makes the revision order the write order.
+    /// </summary>
+    public long Publish(string op, string? originClientId, string? originRequestId,
+        IReadOnlyDictionary<string, object?> fields)
+    {
+        var rev = Interlocked.Increment(ref _rev);
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["daemonInstanceId"] = SessionServer.InstanceId,
+            ["rev"] = rev,
+            ["origin"] = new { clientId = originClientId, requestId = originRequestId },
+            ["op"] = op,
+        };
+        foreach (var (k, v) in fields) payload[k] = v;
+        var line = JsonRpcProtocol.SerializeNotification("desktop.changed", payload);
+        foreach (var sub in _subscribers.Values)
+            sub.Queue.Writer.TryWrite(line); // full → dropped; the client sees the gap and re-lists
+        return rev;
+    }
+
+    /// <summary>
+    /// Queues a window-only notification to every window. Returns how many windows it was queued to;
+    /// 0 is the caller's "no BeagleTerm window is attached".
+    /// </summary>
+    public int NotifyWindows(string method, object payload)
+    {
+        string? line = null;
+        var delivered = 0;
+        foreach (var sub in _subscribers.Values)
+        {
+            if (!sub.Window) continue;
+            line ??= JsonRpcProtocol.SerializeNotification(method, payload);
+            if (sub.Queue.Writer.TryWrite(line)) delivered++;
+        }
+        return delivered;
+    }
+
+    /// <summary>
+    /// Queues a window-only notification to ONE window — the most recently subscribed, which is the
+    /// window most recently opened. For a request that must be performed once (a forwarded edit),
+    /// never by every window. Returns that window's client id, or null when none took it.
+    /// </summary>
+    public string? NotifyOneWindow(string method, object payload)
+    {
+        var line = JsonRpcProtocol.SerializeNotification(method, payload);
+        foreach (var sub in _subscribers.Values.Where(s => s.Window).OrderByDescending(s => s.Order))
+            if (sub.Queue.Writer.TryWrite(line)) return sub.ClientId;
+        return null;
+    }
+
+    private static async Task DrainAsync(Subscriber sub)
+    {
+        try
+        {
+            await foreach (var line in sub.Queue.Reader.ReadAllAsync().ConfigureAwait(false))
+                await sub.Write(line).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // A client that cannot be written to is going away; its cleanup unsubscribes it.
+            ServerLog.Log($"desktop.changed delivery to {sub.ClientId} stopped: {ex.GetType().Name}");
+        }
+    }
+}

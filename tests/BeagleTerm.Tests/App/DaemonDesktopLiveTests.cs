@@ -1,0 +1,261 @@
+using System.Text.Json;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// The window's end of desktop.changed: every bridge the backend reaches is subscribed as a
+/// window, what a daemon announces reaches the frontend with its host, the frontend's request id
+/// travels as the daemon's origin, and an edit a CLI on another host could not make itself is
+/// performed on the host that owns the desktop.
+/// </summary>
+public sealed class DaemonDesktopLiveTests
+{
+    private static JsonElement J(string raw) => JsonDocument.Parse(raw).RootElement.Clone();
+
+    private sealed class FakeDaemon(string clientId) : ISessionBridge
+    {
+        private readonly object _gate = new();
+        private readonly List<(string Method, JsonElement Args)> _calls = [];
+        public string Host => "fake";
+        public string? ClientId => clientId;
+        public string DesktopsJson { get; set; } = "[]";
+        public int Subscribers => _notification?.GetInvocationList().Length ?? 0;
+        private EventHandler<WorkspaceNotificationEventArgs>? _notification;
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived
+        {
+            add => _notification += value;
+            remove => _notification -= value;
+        }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public List<(string Method, JsonElement Args)> Calls { get { lock (_gate) return [.. _calls]; } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            lock (_gate) _calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+            var result = method switch
+            {
+                "desktop.list" => J($$"""{"daemonInstanceId":"d","rev":0,"desktops":{{DesktopsJson}}}"""),
+                "desktop.subscribe" => J("""{"daemonInstanceId":"d","rev":7}"""),
+                _ => J("""{"ok":true}"""),
+            };
+            return Task.FromResult(new JsonRpcResponse(1, result, null));
+        }
+
+        public void Raise(string method, string json) =>
+            _notification?.Invoke(this, new WorkspaceNotificationEventArgs(method, J(json)));
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private static string Desktop(string id, string processId = "p1", string daemonProcessId = "proc-1") =>
+        $$"""{"id":"{{id}}","name":"{{id}}","sortOrder":0,"isActive":false,"createdAt":"2026-10-23T00:00:00Z","processes":[{"id":"{{processId}}","name":"shell","type":"pty","state":"running","isForeground":false,"sortOrder":0,"daemonProcessId":"{{daemonProcessId}}"}]}""";
+
+    private sealed class Sent
+    {
+        private readonly object _gate = new();
+        private readonly List<(string Type, JsonElement Payload)> _items = [];
+        public void Add(string type, object payload)
+        {
+            lock (_gate) _items.Add((type, JsonSerializer.SerializeToElement(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+        }
+        public List<(string Type, JsonElement Payload)> Items { get { lock (_gate) return [.. _items]; } }
+    }
+
+    private static (DaemonDesktopBackend Backend, FakeDaemon Local, FakeDaemon Remote, Sent Sent) Make()
+    {
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote");
+        var sent = new Sent();
+        var backend = new DaemonDesktopBackend(
+            (host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: sent.Add);
+        return (backend, local, remote, sent);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
+    public async Task EveryBridgeReached_IsSubscribedAsAWindow_Once()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        await Until(() => local.Calls.Any(c => c.Method == "desktop.subscribe") && remote.Calls.Any(c => c.Method == "desktop.subscribe"));
+        var sub = Assert.Single(remote.Calls, c => c.Method == "desktop.subscribe");
+        Assert.True(sub.Args.GetProperty("window").GetBoolean());
+        Assert.Equal(1, remote.Subscribers);
+    }
+
+    [Fact]
+    public async Task ADaemonsChange_ReachesTheFrontend_WithItsHost_AndTeachesTheRouting()
+    {
+        var (backend, local, remote, sent) = Make();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        // A CLI on buildhost2 created a desktop there.
+        remote.Raise("desktop.changed", $$"""{"daemonInstanceId":"d","rev":8,"origin":{"clientId":"cli-1","requestId":null},"op":"create","desktopId":"fleet","desktops":[{{Desktop("fleet")}}]}""");
+
+        var changed = Assert.Single(sent.Items, s => s.Type == "desktop:changed").Payload;
+        Assert.Equal("workspace://me@buildhost2:22", changed.GetProperty("host").GetString());
+        Assert.Equal(8, changed.GetProperty("rev").GetInt64());
+        Assert.False(changed.GetProperty("self").GetBoolean());
+
+        // An edit of it from this window now goes to buildhost2, not to this computer's daemon.
+        await backend.RenameAsync("fleet", "x");
+        Assert.Contains(remote.Calls, c => c.Method == "desktop.rename");
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.rename");
+    }
+
+    [Fact]
+    public async Task AnEchoOfThisBackendsOwnEdit_IsMarkedSelf()
+    {
+        var (backend, local, _, sent) = Make();
+        await backend.GetLayoutAsync(null);
+        local.Raise("desktop.changed", """{"daemonInstanceId":"d","rev":9,"origin":{"clientId":"gui-local","requestId":"c-1"},"op":"rename","desktops":[]}""");
+        Assert.True(Assert.Single(sent.Items, s => s.Type == "desktop:changed").Payload.GetProperty("self").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TheFrontendsRequestId_TravelsAsTheDaemonsOrigin()
+    {
+        var (backend, local, _, _) = Make();
+        DesktopOrigin.RequestId.Value = "corr-42";
+        try { await backend.RenameAsync("d1", "x"); }
+        finally { DesktopOrigin.RequestId.Value = null; }
+
+        var rename = Assert.Single(local.Calls, c => c.Method == "desktop.rename").Args;
+        Assert.Equal("corr-42", rename.GetProperty("originRequestId").GetString());
+        Assert.Equal("x", rename.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task FocusAndSplitRequests_AreRelayed_ToTheFrontend()
+    {
+        var (backend, _, remote, sent) = Make();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        remote.Raise("desktop.focusRequested", """{"desktop":"fleet"}""");
+        remote.Raise("desktop.splitRequested", """{"process":"proc-1","dir":"right"}""");
+
+        Assert.Equal("fleet", Assert.Single(sent.Items, s => s.Type == "desktop:focusRequested").Payload.GetProperty("desktop").GetString());
+        Assert.Equal("proc-1", Assert.Single(sent.Items, s => s.Type == "desktop:splitRequested").Payload.GetProperty("process").GetString());
+    }
+
+    [Fact]
+    public async Task AForwardedDock_IsPerformedOnTheHostThatOwnsTheDesktop()
+    {
+        var (backend, local, remote, _) = Make();
+        // This computer's daemon owns the desktop; the terminal on it runs on buildhost2 as proc-9.
+        local.DesktopsJson = $"[{Desktop("main", processId: "tile-1", daemonProcessId: "proc-9")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("desktop.forwardRequested", """{"forwardId":"f1","method":"desktop.setPlacement","process":"proc-9","params":{"placement":"drawer"}}""");
+
+        await Until(() => remote.Calls.Any(c => c.Method == "desktop.forwardResult"));
+        var placement = Assert.Single(local.Calls, c => c.Method == "desktop.setPlacement").Args;
+        Assert.Equal("tile-1", placement.GetProperty("processId").GetString());
+        Assert.Equal("drawer", placement.GetProperty("placement").GetString());
+        var answer = remote.Calls.Single(c => c.Method == "desktop.forwardResult").Args;
+        Assert.Equal("f1", answer.GetProperty("forwardId").GetString());
+        Assert.True(answer.GetProperty("ok").GetBoolean());
+        Assert.Contains(Environment.MachineName, answer.GetProperty("owner").GetString());
+    }
+
+    [Fact]
+    public async Task AForwardNamingNothingKnown_IsAnsweredNotFound_AndAnAmbiguousNameAmbiguous()
+    {
+        var (backend, local, remote, _) = Make();
+        local.DesktopsJson = $"[{Desktop("aaaa-1")},{Desktop("aaaa-2", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("desktop.forwardRequested", """{"forwardId":"f1","method":"desktop.rename","desktop":"nope","params":{"name":"x"}}""");
+        remote.Raise("desktop.forwardRequested", """{"forwardId":"f2","method":"desktop.rename","desktop":"aaaa","params":{"name":"x"}}""");
+        await Until(() => remote.Calls.Count(c => c.Method == "desktop.forwardResult") == 2);
+
+        var answers = remote.Calls.Where(c => c.Method == "desktop.forwardResult")
+            .ToDictionary(c => c.Args.GetProperty("forwardId").GetString()!, c => c.Args);
+        Assert.Equal("not-found", answers["f1"].GetProperty("reason").GetString());
+        Assert.Equal("ambiguous", answers["f2"].GetProperty("reason").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.rename");
+    }
+
+    [Fact]
+    public async Task AMoveBetweenDesktopsOfDifferentOwners_AddsOnTheNewOwnerBeforeForgettingOnTheOld()
+    {
+        var (backend, local, remote, _) = Make();
+        local.DesktopsJson = $"[{Desktop("here", "p1", "proc-1")}]";
+        remote.DesktopsJson = $"[{Desktop("there", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        await backend.MoveProcessAsync("p1", "there");
+
+        var add = Assert.Single(remote.Calls, c => c.Method == "desktop.addProcess").Args;
+        Assert.Equal("p1", add.GetProperty("process").GetProperty("id").GetString());
+        Assert.Equal("proc-1", add.GetProperty("process").GetProperty("daemonProcessId").GetString());
+        Assert.Contains(local.Calls, c => c.Method == "desktop.removeProcess");
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.moveProcess");
+    }
+
+    [Fact]
+    public async Task AMoveWithinOneOwner_IsOneMoveProcessCall()
+    {
+        var (backend, local, _, _) = Make();
+        local.DesktopsJson = $"[{Desktop("a", "p1")},{Desktop("b", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+
+        await backend.MoveProcessAsync("p1", "b");
+
+        Assert.Single(local.Calls, c => c.Method == "desktop.moveProcess");
+        Assert.DoesNotContain(local.Calls, c => c.Method is "desktop.addProcess" or "desktop.removeProcess");
+    }
+
+    [Fact]
+    public async Task TheDirectory_ToldToEachDaemon_ListsOnlyTheOtherHostsDesktops()
+    {
+        var (backend, local, remote, _) = Make();
+        local.DesktopsJson = $"[{Desktop("here")}]";
+        remote.DesktopsJson = $"[{Desktop("there", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        var toRemote = backend.DirectoryFor("workspace://me@buildhost2:22");
+        var json = JsonSerializer.SerializeToElement(toRemote);
+        var entry = Assert.Single(json.EnumerateArray());
+        Assert.Equal("here", entry.GetProperty("id").GetString());
+        Assert.Contains(Environment.MachineName, entry.GetProperty("owner").GetString());
+
+        await Until(() => remote.Calls.Any(c => c.Method == "desktop.directory"));
+    }
+
+    [Fact]
+    public async Task Dispose_DropsEveryBridgeSubscription()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        Assert.Equal(1, local.Subscribers);
+
+        backend.Dispose();
+
+        Assert.Equal(0, local.Subscribers);
+        Assert.Equal(0, remote.Subscribers);
+    }
+}

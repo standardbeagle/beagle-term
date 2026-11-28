@@ -635,8 +635,8 @@ function createDesktopStore() {
     findProcessBySessionId,
     findProcessBySessionManagerId,
     // Lazy: `restore` is built below, after the sub-stores that need `ctx` first.
-    renderReattachedDesktop: (id, reattached) => {
-      restore.renderRestoredLayout({ desktops: reattached }, { only: id });
+    renderReattachedDesktop: (id, reattached, opts) => {
+      restore.renderRestoredLayout({ desktops: reattached }, { only: id, activate: opts?.activate });
       // A tab again (when it rendered): its processes are found among the tabs from now on.
       if (desktops.some((d) => d.id === id)) membership.forgetDetached(id);
     }
@@ -1791,6 +1791,65 @@ function createDesktopStore() {
      */
     attachOwnedDesktop(id: string, records: unknown[]) {
       ctx.renderReattachedDesktop(id, records as any[]);
+    },
+    /**
+     * Changes ANOTHER client made (a CLI on some host, another window), announced by the daemon
+     * as desktop.changed and applied here by desktop-sync.ts. None of these sends anything: the
+     * daemon already holds the change, and sending it back would echo it.
+     */
+    remote: {
+      rename(id: string, name: string) {
+        flushSync(() => updateDesktop(id, (d) => (d.name === name ? d : { ...d, name })));
+      },
+      /** Opens a daemon's desktop as a tab, without activating it. */
+      open(id: string, records: unknown[]) {
+        ctx.renderReattachedDesktop(id, records as any[], { activate: false });
+      },
+      /** A tab closed (or ended) elsewhere stops being a tab here; its sessions are not touched. */
+      dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number } | null) {
+        const idx = desktops.findIndex((d) => d.id === id);
+        flushSync(() => {
+          if (idx !== -1) {
+            const updated = desktops.filter((d) => d.id !== id);
+            // Never left on a desktop that is not a tab; an empty window keeps the closed one
+            // until the daemon's replacement arrives (desktop.changed carries it as a row).
+            if (updated.length > 0) {
+              if (activeDesktopId === id) activeDesktopId = updated[Math.min(idx, updated.length - 1)].id;
+              desktops = updated;
+            }
+          }
+          const others = detachedDesktops.filter((d) => d.id !== id);
+          detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
+        });
+      },
+      /** A process moved to another desktop: the same process (same session), another tab. */
+      relocateProcess(processId: string, toDesktopId: string): boolean {
+        const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
+        const to = desktops.find((d) => d.id === toDesktopId);
+        if (!from || !to || from.id === to.id) return false;
+        const moving = from.processes.find((p) => p.id === processId)!;
+        flushSync(() => {
+          desktops = desktops.map((d) => {
+            if (d.id === from.id) {
+              const processes = d.processes.filter((p) => p.id !== processId);
+              const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes) : d.foregroundProcessId;
+              const split = d.splitProcessId === processId ? null : d.splitProcessId;
+              return { ...d, processes, foregroundProcessId: fg, splitProcessId: split };
+            }
+            if (d.id === to.id) {
+              return { ...d, processes: [...d.processes, moving], foregroundProcessId: d.foregroundProcessId ?? moving.id };
+            }
+            return d;
+          });
+        });
+        return true;
+      },
+      /** Brings a desktop (and one of its processes) forward. The caller decides whether it may. */
+      focus(desktopId: string, processId?: string) {
+        if (!desktops.some((d) => d.id === desktopId)) return;
+        core.setActiveDesktop(desktopId);
+        if (processId) proc.foregroundProcess(desktopId, processId);
+      }
     },
     /** Ends the live inline PTY a block holds (kill + forget its record). */
     endInlinePty: (executionId: string) => exec.endInlinePty(executionId),

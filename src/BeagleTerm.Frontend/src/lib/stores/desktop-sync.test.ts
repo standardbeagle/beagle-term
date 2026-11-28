@@ -1,0 +1,179 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * desktop.changed applied live: another client's edits reach this window, this window's own
+ * edits are not applied twice, a revision gap re-lists the host, and a focus request switches tab
+ * only when the window has focus.
+ */
+
+vi.mock('./desktop.svelte', () => ({ desktopStore: { remote: {} } }));
+vi.mock('./dock.svelte', () => ({ dockStore: { applyPlacement: vi.fn() } }));
+vi.mock('./attention.svelte', () => ({ attentionStore: { request: vi.fn() } }));
+vi.mock('./messages', () => ({ on: vi.fn(() => () => {}), send: vi.fn(), discardQueued: vi.fn(), onConnectionChange: vi.fn(() => () => {}) }));
+vi.mock('./rpc', () => ({ tryRequest: vi.fn(() => Promise.resolve({ ok: true, value: {} })) }));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+import { createDesktopSync, type DesktopChanged, type DesktopSyncDeps } from './desktop-sync';
+import { sendLayoutCommand, resetOwnEdits } from './layout-commands';
+import { tryRequest } from './rpc';
+import type { Desktop } from '$lib/types/desktop';
+
+function desktop(id: string, name = id, processIds: string[] = []): Desktop {
+  return {
+    id, name, foregroundProcessId: processIds[0] ?? null, outputStream: [], createdAt: '',
+    processes: processIds.map((p) => ({ id: p, type: 'pty', name: p, state: 'running', startedAt: '' })) as any
+  };
+}
+
+function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } = {}) {
+  let tabs = [...initial];
+  const calls = {
+    open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
+    focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][]
+  };
+  const deps: DesktopSyncDeps = {
+    desktops: () => tabs,
+    activeDesktopId: () => tabs[0]?.id ?? null,
+    windowHasFocus: () => opts.focused ?? true,
+    remote: {
+      rename: (id: string, name: string) => { calls.rename.push([id, name]); tabs = tabs.map((d) => (d.id === id ? { ...d, name } : d)); },
+      open: (id: string) => { calls.open.push(id); tabs = [...tabs, desktop(id)]; },
+      dropTab: (id: string) => { calls.drop.push(id); tabs = tabs.filter((d) => d.id !== id); },
+      relocateProcess: (pid: string, to: string) => {
+        if (!tabs.some((d) => d.id === to)) return false;
+        calls.relocate.push([pid, to]);
+        return true;
+      },
+      focus: (id: string) => { calls.focus.push(id); }
+    } as any,
+    applyPlacement: (d, p, k) => { calls.placement.push([d, p, k]); },
+    light: (id) => { calls.light.push(id); },
+    list: async () => { calls.list += 1; return opts.listing ?? []; },
+    split: () => undefined
+  };
+  return { sync: createDesktopSync(deps), calls, tabs: () => tabs };
+}
+
+const change = (rev: number, extra: Partial<DesktopChanged>): DesktopChanged => ({
+  host: null, daemonInstanceId: 'd1', rev, origin: { clientId: 'cli', requestId: null }, self: false, ...extra
+});
+
+beforeEach(() => {
+  resetOwnEdits();
+  vi.mocked(tryRequest).mockClear();
+});
+
+describe('desktop-sync', () => {
+  it('opens a desktop another client created, without activating it, and lights its tab', async () => {
+    const row = { id: 'fleet', name: 'fleet', processes: [] };
+    const { sync, calls } = make([desktop('main')], { listing: [row] });
+    await sync.onChanged(change(1, { op: 'create', desktops: [row] }));
+    expect(calls.open).toEqual(['fleet']);
+    expect(calls.light).toEqual(['fleet']);
+    expect(calls.focus).toEqual([]);
+  });
+
+  it('applies another client\'s rename', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [{ id: 'main', name: 'Work' }] }));
+    expect(calls.rename).toEqual([['main', 'Work']]);
+  });
+
+  it('does not apply this window\'s own edit a second time', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    sendLayoutCommand('desktop:rename', { id: 'main', name: 'Mine' });
+    const sent = vi.mocked(tryRequest).mock.calls[0][1] as { originRequestId: string };
+    await sync.onChanged(change(1, {
+      op: 'rename', self: true, origin: { clientId: 'gui', requestId: sent.originRequestId },
+      desktops: [{ id: 'main', name: 'Mine' }]
+    }));
+    expect(calls.rename).toEqual([]);
+  });
+
+  it('treats an echo made through this backend with no request id as its own', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', self: true, desktops: [{ id: 'main', name: 'X' }] }));
+    expect(calls.rename).toEqual([]);
+  });
+
+  it('applies a forwarded edit (this backend made it, a CLI asked for it)', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    await sync.onChanged(change(1, {
+      op: 'rename', self: true, origin: { clientId: 'gui', requestId: 'forward:abc' }, desktops: [{ id: 'main', name: 'Y' }]
+    }));
+    expect(calls.rename).toEqual([['main', 'Y']]);
+  });
+
+  it('re-lists the host on a revision gap instead of applying the change', async () => {
+    const { sync, calls } = make([desktop('main')], { listing: [{ id: 'main', name: 'Fresh' }] });
+    await sync.onChanged(change(1, { op: 'rename', desktops: [{ id: 'main', name: 'A' }] }));
+    await sync.onChanged(change(5, { op: 'rename', desktops: [{ id: 'main', name: 'B' }] }));
+    expect(calls.list).toBe(1);
+    expect(calls.rename.at(-1)).toEqual(['main', 'Fresh']);
+    // In sequence again from the new baseline.
+    await sync.onChanged(change(6, { op: 'rename', desktops: [{ id: 'main', name: 'C' }] }));
+    expect(calls.list).toBe(1);
+    expect(calls.rename.at(-1)).toEqual(['main', 'C']);
+  });
+
+  it('re-lists when the daemon restarted (a new instance)', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    await sync.onChanged(change(3, { op: 'rename', desktops: [] }));
+    await sync.onChanged({ ...change(1, { op: 'rename', desktops: [] }), daemonInstanceId: 'd2' });
+    expect(calls.list).toBe(1);
+  });
+
+  it('keeps revisions per host', async () => {
+    const { sync, calls } = make([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [] }));
+    await sync.onChanged({ ...change(40, { op: 'rename', desktops: [] }), host: 'ssh://buildhost2', daemonInstanceId: 'b' });
+    await sync.onChanged(change(2, { op: 'rename', desktops: [] }));
+    expect(calls.list).toBe(0);
+  });
+
+  it('a desktop closed elsewhere stops being a tab; one shut down is forgotten', async () => {
+    const { sync, calls } = make([desktop('a'), desktop('b')]);
+    await sync.onChanged(change(1, { op: 'detach', desktops: [{ id: 'a', name: 'a', detachedAt: '2026-11-28T00:00:00Z' }] }));
+    await sync.onChanged(change(2, { op: 'shutdown', removed: ['b'] }));
+    expect(calls.drop).toEqual(['a', 'b']);
+  });
+
+  it('moves a process between two tabs in place', async () => {
+    const { sync, calls } = make([desktop('a', 'a', ['p1']), desktop('b')]);
+    await sync.onChanged(change(1, { op: 'moveProcess', processId: 'p1', desktopId: 'b', fromDesktopId: 'a', desktops: [] }));
+    expect(calls.relocate).toEqual([['p1', 'b']]);
+    expect(calls.list).toBe(0);
+  });
+
+  it('applies the placements the rows carry (dock from a CLI)', async () => {
+    const { sync, calls } = make([desktop('a', 'a', ['p1'])]);
+    await sync.onChanged(change(1, {
+      op: 'setPlacement', processId: 'p1', desktops: [{ id: 'a', name: 'a', processes: [{ id: 'p1', placement: { kind: 'drawer' } }] }]
+    }));
+    expect(calls.placement).toEqual([['a', 'p1', 'drawer']]);
+  });
+
+  it('focus switches tab only when the window has focus; otherwise it lights the tab', () => {
+    const focused = make([desktop('main'), desktop('fleet', 'Fleet')], { focused: true });
+    focused.sync.onFocusRequested({ desktop: 'fleet' });
+    expect(focused.calls.focus).toEqual(['fleet']);
+    expect(focused.calls.light).toEqual([]);
+
+    const away = make([desktop('main'), desktop('fleet', 'Fleet')], { focused: false });
+    away.sync.onFocusRequested({ desktop: 'FLEET' });
+    expect(away.calls.focus).toEqual([]);
+    expect(away.calls.light).toEqual(['fleet']);
+  });
+
+  it('a resubscription after missed changes re-lists; the first one does not', () => {
+    const { sync, calls } = make([desktop('main')]);
+    sync.onSubscribed({ host: null, daemonInstanceId: 'd1', rev: 4 });
+    expect(calls.list).toBe(0);
+    sync.onSubscribed({ host: null, daemonInstanceId: 'd1', rev: 9 });
+    expect(calls.list).toBe(1);
+  });
+});

@@ -118,6 +118,26 @@ public sealed record DesktopProcess
     /// existed); restore then falls back to the command alone.
     /// </summary>
     public IReadOnlyList<string>? Args { get; init; }
+
+    /// <summary>
+    /// Where the process is shown on its desktop — a pane, or the drawer (the dock) — and a pinned
+    /// pane size. Null means "never set": a pane, which is what every process was before placement
+    /// moved out of the GUI's <c>dock.docked</c> preference and into the desktop that owns it, so a
+    /// CLI on any host can dock and undock.
+    /// </summary>
+    public ProcessPlacement? Placement { get; init; }
+}
+
+/// <summary>
+/// A process's place on its desktop. <see cref="Kind"/> is <c>pane</c> or <c>drawer</c>;
+/// <see cref="Size"/> is a pinned pane size in percent (1-100) and only means something with
+/// <see cref="Pinned"/>.
+/// </summary>
+public sealed record ProcessPlacement(string Kind, int? Size = null, bool Pinned = false)
+{
+    public const string Pane = "pane";
+    public const string Drawer = "drawer";
+    public static bool IsKnownKind(string? kind) => kind is Pane or Drawer;
 }
 
 /// <summary>

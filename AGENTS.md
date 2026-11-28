@@ -576,8 +576,10 @@ under that daemon has a dead Ctrl+C.
 
 **A restart is not an exit, and the difference has to be provable.** The daemon holds every live
 thing in memory (`_sessions`, `_sessionManagers`, `_reattachIndex`); what survives is the SQLite
-record of which desktop held which session (`~/.config/beagleterm/sessions.db`, owned by the GUI's
-`LayoutService`). Restore therefore reads records with nothing behind them, and a recorded session
+record of which desktop held which session (`desktops.db` in the daemon's data directory, owned by
+that daemon's `LayoutService` through `DesktopRpcHandler` — desktops belong to the host that runs
+them; the GUI relays to each host's daemon through `DaemonDesktopBackend` and no longer keeps them
+in its own `sessions.db`). Restore therefore reads records with nothing behind them, and a recorded session
 missing from the live list means one of two opposite things: it exited while the GUI was away
 (forget it, or dead tiles accumulate), or the daemon that owned it is gone (keep it, and say so).
 `SessionServer.InstanceId` — a fresh GUID per daemon process, returned by `health` and `sm.connect`
@@ -745,6 +747,17 @@ under the transport's existing bootstrap policy.
 leaves rows behind by design, so a row-count test would hand the user an empty window with their
 desktops sitting invisibly in the database. The active desktop is likewise never allowed to land on
 a detached one, which would be active-but-not-visible.
+
+**Every desktop write is announced, and a window applies only what others did.** The daemon publishes
+each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision minted inside the
+`desktop:layout` chain, the op, the origin, the full resulting rows) to clients that sent
+`desktop.subscribe`. `DaemonDesktopBackend` subscribes each bridge as a window and relays
+`desktop:changed`; `desktop-sync.ts` applies it, skips its own echoes (the `originRequestId`
+`sendLayoutCommand` mints), and re-lists a host on a revision gap or a new daemon instance. This is
+what makes `beaglectl desktop` (any host, `tools/beaglectl/desktop.go`) show up in the window. An
+edit of another host's desktop is forwarded through ONE window (`desktop.forward`), never daemon to
+daemon; with no window it fails naming the owner. Dock placement is the daemon's too
+(`desktop.setPlacement`, `placement_json`); `dock.docked` is migrated once and kept.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
 inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also
