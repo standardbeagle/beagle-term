@@ -47,8 +47,16 @@ public interface IServerReplacementConfirmer
 /// </summary>
 /// <param name="LocalVersion">The build this GUI would have deployed.</param>
 /// <param name="RemoteVersion">The build the kept daemon runs, when known.</param>
-/// <param name="Answer">Why it was kept: <see cref="ServerReplacementAnswer.Declined"/> or <see cref="ServerReplacementAnswer.Unanswered"/>.</param>
-public sealed record OlderServerNotice(string? LocalVersion, string? RemoteVersion, ServerReplacementAnswer Answer);
+/// <param name="Answer">Why it was kept: <see cref="ServerReplacementAnswer.Declined"/> or <see cref="ServerReplacementAnswer.Unanswered"/>;
+/// <see cref="ServerReplacementAnswer.Approved"/> when the replacement was approved but the upgrade failed.</param>
+/// <param name="UpgradeFailure">
+/// Set when the server was kept because the UPGRADE failed (no room to stage it, a payload that did
+/// not unpack or did not run, a swap that was rolled back): a user-facing phrase built from fixed
+/// text and checked numbers (<c>StagedDeploy.Report.UserPhrase</c>), never host output. The
+/// previous server is running; replacing it later retries the upgrade.
+/// </param>
+public sealed record OlderServerNotice(
+    string? LocalVersion, string? RemoteVersion, ServerReplacementAnswer Answer, string? UpgradeFailure = null);
 
 /// <summary>Who decided a replace-the-server question, and what.</summary>
 public enum ServerReplacementAnswer

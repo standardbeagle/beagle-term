@@ -104,6 +104,30 @@ internal sealed class RemoteHostLayout
     /// </summary>
     public string ServerLogPath => $"$HOME/{ServerDirName}/{BeagleTermPaths.ServerLogFileName}";
 
+    /// <summary>
+    /// Where an upgrade unpacks and verifies the new payload (<see cref="StagedDeploy"/>): a SIBLING
+    /// of the install directory under <c>~</c>, so the swap is a rename on one filesystem, and named
+    /// for the deploy lock's token, so two deployers can never share one. Prefixed by
+    /// <see cref="ServerDirName"/> plus a dot, which no other instance's directory starts with
+    /// (<c>.beagle-term.</c> is not a prefix of <c>.beagle-term-dev.</c>).
+    /// </summary>
+    public string StagingDirName(string token) => $"{ServerDirName}.staging-{DeployLockOwner.Sanitize(token)}";
+
+    /// <summary>Where the swap moves the running install aside until the new one is in place.</summary>
+    public string PreviousDirName(string token) => $"{ServerDirName}.previous-{DeployLockOwner.Sanitize(token)}";
+
+    /// <summary>An SSH deploy's payload upload, beside (never inside) the install directory.</summary>
+    public string UploadFileName(string token) => $"{ServerDirName}.upload-{DeployLockOwner.Sanitize(token)}.tar.gz";
+
+    /// <summary>Shell globs (relative to <c>$HOME</c>, unquoted) for this instance's staging, previous and upload leftovers.</summary>
+    public string StagingDirGlob => $"{ServerDirName}.staging-*";
+
+    /// <inheritdoc cref="StagingDirGlob"/>
+    public string PreviousDirGlob => $"{ServerDirName}.previous-*";
+
+    /// <inheritdoc cref="StagingDirGlob"/>
+    public string UploadFileGlob => $"{ServerDirName}.upload-*.tar.gz";
+
     /// <summary>The daemon's captured startup output (a shell expression; use it double-quoted).</summary>
     public string DaemonLogPath => RemoteConnectionBase.DaemonLogPathFor(Instance);
 

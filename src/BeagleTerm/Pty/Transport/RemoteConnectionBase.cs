@@ -346,6 +346,22 @@ public abstract class RemoteConnectionBase : ISessionBridge
     public Utilities.OlderServerNotice? OlderServer { get; private set; }
 
     /// <summary>
+    /// An upgrade failed on the host and the PREVIOUS session server was kept (still serving, or
+    /// started again from the restored install — <see cref="StagedDeploy"/>). The connect goes on
+    /// and attaches to it; the manager reports it after <c>Connected</c> like any older server,
+    /// with the reason, and its Replace now retries the upgrade.
+    /// </summary>
+    /// <param name="localHash">The build that failed to install.</param>
+    /// <param name="userPhrase">A user-facing phrase (<see cref="StagedDeploy.Report.UserPhrase"/>), never host output.</param>
+    private protected void RecordFailedUpgrade(string? localHash, string userPhrase)
+    {
+        LogBridge($"Upgrade on {Host} failed ({userPhrase}); the previous session server " +
+                  $"({ShortHash(LastKnownRemoteVersion)}) was kept and the connect continues on it");
+        OlderServer = new Utilities.OlderServerNotice(
+            localHash, LastKnownRemoteVersion, Utilities.ServerReplacementAnswer.Approved, userPhrase);
+    }
+
+    /// <summary>
     /// What a bootstrap probe reports about the daemon on the host, reduced to what the deploy
     /// decision needs: the payload hash it was started from, whether its socket is attachable, and
     /// whether a session-server PROCESS is alive regardless of the socket.

@@ -328,7 +328,9 @@ internal sealed class EventBridge : IDisposable
                         connectionKey = e.ConnectionKey,
                         localVersion = e.Notice.LocalVersion,
                         remoteVersion = e.Notice.RemoteVersion,
-                        reason = e.Notice.Answer == ServerReplacementAnswer.Unanswered ? "unanswered" : "declined",
+                        reason = e.Notice.UpgradeFailure is not null ? "upgrade-failed"
+                            : e.Notice.Answer == ServerReplacementAnswer.Unanswered ? "unanswered" : "declined",
+                        detail = e.Notice.UpgradeFailure,
                     });
                 }
                 catch (Exception ex)

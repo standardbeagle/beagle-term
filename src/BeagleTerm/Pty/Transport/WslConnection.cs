@@ -416,31 +416,43 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     /// <summary>
     /// The distro reads the payload through its own <c>/mnt</c> view, so nothing is uploaded:
-    /// the shipped tar (or, in a dev tree, one built now) is extracted in place.
+    /// the shipped tar (or, in a dev tree, one built now) is staged beside the install and swapped
+    /// in (<see cref="DeployStagedAsync"/>).
     /// </summary>
     private protected override async Task DeployAndStartAsync(DeployStep step, CancellationToken ct)
     {
         var (server, decision) = (step.Server, step.Decision);
-        step.Progress?.Report(new ConnectionProgress(DeployStage,
-            decision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
+        if (!decision.NeedsDeploy)
+        {
+            step.Progress?.Report(new ConnectionProgress(DeployStage, "Starting session daemon..."));
+            if (decision.NeedsDaemonStart) await StartDaemonAsync(ct);
+            return;
+        }
+
+        step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
+        StagedDeploy.SweepLocalTempTars(LocalTempTarPrefix, m => DiagnosticLog.Log($"WSL deploy: {m}"));
 
         string? tarPath = null;
         try
         {
             // Found or built only now: whether a payload is needed at all is decided under the lock.
-            if (decision.NeedsDeploy)
+            tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(server.Rid, server.UseFd);
+            if (tarPath is null && server.EmbeddedDir is not null)
             {
-                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(server.Rid, server.UseFd);
-                if (tarPath is null && server.EmbeddedDir is not null)
-                {
-                    // Dev mode fallback: create tar at runtime
-                    tarPath = Path.Combine(Path.GetTempPath(), $"beagle-wsl-deploy-{Guid.NewGuid():N}.tar.gz");
-                    await Utilities.ServerDeployment.CreateTarGzAsync(server.EmbeddedDir, tarPath, ct);
-                }
+                // Dev mode fallback: create tar at runtime
+                tarPath = Path.Combine(Path.GetTempPath(), $"{LocalTempTarPrefix}{Guid.NewGuid():N}.tar.gz");
+                await Utilities.ServerDeployment.CreateTarGzAsync(server.EmbeddedDir, tarPath, ct);
             }
 
-            await DeployAndStartDaemonAsync(decision.NeedsDeploy, decision.NeedsDaemonStart,
-                tarPath, server.LocalHash, server.UseFd, ct);
+            if (tarPath is null)
+            {
+                // Nothing to deploy from (cannot happen while Evaluate requires an embedded dir);
+                // start what is there, as before.
+                if (decision.NeedsDaemonStart) await StartDaemonAsync(ct);
+                return;
+            }
+
+            await DeployStagedAsync(step, tarPath, ct);
         }
         finally
         {
@@ -448,12 +460,141 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
     }
 
+    /// <summary>The local temp tars a dev-tree connect builds; swept when a crash left one behind.</summary>
+    internal const string LocalTempTarPrefix = "beagle-wsl-deploy-";
+
     /// <summary>Removes a tar this connect created at runtime (dev-mode fallback), never a shipped one.</summary>
     private static void DeleteRuntimeTar(string? tarPath, string targetRid, bool useFd)
     {
         if (tarPath is null) return;
         if (Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd) is not null) return;
-        try { File.Delete(tarPath); } catch { /* best effort */ }
+        try { File.Delete(tarPath); }
+        catch (Exception ex) { DiagnosticLog.Log($"WSL deploy: could not remove the local payload {Path.GetFileName(tarPath)}: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// How long the stage-and-verify call may take: unpacking the payload beside the install, over
+    /// <c>/mnt</c>, and running its <c>--version</c> (capped at <see cref="StagedDeploy.VersionCheckSeconds"/>).
+    /// Nothing running is touched in it, so running out of time costs the upgrade, never the server.
+    /// </summary>
+    internal const int StageTimeoutMs = 60_000;
+
+    /// <summary>
+    /// The staged upgrade in WSL (<see cref="StagedDeploy"/>), as three calls: stage and verify
+    /// (sweep, space preflight, unpack, check — nothing running is touched), then the orphan kill
+    /// (<see cref="KillOrphanDaemonsScript"/>, in a call of its own so its pattern cannot match the
+    /// deploy shell), then the swap. The orphan kill ends EVERY daemon of this instance, the serving
+    /// one included, so it runs only once a verified payload is waiting. A failure before it keeps
+    /// the old daemon serving; a swap that was rolled back starts the restored install. Either way
+    /// the connect goes on against the previous server and reports the failed upgrade.
+    /// </summary>
+    private async Task DeployStagedAsync(DeployStep step, string tarPath, CancellationToken ct)
+    {
+        var server = step.Server;
+        var token = step.Lock.Token;
+        var layout = RemoteHostLayout.Current;
+        var unpacked = server.EmbeddedDir is not null ? StagedDeploy.MeasureUnpackedBytes(server.EmbeddedDir) : 0;
+
+        StagedDeploy.Report staged;
+        try
+        {
+            staged = StagedDeploy.Parse(await RunWslAsync(
+                BuildPrepareScript(token, tarPath, server.UseFd, server.LocalHash, StagedDeploy.RequiredKb(unpacked), _dotnetPath),
+                ct, StageTimeoutMs, "deploy"));
+        }
+        catch (Exception ex)
+        {
+            await CleanupHostAsync($"{StagedDeploy.PathsScript(layout, token)}; rm -rf \"$_ST\"", "the staging directory");
+            if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
+            DiagnosticLog.Log($"WSL deploy on {Host}: staging failed: {ex}");
+            if (!await TryKeepPreviousServerAsync(step, Failure("extract", ex.Message), ct)) throw;
+            return;
+        }
+        LogReport("stage", staged);
+        if (!staged.Staged)
+        {
+            await KeepPreviousServerAsync(step, staged.Failed ? staged : Failure("extract", "no report"), ct);
+            return;
+        }
+
+        // Before the swap, in a call of its own (see KillOrphanDaemonsScript).
+        await RunWslAsync(KillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy");
+
+        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd), ct, DeployTimeoutMs, "deploy"));
+        LogReport("swap", swapped);
+        if (swapped.Installed)
+        {
+            await StartDaemonAsync(ct);
+            return;
+        }
+
+        if (swapped.Rollback == "kept" && await TryKeepPreviousServerAsync(step, swapped, ct))
+            return;
+
+        throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
+            detail: $"Staged upgrade on {Host} failed at the swap ({swapped.FailedDetail}; rollback {swapped.Rollback ?? "unknown"})",
+            stage: DeployStage, host: Host, hint: swapped.UserPhrase());
+    }
+
+    /// <summary>A failure the GUI observed itself (a call that threw), in the scripts' report shape.</summary>
+    private static StagedDeploy.Report Failure(string stage, string detail) =>
+        new(null, stage, detail, null, null, null, null, Array.Empty<string>());
+
+    /// <summary>Keeps the previous server after a failed upgrade, or fails the connect naming why.</summary>
+    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    {
+        if (!await TryKeepPreviousServerAsync(step, failure, ct))
+            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
+                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                        "no previous session server of this flavor to keep",
+                stage: DeployStage, host: Host, hint: failure.UserPhrase());
+    }
+
+    /// <summary>
+    /// Attaches to the daemon still serving, or starts the previous install of this flavor
+    /// (<see cref="StagedDeploy.StartPreviousScript"/>), and records the failed upgrade. False when
+    /// there is no previous install of this flavor or it did not come up.
+    /// </summary>
+    private async Task<bool> TryKeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    {
+        try
+        {
+            using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            daemonCts.CancelAfter(DaemonStartTimeoutMs);
+            var report = await RunWslAsync(
+                RemoteSocketPathPrologue + "; " + StagedDeploy.StartPreviousScript(RemoteHostLayout.Current, _useFdInvocation, BuildDaemonStart()),
+                daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
+            if (report.Contains(DaemonStartFailedMarker, StringComparison.Ordinal) &&
+                report.Contains("no previous session server", StringComparison.Ordinal))
+            {
+                DiagnosticLog.Log($"WSL deploy on {Host}: no previous session server of this flavor to keep");
+                return false;
+            }
+            await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Log($"WSL deploy on {Host}: the previous session server did not start after a failed upgrade: {ex.Message}");
+            return false;
+        }
+
+        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase());
+        return true;
+    }
+
+    /// <summary>Runs a cleanup on the cleanup budget; a failure is logged, never thrown.</summary>
+    private async Task CleanupHostAsync(string script, string what)
+    {
+        try { await RunHostCleanupAsync(script + "; exit 0", CancellationToken.None); }
+        catch (Exception ex) { DiagnosticLog.Log($"WSL deploy on {Host}: could not remove {what}: {ex.Message}"); }
+    }
+
+    private void LogReport(string step, StagedDeploy.Report report)
+    {
+        foreach (var warning in report.Warnings) DiagnosticLog.Log($"WSL deploy on {Host}: {step}: {warning}");
+        if (report.Failed)
+            DiagnosticLog.Log($"WSL deploy on {Host}: {step} failed at {report.FailedStage}: {report.FailedDetail}" +
+                              (report.Rollback is null ? "" : $" (rollback: {report.Rollback})"));
     }
 
     /// <summary>
@@ -567,75 +708,57 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// The deploy step that replaces <c>~/.beagle-term</c> (this instance's directory; its logs are
-    /// kept) with the payload in
-    /// <paramref name="tarPath"/> (a Windows path, translated inside the distro by
-    /// <c>wslpath</c>).
+    /// The stage-and-verify call (<see cref="StagedDeploy.PrepareScript"/>) for the payload at
+    /// <paramref name="tarPath"/> (a Windows path, translated inside the distro by <c>wslpath</c>).
     ///
-    /// <para>Two things are load-bearing. The path is <see cref="PosixShell.Quote"/>d — a Windows
-    /// user name or temp dir with an apostrophe (<c>C:\Users\O'Brien\...</c>) used to end the
-    /// hand-written <c>'...'</c> early. And the whole step is ONE <c>&amp;&amp;</c> chain that
-    /// starts at the translation: <c>_TAR=$(wslpath ...); rm -rf ~/.beagle-term</c> went on to
-    /// wipe the working install whenever <c>wslpath</c> failed, and the old
-    /// <c>[ -f X ] &amp;&amp; mv ... || true &amp;&amp; ...</c> precedence let an early failure
-    /// fall through the <c>|| true</c> and still write the NEW version hash over the OLD install.
-    /// Any failure now exits non-zero — which <c>RunWslAsync</c> reports as a failed deploy
-    /// stage — and nothing after it runs.</para>
+    /// <para>The path is <see cref="PosixShell.Quote"/>d — a Windows user name or temp dir with an
+    /// apostrophe (<c>C:\Users\O'Brien\...</c>) used to end the hand-written <c>'...'</c> early —
+    /// and a failed translation fails the stage before anything is unpacked (it used to go on to
+    /// wipe the working install). The archive is Windows-side, so it is never removed here; the
+    /// caller deletes a runtime-built one.</para>
+    ///
+    /// <para>The shell records its process group in the held lock first: cancelling a connect
+    /// kills the Windows-side <c>wsl.exe</c>, and the <c>sh -c</c> it started inside the distro is
+    /// not its child in any sense Windows can reach. The release
+    /// (<see cref="RemoteConnectionBase.RemoveDeployLockScript"/>) ends the recorded group, as it
+    /// always did for SSH. Measured: a <c>wsl.exe -e sh -c</c> shell leads its own session and
+    /// group, apart from WSL's relay, so the group is exactly the deploy.</para>
     /// </summary>
-    internal static string BuildExtractScript(string tarPath, string? localHash, string versionFile)
+    internal static string BuildPrepareScript(string token, string tarPath, bool useFd, string? localHash,
+        long requiredKb, string? dotnetPath)
     {
         var tar = PosixShell.Quote(tarPath.Replace('\\', '/'));
-        var dir = $"~/{ServerDirName}";
-        return
-            $"{{ _TAR=$(wslpath {tar}) && [ -n \"$_TAR\" ] && [ -f \"$_TAR\" ] && " +
-            // Everything in the directory goes except the daemon's logs (server.log, its rotated
-            // .log.1), as in WorkspaceConnection.BuildExtractScript: a whole-directory rm -rf
-            // took the log of the daemon whose failure the redeploy was often answering.
-            $"mkdir -p {dir} && " +
-            $"find {dir} -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {{}} + && " +
-            $"tar xzf \"$_TAR\" -C {dir} && " +
-            $"{{ if [ -f {dir}/BeagleTerm.SessionServer ]; then mv {dir}/BeagleTerm.SessionServer {dir}/{ServerBinaryName}; fi; }} && " +
-            $"chmod +x {dir}/{ServerBinaryName} && " +
-            $"rm -f {dir}/*.pdb && " +
-            // Temp + rename, as WorkspaceConnection.BuildExtractScript does: atomic, and it
-            // replaces a marker the user cannot write in place since only the directory must be
-            // writable. (versionFile stays unquoted: it is `~/…` and the tilde must expand.)
-            $"echo {PosixShell.Quote(localHash ?? string.Empty)} > {versionFile}.tmp && " +
-            $"mv -f {versionFile}.tmp {versionFile}; }} " +
-            "|| { echo 'beagle-term: deploying the session server failed' >&2; exit 1; }";
+        return string.Join("; ",
+            RecordDeployerScript,
+            StagedDeploy.PrepareScript(new StagedDeploy.PrepareSpec(RemoteHostLayout.Current, token,
+                TarSetup: $"_TAR=$(wslpath {tar}) && [ -n \"$_TAR\" ] && [ -f \"$_TAR\" ]",
+                RemoveTar: false, UseFd: useFd, LocalHash: localHash, RequiredKb: requiredKb,
+                DotnetWord: PosixShell.Quote(dotnetPath ?? "dotnet"))),
+            ClearDeployerScript);
     }
 
     /// <summary>
-    /// The deploy step as one in-distro script: record this shell's process group in the held
-    /// lock, stop the daemon by its pid file, replace the install, then clear the record.
-    ///
+    /// The swap as one in-distro script: record this shell's process group in the held lock, stop
+    /// the daemon by its pid file and swap the staged install in (<see cref="StagedDeploy.SwapScript"/>,
+    /// rolled back on failure), clear the record, and remove a stale gallery PsBash after a
+    /// successful install.
     /// <para>
-    /// The record is what lets a cancelled deploy be ENDED. Cancelling a connect kills the
-    /// Windows-side <c>wsl.exe</c>, and the <c>sh -c</c> it started inside the distro is not its
-    /// child in any sense Windows can reach — it went on extracting into <c>~/.beagle-term</c>
-    /// after the lock was released, under whatever deploy took the lock next. The release
-    /// (<see cref="RemoteConnectionBase.RemoveDeployLockScript"/>) ends the recorded group, as it
-    /// always did for SSH. Measured: a <c>wsl.exe -e sh -c</c> shell leads its own session and
-    /// group, apart from WSL's relay, so the group is exactly the deploy.
-    /// </para>
-    /// <para>
-    /// Kill by pid file, never <c>pkill -f</c>, in here: this shell's own command line carries
-    /// the daemon's name, and a pattern kill would end the shell mid-deploy. Orphans without a
-    /// pid file are stopped by a separate call (<see cref="KillOrphanDaemonsScript"/>).
+    /// Kill by pid file, never <c>pkill -f</c>, in here: a pattern kill would end the shell
+    /// mid-deploy. Orphans without a pid file are stopped by a separate call
+    /// (<see cref="KillOrphanDaemonsScript"/>).
     /// </para>
     /// </summary>
-    internal static string BuildDeployScript(string tarPath, string? localHash, string versionFile) =>
+    internal static string BuildSwapScript(string token, bool useFd) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            KillDaemonByPidFileScript,
-            BuildExtractScript(tarPath, localHash, versionFile),
+            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null),
+            // The writing is done; nothing past here needs ending by a release.
+            ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships
             // embedded in the session server and is imported by path at runspace init. A
             // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
-            Utilities.PsBashDeployment.GetCleanupScript(),
-            // The writing is done; nothing past here needs ending by a release.
-            ClearDeployerScript);
+            $"if [ \"$_DS\" = installed ]; then {Utilities.PsBashDeployment.GetCleanupScript()}; fi");
 
     /// <summary>
     /// Stops THIS instance's daemons that have no pid file, in an isolated call whose command line
@@ -647,36 +770,17 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     internal static string KillOrphanDaemonsScript => RemoteHostLayout.Current.KillOrphanDaemonsScript;
 
     /// <summary>
-    /// Deploys and/or starts the daemon, each phase as its own timed call so a failure names the
-    /// stage it happened in.
+    /// Starts the daemon as its own timed call. The start backgrounds the daemon and then blocks
+    /// in-shell until the socket binds — this keeps the WSL2 instance alive through dotnet's cold
+    /// start (see DaemonStartScript).
     /// </summary>
-    private async Task DeployAndStartDaemonAsync(
-        bool deploy, bool startDaemon, string? tarPath, string? localHash,
-        bool useFd, CancellationToken ct)
+    private async Task StartDaemonAsync(CancellationToken ct)
     {
-        if (deploy)
-        {
-            // Before the deploy, in a call of its own (see KillOrphanDaemonsScript).
-            await RunWslAsync(KillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy");
-
-            if (tarPath is not null)
-            {
-                var versionFile = $"~/{ServerDirName}/" + (useFd ? ".version-fd" : ".version");
-                await RunWslAsync(BuildDeployScript(tarPath, localHash, versionFile), ct, DeployTimeoutMs, "deploy");
-            }
-        }
-
-        if (startDaemon)
-        {
-            // The start backgrounds the daemon and then blocks in-shell until the socket binds —
-            // this keeps the WSL2 instance alive through dotnet's cold start (see
-            // DaemonStartScript).
-            using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            var report = await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
-                DaemonStartTimeoutMs, "daemon-start");
-            await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
-        }
+        using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        daemonCts.CancelAfter(DaemonStartTimeoutMs);
+        var report = await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
+            DaemonStartTimeoutMs, "daemon-start");
+        await AwaitSocketAfterStartAsync(report, daemonCts.Token, ct);
     }
 
     /// <summary>

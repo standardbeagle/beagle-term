@@ -46,7 +46,8 @@ public class RemoteHostLayoutTests
 
         Assert.Contains(HistoricPrologue, RemoteConnectionBase.RemoteSocketPathPrologue, StringComparison.Ordinal);
         Assert.Equal(".beagle-term", RemoteConnectionBase.RemoteServerDirName);
-        Assert.Contains("find ~/.beagle-term -mindepth 1 ", WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term/.version"));
+        Assert.Contains("_D=\"$HOME/.beagle-term\"; _ST=\"$HOME/.beagle-term.staging-t\"",
+            WslConnection.BuildPrepareScript("t", "C:/x.tar.gz", false, "h", 1, null));
         Assert.Contains("cat ~/.beagle-term/.version ", WslConnection.ProbeScript);
         Assert.Contains("cat ~/.beagle-term/.version-fd ", WorkspaceConnection.ProbeScript);
     }
@@ -99,14 +100,17 @@ public class RemoteHostLayoutTests
     {
         using var _ = RemoteHostLayout.UseForTest("dev");
 
-        var extract = WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term-dev/.version");
-        Assert.Contains("find ~/.beagle-term-dev -mindepth 1 ", extract);
-        Assert.DoesNotContain("~/.beagle-term ", extract);
-        Assert.DoesNotContain("~/.beagle-term/", extract);
+        var prepare = WslConnection.BuildPrepareScript("t", "C:/x.tar.gz", false, "h", 1, null);
+        Assert.Contains("_D=\"$HOME/.beagle-term-dev\"; _ST=\"$HOME/.beagle-term-dev.staging-t\"", prepare);
+        // Its sweep globs only its own leftovers: `.beagle-term-dev.` is no other instance's prefix.
+        Assert.Contains("\"$HOME\"/.beagle-term-dev.staging-*", prepare);
+        Assert.DoesNotContain("/.beagle-term.", prepare);
+        Assert.DoesNotContain("/.beagle-term/", prepare);
 
-        var deploy = WslConnection.BuildDeployScript("C:/x.tar.gz", "h", "~/.beagle-term-dev/.version");
-        Assert.Contains("$HOME/.beagle-term-dev.deploy.lock", deploy);
-        Assert.Contains("beagle-term-dev}", deploy);
+        var swap = WslConnection.BuildSwapScript("t", false);
+        Assert.Contains("$HOME/.beagle-term-dev.deploy.lock", swap);
+        Assert.Contains("beagle-term-dev}", swap);
+        Assert.Contains("_BK=\"$HOME/.beagle-term-dev.previous-t\"", swap);
     }
 
     [Fact]

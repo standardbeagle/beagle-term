@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Surfaces;
 
 /// <summary>
 /// <c>surface.*</c> — programs asking BeagleTerm to show something richer than text, and the user's
-/// answers going back to them (docs/features/surfaces.md, docs/plans/2026-11-15-pluggable-surfaces.md).
+/// answers going back to them (docs/features/surfaces.md).
 ///
 /// <para>
 /// An emitter posts with <c>as</c> naming its own process (a pane id or process id, what

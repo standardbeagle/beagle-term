@@ -32,15 +32,15 @@ tman run --name frontend --replace --alias frontend
 tman publish-win          # produces publish/win-x64
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the documentation site under [`site/`](site/) for the full guide, including how BeagleTerm compares with other terminals, multiplexers, shells, and agent CLIs.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the user guide under [`site/guide/`](site/guide/) for the full guide, including how BeagleTerm compares with other terminals, multiplexers, shells, and agent CLIs.
 
-## Documentation site
+## Documentation sites
 
-```powershell
-cd site
-npm install
-npm run dev
-```
+`site/` holds two sites:
+
+- `site/guide/` (Astro Starlight): the user guide. `cd site/guide && npm install && npm run dev`.
+- `site/devdocs/` (Docusaurus): the developer docs, rendered from `docs/` and deployed to GitHub Pages by
+  `.github/workflows/deploy-docs.yml`. `cd site/devdocs && npm install && npm start`.
 
 ## Security
 

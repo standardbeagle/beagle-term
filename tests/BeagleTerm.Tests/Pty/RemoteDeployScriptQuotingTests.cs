@@ -9,80 +9,119 @@ namespace BeagleTerm.Tests.Pty;
 /// (<c>wslpath '{tarPath}'</c>, <c>cd {remoteDir}</c>), so an apostrophe in a Windows user name or
 /// temp directory ended the quoting early; and they were split by <c>;</c>, so a failed
 /// <c>wslpath</c> went on to <c>rm -rf ~/.beagle-term</c> and a failed extraction still wrote the
-/// NEW version marker over the old install.
+/// NEW version marker over the old install. The upgrade is now staged (<see cref="StagedDeploy"/>);
+/// <c>StagedDeployShellTests</c> runs it for real.
 /// </summary>
 public class RemoteDeployScriptQuotingTests
 {
     private const string ApostrophePath = @"C:\Users\O'Brien\AppData\Local\Temp\beagle deploy.tar.gz";
 
     [Fact]
-    public void WslExtract_QuotesATarPathWithAnApostrophe()
+    public void WslPrepare_QuotesATarPathWithAnApostrophe()
     {
-        var script = WslConnection.BuildExtractScript(ApostrophePath, "abc123", "~/.beagle-term/.version");
+        var script = WslConnection.BuildPrepareScript("tok", ApostrophePath, false, "abc123", 1, null);
 
         Assert.Contains(@"wslpath 'C:/Users/O'\''Brien/AppData/Local/Temp/beagle deploy.tar.gz'", script);
         Assert.DoesNotContain("'C:/Users/O'Brien", script);
     }
 
     [Fact]
-    public void WslExtract_NeverWipesTheInstallUnlessTheTranslationSucceeded()
+    public void Prepare_NeverTouchesTheRunningInstall()
     {
-        var script = WslConnection.BuildExtractScript(ApostrophePath, "abc123", "~/.beagle-term/.version");
-
-        var wslpath = script.IndexOf("wslpath", StringComparison.Ordinal);
-        var rm = script.IndexOf("rm -rf", StringComparison.Ordinal);
-        Assert.True(wslpath >= 0 && rm > wslpath);
-        // Everything from the translation to the rm is &&-joined: no ';' can restart the chain.
-        Assert.DoesNotContain(";", script[wslpath..rm]);
-        Assert.Contains("exit 1", script);
+        // Stage and verify happen BESIDE the install: nothing in them deletes, moves or empties it,
+        // and nothing stops the daemon. A failure there costs the upgrade, never the server.
+        foreach (var script in new[]
+        {
+            WslConnection.BuildPrepareScript("tok", ApostrophePath, false, "abc123", 1, null),
+            WorkspaceConnection.BuildPrepareScript(RemoteHostLayout.For(null), "tok", "'/h/u.tar.gz'", true, "abc123", 1, "dotnet"),
+        })
+        {
+            Assert.DoesNotContain("rm -rf \"$_D\"", script);
+            Assert.DoesNotContain("mv \"$_D\"", script);
+            Assert.DoesNotContain("find \"$_D\" -mindepth", script);
+            Assert.DoesNotContain(RemoteConnectionBase.KillDaemonByPidFileScript, script);
+            Assert.DoesNotContain("pkill", script);
+            // Composed scripts report; they never end the shell before its report.
+            Assert.DoesNotContain("exit 1", script);
+            Assert.DoesNotContain("exit 0", script);
+        }
     }
 
     [Fact]
-    public void WslExtract_ClearsTheInstall_ButKeepsTheDaemonsLogs()
+    public void Prepare_WritesTheVersionMarkerIntoStaging_AfterTheVerify_ByRename()
     {
-        // The daemon logs into its install directory (ServerLog / RemoteHostLayout.ServerLogPath);
-        // a whole-directory rm -rf took the log of the daemon the redeploy was replacing.
-        var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
+        var script = WorkspaceConnection.BuildPrepareScript(RemoteHostLayout.For(null), "tok", "'/h/u.tar.gz'",
+            useFd: true, "abc123", 1, "dotnet");
 
-        Assert.DoesNotContain("rm -rf ~/.beagle-term", script);
-        Assert.Contains("find ~/.beagle-term -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {} +", script);
-    }
-
-    [Fact]
-    public void WslExtract_WritesTheVersionMarkerLast_AndOnlyOnSuccess()
-    {
-        var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
-
-        var marker = script.IndexOf("echo 'abc123' > ~/.beagle-term/.version", StringComparison.Ordinal);
-        Assert.True(marker > 0);
-        // No '|| true' left in the chain before the marker to swallow an extraction failure.
+        var verify = script.IndexOf("verify the payload has no BeagleTerm.SessionServer.dll", StringComparison.Ordinal);
+        var marker = script.IndexOf("echo 'abc123' > \"$_ST/.version-fd.tmp\" && mv -f \"$_ST/.version-fd.tmp\" \"$_ST/.version-fd\"", StringComparison.Ordinal);
+        Assert.True(verify > 0 && marker > verify, script);
         Assert.DoesNotContain("|| true", script[..marker]);
     }
 
     [Fact]
-    public void SshExtract_QuotesAHomeDirectoryWithAnApostropheAndASpace()
+    public void Prepare_UnpacksIntoAnEmptyStagingDirectory()
     {
-        var script = WorkspaceConnection.BuildExtractScript(
-            "/home/o'brien x/.beagle-term", ".workspace-server-deploy.tar.gz", "abc123",
-            "/home/o'brien x/.beagle-term/.version");
-
-        Assert.Contains(@"cd '/home/o'\''brien x/.beagle-term' &&", script);
-        Assert.Contains(@"> '/home/o'\''brien x/.beagle-term/.version.tmp' && mv -f '/home/o'\''brien x/.beagle-term/.version.tmp' '/home/o'\''brien x/.beagle-term/.version'", script);
-        Assert.Contains("exit 1", script);
+        // The other flavor's marker (and any module a stale payload had) can never survive an
+        // upgrade: staging starts empty and replaces the install whole.
+        var script = WorkspaceConnection.BuildPrepareScript(RemoteHostLayout.For(null), "tok", "'/h/u.tar.gz'",
+            useFd: false, "abc123", 1, null);
+        Assert.Contains("rm -rf \"$_ST\" && mkdir -p \"$_ST\" && tar xzf \"$_TAR\" -C \"$_ST\"", script);
     }
 
     [Fact]
-    public void Extract_ReplacesTheMarkerByRename_NotInPlace()
+    public void SshPrepare_QuotesAHomeDirectoryWithAnApostropheAndASpace()
     {
-        // In place (`echo > .version`) fails on a marker the deploying user cannot write — and now
-        // that a failed step fails the deploy, that turned a stray root-owned marker into a host
-        // that could never be redeployed. A rename needs only the directory to be writable.
-        var wsl = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
-        Assert.Contains("echo 'abc123' > ~/.beagle-term/.version.tmp && mv -f ~/.beagle-term/.version.tmp ~/.beagle-term/.version", wsl);
+        var tar = PosixShell.Quote("/home/o'brien x/.beagle-term.upload-tok.tar.gz");
+        var script = WorkspaceConnection.BuildPrepareScript(RemoteHostLayout.For(null), "tok", tar, true, "abc123", 1, null);
 
-        var ssh = WorkspaceConnection.BuildExtractScript(
-            "/home/u/.beagle-term", "p.tar.gz", "abc123", "/home/u/.beagle-term/.version-fd");
-        Assert.Contains("> '/home/u/.beagle-term/.version-fd.tmp' && mv -f '/home/u/.beagle-term/.version-fd.tmp' '/home/u/.beagle-term/.version-fd'", ssh);
+        Assert.Contains(@"_TAR='/home/o'\''brien x/.beagle-term.upload-tok.tar.gz' && [ -f ""$_TAR"" ]", script);
+    }
+
+    [Fact]
+    public void Swap_StopsTheDaemonOnlyAfterStaging_AndRestoresThePreviousInstallOnFailure()
+    {
+        var swap = StagedDeploy.SwapScript(RemoteHostLayout.For(null), "tok", useFd: false, tarWord: null);
+
+        var check = swap.IndexOf("if [ ! -f \"$_ST/.version\" ]", StringComparison.Ordinal);
+        var kill = swap.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
+        var aside = swap.IndexOf("mv \"$_D\" \"$_BK\"", StringComparison.Ordinal);
+        var into = swap.IndexOf("mv \"$_ST\" \"$_D\"", StringComparison.Ordinal);
+        var restore = swap.IndexOf("mv \"$_BK\" \"$_D\"", StringComparison.Ordinal);
+        Assert.True(check >= 0 && check < kill && kill < aside && aside < into && into < restore, swap);
+        // Logs (and the rotated backup) move across to the new install.
+        Assert.Contains("-name '*.log' -o -name '*.log.1'", swap);
+    }
+
+    [Fact]
+    public void WslSwap_RecordsItsDeployerBeforeItWrites_AndClearsTheRecordAfter()
+    {
+        // A cancelled WSL connect kills wsl.exe on the Windows side only; the sh -c inside the
+        // distro went on writing after the lock was released. SSH records its group so the
+        // release can end it — WSL does the same, at the same points.
+        var script = WslConnection.BuildSwapScript("tok", false);
+
+        var record = script.IndexOf(RemoteConnectionBase.RecordDeployerScript, StringComparison.Ordinal);
+        var kill = script.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
+        var swap = script.IndexOf("mv \"$_ST\" \"$_D\"", StringComparison.Ordinal);
+        var clear = script.IndexOf(RemoteConnectionBase.ClearDeployerScript, StringComparison.Ordinal);
+        Assert.True(record >= 0 && record < kill && kill < swap && swap < clear, script);
+        Assert.DoesNotContain("pkill", script); // a pattern kill here would match this very shell
+
+        var prepare = WslConnection.BuildPrepareScript("tok", @"C:\t\payload.tar.gz", false, "abc", 1, null);
+        Assert.StartsWith(RemoteConnectionBase.RecordDeployerScript, prepare);
+        Assert.EndsWith(RemoteConnectionBase.ClearDeployerScript, prepare);
+    }
+
+    [Fact]
+    public void SshSwapAndStart_StartsOnlyAnInstallOfThisFlavor()
+    {
+        // After a rolled-back swap the previous install is started — but only when it is of the
+        // flavor this connect would start; never the other flavor's payload with this one's command.
+        var script = WorkspaceConnection.BuildSwapAndStartScript(RemoteHostLayout.For(null), "tok", "'/h/u.tar.gz'",
+            useFd: true, "START");
+        Assert.Contains("[ \"$_DS\" = kept ] && [ -f \"$_D/.version-fd\" ] && [ -f \"$_D/BeagleTerm.SessionServer.dll\" ]", script);
+        Assert.Contains("then START; else echo 'FAILED: no session server is installed'; fi", script);
     }
 
     [Fact]
@@ -140,85 +179,6 @@ public class RemoteDeployScriptQuotingTests
     }
 
     [Fact]
-    public void SshExtract_ClearsTheOldPayloadAndBothMarkers_BeforeUnpacking()
-    {
-        var script = WorkspaceConnection.BuildExtractScript(
-            "/home/u/.beagle-term", ".workspace-server-deploy.tar.gz", "abc123", "/home/u/.beagle-term/.version");
-
-        var clear = script.IndexOf("find . -mindepth 1 -maxdepth 1", StringComparison.Ordinal);
-        var unpack = script.IndexOf("tar xzf", StringComparison.Ordinal);
-        Assert.True(clear > 0 && unpack > clear, script);
-        // The clear spares logs (and the rotated backup) and the upload it is about to unpack, and nothing else.
-        Assert.Contains("! -name '*.log' ! -name '*.log.1' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
-        Assert.DoesNotContain(";", script[clear..unpack]);
-    }
-
-    /// <summary>
-    /// The flavor flip, run for real: an SC deploy over an FD install must not leave the FD
-    /// marker behind. It did, and when dotnet came back the FD marker matched, nothing was
-    /// redeployed, and the daemon could never start ("Could not resolve CoreCLR path").
-    /// </summary>
-    [SkippableFact]
-    public async Task SshExtract_AnScDeployOverAnFdInstall_LeavesNoFdMarker_InARealShell()
-    {
-        var sh = FindPosixShWithCoreutils();
-        Skip.If(sh is null, "no POSIX sh with find/tar on this machine");
-        var root = Directory.CreateTempSubdirectory("beagle-extract-").FullName;
-        try
-        {
-            var dir = Path.Combine(root, ".beagle-term");
-            Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(Path.Combine(dir, ".version-fd"), "fd-hash");
-            await File.WriteAllTextAsync(Path.Combine(dir, "BeagleTerm.SessionServer.deps.json"), "{\"fd\":true}");
-            await File.WriteAllTextAsync(Path.Combine(dir, "Stale.Module.dll"), "old");
-            await File.WriteAllTextAsync(Path.Combine(dir, "server.log"), "keep me");
-
-            var payload = Path.Combine(root, "payload");
-            Directory.CreateDirectory(payload);
-            await File.WriteAllTextAsync(Path.Combine(payload, "BeagleTerm.SessionServer"), "apphost");
-            await File.WriteAllTextAsync(Path.Combine(payload, "BeagleTerm.SessionServer.deps.json"), "{\"sc\":true}");
-            const string tarName = ".workspace-server-deploy.tok.tar.gz";
-            await using (var file = File.Create(Path.Combine(dir, tarName)))
-            await using (var gz = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionLevel.Fastest))
-                await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(payload, gz, includeBaseDirectory: false);
-
-            var posixDir = dir.Replace('\\', '/');
-            var script = WorkspaceConnection.BuildExtractScript(posixDir, tarName, "sc-hash", posixDir + "/.version");
-            var (exit, stderr) = RunScript(sh!, script);
-
-            Assert.True(exit == 0, stderr);
-            Assert.Equal("sc-hash", (await File.ReadAllTextAsync(Path.Combine(dir, ".version"))).Trim());
-            Assert.False(File.Exists(Path.Combine(dir, ".version-fd")));
-            Assert.False(File.Exists(Path.Combine(dir, "Stale.Module.dll")));
-            Assert.Equal("{\"sc\":true}", await File.ReadAllTextAsync(Path.Combine(dir, "BeagleTerm.SessionServer.deps.json")));
-            Assert.True(File.Exists(Path.Combine(dir, "workspace-server")));
-            Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(dir, "server.log")));
-            Assert.False(File.Exists(Path.Combine(dir, tarName)));
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
-        }
-    }
-
-    [Fact]
-    public void WslDeploy_RecordsItsDeployerBeforeItWrites_AndClearsTheRecordAfter()
-    {
-        // A cancelled WSL connect kills wsl.exe on the Windows side only; the sh -c inside the
-        // distro went on extracting after the lock was released. SSH records its group so the
-        // release can end it — WSL now does the same, at the same points.
-        var script = WslConnection.BuildDeployScript(@"C:\t\payload.tar.gz", "abc", "~/.beagle-term/.version");
-
-        var record = script.IndexOf(RemoteConnectionBase.RecordDeployerScript, StringComparison.Ordinal);
-        var kill = script.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
-        var extract = script.IndexOf("find ~/.beagle-term ", StringComparison.Ordinal);
-        var clear = script.IndexOf(RemoteConnectionBase.ClearDeployerScript, StringComparison.Ordinal);
-        Assert.True(record >= 0 && record < kill && kill < extract && extract < clear, script);
-        Assert.EndsWith(RemoteConnectionBase.ClearDeployerScript, script);
-        Assert.DoesNotContain("pkill", script); // a pattern kill here would match this very shell
-    }
-
-    [Fact]
     public void WslOrphanKill_UsesTheBracketForm_SoItCannotMatchItsOwnShell()
     {
         // Bracketed AND scoped to this instance's install directory (RemoteHostLayoutTests covers
@@ -226,42 +186,5 @@ public class RemoteDeployScriptQuotingTests
         using var _ = RemoteHostLayout.UseForTest(null);
         Assert.Contains("'[.]beagle-term/BeagleTerm[.]SessionServer[.]dll --daemon'", WslConnection.KillOrphanDaemonsScript);
         Assert.Contains("'[.]beagle-term/workspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
-    }
-
-    /// <summary>A POSIX sh whose PATH reaches find/tar/gzip (Git's usr/bin on Windows).</summary>
-    private static string? FindPosixShWithCoreutils()
-    {
-        if (!OperatingSystem.IsWindows()) return File.Exists("/bin/sh") ? "/bin/sh" : null;
-        foreach (var root in new[]
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-        })
-        {
-            var candidate = Path.Combine(root, "Git", "usr", "bin", "sh.exe");
-            if (File.Exists(candidate)) return candidate;
-        }
-        return null;
-    }
-
-    private static (int Exit, string Stderr) RunScript(string sh, string script)
-    {
-        var psi = new ProcessStartInfo(sh)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add(script);
-        // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
-        psi.Environment["PATH"] = Path.GetDirectoryName(sh) + Path.PathSeparator
-            + Environment.GetEnvironmentVariable("PATH");
-        using var p = Process.Start(psi)!;
-        var stdout = p.StandardOutput.ReadToEndAsync();
-        var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(60_000), "the extract script did not finish");
-        return (p.ExitCode, stderr.GetAwaiter().GetResult() + stdout.GetAwaiter().GetResult());
     }
 }

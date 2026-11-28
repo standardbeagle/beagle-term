@@ -79,7 +79,13 @@ export interface ConnectionState {
 export interface OlderServerNotice {
   localVersion?: string | null;
   remoteVersion?: string | null;
-  reason: 'unanswered' | 'declined';
+  /**
+   * `upgrade-failed`: the replacement was approved (or needed nothing approved) but the upgrade
+   * failed on the host — no room to stage it, a payload that did not unpack or run, a swap that
+   * was rolled back — and the previous server was kept running. `detail` says which.
+   */
+  reason: 'unanswered' | 'declined' | 'upgrade-failed';
+  detail?: string | null;
 }
 
 interface OlderServerAttachedPayload extends Partial<OlderServerNotice> {
@@ -89,6 +95,13 @@ interface OlderServerAttachedPayload extends Partial<OlderServerNotice> {
 /** One line for the banner: what is running, what this app ships, and why it was kept. */
 export function describeOlderServer(connectionKey: string, notice: OlderServerNotice): string {
   const short = (v?: string | null) => (v ? v.slice(0, 8) : 'unknown');
+  if (notice.reason === 'upgrade-failed') {
+    return (
+      `${connectionKey} kept its previous session server (${short(notice.remoteVersion)}) because upgrading it to ` +
+      `${short(notice.localVersion)} failed${notice.detail ? `: ${notice.detail}` : ''}. ` +
+      'Replacing it retries the upgrade and ends the terminals and agent chats it holds.'
+    );
+  }
   const why =
     notice.reason === 'unanswered'
       ? 'nobody answered whether to replace it'
@@ -477,7 +490,11 @@ function createConnectionStore() {
         next.set(key, {
           localVersion: payload.localVersion ?? null,
           remoteVersion: payload.remoteVersion ?? null,
-          reason: payload.reason === 'declined' ? 'declined' : 'unanswered'
+          reason:
+            payload.reason === 'declined' || payload.reason === 'upgrade-failed'
+              ? payload.reason
+              : 'unanswered',
+          ...(typeof payload.detail === 'string' ? { detail: payload.detail } : {})
         });
         // Mutate, then flush (see .claude/rules/flush-sync: the wrapped form never runs under vitest).
         olderServers = next;

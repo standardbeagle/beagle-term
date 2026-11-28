@@ -5,7 +5,7 @@ a pinned progress note, a plan to approve, a table, a chart, a form, a list, a p
 full HTML page. Surfaces can carry **actions**. When the user presses one, the program hears about
 it, so an agent can ask a question and wait for the answer without typing into anyone's prompt.
 
-Design: `docs/plans/2026-11-15-pluggable-surfaces.md`. Agent instructions:
+Agent instructions:
 `tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-surfaces/SKILL.md`.
 
 ## Where it lives

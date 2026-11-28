@@ -596,14 +596,19 @@ public sealed class DeployLockOwnershipTests
     [Fact]
     public void EachDeployer_UploadsToItsOwnFile_WhichTheNextDeploySweeps()
     {
+        using var _ = RemoteHostLayout.UseForTest(null);
         var a = WorkspaceConnection.UploadFileName(Owner(token: "aaaa"));
         var b = WorkspaceConnection.UploadFileName(Owner(token: "bbbb"));
 
         Assert.NotEqual(a, b);
-        Assert.StartsWith(WorkspaceConnection.UploadNamePrefix + ".", a);
+        Assert.StartsWith(".beagle-term.upload-", a);
         Assert.EndsWith(".tar.gz", a);
-        Assert.Contains($"-name '{WorkspaceConnection.UploadNamePrefix}*' -mmin +10",
-            WorkspaceConnection.BuildExtractScript("/h/.beagle-term", a, "x", "/h/.beagle-term/.version"));
+        // Swept beside the install, once stale, by every deploy's prepare — never this deploy's own.
+        var prepare = WorkspaceConnection.BuildPrepareScript(RemoteHostLayout.Current, "aaaa",
+            "'/h/" + a + "'", useFd: false, "x", 1, null);
+        Assert.Contains("\"$HOME\"/.beagle-term.upload-*.tar.gz", prepare);
+        Assert.Contains("-mmin +10", prepare);
+        Assert.Contains("[ \"$_p\" = \"${_TAR:-}\" ] && continue", prepare);
     }
 
     [Fact]

@@ -30,4 +30,4 @@ Use conventional commit prefixes (`feat`, `fix`, `docs`, `test`). Keep unrelated
 
 ## Documentation
 
-The documentation site lives in `site/` (Astro Starlight). Every claim about behaviour must match the code; link or name the source when you add one.
+The user guide lives in `site/guide/` (Astro Starlight); the developer docs site in `site/devdocs/` (Docusaurus) renders `docs/`. Every claim about behaviour must match the code; link or name the source when you add one.

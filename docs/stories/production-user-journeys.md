@@ -2,7 +2,7 @@
 
 Date: 2026-10-18  
 Status: acceptance catalog proposed by the production review; implementation is not declared complete.  
-Related: [production findings](../production-readiness-review-2026-10-18.md), [existing 66 session stories](2026-03-31-session-user-stories.md).
+Related: [existing 66 session stories](session-user-stories.md). The production review that proposed this catalog (2026-10-18) is historical and was removed; `git log --diff-filter=D -- docs/production-readiness-review-2026-10-18.md` recovers it.
 
 The product promise is a persistent workspace for local and remote work: the user knows where an action will happen, leaves work running, returns to the same work, and can act on the items that need attention. Shells, files, widgets, ports, and agents must form one coherent journey.
 
