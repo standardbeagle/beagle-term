@@ -154,7 +154,9 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
 describe('ended turns for the Inbox', () => {
   const file = vi.fn();
   const retract = vi.fn();
+  const settle = vi.fn();
   let watched = false;
+  const filed = new Map<string, number>();
 
   function makeWithOutcomes() {
     const watcher = createProcessAttention({
@@ -166,7 +168,12 @@ describe('ended turns for the Inbox', () => {
         return () => { listener = {}; };
       },
       now: () => clock,
-      outcomes: { file, retract },
+      outcomes: {
+        has: (id, at) => filed.get(id) === at,
+        file: (o) => { filed.set(o.daemonProcessId, o.at); file(o); },
+        retract: (id) => { filed.delete(id); retract(id); },
+        settle
+      },
       watching: () => watched
     });
     watcher.start();
@@ -176,31 +183,39 @@ describe('ended turns for the Inbox', () => {
   beforeEach(() => {
     file.mockClear();
     retract.mockClear();
+    settle.mockClear();
+    filed.clear();
     watched = false;
   });
 
-  it('files a finished turn, and a question it ended on as asked', () => {
+  it('files the turn the daemon says ended, once, and a question it ended on as asked', () => {
     makeWithOutcomes();
-    act('dp-1', { state: 'working' });
-    clock += MIN_TURN_MS;
-    act('dp-1', { state: 'idle', evidence: 'Want me to push it?' });
+    const outcome = { at: 1_000, said: 'Want me to push it?', sessionManagerId: 'sm-1' };
+    act('dp-1', { state: 'idle', outcome });
     expect(file).toHaveBeenCalledExactlyOnceWith({
-      daemonProcessId: 'dp-1', desktopId: 'd2', kind: 'asked', label: 'claude', about: null,
-      said: 'Want me to push it?', at: MIN_TURN_MS
+      daemonProcessId: 'dp-1', sessionManagerId: 'sm-1', kind: 'asked', said: 'Want me to push it?', at: 1_000
     });
-    act('dp-1', { state: 'working' });
-    clock += MIN_TURN_MS;
-    act('dp-1', { state: 'idle', evidence: 'Done.' });
+    // Re-reported with every change of the process until read: still one row.
+    act('dp-1', { state: 'idle', title: 'other', outcome });
+    expect(file).toHaveBeenCalledOnce();
+    act('dp-1', { state: 'idle', outcome: { at: 2_000, said: 'Done.' } });
     expect(file.mock.calls[1][0].kind).toBe('finished');
   });
 
-  it('retracts it when the next turn starts, and files nothing the user watched end', () => {
+  it('comes back after a reload: an outcome reported to a fresh page is filed without a turn seen', () => {
     makeWithOutcomes();
+    act('dp-9', { state: 'idle', outcome: { at: 5, said: 'Finished the migration.' } });
+    expect(file).toHaveBeenCalledOnce();
+  });
+
+  it('retracts it when the daemon stops reporting it, and settles one the user watched end', () => {
+    makeWithOutcomes();
+    act('dp-1', { state: 'idle', outcome: { at: 1, said: 'Done.' } });
     act('dp-1', { state: 'working' });
     expect(retract).toHaveBeenCalledWith('dp-1');
     watched = true;
-    clock += MIN_TURN_MS;
-    act('dp-1', { state: 'idle', evidence: 'Done.' });
-    expect(file).not.toHaveBeenCalled();
+    act('dp-1', { state: 'idle', outcome: { at: 2, said: 'Done again.' } });
+    expect(settle).toHaveBeenCalledOnce();
+    expect(file).toHaveBeenCalledOnce();
   });
 });

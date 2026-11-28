@@ -11,7 +11,7 @@
   import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
   import { createBrowserOpen, installWindowOpenGuard, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
-  import { request } from '$lib/stores/rpc';
+  import { request, tryRequest } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import UpdateButton from '$lib/components/UpdateButton.svelte';
@@ -542,6 +542,10 @@
       }
     });
     terminalAttention.start();
+    // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
+    turnOutcomes.setSettler((o) => {
+      void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId });
+    });
     // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own
     // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).

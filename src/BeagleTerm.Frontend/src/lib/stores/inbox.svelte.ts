@@ -17,6 +17,7 @@ import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
+import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
   buildInbox,
   eligibleOf,
@@ -71,7 +72,12 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     hosts,
     unowned,
     daemonStops,
-    outcomes: turnOutcomes.all,
+    outcomes: turnOutcomes.all.flatMap((o) => {
+      const where = desktopStore.locateDaemonProcess(o.daemonProcessId);
+      if (!where) return [];
+      const about = titleWorthShowing(processActivity.telemetryCell(o.daemonProcessId)?.title, where.label);
+      return [{ daemonProcessId: o.daemonProcessId, desktopId: where.desktopId, kind: o.kind, about, said: o.said, at: o.at }];
+    }),
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     returnedAt,
     now: railClock.now

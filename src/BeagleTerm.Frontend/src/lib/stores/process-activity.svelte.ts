@@ -27,6 +27,15 @@ export interface ProcessActivity {
   title?: string;
   /** What an agent CLI still has running behind its turn, as its footer counts it. */
   background?: BackgroundWork;
+  /** Its last turn ended and nobody has read it yet — the daemon keeps it (`turn-outcomes.svelte.ts`). */
+  outcome?: ActivityOutcome;
+}
+
+export interface ActivityOutcome {
+  /** When the turn ended, epoch ms (daemon clock). */
+  at: number;
+  said: string | null;
+  sessionManagerId?: string;
 }
 
 /**
@@ -58,6 +67,14 @@ interface ActivityPayload {
   progress?: number | null;
   progressState?: string | null;
   background?: Partial<BackgroundWork> | null;
+  sessionManagerId?: string | null;
+  outcome?: { at?: number | null; said?: string | null } | null;
+}
+
+function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
+  const o = p.outcome;
+  if (!o || typeof o.at !== 'number') return undefined;
+  return { at: o.at, said: o.said ?? null, ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}) };
 }
 
 function backgroundOf(b: Partial<BackgroundWork> | null | undefined): BackgroundWork | undefined {
@@ -109,7 +126,7 @@ export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
-    && sameBackground(a.background, b.background);
+    && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at;
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -172,7 +189,8 @@ function createProcessActivityStore() {
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
       title: payload.title ?? undefined,
-      background: backgroundOf(payload.background)
+      background: backgroundOf(payload.background),
+      outcome: outcomeOf(payload)
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;

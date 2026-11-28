@@ -44,7 +44,31 @@ internal sealed class ActivityPublisher : IDisposable
     // a GUI that reconnects is a new owner and has heard nothing, so it is told the current state
     // again — a prompt that went unanswered while the GUI was closed must still be there on reopen.
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
-    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background)> _sent = new();
+    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome)> _sent = new();
+
+    /// <summary>
+    /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
+    /// the user's own typing; a few seconds of that ending is not "it finished".
+    /// </summary>
+    internal static readonly TimeSpan MinTurn = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// An agent's turn that ended and has not been read: the Inbox's "To review" row. Kept here, not in the page,
+    /// because the page is the part that goes away — a window closed, reloaded or replaced by an update came back
+    /// to an empty Inbox while the agents it was waiting on had finished. A reconnecting owner hears it with the
+    /// rest of the replayed activity; it goes when the user reads it (<see cref="Settle"/>), or when the process
+    /// starts another turn, asks a question, or is gone.
+    /// </summary>
+    internal sealed record TurnOutcome(DateTime At, string? Said);
+
+    private sealed class Turn
+    {
+        public DateTime? WorkingSince;
+        public TurnOutcome? Outcome;
+    }
+
+    private readonly object _turnsLock = new();
+    private readonly Dictionary<string, Turn> _turns = new();
     private Timer? _timer;
     private int _polling;
 
@@ -54,6 +78,50 @@ internal sealed class ActivityPublisher : IDisposable
         _processes = processes;
         _interval = pollInterval ?? PollInterval;
         processes.ActivityNudge = Nudge;
+        processes.SettleOutcome = Settle;
+    }
+
+    /// <summary>The user read this process's ended turn. False when it had none to settle.</summary>
+    internal bool Settle(string processId)
+    {
+        lock (_turnsLock)
+        {
+            if (!_turns.TryGetValue(processId, out var turn) || turn.Outcome is null) return false;
+            turn.Outcome = null;
+        }
+        Nudge();
+        return true;
+    }
+
+    /// <summary>Follows one verdict through the turn it belongs to; the process's unread outcome after it.</summary>
+    internal TurnOutcome? TrackTurn(string processId, ActivityClassifier.Verdict verdict, DateTime now)
+    {
+        lock (_turnsLock)
+        {
+            if (!_turns.TryGetValue(processId, out var turn)) _turns[processId] = turn = new Turn();
+            switch (verdict.State)
+            {
+                case ActivityClassifier.Working:
+                    // A new turn supersedes the outcome of the last one.
+                    turn.Outcome = null;
+                    turn.WorkingSince ??= now;
+                    break;
+                case ActivityClassifier.NeedsInput:
+                    // So does a question it is blocked on: that is the row now, and it is not "finished".
+                    turn.Outcome = null;
+                    turn.WorkingSince = null;
+                    break;
+                case ActivityClassifier.Idle:
+                    if (turn.WorkingSince is { } began && now - began >= MinTurn)
+                    {
+                        var said = verdict.Evidence?.Trim();
+                        turn.Outcome = new TurnOutcome(now, string.IsNullOrEmpty(said) ? null : said);
+                    }
+                    turn.WorkingSince = null;
+                    break;
+            }
+            return turn.Outcome;
+        }
     }
 
     public void Start() => _timer ??= new Timer(_ => Poll(DateTime.UtcNow), null, _interval, _interval);
@@ -122,11 +190,12 @@ internal sealed class ActivityPublisher : IDisposable
                 }
 
                 var surface = process.CurrentSurface();
+                var outcome = TrackTurn(id, verdict, now);
                 var had = _sent.TryGetValue(id, out var previous);
                 if (had ? previous.State == verdict.State && previous.Owner == ownerId && previous.Surface == surface
-                          && previous.Background == verdict.Background
+                          && previous.Background == verdict.Background && previous.Outcome == outcome
                         : verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
-                _sent[id] = (verdict.State, ownerId, surface, verdict.Background);
+                _sent[id] = (verdict.State, ownerId, surface, verdict.Background, outcome);
                 if (owner is null) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
                 {
@@ -140,12 +209,21 @@ internal sealed class ActivityPublisher : IDisposable
                     progressState = surface.ProgressState,
                     title = surface.Title,
                     background = BackgroundPayload(verdict.Background),
+                    outcome = outcome is null ? null : new
+                    {
+                        at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+                        said = outcome.Said,
+                    },
                 });
                 _ = owner.WriteLineAsync(notification, CancellationToken.None);
             }
 
             // A process that is gone must not keep an entry for the daemon's lifetime.
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList()) _sent.Remove(id);
+            lock (_turnsLock)
+            {
+                foreach (var id in _turns.Keys.Where(k => !seen.Contains(k)).ToList()) _turns.Remove(id);
+            }
         }
         catch (Exception ex)
         {

@@ -397,4 +397,45 @@ public class ActivityPublisherTests
         // Output arrived well after the report: the program has moved on.
         Assert.Equal(ActivityClassifier.Unknown, proc.CurrentActivity(at + TimeSpan.FromSeconds(1))!.State);
     }
+
+    // ── The ended turn: kept by the daemon, so a window that comes back still has it ───────────────
+
+    private static readonly DateTime T0 = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void ATurnThatEnds_LeavesWhatItSaid_UntilItIsRead()
+    {
+        var (publisher, _, _, _, handler, _) = Rig("claude");
+
+        publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), T0);
+        var outcome = publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, " Done: tests pass. "), T0.AddSeconds(30));
+
+        Assert.Equal(new ActivityPublisher.TurnOutcome(T0.AddSeconds(30), "Done: tests pass."), outcome);
+        // Later idle ticks keep it: nothing has read it.
+        Assert.Equal(outcome, publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "x"), T0.AddMinutes(5)));
+
+        Assert.True(handler.SettleOutcome!("p1"));
+        Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle), T0.AddMinutes(6)));
+        Assert.False(handler.SettleOutcome!("p1"));
+    }
+
+    [Fact]
+    public void AShortTurn_IsNotNews_AndANewTurnOrAQuestion_SupersedesTheLast()
+    {
+        var (publisher, _, _, _, _, _) = Rig("claude");
+        var working = new ActivityClassifier.Verdict(ActivityClassifier.Working);
+        var idle = new ActivityClassifier.Verdict(ActivityClassifier.Idle, "ok");
+
+        publisher.TrackTurn("p1", working, T0);
+        Assert.Null(publisher.TrackTurn("p1", idle, T0.AddSeconds(2)));
+
+        publisher.TrackTurn("p1", working, T0.AddSeconds(10));
+        Assert.NotNull(publisher.TrackTurn("p1", idle, T0.AddSeconds(30)));
+        Assert.Null(publisher.TrackTurn("p1", working, T0.AddSeconds(40)));
+
+        publisher.TrackTurn("p1", idle with { }, T0.AddSeconds(50));
+        publisher.TrackTurn("p1", working, T0.AddSeconds(60));
+        Assert.NotNull(publisher.TrackTurn("p1", idle, T0.AddSeconds(70)));
+        Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Proceed?"), T0.AddSeconds(80)));
+    }
 }

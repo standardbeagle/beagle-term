@@ -31,8 +31,10 @@ export interface ProcessAttentionDeps {
   now?: () => number;
   /** The Inbox's record of an ended turn (`turn-outcomes.svelte.ts`), which outlives the tab's light. */
   outcomes?: {
+    has?(daemonProcessId: string, at: number): boolean;
     file(outcome: TurnOutcome): void;
     retract(daemonProcessId: string): void;
+    settle?(daemonProcessId: string, outcome: TurnOutcome): void;
   };
   /** The user is looking at this process right now: its ended turn was read off the screen. */
   watching?(daemonProcessId: string): boolean;
@@ -72,8 +74,22 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     else if (!next) titles.delete(id);
     if (state !== 'needs-input') lower(id);
 
-    // A new turn, or a question it is blocked on, supersedes the outcome of the last one.
-    if (state === 'working' || state === 'needs-input') deps.outcomes?.retract(id);
+    // The daemon decides when a turn ended and keeps it until it is read (turn-outcomes.svelte.ts): here it
+    // is only mirrored. Gone from the report means superseded (a new turn, a question) or the process is gone.
+    const o = next?.outcome;
+    if (!o) deps.outcomes?.retract(id);
+    else if (!deps.outcomes?.has?.(id, o.at)) {
+      const outcome: TurnOutcome = {
+        daemonProcessId: id,
+        ...(o.sessionManagerId ? { sessionManagerId: o.sessionManagerId } : {}),
+        kind: outcomeKindOf(o.said),
+        said: o.said,
+        at: o.at
+      };
+      // The user is looking at it: it ended in front of them, which is reading it.
+      if (deps.watching?.(id)) deps.outcomes?.settle?.(id, outcome);
+      else deps.outcomes?.file(outcome);
+    }
 
     if (state === 'working') {
       if (!workingSince.has(id)) workingSince.set(id, now());
@@ -97,16 +113,6 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     if (state === 'idle' && began !== undefined && now() - began >= MIN_TURN_MS) {
       const where = deps.locate(id);
       if (!where) return;
-      const said = next?.evidence?.trim() || null;
-      if (!deps.watching?.(id)) deps.outcomes?.file({
-        daemonProcessId: id,
-        desktopId: where.desktopId,
-        kind: outcomeKindOf(said),
-        label: where.label,
-        about: about(id, where.label),
-        said,
-        at: now()
-      });
       // Non-durable: looking at it is the only acknowledgement "it finished" ever gets. The evidence
       // of an idle agent is the first line of its last reply — what it finished WITH.
       deps.request(where.desktopId, `process-done:${id}`,

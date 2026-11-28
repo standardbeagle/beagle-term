@@ -65,6 +65,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     internal Action? ActivityNudge { get; set; }
 
+    /// <summary>Settles a process's unread ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
+    internal Func<string, bool>? SettleOutcome { get; set; }
+
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
     /// <summary>The environment variable a spawner names its parent in (<c>op start --report-to</c>).</summary>
@@ -170,6 +173,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.reportActivity", HandleReportActivity);
         Register("process.openUrl", HandleOpenUrl);
         Register("process.listActivity", HandleListActivity);
+        Register("process.settleOutcome", HandleSettleOutcome);
         Register("process.preview", HandlePreview);
         RegisterPaneMethods();
     }
@@ -523,6 +527,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// produces fresh output. Not owner-checked: it is a label, not control, and the caller is a
     /// child of the process, not the GUI that holds it.
     /// </summary>
+    /// <summary>The user read a process's ended turn: it leaves the Inbox of every window, now and after a reload.</summary>
+    private async Task HandleSettleOutcome(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
+            return;
+        }
+        var settled = SettleOutcome?.Invoke(processId) ?? false;
+        await client.ReplyAsync(request, new { processId, settled }, cancellationToken);
+    }
+
     private async Task HandleReportActivity(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {

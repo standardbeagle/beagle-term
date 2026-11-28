@@ -91,6 +91,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:attach", HandleProcessAttachAsync);
         register("process:transcript", HandleProcessTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
+        register("process:settle-outcome", HandleSettleOutcomeAsync);
     }
 
     /// <summary>
@@ -592,6 +593,33 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["sessionManagerId"] = sessionManagerId,
             ["result"] = result.Clone(),
         });
+    }
+
+    /// <summary>
+    /// The user read an agent's ended turn in the Inbox. The daemon keeps the turn until it is read, so a window
+    /// that is reloaded or updated comes back to it; this is the read.
+    /// </summary>
+    private async Task HandleSettleOutcomeAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:settle-outcome", ids);
+        var processId = ProcessIdOf(payload);
+        if (processId is null)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.settleOutcome",
+            new Dictionary<string, object?> { ["processId"] = processId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.settleOutcome failed");
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)
