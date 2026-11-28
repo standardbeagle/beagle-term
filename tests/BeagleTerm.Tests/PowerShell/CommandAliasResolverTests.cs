@@ -577,4 +577,14 @@ public class CommandAliasResolverTests
           .AddParameter("ErrorAction", "SilentlyContinue");
         return ps.Invoke().Count > 0;
     }
+
+    // A clear typed alone is a view action the GUI performs; anything more is the session's.
+    [Theory]
+    [InlineData("clear", true)]
+    [InlineData(" CLS ", true)]
+    [InlineData("Clear-Host", true)]
+    [InlineData("clear -x", false)]
+    [InlineData("clearly", false)]
+    public void IsClearCommand_IsTheWholeStatement(string command, bool expected)
+        => Assert.Equal(expected, CommandAliasResolver.IsClearCommand(command));
 }
