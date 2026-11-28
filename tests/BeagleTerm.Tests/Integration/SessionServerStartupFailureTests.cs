@@ -127,7 +127,7 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         Assert.Contains("Session daemon failed to start on {Host}", source);
 
         // Error must include daemon log output for diagnostics
-        Assert.Contains("FAILED: $(head -5", RemoteConnectionBase.DaemonStartScript("x", "x", 10));
+        Assert.Contains("FAILED: $_NOTE$(head -5", RemoteConnectionBase.DaemonStartScript("x", "x", 10));
         Assert.Equal("Unhandled exception", RemoteConnectionBase.DaemonStartFailure("FAILED: Unhandled exception", 10));
 
         // Bootstrap must throw FileNotFoundException when server is missing

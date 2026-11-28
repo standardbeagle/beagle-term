@@ -1044,13 +1044,29 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // and keeps its data under that instance (see RemoteHostLayout.WithInstance).
         var command = layout.WithInstance(serverCommand);
         return
-            $"rm -f \"{log}\"; " +
+            $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
+            // _btd: the pids of THIS instance's daemons (its absolute install path + " --daemon")
+            // that were not already running before the launch (_PRE). One fork per process to
+            // rule it out: the path is a single argument, so it matches the raw NUL-separated
+            // cmdline; only a candidate pays for the " --daemon" check, which spans an argument
+            // boundary. Never matches this shell, whose command line says "~", not the absolute path.
+            "_PRE=' '; " +
+            "_btd() { [ -d /proc/self ] || return 0; for _p in /proc/[0-9]*; do " +
+            "grep -aqF -- \"$_EXP\" \"$_p/cmdline\" 2>/dev/null || continue; " +
+            "_c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
+            "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
+            "_q=${_p#/proc/}; case \"$_PRE\" in *\" $_q \"*) continue;; esac; echo \"$_q\"; done; }; " +
+            "_PRE=\" $(echo $(_btd)) \"; " +
+            // The previous start's output is kept as .log.1, not deleted: a restart is often the
+            // answer to that daemon's failure, and its log is the evidence. One backup, so the
+            // pair stays bounded by two daemons' lifetimes of startup output.
+            $"if [ -f \"{log}\" ]; then mv -f \"{log}\" \"{log}.1\" 2>/dev/null || rm -f \"{log}\"; fi; " +
+            "_DPID=; " +
             $"if command -v {setsid} >/dev/null 2>&1; then " +
-            $"{setsid} {command} --daemon </dev/null >>\"{log}\" 2>&1 & " +
+            $"{setsid} {command} --daemon </dev/null >>\"{log}\" 2>&1 & _DPID=$!; " +
             "else " +
             $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
             "fi; " +
-            $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
             // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
             // tick made it wait up to a quarter second past the bind. That second is the loop's
             // first four ticks (_i starts at 4), so the budget is unchanged, and the liveness scan
@@ -1059,26 +1075,61 @@ public abstract class RemoteConnectionBase : ISessionBridge
             "_i=4; _ng=0; " +
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
-            // The liveness scan, throttled to every 4th 250ms tick.
+            // The liveness scan, throttled to every 4th 250ms tick: the daemon THIS start launched.
             "if [ $((_i % 4)) -eq 0 ] && [ -d /proc/self ]; then " +
-            "_alive=0; " +
-            "for _p in /proc/[0-9]*; do " +
-            // One fork per process to rule it out: the path is a single argument, so it matches
-            // the raw NUL-separated cmdline. Only a candidate pays for the " --daemon" check,
-            // which spans an argument boundary and needs the NULs turned into spaces.
-            "grep -aqF -- \"$_EXP\" \"$_p/cmdline\" 2>/dev/null || continue; " +
-            "_c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
-            "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
-            "_alive=1; break; " +
-            "done; " +
-            "if [ $_alive = 1 ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
+            "if [ -n \"$(_btd)\" ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
             "[ $_ng -ge 5 ] && break; " +
             "fi; " +
             "_i=$((_i+1)); sleep 0.25; " +
             "done; " +
             $"if [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
-            $"else echo \"{DaemonStartFailedMarker}$(head -5 \"{log}\" 2>/dev/null)\"; fi";
+            "else " + StopUnboundDaemonScript +
+            $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"{log}\" 2>/dev/null)\"; fi";
     }
+
+    /// <summary>
+    /// Said in a <see cref="DaemonStartFailedMarker"/> report when the start stopped the daemon it
+    /// launched because it never bound its socket.
+    /// </summary>
+    internal const string DaemonStoppedNote = "stopped the daemon this start launched: it never bound its socket";
+
+    /// <summary>
+    /// The tail of <see cref="DaemonStartScript"/> when the socket never appeared: stop exactly
+    /// what THIS start launched, so a daemon that is alive but hung before its bind is not left
+    /// running. Nothing else would stop it — the pid file is written only after the bind, so
+    /// <see cref="KillDaemonByPidFileScript"/> cannot see it, and over SSH nothing pattern-kills
+    /// either. Sets <c>$_NOTE</c> for the report.
+    /// <para>
+    /// Which process: the daemons of this instance's install path that were not running before
+    /// the launch (<c>_btd</c> minus <c>_PRE</c>) — which covers both launch branches, where
+    /// <c>$!</c> may be <c>setsid</c>'s own pid (when it had to fork) or not set at all (the
+    /// <c>nohup</c> subshell). Only on a host without <c>/proc</c> does it fall back to
+    /// <c>$!</c>, which is the daemon whenever <c>setsid</c> could exec in place. By pid, never
+    /// <c>pkill -f</c>: this shell's command line carries the daemon's command.
+    /// </para>
+    /// <para>
+    /// TERM, then KILL after <see cref="AwaitPidExitScript"/>'s bound (2s): a daemon hung early
+    /// may never get as far as its signal handler, and the nohup branch launched it with TERM
+    /// ignored. Then the endpoint files are removed — but only when the pid file does not name a
+    /// live process, so a daemon that is serving (a different one) keeps its socket.
+    /// </para>
+    /// </summary>
+    internal const string StopUnboundDaemonScript =
+        "_NOTE=; _STOP=$(echo $(_btd)); " +
+        "if [ -z \"$_STOP\" ] && [ ! -d /proc/self ] && [ -n \"$_DPID\" ] && kill -0 \"$_DPID\" 2>/dev/null; then _STOP=\"$_DPID\"; fi; " +
+        "if [ -n \"$_STOP\" ]; then " +
+        "for _PID in $_STOP; do kill \"$_PID\" 2>/dev/null; done; " +
+        "for _PID in $_STOP; do " + AwaitPidExitScript + "; " +
+        "if kill -0 \"$_PID\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$_PID/status\" 2>/dev/null; then " +
+        "kill -KILL \"$_PID\" 2>/dev/null; " + AwaitPidExitScript + "; fi; done; " +
+        "_P=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "if [ -z \"$_P\" ] || ! kill -0 \"$_P\" 2>/dev/null; then rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; fi; " +
+        "_NOTE=\"[" + DaemonStoppedNote + " (pid $_STOP)] \"; " +
+        "fi; ";
+
+    /// <summary>Whether a <see cref="DaemonStartScript"/> report says the start stopped a daemon that never bound.</summary>
+    internal static bool DaemonStartStoppedUnbound(string? report) =>
+        report is not null && report.Contains(DaemonStoppedNote, StringComparison.Ordinal);
 
     /// <summary>
     /// The force-restart: stop the daemon named by the pid file, then <paramref name="startScript"/>

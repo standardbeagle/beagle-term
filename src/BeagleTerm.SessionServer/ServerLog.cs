@@ -51,6 +51,14 @@ internal static class ServerLog
     /// <summary>How long a failed rotation is left alone before the move is tried again.</summary>
     internal static readonly TimeSpan RotateRetryCooldown = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// The most the current file may hold while rotation keeps failing. Past it, lines are
+    /// dropped (with one note saying so) until a rotation succeeds: the backoff keeps appending
+    /// to an oversized file on purpose, but "on purpose" still needs a ceiling, or a file some
+    /// other process holds open grows until the disk is full.
+    /// </summary>
+    internal const long HardCapBytes = 4 * MaxBytes;
+
     // Nullable: if the log directory can't be created (bad/unset HOME), LogPath stays
     // null and Log() degrades to a no-op rather than throwing TypeInitializationException
     // on first use — which previously killed the daemon before server.log ever existed.
@@ -58,6 +66,10 @@ internal static class ServerLog
     private static readonly object Lock = new();
     private static StreamWriter? _writer;
     private static readonly RotateBackoff Backoff = new(RotateRetryCooldown, MaxBytes);
+
+    // Skips writes while the log's filesystem is below the free-space floor (DiskSpaceGuard).
+    private static readonly DiskSpaceGuard? DiskGuard;
+    private static bool _hardCapNoted;
 
     static ServerLog()
     {
@@ -69,6 +81,7 @@ internal static class ServerLog
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            DiskGuard = new DiskSpaceGuard(LogPath, DiskSpaceGuard.FloorFromEnvironment(), "daemon log writes");
         }
         catch
         {
@@ -151,6 +164,15 @@ internal static class ServerLog
         return true;
     }
 
+    /// <summary>
+    /// True when a line must be dropped rather than appended: the file is at
+    /// <see cref="HardCapBytes"/> and the backoff says a rotation is not due, so writing would
+    /// only grow a file nothing can rotate. With no failure on record the line is written and
+    /// the normal rotation runs after it.
+    /// </summary>
+    internal static bool ExceedsHardCap(long length, RotateBackoff backoff, DateTime now)
+        => length >= HardCapBytes && !backoff.ShouldAttempt(now, length);
+
     internal static StreamWriter Open(string path)
     {
         // Shared read so a user can tail the live log; shared write so a second process of the
@@ -192,7 +214,32 @@ internal static class ServerLog
         {
             try
             {
+                if (DiskGuard is { } guard)
+                {
+                    var room = guard.HasRoom(out var transition);
+                    if (transition is not null)
+                    {
+                        // The one line that says why the log goes quiet (or comes back): small,
+                        // and the only write made while the disk is short.
+                        _writer ??= Open(LogPath);
+                        WriteLine(_writer, $"[{DateTime.UtcNow:HH:mm:ss.fff}] [DiskSpace] {transition}{Environment.NewLine}");
+                    }
+                    if (!room) return;
+                }
+
                 _writer ??= Open(LogPath);
+                var length = _writer.BaseStream.Length;
+                if (ExceedsHardCap(length, Backoff, DateTime.UtcNow))
+                {
+                    if (!_hardCapNoted)
+                    {
+                        _hardCapNoted = true;
+                        WriteLine(_writer,
+                            $"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] log is {length} bytes and cannot be rotated; " +
+                            $"dropping lines until a rotation succeeds (cap {HardCapBytes}){Environment.NewLine}");
+                    }
+                    return;
+                }
                 var position = WriteLine(_writer, line);
                 if (position >= MaxBytes && Backoff.ShouldAttempt(DateTime.UtcNow, position))
                     Rotate(position);
@@ -217,6 +264,7 @@ internal static class ServerLog
         {
             RotateIfOversized(LogPath!, MaxBytes);
             Backoff.RecordSuccess();
+            _hardCapNoted = false;
         }
         catch (Exception ex)
         {

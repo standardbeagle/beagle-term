@@ -364,8 +364,13 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
         if (OperatingSystem.IsLinux()) Directory.CreateDirectory(_dir);
     }
 
+    // Held open for the test's lifetime: on .NET 10 disposing a bound Unix socket unlinks its
+    // file, so a `using` here deleted the very fixture the sweeper was meant to judge.
+    private readonly List<Socket> _sockets = [];
+
     public void Dispose()
     {
+        foreach (var s in _sockets) s.Dispose();
         try { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
@@ -382,8 +387,9 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
     private string Socket(string name)
     {
         var path = Path.Combine(_dir, name);
-        using var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        s.Bind(new UnixDomainSocketEndPoint(path)); // closing leaves the file, as a kill does
+        var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        _sockets.Add(s);
+        s.Bind(new UnixDomainSocketEndPoint(path)); // the file stays, as a killed process's does
         return path;
     }
 

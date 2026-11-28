@@ -192,6 +192,9 @@ static async Task<int> RunDaemonAsync()
     // directory (ours above all — daemons here are killed routinely). Once, after a delay that
     // clears the prewarm, at Lowest priority. Linux only. See RuntimeTempSweeper.
     RuntimeTempSweeper.ScheduleAfterStartup();
+    // And the install directories other named instances left on this host and stopped using
+    // (never the default's, never one with a live daemon). See InstanceDirSweeper.
+    InstanceDirSweeper.ScheduleAfterStartup();
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -342,6 +345,10 @@ static async Task<int> RunLocalAsync(string[] args)
     // Best-effort and fully swallowed. A failure here must never affect serving — the health
     // probe and the first real session both still work, they are just cold again.
     WarmPowerShellInBackground();
+
+    // A local daemon on Linux is as good a caretaker of this home's stale named-instance
+    // directories as a remote one (Linux only; returns at once elsewhere).
+    InstanceDirSweeper.ScheduleAfterStartup();
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
