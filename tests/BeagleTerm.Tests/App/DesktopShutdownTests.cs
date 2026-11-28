@@ -376,6 +376,50 @@ public class DesktopShutdownTests
     }
 
     /// <summary>
+    /// A tmux pane runs in its leader's session, which holds terminals other desktops show. The
+    /// manager stop must NAME what this desktop shows and never claim the whole manager — the
+    /// daemon keeps the rest (SessionManagerStopRule). Shutting down a desktop of panes used to
+    /// stop the leader's session whole and kill every agent beside it.
+    /// </summary>
+    [Fact]
+    public async Task PaneInALeadersSession_NamesOnlyWhatThisDesktopShows()
+    {
+        var manager = new FakeBridgeManager();
+        // Per pane: its process by id, then the leader's session — which the daemon keeps for the agent.
+        for (var i = 0; i < 2; i++)
+        {
+            Reply(manager, """{"stopped":true,"found":true}""");
+            Reply(manager, """{"stopped":true,"found":true,"retained":true,"keptProcessIds":["agent"]}""");
+        }
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("pane-1", "p-1", sessionKey: "leader"), PtyTile("pane-2", "p-2", sessionKey: "leader")));
+
+        var managerStops = Enumerable.Range(0, manager.Bridge.SentRequests.Count).Select(i => Params(manager, i))
+            .Where(p => p.TryGetProperty("sessionKey", out _)).ToList();
+        Assert.NotEmpty(managerStops);
+        foreach (var stop in managerStops)
+        {
+            Assert.Equal("leader", stop.GetProperty("sessionKey").GetString());
+            Assert.Equal(new[] { "p-1", "p-2" }, stop.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
+            Assert.False(stop.TryGetProperty("allProcesses", out _));
+        }
+    }
+
+    /// <summary>A legacy tile with no recorded daemon process owns the session keyed on its own id.</summary>
+    [Fact]
+    public async Task LegacyTileOnItsOwnKey_ClaimsItsWholeSession()
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", null)));
+
+        Assert.True(Params(manager, 0).GetProperty("allProcesses").GetBoolean());
+    }
+
+    /// <summary>
     /// A recorded process id that the reachable daemon no longer has (a restart since it was
     /// recorded) is proof it is gone. The session is still stopped and the desktop released.
     /// </summary>

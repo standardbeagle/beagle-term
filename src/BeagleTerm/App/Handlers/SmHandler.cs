@@ -442,12 +442,21 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // The daemon kept the manager for processes this disconnect did not name — terminals other
+        // tiles or windows still show (SessionManagerStopRule). Their routing goes through this
+        // registration, so it stays; the daemon ends the manager when they are gone.
+        var retained = reply.TryGetResult(out var replyResult)
+            && replyResult.ValueKind is JsonValueKind.Object
+            && replyResult.TryGetProperty("retained", out var retainedEl)
+            && retainedEl.ValueKind is JsonValueKind.True;
+
         // Success includes { found: false }: the daemon no longer knows the manager (it restarted,
         // or the manager was already stopped). That is the end state a disconnect asks for, so the
         // id is unregistered either way — kept, it stayed listed and emitting state forever.
-        _registry.Unregister(sessionManagerId);
+        if (!retained) _registry.Unregister(sessionManagerId);
 
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId };
+        if (retained) fields["retained"] = true;
         if (reply.TryGetResult(out var result)
             && result.ValueKind is JsonValueKind.Object
             && result.TryGetProperty("found", out var foundEl)

@@ -467,15 +467,19 @@ public sealed class SessionServer : IAsyncDisposable
         var retention = _smHandler.ShellRetention;
         foreach (var (id, sm) in _sessionManagers)
         {
-            if (sm.DisconnectedAt is not { } at || at >= cutoff)
+            // A stop that kept processes the caller did not name (SessionManagerStopRule) asked for
+            // this manager to end once they are gone: no detach TTL, and a keyed shell too.
+            var released = sm.ReleaseWhenIdle;
+            if (!released && (sm.DisconnectedAt is not { } at || at >= cutoff))
                 continue; // Reattach clears KeptAbandonedLoggedAt itself
 
             // A user's shell (a desktop pane's runspace) is kept until it is shut down: its
             // variables, functions, environment and directory are state nothing can rebuild.
             // Only an explicitly configured retention limit ends one, and that loss is recorded
             // for the next connect under its key — see DetachedShellRetention.
-            var expiring = sm.UserOwned && retention.HasExpired(at, now);
-            if (sm.UserOwned && !expiring)
+            var expiring = !released && sm.UserOwned && sm.DisconnectedAt is { } detachedAt
+                && retention.HasExpired(detachedAt, now);
+            if (sm.UserOwned && !expiring && !released)
                 continue;
 
             if (sm.HasLiveWork)
@@ -500,18 +504,22 @@ public sealed class SessionServer : IAsyncDisposable
             var reaped = false;
             _managerRegistry.TryWithKeyLock(SessionManagerRegistry.LockKeyOf(sm), () =>
             {
-                if (sm.DisconnectedAt is not { } stillAt || stillAt >= cutoff || sm.HasLiveWork)
-                    return;
-                if (sm.UserOwned && !retention.HasExpired(stillAt, now))
-                    return;
+                if (sm.HasLiveWork) return;
+                var stillAt = sm.DisconnectedAt;
+                if (!sm.ReleaseWhenIdle)
+                {
+                    if (stillAt is null || stillAt >= cutoff) return;
+                    if (sm.UserOwned && !retention.HasExpired(stillAt.Value, now)) return;
+                }
                 // By value, everywhere: only the manager that was judged, never a replacement
                 // under its id or rebound to its reattach key (orphaning one of those from the
                 // index made the next reconnect lose cwd/env/history and build a third runspace).
                 if (!_managerRegistry.TryRemove(sm))
                     return;
                 // Recorded under the key's lock, so the connect waiting behind it reports the loss.
-                if (sm.UserOwned && sm.IndexKey is { } reattachKey)
-                    retention.RecordExpired(reattachKey, stillAt, now);
+                // A released manager was the user's own stop: not a loss to report.
+                if (!sm.ReleaseWhenIdle && sm.UserOwned && sm.IndexKey is { } reattachKey && stillAt is { } expiredAt)
+                    retention.RecordExpired(reattachKey, expiredAt, now);
                 try { sm.Dispose(); } catch { /* best effort */ }
                 reaped = true;
             });

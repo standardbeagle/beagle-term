@@ -1526,6 +1526,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, ct)) return;
+                var kept = await SessionManagerStopRule.StopNamedKeepRestAsync(sm, request, ct);
+                if (kept.Count > 0)
+                {
+                    await client.WriteResponseAsync(request.Id,
+                        new { stopped = true, found = true, retained = true, keptProcessIds = kept }, ct);
+                    return;
+                }
                 await StopAndForgetAsync(sm, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }
@@ -1645,6 +1652,19 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // Checked under the key lock so a reattach cannot slip in between.
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+                var kept = await SessionManagerStopRule.StopNamedKeepRestAsync(sm, request, cancellationToken);
+                if (kept.Count > 0)
+                {
+                    await client.WriteResponseAsync(request.Id, new
+                    {
+                        disconnected = true,
+                        found = true,
+                        retained = true,
+                        keptProcessIds = kept,
+                        daemonInstanceId = SessionServer.InstanceId
+                    }, cancellationToken);
+                    return;
+                }
                 await StopAndForgetAsync(sm, cancellationToken, releaseKeyLock: keyLock.Release);
                 stopped = true;
             }

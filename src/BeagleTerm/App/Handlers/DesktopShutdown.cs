@@ -182,6 +182,27 @@ internal sealed class DesktopShutdown(
             catch (Exception ex) { failures.Add(ex); }
         }
 
+        // What this desktop shows, by daemon process id. A session manager can hold terminals other
+        // desktops and windows show (a tmux pane lives in its leader's session, a docked or moved
+        // terminal keeps the one it was born in), so a manager stop NAMES what it ends and the
+        // daemon keeps the rest (SessionManagerStopRule — the one owner of that decision).
+        var shown = desktop.Processes.Select(p => p.DaemonProcessId)
+            .Concat((desktop.Attachments ?? []).Where(a => a.Kind is "pty" or "claude").Select(a => a.Id))
+            .OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+
+        Dictionary<string, object?> ManagerSelector(string field, string value, ProcessSnapshot process,
+            bool legacyOnly = false)
+        {
+            var selector = new Dictionary<string, object?> { [field] = value, ["processIds"] = shown };
+            // A PTY tile that recorded no daemon process runs in a session keyed on its own id: the
+            // manager IS the tile, so everything in it is this desktop's to end.
+            if (process.Type == "pty" && string.IsNullOrEmpty(process.DaemonProcessId)
+                && (process.SessionKey ?? process.Id) == process.Id)
+                selector["allProcesses"] = true;
+            if (legacyOnly) selector["legacyOnly"] = true;
+            return selector;
+        }
+
         async Task StopProcessAsync(ProcessSnapshot process)
         {
             var live = bindings.FirstOrDefault(b => b.Id == process.Id);
@@ -197,8 +218,9 @@ internal sealed class DesktopShutdown(
             // A desktop-level PTY tile names the exact daemon process it runs (restore verifies
             // it by the same id), so that process is stopped first, by id: the tile's work is
             // that process, and ending it must not depend on which manager the key resolves to
-            // today. Its dedicated manager is still stopped below, so nothing is left running
-            // beside it. The id is daemon-minted and unique, so a stale one (a daemon restart
+            // today. Its manager is then asked to stop below, naming what this desktop shows; the
+            // manager may be shared (a tmux pane's is its leader's), and the daemon keeps whatever
+            // else runs in it. The id is daemon-minted and unique, so a stale one (a daemon restart
             // since it was recorded) answers found:false — gone, not a failure to verify; an
             // unreachable daemon or an RPC error throws and retains the desktop, as for every
             // other stop here.
@@ -206,14 +228,21 @@ internal sealed class DesktopShutdown(
                 await Stop(ct, bridge, new { processId = process.DaemonProcessId });
             // A PTY tile's session is keyed on what it was spawned under (its own id unless
             // recorded otherwise), the same key restore reconnects it with.
-            var stopped = await Stop(ct, bridge, new { sessionKey = process.SessionKey ?? process.Id });
+            var stopped = await Stop(ct, bridge, ManagerSelector("sessionKey", process.SessionKey ?? process.Id, process));
             if (!stopped.GetProperty("found").GetBoolean() && live?.SessionManagerId is { } sessionManagerId
                 && (process.Type == "pty" || stopped.TryGetProperty("keylessSessionsPresent", out var legacy) && legacy.GetBoolean()))
             {
-                stopped = await Stop(ct, bridge, new { sessionManagerId, legacyOnly = process.Type == "powershell" });
+                stopped = await Stop(ct, bridge, ManagerSelector("sessionManagerId", sessionManagerId, process,
+                    legacyOnly: process.Type == "powershell"));
                 if (!stopped.GetProperty("found").GetBoolean())
                     throw new InvalidOperationException("The live session binding is stale; shutdown was not verified");
             }
+            // The daemon kept the manager for terminals this desktop does not show. That is the
+            // rule working — unless this tile's own work is among them: a PTY tile with no recorded
+            // daemon process could not be named, so a kept manager means its process may still run.
+            if (stopped.TryGetProperty("retained", out var retained) && retained.GetBoolean()
+                && process.Type == "pty" && string.IsNullOrEmpty(process.DaemonProcessId))
+                throw new InvalidOperationException("The tile's session holds other terminals; its own process could not be identified");
             if (stopped.TryGetProperty("keylessSessionsPresent", out var keyless) && keyless.GetBoolean())
                 throw new InvalidOperationException("Cannot attribute a legacy URI-keyed session to this desktop");
             // A cold raw-PTY row (no live binding — e.g. after a GUI restart) may name a

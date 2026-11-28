@@ -209,7 +209,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
             try
             {
                 await bridge.SendRequestAsync("sm.disconnect",
-                    new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId },
+                    // A backend-wide reset owns every process: name them all (SessionManagerStopRule).
+                    new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId, ["allProcesses"] = true },
                     disconnectBudget.Token);
             }
             catch (Exception ex)

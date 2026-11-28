@@ -153,8 +153,9 @@ public sealed class SmStopTests : IAsyncLifetime
             new ManagedProcess(model, pty, onExited: null);
         manager.MarkDisconnected();
 
-        var stopped = await Call("sm.stop", new { sessionKey = "desktop-a" });
+        var stopped = await Call("sm.stop", new { sessionKey = "desktop-a", processIds = new[] { "child-a" } });
         Assert.True(stopped.GetProperty("result").GetProperty("found").GetBoolean());
+        Assert.False(stopped.GetProperty("result").TryGetProperty("retained", out _));
         Assert.True(pty.Killed);
         Assert.True(pty.Disposed);
         Assert.False(_managers.ContainsKey(idA));
@@ -265,9 +266,9 @@ public sealed class SmStopTests : IAsyncLifetime
             var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
             object selector = mode switch
             {
-                "stop-key" => new { sessionKey = key },
+                "stop-key" => new { sessionKey = key, processIds = new[] { model.Id } },
                 "stop-child" => new { processId = model.Id },
-                _ => new { sessionManagerId = id }
+                _ => new { sessionManagerId = id, processIds = new[] { model.Id } }
             };
             try
             {
@@ -455,8 +456,8 @@ public sealed class SmStopTests : IAsyncLifetime
             object selector = mode switch
             {
                 "stop-child" => new { processId = model.Id },
-                "stop-key" => new { sessionKey = "keep-history" },
-                _ => new { sessionManagerId = id }
+                "stop-key" => new { sessionKey = "keep-history", processIds = new[] { model.Id } },
+                _ => new { sessionManagerId = id, processIds = new[] { model.Id } }
             };
             await Assert.ThrowsAsync<IOException>(() => Call(method, selector, handler));
             Assert.Equal(new[] { "console history" }, (await store.LoadAsync("console", "key:keep-history"))!.Lines);
@@ -709,6 +710,55 @@ public sealed class SmStopTests : IAsyncLifetime
     {
         foreach (var manager in _managers.Values) manager.Dispose();
         await _client.DisposeAsync();
+    }
+
+    /// <summary>
+    /// The incident this rule exists for: tmux panes on a "fleet" desktop ran in the session of the
+    /// agent pane that split them, beside the user's other agents on another desktop. Shutting the
+    /// fleet desktop down stopped that session by key and killed all of them. A stop ends what it
+    /// names; the daemon keeps the rest and holds the manager for them.
+    /// </summary>
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("sm.stop")]
+    [InlineData("sm.disconnect")]
+    public async Task ManagerStop_EndsOnlyTheNamedProcesses_AndKeepsTheManagerForTheRest(string method)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "leader" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var processes = Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes");
+        ManagedProcess Child(string childId, RecordingPty pty) => processes[childId] = new ManagedProcess(
+            new ProcessModel { Id = childId, SessionManagerId = id, Kind = ProcessKind.Pty,
+                Command = "x", Name = childId, StartedAt = DateTime.UtcNow }, pty, onExited: null);
+        var panePty = new RecordingPty();
+        var agentPty = new RecordingPty();
+        Child("fleet-pane", panePty);
+        Child("agent-elsewhere", agentPty);
+
+        object selector = method == "sm.stop"
+            ? new { sessionKey = "leader", processIds = new[] { "fleet-pane" } }
+            : new { sessionManagerId = id, processIds = new[] { "fleet-pane" } };
+        var result = (await Call(method, selector)).GetProperty("result");
+
+        Assert.True(result.GetProperty("retained").GetBoolean());
+        Assert.Equal("agent-elsewhere", Assert.Single(result.GetProperty("keptProcessIds").EnumerateArray()).GetString());
+        Assert.True(panePty.Killed);
+        Assert.False(agentPty.Killed);
+        Assert.False(agentPty.Disposed);
+        Assert.True(_managers.ContainsKey(id));
+        Assert.True(manager.ReleaseWhenIdle);
+
+        // A caller that names nothing ends nothing it cannot see — an older client is safe.
+        var unnamed = (await Call("sm.stop", new { sessionKey = "leader" })).GetProperty("result");
+        Assert.True(unnamed.GetProperty("retained").GetBoolean());
+        Assert.False(agentPty.Killed);
+
+        // The owner of everything (a backend reset) says so and gets the whole manager.
+        var all = (await Call("sm.stop", new { sessionKey = "leader", allProcesses = true })).GetProperty("result");
+        Assert.False(all.TryGetProperty("retained", out _));
+        Assert.True(agentPty.Killed);
+        Assert.False(_managers.ContainsKey(id));
     }
 
     private sealed class RecordingPty : IPtyConnection

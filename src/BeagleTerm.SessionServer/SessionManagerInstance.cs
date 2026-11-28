@@ -138,6 +138,15 @@ internal sealed class SessionManagerInstance : IDisposable
     public bool UserOwned => SessionManagerRegistry.SessionKeyOf(IndexKey) is not null;
 
     /// <summary>
+    /// Set when a stop was asked for while this manager still ran processes the caller did not
+    /// name (<see cref="SessionManagerStopRule"/>): the caller's work was ended, the rest was kept,
+    /// and the manager goes as soon as nothing live is left in it. The abandonment sweep honours
+    /// it without waiting out a detach TTL, and for a keyed shell too — the user already asked.
+    /// </summary>
+    public bool ReleaseWhenIdle { get => Volatile.Read(ref _releaseWhenIdle); set => Volatile.Write(ref _releaseWhenIdle, value); }
+    private bool _releaseWhenIdle;
+
+    /// <summary>
     /// Where this manager's pipes processes persist their protocol stream, when the daemon has a
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>
