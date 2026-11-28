@@ -11,6 +11,10 @@
  *
  * A dropped link or a silent backend is not reported here: the connection UI already says the
  * link is down, and the command is not known to have failed.
+ *
+ * Each command also carries an `originRequestId`, which the daemon echoes in the `desktop.changed`
+ * it announces the write with. That is how this window knows the change it is told about is the
+ * one it already shows (desktop-sync.ts), and does not apply it a second time.
  */
 
 import { tryRequest } from './rpc';
@@ -24,10 +28,29 @@ export type LayoutCommand =
   | 'desktop:addProcess'
   | 'desktop:removeProcess'
   | 'desktop:updateProcess'
-  | 'desktop:recordAttachment';
+  | 'desktop:recordAttachment'
+  | 'desktop:setPlacement'
+  | 'desktop:moveProcess';
+
+/** Origin ids of this window's own recent writes, oldest first. Bounded: an echo arrives in ms. */
+const ownEdits: string[] = [];
+const OWN_EDITS_MAX = 256;
+
+/** True when a desktop.changed origin is a write this window made. A blank id is never ours. */
+export function isOwnEdit(originRequestId: unknown): boolean {
+  return typeof originRequestId === 'string' && originRequestId !== '' && ownEdits.includes(originRequestId);
+}
+
+/** Test seam. */
+export function resetOwnEdits(): void {
+  ownEdits.length = 0;
+}
 
 export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, unknown>): void {
-  void tryRequest(type, payload).then((outcome) => {
+  const originRequestId = crypto.randomUUID();
+  ownEdits.push(originRequestId);
+  if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
+  void tryRequest(type, { ...payload, originRequestId }).then((outcome) => {
     if (outcome.ok || outcome.error.code !== 'backend') return;
     notificationStore.showToast(
       'Desktop layout not saved',

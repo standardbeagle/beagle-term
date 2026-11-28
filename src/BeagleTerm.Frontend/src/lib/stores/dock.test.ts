@@ -309,4 +309,65 @@ describe('dockStore visibility', () => {
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
   });
+  it('writes each dock and undock to the daemon as the process placement', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    mockSend.mockClear();
+    dockStore.dock('d1', 'p1');
+    dockStore.undock('d1', 'p1');
+    const placements = mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement').map((c) => c[1]);
+    expect(placements).toEqual([
+      expect.objectContaining({ processId: 'p1', placement: 'drawer' }),
+      expect.objectContaining({ processId: 'p1', placement: 'pane' })
+    ]);
+  });
+
+  it('applies a daemon placement without sending it back', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    mockSend.mockClear();
+    dockStore.applyPlacement('d1', 'p1', 'drawer');
+    expect(dockStore.dockedFor('d1')).toEqual(['p1']);
+    dockStore.applyPlacement('d1', 'p1', null);
+    expect(dockStore.dockedFor('d1')).toEqual(['p1']);
+    dockStore.applyPlacement('d2', 'p1', 'drawer');
+    expect(dockStore.dockedFor('d1')).toEqual([]);
+    expect(dockStore.dockedFor('d2')).toEqual(['p1']);
+    dockStore.applyPlacement('d2', 'p1', 'pane');
+    expect(dockStore.dockedFor('d2')).toEqual([]);
+    expect(mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement')).toHaveLength(0);
+  });
+
+  it('migrates dock.docked to the daemon once, keeps the pref, and marks it done', async () => {
+    dockStore.initialize();
+    await completeLoad({ d1: ['a', 'b'] });
+    await reply('dock.migrated', null);
+    const writes = mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement');
+    expect(writes.map((c) => (c[1] as { processId: string }).processId)).toEqual(['a', 'b']);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+    for (const [, p] of writes) {
+      emit('desktop:setPlacement:result', { correlationId: (p as { correlationId: string }).correlationId, status: 'ok' });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setCalls('dock.migrated')).toHaveLength(1);
+    // The window's own record is never deleted.
+    expect(mockSend.mock.calls.some((c) => c[0] === 'ui:pref:delete')).toBe(false);
+  });
+
+  it('does not migrate again once dock.migrated is set, and retries after a failure', async () => {
+    dockStore.initialize();
+    await completeLoad({ d1: ['a'] });
+    await reply('dock.migrated', '1');
+    expect(mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement')).toHaveLength(0);
+
+    dockStore.cleanup();
+    mockSend.mockClear();
+    dockStore.initialize();
+    await completeLoad({ d1: ['a'] });
+    await reply('dock.migrated', null);
+    const w = mockSend.mock.calls.find((c) => c[0] === 'desktop:setPlacement')!;
+    emit('desktop:setPlacement:error', { correlationId: (w[1] as { correlationId: string }).correlationId, error: 'no' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+  });
 });

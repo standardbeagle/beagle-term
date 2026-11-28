@@ -24,7 +24,7 @@ describe('sendLayoutCommand', () => {
     tryRequest.mockResolvedValue({ ok: true, value: {} });
     sendLayoutCommand('desktop:rename', { id: 'd1', name: 'Work' });
     await flush();
-    expect(tryRequest).toHaveBeenCalledWith('desktop:rename', { id: 'd1', name: 'Work' });
+    expect(tryRequest).toHaveBeenCalledWith('desktop:rename', expect.objectContaining({ id: 'd1', name: 'Work' }));
     expect(showToast).not.toHaveBeenCalled();
   });
 

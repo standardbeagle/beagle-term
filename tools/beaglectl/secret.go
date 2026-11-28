@@ -321,7 +321,7 @@ var knownCommands = map[string]bool{
 	"open": true, "exec": true, "var": true, "list": true, "status": true, "widget": true, "report": true,
 	"send": true, "wait": true, "hooks": true, "skill": true, "plugin": true, "agents": true,
 	"activity": true, "op": true, "term": true, "browser": true, "mcp": true, "tmux": true, "msg": true,
-	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "version": true,
+	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "desktop": true, "version": true,
 	"help": true, "--help": true, "-h": true,
 }
 

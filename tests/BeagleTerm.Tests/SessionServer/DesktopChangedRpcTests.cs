@@ -1,0 +1,325 @@
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Threading.Channels;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.DesktopRpc;
+
+/// <summary>
+/// desktop.changed, the new desktop RPCs and cross-host forwarding over the daemon's own socket,
+/// with two clients: a "window" (the GUI's bridge) and a "cli". The test daemon keeps its desktop
+/// database in a private temp root, never the developer's.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("IntegrationServer")]
+public class DesktopChangedRpcTests : IAsyncLifetime
+{
+    private BeagleTerm.SessionServer.SessionServer _server = null!;
+    private Client _window = null!;
+    private Client _cli = null!;
+
+    /// <summary>A socket client that separates responses (by id) from notifications.</summary>
+    private sealed class Client : IAsyncDisposable
+    {
+        private readonly NetworkStream _stream;
+        private readonly StreamReader _reader;
+        private readonly StreamWriter _writer;
+        // Per request id: two requests may be in flight on one client (a forward and its settle).
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _responses = new();
+        private readonly Channel<JsonElement> _notifications = Channel.CreateUnbounded<JsonElement>();
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _pump;
+        private int _id;
+
+        public Client(NetworkStream stream)
+        {
+            _stream = stream;
+            _reader = new StreamReader(stream, leaveOpen: true);
+            _writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
+            _pump = Task.Run(PumpAsync);
+        }
+
+        private async Task PumpAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var line = await _reader.ReadLineAsync(_stop.Token);
+                    if (line is null) return;
+                    var el = JsonDocument.Parse(line).RootElement.Clone();
+                    if (el.TryGetProperty("method", out _) && !el.TryGetProperty("id", out _))
+                        await _notifications.Writer.WriteAsync(el);
+                    else if (el.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.Number
+                             && _responses.TryRemove(rid.GetInt32(), out var waiter))
+                        waiter.TrySetResult(el);
+                }
+            }
+            catch (Exception) { /* closed */ }
+        }
+
+        public async Task<JsonElement> SendAsync(string method, object? parameters = null)
+        {
+            var id = Interlocked.Increment(ref _id);
+            var waiter = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _responses[id] = waiter;
+            var line = parameters is null
+                ? JsonRpcProtocol.SerializeRequest(id, method)
+                : JsonRpcProtocol.SerializeRequest(id, method, parameters);
+            lock (_writer) _writer.WriteLine(line);
+            return await waiter.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        /// <summary>The next notification of <paramref name="method"/>, skipping others.</summary>
+        public async Task<JsonElement> NextAsync(string method, TimeSpan? within = null)
+        {
+            using var cts = new CancellationTokenSource(within ?? TimeSpan.FromSeconds(10));
+            while (true)
+            {
+                var n = await _notifications.Reader.ReadAsync(cts.Token);
+                if (n.GetProperty("method").GetString() == method) return n.GetProperty("params");
+            }
+        }
+
+        public bool TryNext(string method, out JsonElement found)
+        {
+            while (_notifications.Reader.TryRead(out var n))
+                if (n.GetProperty("method").GetString() == method) { found = n.GetProperty("params"); return true; }
+            found = default;
+            return false;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _writer.Dispose();
+            _reader.Dispose();
+            _stream.Dispose();
+            await _pump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
+        }
+    }
+
+    public async Task InitializeAsync()
+    {
+        _server = new BeagleTerm.SessionServer.SessionServer(port: 9145);
+        await _server.StartLocalAsync();
+        _window = new Client(await UdsTestClient.ConnectAsync(_server.LocalSocketPath));
+        _cli = new Client(await UdsTestClient.ConnectAsync(_server.LocalSocketPath));
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _window.DisposeAsync();
+        await _cli.DisposeAsync();
+        await _server.DisposeAsync();
+    }
+
+    private static JsonElement Result(JsonElement r)
+    {
+        Assert.False(r.TryGetProperty("error", out var e), e.ValueKind == JsonValueKind.Undefined ? "" : e.ToString());
+        return r.GetProperty("result");
+    }
+
+    private static string? Reason(JsonElement r) =>
+        r.GetProperty("error").TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var rs) ? rs.GetString() : null;
+
+    private Task<JsonElement> SubscribeWindow() => _window.SendAsync("desktop.subscribe", new { window = true });
+
+    [Fact]
+    public async Task AWrite_IsAnnouncedToEverySubscriber_WithTheResultingRow_AndTheOrigin()
+    {
+        var sub = Result(await SubscribeWindow());
+        var startRev = sub.GetProperty("rev").GetInt64();
+        await _cli.SendAsync("desktop.subscribe");
+
+        var created = Result(await _cli.SendAsync("desktop.create", new { id = "d1", name = "fleet", originRequestId = "req-1" }));
+        Assert.Equal("d1", created.GetProperty("id").GetString());
+
+        // The window did not make the edit and is told of it; so is the cli that did.
+        foreach (var c in new[] { _window, _cli })
+        {
+            var n = await c.NextAsync("desktop.changed");
+            Assert.Equal("create", n.GetProperty("op").GetString());
+            Assert.Equal(startRev + 1, n.GetProperty("rev").GetInt64());
+            Assert.Equal("req-1", n.GetProperty("origin").GetProperty("requestId").GetString());
+            var row = n.GetProperty("desktops").EnumerateArray().Single();
+            Assert.Equal("fleet", row.GetProperty("name").GetString());
+            Assert.False(string.IsNullOrEmpty(n.GetProperty("daemonInstanceId").GetString()));
+        }
+    }
+
+    [Fact]
+    public async Task Revisions_AreMonotonic_AndTheListReportsTheCurrentOne()
+    {
+        Result(await SubscribeWindow());
+        await _cli.SendAsync("desktop.create", new { id = "d1", name = "a" });
+        await _cli.SendAsync("desktop.rename", new { id = "d1", name = "b" });
+        await _cli.SendAsync("desktop.create", new { id = "d2", name = "c" });
+
+        var revs = new List<long>();
+        for (var i = 0; i < 3; i++) revs.Add((await _window.NextAsync("desktop.changed")).GetProperty("rev").GetInt64());
+        Assert.Equal([revs[0], revs[0] + 1, revs[0] + 2], revs);
+
+        var list = Result(await _cli.SendAsync("desktop.list"));
+        Assert.Equal(revs[2], list.GetProperty("rev").GetInt64());
+    }
+
+    [Fact]
+    public async Task AnUnsubscribedClient_GetsNoUnsolicitedFrames()
+    {
+        Result(await SubscribeWindow());
+        await _cli.SendAsync("desktop.create", new { id = "d1", name = "a" });
+        await _window.NextAsync("desktop.changed");
+        Assert.False(_cli.TryNext("desktop.changed", out _));
+    }
+
+    [Fact]
+    public async Task MoveProcess_IsOneWrite_AndAnnouncesBothDesktops()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "a", name = "A" });
+        await _cli.SendAsync("desktop.create", new { id = "b", name = "B" });
+        await _cli.SendAsync("desktop.addProcess", new
+        {
+            desktopId = "a", process = new { id = "p1", name = "shell", type = "pty", daemonProcessId = "proc-1" },
+        });
+        Result(await SubscribeWindow());
+
+        var moved = Result(await _cli.SendAsync("desktop.moveProcess", new { processId = "p1", toDesktopId = "b" }));
+        Assert.Equal("a", moved.GetProperty("fromDesktopId").GetString());
+
+        var n = await _window.NextAsync("desktop.changed");
+        Assert.Equal("moveProcess", n.GetProperty("op").GetString());
+        var rows = n.GetProperty("desktops").EnumerateArray().ToDictionary(d => d.GetProperty("id").GetString()!);
+        Assert.Equal(0, rows["a"].GetProperty("processes").GetArrayLength());
+        var p = rows["b"].GetProperty("processes").EnumerateArray().Single();
+        Assert.Equal("proc-1", p.GetProperty("daemonProcessId").GetString()); // the linkage travels with it
+
+        var unknown = await _cli.SendAsync("desktop.moveProcess", new { processId = "nope", toDesktopId = "b" });
+        Assert.True(unknown.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task SetPlacement_IsStored_Announced_AndBounded()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "a", name = "A" });
+        await _cli.SendAsync("desktop.addProcess", new { desktopId = "a", process = new { id = "p1", name = "shell" } });
+        Result(await SubscribeWindow());
+
+        Result(await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "drawer" }));
+        var n = await _window.NextAsync("desktop.changed");
+        Assert.Equal("setPlacement", n.GetProperty("op").GetString());
+        var placement = n.GetProperty("desktops")[0].GetProperty("processes")[0].GetProperty("placement");
+        Assert.Equal("drawer", placement.GetProperty("kind").GetString());
+
+        // A rename re-adds the process without a placement: it must stay docked.
+        await _cli.SendAsync("desktop.addProcess", new { desktopId = "a", process = new { id = "p1", name = "renamed" } });
+        var row = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("processes")[0];
+        Assert.Equal("drawer", row.GetProperty("placement").GetProperty("kind").GetString());
+
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "sideways" })).TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", size = 0 })).TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", size = 101 })).TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "nope", placement = "pane" })).TryGetProperty("error", out _));
+
+        Result(await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "pane", size = 40, pinned = true }));
+        row = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("processes")[0];
+        Assert.Equal(40, row.GetProperty("placement").GetProperty("size").GetInt32());
+        Assert.True(row.GetProperty("placement").GetProperty("pinned").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Focus_WithNoWindow_FailsNoWindow_AndWithOne_IsDeliveredToTheWindow()
+    {
+        var none = await _cli.SendAsync("desktop.focus", new { desktop = "fleet" });
+        Assert.Equal("no-window", Reason(none));
+
+        Result(await SubscribeWindow());
+        var ok = Result(await _cli.SendAsync("desktop.focus", new { desktop = "fleet" }));
+        Assert.Equal(1, ok.GetProperty("delivered").GetInt32());
+        var n = await _window.NextAsync("desktop.focusRequested");
+        Assert.Equal("fleet", n.GetProperty("desktop").GetString());
+    }
+
+    [Fact]
+    public async Task Split_IsHandedToTheWindow()
+    {
+        Result(await SubscribeWindow());
+        Result(await _cli.SendAsync("desktop.split", new { process = "proc-1", dir = "right" }));
+        var n = await _window.NextAsync("desktop.splitRequested");
+        Assert.Equal("proc-1", n.GetProperty("process").GetString());
+        Assert.True((await _cli.SendAsync("desktop.split", new { process = "proc-1", dir = "up" })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task Forward_WithNoWindow_NamesTheOwnerTheLastWindowReported()
+    {
+        Result(await SubscribeWindow());
+        Result(await _window.SendAsync("desktop.directory", new
+        {
+            entries = new[]
+            {
+                new { id = "far-1", name = "fleet", owner = "WINBOX (BeagleTerm window)", detached = false,
+                      processes = new[] { new { id = "p9", daemonProcessId = "proc-9", name = "claude" } } },
+            },
+        }));
+        // The window goes away; the CLI then names the far desktop.
+        await _window.DisposeAsync();
+        _window = new Client(await UdsTestClient.ConnectAsync(_server.LocalSocketPath));
+        await Task.Delay(200); // let the daemon run the disconnect cleanup
+
+        var r = await _cli.SendAsync("desktop.forward", new { method = "desktop.rename", desktop = "fleet", @params = new { name = "x" } });
+        Assert.Equal("no-window", Reason(r));
+        Assert.Equal("WINBOX (BeagleTerm window)", r.GetProperty("error").GetProperty("data").GetProperty("owner").GetString());
+
+        var byProcess = await _cli.SendAsync("desktop.forward", new { method = "desktop.setPlacement", process = "proc-9", @params = new { placement = "drawer" } });
+        Assert.Equal("WINBOX (BeagleTerm window)", byProcess.GetProperty("error").GetProperty("data").GetProperty("owner").GetString());
+    }
+
+    [Fact]
+    public async Task Forward_GoesToTheWindow_AndReturnsItsAnswer()
+    {
+        Result(await SubscribeWindow());
+        var pending = _cli.SendAsync("desktop.forward", new { method = "desktop.rename", desktop = "fleet", @params = new { name = "x" } });
+
+        var req = await _window.NextAsync("desktop.forwardRequested");
+        Assert.Equal("desktop.rename", req.GetProperty("method").GetString());
+        Assert.Equal("fleet", req.GetProperty("desktop").GetString());
+        Result(await _window.SendAsync("desktop.forwardResult", new
+        {
+            forwardId = req.GetProperty("forwardId").GetString(), ok = true, owner = "local", result = new { ok = true },
+        }));
+
+        var answer = Result(await pending);
+        Assert.True(answer.GetProperty("forwarded").GetBoolean());
+        Assert.Equal("local", answer.GetProperty("owner").GetString());
+    }
+
+    [Fact]
+    public async Task Forward_RefusesMethodsThatCannotBeForwarded_AndOnlyTheWindowMayAnswer()
+    {
+        Result(await SubscribeWindow());
+        Assert.Equal("unsupported", Reason(await _cli.SendAsync("desktop.forward", new { method = "desktop.shutdown", desktop = "x" })));
+        Assert.Equal("unsupported", Reason(await _cli.SendAsync("desktop.forward", new { method = "process.kill", desktop = "x" })));
+
+        var pending = _cli.SendAsync("desktop.forward", new { method = "desktop.detach", desktop = "fleet" });
+        var req = await _window.NextAsync("desktop.forwardRequested");
+        var id = req.GetProperty("forwardId").GetString();
+        // Another client cannot settle it.
+        var stolen = Result(await _cli.SendAsync("desktop.forwardResult", new { forwardId = id, ok = true }));
+        Assert.False(stolen.GetProperty("settled").GetBoolean());
+        Result(await _window.SendAsync("desktop.forwardResult", new { forwardId = id, ok = false, reason = "not-found" }));
+        Assert.Equal("not-found", Reason(await pending));
+    }
+
+    [Fact]
+    public async Task Directory_IsAcceptedOnlyFromAWindow_AndBounded()
+    {
+        await _cli.SendAsync("desktop.subscribe");
+        Assert.True((await _cli.SendAsync("desktop.directory", new { entries = Array.Empty<object>() })).TryGetProperty("error", out _));
+
+        Result(await SubscribeWindow());
+        var tooMany = Enumerable.Range(0, 1025).Select(i => new { id = $"d{i}", name = "n", owner = "o" }).ToArray();
+        Assert.True((await _window.SendAsync("desktop.directory", new { entries = tooMany })).TryGetProperty("error", out _));
+    }
+}

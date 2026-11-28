@@ -38,8 +38,23 @@ internal interface IDesktopBackend
     Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload);
     Task ForgetAttachmentAsync(string id);
+    /// <summary>Moves a process to another desktop in one write (two when the desktops have different owners).</summary>
+    Task MoveProcessAsync(string processId, string toDesktopId);
+    /// <summary>Pane or drawer, and a pinned size; null leaves a field as it was.</summary>
+    Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned);
     /// <summary>Test reset: forget every desktop.</summary>
     Task ClearAsync();
+}
+
+/// <summary>
+/// The frontend request a layout write is being made for, so the daemon can echo it in
+/// <c>desktop.changed</c>'s <c>origin.requestId</c> and the window that made the edit recognises its
+/// own echo. Ambient rather than a parameter on every <see cref="IDesktopBackend"/> method:
+/// <see cref="LayoutHandler"/> sets it around one queued write and nothing else reads it.
+/// </summary>
+internal static class DesktopOrigin
+{
+    public static readonly AsyncLocal<string?> RequestId = new();
 }
 
 /// <summary>A host could not be asked for its desktops. The message is fixed, client-safe text.</summary>
@@ -90,6 +105,9 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     }
 
     public Task ForgetAttachmentAsync(string id) { layout.ForgetAttachment(id); return Task.CompletedTask; }
+    public Task MoveProcessAsync(string processId, string toDesktopId) { layout.MoveProcess(processId, toDesktopId); return Task.CompletedTask; }
+    public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned)
+    { layout.SetPlacement(processId, placement, size, pinned); return Task.CompletedTask; }
     public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
 }
 
@@ -105,7 +123,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
 /// listed — nothing is deleted because a host could not be asked.
 /// </para>
 /// </summary>
-internal sealed class DaemonDesktopBackend : IDesktopBackend
+internal sealed partial class DaemonDesktopBackend : IDesktopBackend
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -126,10 +144,16 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
 
     /// <param name="acquire">The bridge to a host's daemon; a null host is this computer's.</param>
     /// <param name="listBudget">How long listing another host may take; default 8 seconds.</param>
-    public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire, TimeSpan? listBudget = null)
+    /// <param name="notify">
+    /// Sends a message to the frontend (<c>desktop:changed</c>, <c>desktop:focusRequested</c>,
+    /// <c>desktop:splitRequested</c>). Null: no live updates — each bridge is then never subscribed.
+    /// </param>
+    public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire, TimeSpan? listBudget = null,
+        Action<string, object>? notify = null)
     {
         _acquire = acquire;
         _listBudget = listBudget ?? TimeSpan.FromSeconds(8);
+        _notify = notify;
     }
 
     /// <summary>
@@ -150,6 +174,8 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method}: host unreachable: {ex}");
             throw new DesktopHostException("That host could not be reached");
         }
+        EnsureLive(host, bridge);
+        args = WithOrigin(args);
 
         JsonRpcResponse response;
         try { response = await bridge.SendRequestAsync(method, args, token).ConfigureAwait(false); }
@@ -181,6 +207,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
             _desktopHost[d.Id] = host;
             foreach (var p in d.Processes) { _processHost[p.Id] = host; _processDesktop[p.Id] = d.Id; }
             foreach (var a in d.Attachments ?? []) { _attachmentHost[a.Id] = host; _attachmentDesktop[a.Id] = d.Id; }
+            _rows[d.Id] = (host, d with { Attachments = null });
         }
     }
 
@@ -188,6 +215,7 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
     private void ForgetDesktop(string id, DesktopSnapshot? expected)
     {
         _desktopHost.TryRemove(id, out _);
+        _rows.TryRemove(id, out _);
         foreach (var p in expected?.Processes ?? []) { _processHost.TryRemove(p.Id, out _); _processDesktop.TryRemove(p.Id, out _); }
         foreach (var a in expected?.Attachments ?? []) { _attachmentHost.TryRemove(a.Id, out _); _attachmentDesktop.TryRemove(a.Id, out _); }
         // Whatever was added after `expected` was taken: a shutdown runs once per desktop, so the
@@ -342,6 +370,36 @@ internal sealed class DaemonDesktopBackend : IDesktopBackend
         _attachmentHost.TryRemove(id, out _);
         _attachmentDesktop.TryRemove(id, out _);
     }
+
+    public async Task MoveProcessAsync(string processId, string toDesktopId)
+    {
+        var from = _processHost.TryGetValue(processId, out var h) ? h : null;
+        var to = OwnerOfDesktop(toDesktopId);
+        if (from == to)
+        {
+            await CallAsync(to, "desktop.moveProcess", new { processId, toDesktopId }).ConfigureAwait(false);
+        }
+        else
+        {
+            // Two owners, so two writes: add on the new owner FIRST, then forget on the old. A failure
+            // between them leaves the process on both desktops, never on neither.
+            var row = await FindProcessAsync(from, processId).ConfigureAwait(false)
+                ?? throw new DesktopHostException("That host refused the request");
+            await CallAsync(to, "desktop.addProcess", new { desktopId = toDesktopId, process = AsProcess(row) }).ConfigureAwait(false);
+            await CallAsync(from, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
+            if (row.Placement is { } placement)
+                await CallAsync(to, "desktop.setPlacement", new
+                {
+                    processId, placement = placement.Kind, size = placement.Size, pinned = placement.Pinned,
+                }).ConfigureAwait(false);
+        }
+        _processHost[processId] = to;
+        _processDesktop[processId] = toDesktopId;
+    }
+
+    public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned) =>
+        CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.setPlacement",
+            new { processId, placement, size, pinned });
 
     public async Task ClearAsync()
     {

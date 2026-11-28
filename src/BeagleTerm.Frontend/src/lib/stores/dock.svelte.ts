@@ -18,6 +18,16 @@
  * Backgrounding a process now docks it, and the background commands, PowerShell jobs and
  * backgrounded agent chats are sections of this rail.
  *
+ * WHERE a process sits (docked or a pane) is the owning daemon's now: each dock and undock is
+ * written as the process's placement (`desktop:setPlacement`), so `beaglectl desktop dock` works
+ * from any host and every window agrees. Rows that carry a placement (restore, desktop.changed)
+ * are applied with `applyPlacement`; a row placed before this existed carries none and leaves the
+ * window's own record alone. That record (`dock.docked`) is moved to the daemon ONCE
+ * (`migrateToDaemon`, guarded by `dock.migrated`) and is never deleted — a migration that fails
+ * half way keeps everything it had.
+ *
+ * Width and collapse stay window preferences: they are how this window draws the rail.
+ *
  * Persisted through `ui:pref` so a reload brings the rail back the way it was left. It is
  * deliberately NOT a desktop attachment: an attachment records that a desktop DISPLAYS
  * something, and every process here is already recorded that way. This records how it is being
@@ -26,9 +36,11 @@
  */
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { sendLayoutCommand } from './layout-commands';
 import { flushSync } from 'svelte';
 
 const KEY_DOCKED = 'dock.docked';
+const KEY_MIGRATED = 'dock.migrated';
 const KEY_WIDTH = 'dock.width';
 const KEY_COLLAPSED = 'dock.collapsed';
 
@@ -96,6 +108,62 @@ function createDockStore() {
     const current = dockedFor(desktopId);
     if (current.includes(processId)) return;
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
+    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer' });
+  }
+
+  /**
+   * A placement the daemon holds (from a restore row or desktop.changed), applied without being
+   * sent back. `kind` null/undefined means "never placed": nothing to apply.
+   */
+  function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined): void {
+    if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return;
+    const current = dockedFor(desktopId);
+    const docked = current.includes(processId);
+    if ((kind === 'drawer') === docked) return;
+    const next = new Map(byDesktop);
+    // A process docked under another desktop moved: it is only ever docked where it lives.
+    for (const [d, ids] of next) {
+      if (d !== desktopId && ids.includes(processId)) {
+        const rest = ids.filter((id) => id !== processId);
+        if (rest.length > 0) next.set(d, rest);
+        else next.delete(d);
+      }
+    }
+    if (kind === 'drawer') {
+      next.set(desktopId, [...current, processId]);
+      hidden = false;
+    } else {
+      const remaining = current.filter((id) => id !== processId);
+      if (remaining.length > 0) next.set(desktopId, remaining);
+      else next.delete(desktopId);
+    }
+    setDocked(next);
+  }
+
+  /**
+   * Moves the window's own dock record to the daemons, once. Each docked process becomes a
+   * `drawer` placement on the desktop that owns it; `dock.migrated` is set only when every write
+   * was accepted, so a partial failure is retried on the next start. `dock.docked` is kept.
+   */
+  async function migrateToDaemon(signal: AbortSignal): Promise<void> {
+    const migrated = await tryRequest<{ key: string; value: string | null }>(
+      'ui:pref:get', { key: KEY_MIGRATED },
+      { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal }
+    );
+    if (signal.aborted || !migrated.ok || migrated.value.value === '1') return;
+    const writes: Promise<boolean>[] = [];
+    for (const ids of byDesktop.values()) {
+      for (const processId of ids) {
+        writes.push(
+          tryRequest('desktop:setPlacement', { processId, placement: 'drawer' }, { signal })
+            .then((o) => o.ok)
+        );
+      }
+    }
+    const results = await Promise.all(writes);
+    if (signal.aborted) return;
+    if (results.every(Boolean)) send('ui:pref:set', { key: KEY_MIGRATED, value: '1' });
+    else console.warn('[dock] some docked processes could not be moved to their desktops; will retry next start');
   }
 
   /** The rail is on screen. */
@@ -152,6 +220,7 @@ function createDockStore() {
     if (remaining.length > 0) next.set(desktopId, remaining);
     else next.delete(desktopId);
     setDocked(next);
+    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'pane' });
   }
 
   function toggle(desktopId: string, processId: string): void {
@@ -264,7 +333,10 @@ function createDockStore() {
         if (outcome.ok) applyStored(key, outcome.value.value ?? null);
         else console.warn(`[dock] could not load ${key}, using the default: ${outcome.error.message}`);
         settled += 1;
-        if (settled >= keys.length) loaded = true;
+        if (settled >= keys.length) {
+          loaded = true;
+          void migrateToDaemon(controller.signal);
+        }
       });
     }
   }
@@ -304,6 +376,7 @@ function createDockStore() {
     dock,
     undock,
     toggle,
+    applyPlacement,
     reconcile,
     forgetDesktop,
     setWidth,

@@ -103,6 +103,32 @@ internal sealed class LayoutHandler : IMessageHandler
         // were already aliases of one handler, and which would have become six for widget panels.
         register("desktop:recordAttachment", p => Command("desktop:recordAttachment", p, HandleRecordAttachment));
         register("desktop:forgetAttachment", p => Command("desktop:forgetAttachment", p, HandleForgetAttachment));
+
+        // Where a process sits (pane or drawer) and moving it between desktops. Both used to be the
+        // window's own business (the dock was a ui:pref); they are the owning daemon's now, so a CLI
+        // on any host can do them and every window sees it (desktop.changed).
+        register("desktop:moveProcess", p => Command("desktop:moveProcess", p, HandleMoveProcess));
+        register("desktop:setPlacement", p => Command("desktop:setPlacement", p, HandleSetPlacement));
+    }
+
+    private Task HandleMoveProcess(JsonElement p)
+    {
+        var processId = Str(p, "processId");
+        var toDesktopId = Str(p, "toDesktopId");
+        if (string.IsNullOrEmpty(processId) || string.IsNullOrEmpty(toDesktopId))
+            throw new ArgumentException("processId and toDesktopId are required");
+        return _layout.MoveProcessAsync(processId, toDesktopId);
+    }
+
+    private Task HandleSetPlacement(JsonElement p)
+    {
+        var processId = Str(p, "processId");
+        if (string.IsNullOrEmpty(processId)) throw new ArgumentException("processId is required");
+        var placement = Str(p, "placement");
+        int? size = p.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var n) ? n : null;
+        bool? pinned = p.TryGetProperty("pinned", out var pn) && pn.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? pn.GetBoolean() : null;
+        return _layout.SetPlacementAsync(processId, placement, size, pinned);
     }
 
     // -- The command queue ----------------------------------------------------
@@ -154,6 +180,10 @@ internal sealed class LayoutHandler : IMessageHandler
         {
             try
             {
+                // The daemon echoes it in desktop.changed's origin, so this window knows its own edit.
+                // The frontend mints `originRequestId` for exactly this (layout-commands.ts); a
+                // command sent without one falls back to its correlation id.
+                DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
                 await mutation(p).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -542,6 +572,10 @@ internal sealed class LayoutHandler : IMessageHandler
         }
         return list;
     }
+
+    /// <summary>A bounded, printable origin id, or null: it is echoed to every window.</summary>
+    private static string? OriginOf(JsonElement p) =>
+        Str(p, "originRequestId") is { Length: > 0 and <= 128 } o && !o.Any(char.IsControl) ? o : null;
 
     private static string? Str(JsonElement el, string name)
         => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

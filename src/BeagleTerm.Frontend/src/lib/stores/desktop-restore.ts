@@ -51,6 +51,7 @@ import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdi
 import { mergeRules, planTileRestart, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
 import { followBackgroundRefusal } from './inline-pty-restart';
 import { agentProcesses } from './agent-processes.svelte';
+import { dockStore } from './dock.svelte';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -358,9 +359,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * loses only that entry, and the re-bootstrap below runs for that desktop alone — or not at
    * all, when this page still holds the desktop's live state from detaching it.
    */
-  function renderRestoredLayout(restorePayload: { desktops: any[] }, opts: { only?: string } = {}) {
+  function renderRestoredLayout(
+    restorePayload: { desktops: any[] },
+    opts: { only?: string; activate?: boolean } = {}
+  ) {
     if (!restorePayload.desktops || restorePayload.desktops.length === 0) return;
     const only = opts.only;
+    // A desktop another client made or reattached (desktop.changed) opens as a tab WITHOUT taking
+    // the window over: the user may be typing in another one (process-model DESIGN decision 4).
+    const activate = opts.activate ?? true;
     if (only && !restorePayload.desktops.some((d: any) => d.id === only)) return;
 
     const seenDesktopIds = new Set<string>();
@@ -519,7 +526,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // activating an id that is not a tab leaves the window on a desktop nobody can see.
         const others = ctx.getDesktops().filter((d) => d.id !== only);
         ctx.setDesktops(rendered.length > 0 ? insertBySortOrder(others, rendered[0]) : others);
-        if (rendered.length > 0) {
+        if (rendered.length > 0 && activate) {
           ctx.setActiveDesktopId(only);
           renderedOnly = true;
         }
@@ -543,6 +550,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // The backend's active flag has to follow: the reply does not make the reattached desktop
     // active on the host, and a reload lands on whichever desktop the backend last recorded.
     if (renderedOnly) send('desktop:setActive', { id: only });
+
+    // Where each process sits is the daemon's (its placement); a row placed before that existed
+    // carries none and leaves the window's own dock record alone.
+    for (const d of uniqueDesktops) {
+      if (only && d.id !== only) continue;
+      for (const p of d.processes ?? []) dockStore.applyPlacement(d.id, p.id, p.placement?.kind);
+    }
 
     if (warm) {
       rebindWarm(only!, warm);

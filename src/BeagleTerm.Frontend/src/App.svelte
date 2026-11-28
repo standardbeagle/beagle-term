@@ -85,6 +85,7 @@
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { on, send as sendMessage } from '$lib/stores/messages';
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
+  import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
   import type {
@@ -678,7 +679,9 @@
       // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
       ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
-      ...authPromptStore.subscribe()
+      ...authPromptStore.subscribe(),
+      // What other clients (a CLI on any host, another window) did to the desktops (desktop-sync.ts).
+      startDesktopSync()
     ];
 
     // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies

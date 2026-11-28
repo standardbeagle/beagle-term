@@ -68,6 +68,8 @@ func main() {
 		cmdOp(args)
 	case "term":
 		cmdTerm(args)
+	case "desktop":
+		cmdDesktop(args)
 	case "browser":
 		cmdBrowser(args)
 	case "mcp":
@@ -144,6 +146,13 @@ Usage:
   beaglectl term kill <id> [--force <clientId>]   End a terminal
   beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
+  beaglectl desktop list                   This host's desktops (tabs), plus those the window says other hosts own
+  beaglectl desktop new <name…>            A new desktop on this host; a tab appears in the window
+  beaglectl desktop rename <desktop> <name…> | close <desktop> | attach <desktop> | shutdown <desktop>
+  beaglectl desktop move <process> <desktop>   Move a terminal to another desktop (any host's, via the window)
+  beaglectl desktop dock|undock <process> [--size N]   Drawer or pane;  desktop pin <process> [--off]
+  beaglectl desktop focus <desktop|process>    Bring it forward (switches tab only if the window has focus)
+  beaglectl desktop split <process> [--beside <process>] [--down] [--off]
   (term commands take --host like "op")
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)

@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using BeagleTerm.Utilities;
+using System.Text.Json;
 
 namespace BeagleTerm.Store;
 
@@ -454,12 +455,12 @@ public sealed partial class SessionStore : IDisposable
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
-                 args_json)
+                 args_json, placement_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
-                 @argsJson)
+                 @argsJson, @placementJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -476,7 +477,8 @@ public sealed partial class SessionStore : IDisposable
                 daemon_process_id = excluded.daemon_process_id,
                 daemon_instance_id = excluded.daemon_instance_id,
                 session_key = excluded.session_key,
-                args_json = excluded.args_json
+                args_json = excluded.args_json,
+                placement_json = excluded.placement_json
             """;
 
         lock (_connectionLock)
@@ -501,6 +503,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@daemonInstanceId", (object?)process.DaemonInstanceId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sessionKey", (object?)process.SessionKey ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@argsJson", (object?)SerializeArgs(process.Args) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@placementJson", (object?)SerializePlacement(process.Placement) ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1144,7 +1147,26 @@ public sealed partial class SessionStore : IDisposable
             DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
             SessionKey = GetNullableString(reader, "session_key"),
             Args = DeserializeArgs(GetNullableString(reader, "args_json")),
+            Placement = DeserializePlacement(GetNullableString(reader, "placement_json")),
         };
+    }
+
+    private static readonly JsonSerializerOptions PlacementJson = new(JsonSerializerDefaults.Web);
+
+    private static string? SerializePlacement(ProcessPlacement? placement) =>
+        placement is null ? null : JsonSerializer.Serialize(placement, PlacementJson);
+
+    // A row this build cannot read reads as "never placed" (a pane) — never as a failed load: the
+    // layout must come back even if one process's placement does not.
+    private static ProcessPlacement? DeserializePlacement(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var p = JsonSerializer.Deserialize<ProcessPlacement>(json, PlacementJson);
+            return p is not null && ProcessPlacement.IsKnownKind(p.Kind) ? p : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     // A JSON string array, never a joined string: splitting on whitespace is what loses a quoted
@@ -1454,6 +1476,14 @@ public sealed partial class SessionStore : IDisposable
                 value INTEGER NOT NULL
             );
             INSERT INTO ui_preference_seq (id, value) VALUES (1, 0);
+            """),
+
+        // Where a desktop process is shown: a pane or the drawer (the dock), and a pinned pane size.
+        // It lived in the GUI's `dock.docked` preference, which no daemon — and so no CLI — could
+        // read or set. A JSON object kept opaque to SQL, like args_json. Additive and nullable: an
+        // older row reads as "never placed", which is a pane.
+        (14, """
+            ALTER TABLE desktop_processes ADD COLUMN placement_json TEXT;
             """),
     ];
 }

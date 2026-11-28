@@ -196,7 +196,11 @@ public sealed class MessageRouter : IDisposable
             var manager = runtimeResolver.ManagerFor(config)
                 ?? throw new InvalidOperationException("No session server for that host");
             return await manager.GetOrCreateBridgeAsync(config, ct);
-        });
+        },
+        // desktop.changed and the window requests, relayed to this page; its bridge subscriptions
+        // are dropped on Dispose (the bridges outlive this router).
+        notify: (type, payload) => _dispatcher.Sender.Send(type, payload));
+        _desktopBackend = desktopBackend;
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
@@ -430,6 +434,8 @@ public sealed class MessageRouter : IDisposable
         _portForwardHandler?.Dispose();
         // Its watches poll session hosts on a timer; a reloaded page never unwatches.
         _processWatchHandler?.Dispose();
+        // Subscribed to every bridge it reached (desktop.changed); the bridges outlive this router.
+        _desktopBackend?.Dispose();
         _services.ControlSocket.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Dispose();
     }
@@ -438,6 +444,7 @@ public sealed class MessageRouter : IDisposable
     private EnvironmentHandler _environmentHandler = null!;
     private PluginsHandler _pluginsHandler = null!;
     private TerminalExecutionHandler _terminalHandler = null!;
+    private DaemonDesktopBackend? _desktopBackend;
     private SmHandler _smHandler = null!;
     private Secrets.SecretBroker? _secretBroker;
     private Secrets.SecretConsentService? _secretConsent;

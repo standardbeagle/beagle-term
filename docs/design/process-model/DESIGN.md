@@ -282,11 +282,40 @@ a `desktop.forwardRequested` notification. The GUI backend that holds a bridge t
 the edit. This uses the GUI's existing links instead of adding daemon-to-daemon trust. It works only
 while a GUI is attached, which is the honest constraint: the only component that can reach both
 daemons is the GUI. **Recommendation:** make it the default when the owner differs, and fail with a
-clear message when no GUI is attached (open question 2).
+clear message when no GUI is attached (decision 2).
 
 ### 3.3 Live updates: `desktop.changed`
 
 This is the missing consumer of the old `desktop:layout`, done incrementally.
+
+**As built (P1).** The shape below held, with these refinements:
+
+- **Subscription, not broadcast.** A client opts in with `desktop.subscribe {window?}`, answered with
+  `{daemonInstanceId, rev}` (`DesktopChangeFeed`). A CLI does not need the stream, and a window is
+  the one kind of client `desktop.focus`, `desktop.split` and forwarding can be handed to. Each
+  subscriber has its own bounded queue (256) drained by its own task; a slow one drops and sees a
+  revision gap rather than holding up the chain. At most 64 subscribers.
+- **Every op carries the full resulting rows** (`desktops: [...]`, attachments omitted, `isActive`
+  false: the active tab is the window's), plus `removed` for a shutdown, `order` for a reorder, and
+  `processId` / `fromDesktopId` / `attachmentId` where they apply.
+- **Origin.** `origin.clientId` is the daemon's client id; `origin.requestId` is the frontend's
+  `originRequestId` (minted by `sendLayoutCommand`, passed down by `LayoutHandler` ambiently as
+  `DesktopOrigin.RequestId`). The backend adds `self` (made through this backend's bridge). The
+  frontend skips an echo whose id it minted, or one that is `self` with no id; a forwarded edit is
+  `self` but carries `forward:<id>`, so it is applied.
+- **Optimistic edits.** The pending-map conflict rule in step 3 was not needed: an own echo is
+  skipped whole (the window already shows it) and a foreign edit is applied at once. A foreign edit
+  racing a still-pending local edit of the same field converges when the local edit's write lands
+  later in daemon order; its own echo is skipped, so the display keeps the local value, which is
+  also the daemon's final value.
+- **Cross-host edits** go through the window (decision 2): `desktop.forward`, handed to ONE window as
+  `desktop.forwardRequested`, answered `desktop.forwardResult` (`DesktopForwarding`). The window
+  publishes every other host's desktops to each daemon (`desktop.directory`), so `desktop.list`
+  shows them under `elsewhere` and a forward with no window attached names the owner. Forwardable:
+  rename, detach, reattach, moveProcess, setPlacement. Shutdown is not (see 3.4).
+- **The tmux layout work emits through the same feed**: it creates desktops with `desktop.create`,
+  which already publishes op `create`. A new layout op (a tree change) adds a case to
+  `DesktopRpcHandler.Mutate` and to `desktop-sync.ts`; the envelope does not change.
 
 **Daemon.** `DesktopRpcHandler` keeps a monotonic `layoutRev` (a per-daemon counter in memory, valid
 together with `InstanceId`). Every successful mutation increments it inside the `"desktop:layout"`
@@ -334,7 +363,7 @@ rule, applies `desktop:changed` to the stores.
 This is "last writer in daemon order wins", which is correct for a single-user tool with a total
 order. CRDT machinery is not needed. **One rule must hold:** a foreign `desktop.changed` never
 steals focus or switches tabs on its own. Only `desktop.focus` does, and only when the window is
-already focused or the user allows raising (open question 4).
+already focused or the user allows raising (decision 4).
 
 **The active tab stays GUI-owned.** `focus` is a request, so two windows on one daemon can still look
 at different desktops.
@@ -364,17 +393,18 @@ collapsed or expanded, current transient sizes.
 | tmux | BeagleTerm |
 |---|---|
 | `split-window [-h\|-v] [-t pane]` | `pane.split` → new pane in the **same desktop**, `desktop.split` beside the source (today: tile beside the leader) |
-| `new-window [-n name]` | **new pane** placed as a sibling group on the same desktop (not a new desktop) |
+| `new-window [-n name]` | **new desktop** on the current daemon (`desktop.create`, which announces `desktop.changed` op `create`), with the new pane as its first process |
 | `new-session -s name` (currently unsupported) | new desktop on the current daemon (`desktop.create` + first pane) |
 | `select-pane -t` | `desktop.focus {processId}` |
 | `break-pane` | `desktop.setPlacement drawer` (out of the way, still visible, still running) |
 | `join-pane -s -t` | `desktop.moveProcess` + `desktop.split` |
 | `kill-pane` | unchanged (`pane.kill`) |
 
-Agent teams spawn with `split-window` and expect panes, not tabs. Mapping `new-window` to a new desktop
-would scatter a team across tabs, so `new-window` stays a pane and `new-session` creates a desktop
-(open question 3). `split-window` and `new-window` become distinct: today they are one verb
-(`tmux.go:203`).
+A tmux window is a desktop (decision 1): `new-window` opens a new desktop, `split-window` opens a
+pane. Agent teams spawn with `split-window`, so a team still lands as panes on one desktop; a tool
+that asks for a window gets the tab it asked for. `split-window` and `new-window` become distinct:
+today they are one verb (`tmux.go:203`). The tmux path creates its desktop through the same
+`desktop.create` RPC, so it needs nothing of its own to appear live in every window.
 
 ---
 
@@ -470,7 +500,7 @@ could not already do:
 | `notify` | toast + OS notification through the existing attention path |
 | `ui.raise` / `ui.focus` / `ui.drawer` / `ui.pane` | `desktop.focus` / `desktop.setPlacement` |
 | `emit` | `custom` event (for chaining rules) |
-| `webhook` | **not in v1** (outbound network from the daemon is a new capability; open question 5) |
+| `webhook` | **not in v1** (outbound network from the daemon is a new capability; decision 5) |
 
 **Output matchers.** A rule whose trigger is `process.output.match` registers a matcher (a regex
 with a timeout, `RegexOptions.NonBacktracking`, ≤ 32 per process, ≤ 256 per daemon) on the target
@@ -740,23 +770,20 @@ run on P2's poll.
 
 ---
 
-## 7. Open questions for the user
+## 7. Decisions
 
-1. **Should `new-window` (tmux) open a pane or a new desktop?** *Recommended: a pane* (a sibling
-   group on the same desktop). Agent teams use `split-window` and `new-window` interchangeably, and
-   scattering a team across tabs works against the live-panes layout. `new-session` creates a
-   desktop.
-2. **When the CLI edits a desktop owned by a different host's daemon, should it go through the open
-   GUI automatically?** *Recommended: yes, automatically when a GUI is attached* (`--via-gui` as the
-   default), with a clear error and the owner's host named when no GUI is attached. The alternative,
-   daemon-to-daemon links, adds a trust mesh this tool does not need.
-3. **Should cross-host rules only run while BeagleTerm is open?** *Recommended: yes for v1.* The
-   trigger half still runs and logs on the source daemon, and missed cross-host actions are shown on
-   reopen rather than replayed. Same-host rules, the common case, run with the GUI closed.
-4. **May a CLI or rule `focus` / `raise` switch your active tab or bring the window forward?**
-   *Recommended: switch tabs only if the window already has focus. Otherwise light the tab and ring
-   without stealing focus.* A rule must never yank the screen while you type elsewhere. A per-rule
-   `allowRaise` can opt in.
-5. **Should rules be able to call out to the network (webhooks, Slack) in v1?** *Recommended: no.*
-   Start with the closed action set over existing RPCs. A rule can `op.start` a script that calls
-   out, after UI approval, which keeps outbound network a deliberate, visible act.
+Settled with the user before P1 was built.
+
+1. **tmux `new-window` opens a new desktop; `split-window` opens a pane.** A tmux window is a
+   desktop. (The recommendation was a pane; overruled.) See 3.6.
+2. **A CLI edit of a desktop another host owns goes through the open window**, automatically. With
+   no window attached it fails with a clear message naming the owning host. No daemon-to-daemon
+   links.
+3. **Cross-host rules run only while BeagleTerm is open** (P4). The trigger half still runs and logs
+   on the source daemon; missed cross-host actions are shown on reopen, not replayed. Same-host rules
+   run with the GUI closed.
+4. **A CLI or rule switches the active tab only when the window already has focus.** Otherwise it
+   lights the tab and ring and never steals focus. This also covers a desktop another client
+   creates: it opens as a tab without being activated.
+5. **No webhooks in v1.** The closed action set over existing RPCs; a rule can `op.start` a script
+   that calls out, after UI approval.
