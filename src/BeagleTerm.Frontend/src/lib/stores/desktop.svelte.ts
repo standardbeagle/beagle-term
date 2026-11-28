@@ -1828,13 +1828,14 @@ function createDesktopStore() {
         const to = desktops.find((d) => d.id === toDesktopId);
         if (!from || !to || from.id === to.id) return false;
         const moving = from.processes.find((p) => p.id === processId)!;
+        // It leaves the source desktop's pane layout the way a closed process does.
+        panes.forgetProcess(from.id, processId);
         flushSync(() => {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
               const processes = d.processes.filter((p) => p.id !== processId);
               const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes) : d.foregroundProcessId;
-              const split = d.splitProcessId === processId ? null : d.splitProcessId;
-              return { ...d, processes, foregroundProcessId: fg, splitProcessId: split };
+              return { ...d, processes, foregroundProcessId: fg };
             }
             if (d.id === to.id) {
               return { ...d, processes: [...d.processes, moving], foregroundProcessId: d.foregroundProcessId ?? moving.id };

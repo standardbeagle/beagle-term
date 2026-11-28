@@ -45,7 +45,8 @@ type tmuxRun struct {
 
 // isTmuxName reports whether this binary was started as `tmux` (tmux-shim/tmux[.exe]).
 func isTmuxName(arg0 string) bool {
-	base := strings.ToLower(filepath.Base(arg0))
+	// A Windows path can reach a Linux build (and vice versa): take the last segment on either separator.
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(arg0, `\`, "/")))
 	return strings.TrimSuffix(base, ".exe") == "tmux"
 }
 
