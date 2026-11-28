@@ -1502,9 +1502,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
             : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
-        // The user shut this shell down: a loss recorded for it is no longer news to anyone.
-        var retentionKey = key is not null ? lockKey : named?.IndexKey;
-        if (retentionKey is not null) ShellRetention.Forget(retentionKey);
+        var stop = StopRequest.From(request);
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try
@@ -1526,18 +1524,30 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, ct)) return;
-                var kept = await SessionManagerStopRule.StopNamedKeepRestAsync(sm, request, ct);
-                if (kept.Count > 0)
+                var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
+                // Decided before forgetting anything: a loss recorded for the shell is news no
+                // longer only once the user has ended that shell.
+                if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
+                if (!outcome.Whole)
                 {
-                    await client.WriteResponseAsync(request.Id,
-                        new { stopped = true, found = true, retained = true, keptProcessIds = kept }, ct);
+                    await client.WriteResponseAsync(request.Id, new
+                    {
+                        stopped = true, found = true, retained = true,
+                        keptProcessIds = outcome.KeptProcessIds, shellKept = outcome.ShellKept
+                    }, ct);
                     return;
                 }
-                await StopAndForgetAsync(sm, ct, releaseKeyLock: () => keyLock?.Release());
+                await StopAndForgetAsync(sm, stop, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }
-            else if (key is not null && _transcripts is { } store)
-                await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
+            else if (key is not null && stop.NamesShell(key, null))
+            {
+                // No live manager: the key's console history is the shell's record, deleted only
+                // when the caller named that shell (or everything) — never as a side effect.
+                ShellRetention.Forget(lockKey!);
+                if (_transcripts is { } store)
+                    await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
+            }
             // A layout with no live GUI id cannot attribute an old URI-keyed manager. Report
             // that ambiguity without stopping it or pretending the missing process key owns it.
             var keylessSessionsPresent = key is not null && !found && _registry.Managers.Values.Any(manager =>
@@ -1553,7 +1563,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// <param name="releaseKeyLock">
     /// Lets the caller's key lock go once the manager refuses new work (see the body).
     /// </param>
-    private async Task StopAndForgetAsync(SessionManagerInstance sm, CancellationToken ct,
+    private async Task StopAndForgetAsync(SessionManagerInstance sm, StopRequest stop, CancellationToken ct,
         Action? releaseKeyLock = null)
     {
         if (_failedStops.ContainsKey(sm.Id))
@@ -1590,8 +1600,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // Stopped-but-delete-pending stays indexed and rejects new work. A rejected OR failed
         // delete (awaited, so a locked file is an error and not a log line) therefore leaves the
         // manager indexed for a retry, instead of forgetting it while its files stay on disk.
-        await sm.DeleteProcessTranscriptsAsync(ct);
-        if (sm.IndexKey is { } indexKey && _transcripts is { } store)
+        // Only what the caller named: an exited process it did not name, or a shell it did not
+        // name (an idle keyless one the rule let go), keeps its record (SessionManagerStopRule).
+        await sm.DeleteProcessTranscriptsAsync(stop.NamesProcess, ct);
+        if (sm.IndexKey is { } indexKey && stop.NamesShell(sm) && _transcripts is { } store)
             await store.DeleteAsync(ConsoleProcess.TranscriptKind, indexKey, ct);
         // A failed Dispose leaves the manager indexed (so the caller can retry) and is recorded;
         // the retry runs this whole path again. Dispose is idempotent past its first entry, so a
@@ -1652,20 +1664,23 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // Checked under the key lock so a reattach cannot slip in between.
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
-                var kept = await SessionManagerStopRule.StopNamedKeepRestAsync(sm, request, cancellationToken);
-                if (kept.Count > 0)
+                var stop = StopRequest.From(request);
+                var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, cancellationToken);
+                if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
+                if (!outcome.Whole)
                 {
                     await client.WriteResponseAsync(request.Id, new
                     {
                         disconnected = true,
                         found = true,
                         retained = true,
-                        keptProcessIds = kept,
+                        keptProcessIds = outcome.KeptProcessIds,
+                        shellKept = outcome.ShellKept,
                         daemonInstanceId = SessionServer.InstanceId
                     }, cancellationToken);
                     return;
                 }
-                await StopAndForgetAsync(sm, cancellationToken, releaseKeyLock: keyLock.Release);
+                await StopAndForgetAsync(sm, stop, cancellationToken, releaseKeyLock: keyLock.Release);
                 stopped = true;
             }
             await ReplyAsync(found: stopped);

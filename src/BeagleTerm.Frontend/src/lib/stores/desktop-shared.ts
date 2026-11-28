@@ -174,19 +174,30 @@ export function processPresence(
 }
 
 /**
- * True when no process other than `excludeProcessId`, on any tab, is bound to `sessionManagerId`.
+ * What ending `proc` NAMES to its session manager's daemon (`sm:disconnect { processIds }`) — facts
+ * about what this process shows, never a verdict about the manager.
  *
- * The ONE last-user rule for releasing a session manager. A manager can be shared — a remote host
- * reattaches the same id for several processes — and `sm:disconnect` disposes it on the daemon,
- * so releasing it for one process while a sibling still uses it takes the sibling's runspace.
+ * A manager can hold terminals other desktops and windows show (a tmux pane runs in its leader's
+ * session, a docked terminal in its PowerShell tab's), and only the daemon sees all of them, so
+ * the daemon decides what a stop ends (SessionManagerStopRule): it ends what is named and keeps
+ * the rest. Named here: the daemon processes this process shows (`shownDaemonIds` — its own
+ * terminal and any live inline ones), and the manager's own shell when it is this process's — a
+ * PowerShell tab is the view of the shell it connected under, and a PTY tile owns the session
+ * keyed on its own id. A pane riding another tile's session names only its terminal.
+ *
+ * This replaced a "last user" rule that scanned this window's tabs: it could not see detached
+ * desktops or other windows, and disposed managers they still used.
  */
-export function isLastUserOfSessionManager(
-  desktops: readonly Pick<Desktop, 'processes'>[],
-  sessionManagerId: string,
-  excludeProcessId: string
-): boolean {
-  return !desktops.some((d) =>
-    d.processes.some((p) => p.id !== excludeProcessId && p.sessionManagerId === sessionManagerId));
+export function namedForEnd(
+  proc: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId'>,
+  shownDaemonIds: readonly (string | null | undefined)[] = []
+): string[] {
+  const named = new Set<string>();
+  if (proc.daemonProcessId) named.add(proc.daemonProcessId);
+  for (const id of shownDaemonIds) if (id) named.add(id);
+  const key = proc.sessionKey ?? proc.id;
+  if (proc.type === 'powershell' || (proc.type === 'pty' && key === proc.id)) named.add(key);
+  return [...named];
 }
 
 /**

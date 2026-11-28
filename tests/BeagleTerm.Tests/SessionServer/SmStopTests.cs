@@ -153,7 +153,7 @@ public sealed class SmStopTests : IAsyncLifetime
             new ManagedProcess(model, pty, onExited: null);
         manager.MarkDisconnected();
 
-        var stopped = await Call("sm.stop", new { sessionKey = "desktop-a", processIds = new[] { "child-a" } });
+        var stopped = await Call("sm.stop", new { sessionKey = "desktop-a", processIds = new[] { "child-a", "desktop-a" } });
         Assert.True(stopped.GetProperty("result").GetProperty("found").GetBoolean());
         Assert.False(stopped.GetProperty("result").TryGetProperty("retained", out _));
         Assert.True(pty.Killed);
@@ -266,9 +266,9 @@ public sealed class SmStopTests : IAsyncLifetime
             var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
             object selector = mode switch
             {
-                "stop-key" => new { sessionKey = key, processIds = new[] { model.Id } },
+                "stop-key" => new { sessionKey = key, processIds = new[] { model.Id, key } },
                 "stop-child" => new { processId = model.Id },
-                _ => new { sessionManagerId = id, processIds = new[] { model.Id } }
+                _ => new { sessionManagerId = id, processIds = new[] { model.Id, key } }
             };
             try
             {
@@ -343,7 +343,7 @@ public sealed class SmStopTests : IAsyncLifetime
         finally { execGate.Release(); }
 
         // A retry, now that the pipeline is gone, succeeds and forgets the manager.
-        var retry = await Call("sm.stop", new { sessionKey = "cancel-stop" });
+        var retry = await Call("sm.stop", new { sessionKey = "cancel-stop", processIds = new[] { "cancel-stop" } });
         Assert.True(retry.GetProperty("result").GetProperty("stopped").GetBoolean());
         Assert.False(_managers.ContainsKey(id));
     }
@@ -364,7 +364,7 @@ public sealed class SmStopTests : IAsyncLifetime
         {
             // It used to throw "Timed out" here on every attempt, forever: sm.stop could never
             // succeed while the pipeline lived. Past the bound the runspace is now given up.
-            var stop = Call("sm.stop", new { sessionKey = "stuck-key-a" });
+            var stop = Call("sm.stop", new { sessionKey = "stuck-key-a", processIds = new[] { "stuck-key-a" } });
             var completed = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(20)));
             Assert.True(ReferenceEquals(completed, stop), "sm.stop must answer within the exec-gate bound");
             Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
@@ -415,7 +415,7 @@ public sealed class SmStopTests : IAsyncLifetime
             while (_handler.TrackedExecutionCount == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
             Assert.Equal(1, _handler.TrackedExecutionCount);
 
-            var stop = await Call("sm.stop", new { sessionKey = "stuck-exec" }).WaitAsync(TimeSpan.FromSeconds(30));
+            var stop = await Call("sm.stop", new { sessionKey = "stuck-exec", processIds = new[] { "stuck-exec" } }).WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(stop.GetProperty("result").GetProperty("stopped").GetBoolean(), stop.ToString());
             Assert.True(manager.RunspaceAbandoned);
 
@@ -456,8 +456,8 @@ public sealed class SmStopTests : IAsyncLifetime
             object selector = mode switch
             {
                 "stop-child" => new { processId = model.Id },
-                "stop-key" => new { sessionKey = "keep-history", processIds = new[] { model.Id } },
-                _ => new { sessionManagerId = id, processIds = new[] { model.Id } }
+                "stop-key" => new { sessionKey = "keep-history", processIds = new[] { model.Id, "keep-history" } },
+                _ => new { sessionManagerId = id, processIds = new[] { model.Id, id } }
             };
             await Assert.ThrowsAsync<IOException>(() => Call(method, selector, handler));
             Assert.Equal(new[] { "console history" }, (await store.LoadAsync("console", "key:keep-history"))!.Lines);
@@ -492,7 +492,7 @@ public sealed class SmStopTests : IAsyncLifetime
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var stop = Call("sm.stop", new { sessionKey = "spawn-race" });
+            var stop = Call("sm.stop", new { sessionKey = "spawn-race", allProcesses = true });
             Assert.True(manager.IsStopping);
             Assert.False(stop.IsCompleted);
             var refused = manager.SpawnProcessAsync("must-not-spawn", null, 80, 24, null);
@@ -505,7 +505,7 @@ public sealed class SmStopTests : IAsyncLifetime
                 Assert.Empty(manager.GetAllProcesses());
                 pty.FailKill = false;
                 pty.HasExited = true;
-                stop = Call("sm.stop", new { sessionKey = "spawn-race" });
+                stop = Call("sm.stop", new { sessionKey = "spawn-race", allProcesses = true });
             }
             Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
             await Assert.ThrowsAsync<InvalidOperationException>(() => refused);
@@ -596,7 +596,7 @@ public sealed class SmStopTests : IAsyncLifetime
 
         // Detached: nobody holds it, and an abandoned manager must stay stoppable by anyone.
         _managers[id].MarkDisconnected();
-        var ok = await Call("sm.disconnect", new { sessionManagerId = id });
+        var ok = await Call("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(ok.GetProperty("result").GetProperty("disconnected").GetBoolean());
         Assert.False(_managers.ContainsKey(id));
     }
@@ -612,7 +612,8 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.Equal(1, _handler.StateCountsForTest.ConnectGates);
 
         var reply = await Call(method, method == "sm.stop"
-            ? new { sessionKey = "forget-me" } : (object)new { sessionManagerId = id });
+            ? new { sessionKey = "forget-me", processIds = new[] { "forget-me" } }
+            : (object)new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(reply.TryGetProperty("result", out _));
 
         var counts = _handler.StateCountsForTest;
@@ -747,7 +748,9 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.False(agentPty.Killed);
         Assert.False(agentPty.Disposed);
         Assert.True(_managers.ContainsKey(id));
-        Assert.True(manager.ReleaseWhenIdle);
+        // The leader's shell was not named: it is a live tab, kept and not marked for release.
+        Assert.True(result.GetProperty("shellKept").GetBoolean());
+        Assert.False(manager.ReleaseWhenIdle);
 
         // A caller that names nothing ends nothing it cannot see — an older client is safe.
         var unnamed = (await Call("sm.stop", new { sessionKey = "leader" })).GetProperty("result");
@@ -759,6 +762,239 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.False(all.TryGetProperty("retained", out _));
         Assert.True(agentPty.Killed);
         Assert.False(_managers.ContainsKey(id));
+    }
+
+    private ManagedProcess AddChild(SessionManagerInstance manager, string childId, RecordingPty pty,
+        bool exited = false, bool pipes = false)
+    {
+        var model = new ProcessModel { Id = childId, SessionManagerId = manager.Id, Kind = ProcessKind.Pty,
+            Command = "x", Name = childId, StartedAt = DateTime.UtcNow };
+        if (exited) model.State = ProcessModelState.Exited;
+        return Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[childId] =
+            new ManagedProcess(model, pty, onExited: null, hasScreen: !pipes);
+    }
+
+    /// <summary>
+    /// Desktop B shows only a pane riding desktop A's PowerShell tab session P. Shutting B down
+    /// names B's pane. P's shell — its runspace, history, commands — is A's tab: kept, and not
+    /// marked for release (it is a live tab, not one awaiting its end).
+    /// </summary>
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("sm.stop")]
+    [InlineData("sm.disconnect")]
+    public async Task KeyedShell_IsKeptUnlessNamed_AndIsNotMarkedForRelease(string method)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "tab-p" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var panePty = new RecordingPty(); // confirms its exit when stopped
+        var pane = AddChild(manager, "pane-on-b", panePty);
+
+        object NameOnly(params string[] ids) => method == "sm.stop"
+            ? new { sessionKey = "tab-p", processIds = ids }
+            : new { sessionManagerId = id, processIds = ids };
+        var result = (await Call(method, NameOnly("pane-on-b"))).GetProperty("result");
+
+        Assert.True(result.GetProperty("retained").GetBoolean());
+        Assert.True(result.GetProperty("shellKept").GetBoolean());
+        Assert.Empty(result.GetProperty("keptProcessIds").EnumerateArray());
+        Assert.True(panePty.Killed);
+        Assert.Same(manager, _managers[id]);
+        Assert.False(manager.IsStopping);
+        Assert.False(manager.ReleaseWhenIdle);
+        pane.Model.State = ProcessModelState.Exited; // what its exit event records
+
+        // Nothing named at all: still nothing ended.
+        Assert.True((await Call(method, NameOnly())).GetProperty("result").GetProperty("shellKept").GetBoolean());
+        Assert.Same(manager, _managers[id]);
+
+        // Named by its session key (sm.stop) or its id (sm.disconnect): the shell ends.
+        var ended = (await Call(method, NameOnly(method == "sm.stop" ? "tab-p" : id))).GetProperty("result");
+        Assert.False(ended.TryGetProperty("retained", out _));
+        Assert.False(_managers.ContainsKey(id));
+    }
+
+    /// <summary>A keyless shell running a command has work in it: kept unless named.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task KeylessShell_RunningACommand_IsKeptUnlessNamed()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var execGate = Field<SemaphoreSlim>(manager, "_execGate");
+        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var result = (await Call("sm.disconnect", new { sessionManagerId = id })).GetProperty("result");
+            Assert.True(result.GetProperty("shellKept").GetBoolean());
+            Assert.False(manager.IsStopping);
+            Assert.False(manager.ReleaseWhenIdle);
+        }
+        finally { execGate.Release(); }
+        // Idle and keyless, it is nobody's tab: a nameless stop may end it (the old contract).
+        Assert.False((await Call("sm.disconnect", new { sessionManagerId = id }))
+            .GetProperty("result").TryGetProperty("retained", out _));
+        Assert.False(_managers.ContainsKey(id));
+    }
+
+    /// <summary>
+    /// The shell was named while terminals other desktops show still ran in it: marked for release.
+    /// A reattach claims the manager again, which clears the mark, and the sweep must then never
+    /// dispose it — not once its last kept process exits, nor ever while it is somebody's.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReleaseMark_IsClearedByAReattach_AndTheSweepNeverDisposesTheReclaimedManager()
+    {
+        await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var handler = new SmRpcHandler(server.ManagerRegistryForTest);
+        var managers = server.ManagerRegistryForTest.Managers;
+
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "leader-tab" }, handler);
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = managers[id];
+        var agentPty = new RecordingPty { HasExited = false };
+        var agent = AddChild(manager, "agent", agentPty);
+
+        var stopped = (await Call("sm.stop", new { sessionKey = "leader-tab", processIds = new[] { "leader-tab" } }, handler))
+            .GetProperty("result");
+        Assert.True(stopped.GetProperty("retained").GetBoolean());
+        Assert.False(stopped.GetProperty("shellKept").GetBoolean());
+        Assert.True(manager.ReleaseWhenIdle);
+        Assert.False(agentPty.Killed);
+
+        // The kept process is still live: the sweep leaves a marked manager alone.
+        server.SweepAbandonedSessionManagers();
+        Assert.Same(manager, managers[id]);
+
+        // Somebody claims it again (a pane's restore reconnects under the leader's key).
+        var again = (await Call("sm.connect", new { connectionKind = "local", sessionKey = "leader-tab" }, handler))
+            .GetProperty("result");
+        Assert.True(again.GetProperty("reattached").GetBoolean());
+        Assert.False(manager.ReleaseWhenIdle);
+
+        agent.Model.State = ProcessModelState.Exited;
+        server.SweepAbandonedSessionManagers();
+        Assert.Same(manager, managers[id]);
+        Assert.False(agentPty.Killed);
+
+        // Control: marked and unclaimed, the sweep DOES release it once nothing live is left.
+        agent.Model.State = ProcessModelState.Running;
+        await Call("sm.stop", new { sessionKey = "leader-tab", processIds = new[] { "leader-tab" } }, handler);
+        Assert.True(manager.ReleaseWhenIdle);
+        agent.Model.State = ProcessModelState.Exited;
+        server.SweepAbandonedSessionManagers();
+        Assert.False(managers.ContainsKey(id));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReleaseMark_IsClearedByAnAdoption()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "adopt-me" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        AddChild(manager, "kept", new RecordingPty { HasExited = false });
+        await Call("sm.stop", new { sessionKey = "adopt-me", processIds = new[] { "adopt-me" } });
+        Assert.True(manager.ReleaseWhenIdle);
+
+        manager.MarkDisconnected();
+        var adopted = await Call("sm.attach", new { sessionManagerId = id });
+        Assert.True(adopted.TryGetProperty("result", out _), adopted.ToString());
+        Assert.False(manager.ReleaseWhenIdle);
+    }
+
+    /// <summary>A split racing a shutdown: the spawn in flight is live and unnamed, so it is kept.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task SpawnInFlight_IsKept_AndPublishesIntoTheRetainedManager()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new TaskCompletionSource<IPtyConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pty = new RecordingPty { HasExited = false };
+        manager.SpawnPtyAsync = (_, _) => { entered.TrySetResult(); return provider.Task; };
+        var spawn = manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var result = (await Call("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } }))
+                .GetProperty("result");
+            Assert.True(result.GetProperty("retained").GetBoolean());
+            Assert.False(manager.IsStopping);
+            Assert.True(manager.ReleaseWhenIdle);
+            provider.SetResult(pty);
+            var published = await spawn.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(published, manager.GetProcess(published.Model.Id));
+            Assert.False(pty.Killed);
+        }
+        finally { provider.TrySetResult(pty); }
+    }
+
+    /// <summary>
+    /// <c>sm.stop {sessionKey}</c> with no live manager: the key's console history is the shell's
+    /// record and goes only when the caller named that shell.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task NoManagerKeyStop_KeepsTheHistoryUnlessTheShellIsNamed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-nomgr-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            store.Begin("console", "key:cold-tab", new TranscriptHeader());
+            store.Append("console", "key:cold-tab", "history");
+            await store.FlushAsync();
+            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+
+            var unnamed = (await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "some-pane" } }, handler))
+                .GetProperty("result");
+            Assert.False(unnamed.GetProperty("found").GetBoolean());
+            await store.FlushAsync();
+            Assert.Equal(new[] { "history" }, (await store.LoadAsync("console", "key:cold-tab"))!.Lines);
+
+            await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "cold-tab" } }, handler);
+            await store.FlushAsync();
+            Assert.Null(await store.LoadAsync("console", "key:cold-tab"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    /// <summary>A whole-manager stop deletes the transcripts of exited processes it named, never others.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WholeStop_DeletesOnlyTheNamedExitedTranscripts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-exited-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+            var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "tx-tab" }, handler);
+            var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            var manager = _managers[id];
+            foreach (var childId in new[] { "named-chat", "other-chat" })
+            {
+                var child = AddChild(manager, childId, new RecordingPty(), exited: true, pipes: true);
+                child.BindTranscriptPersistence(store, new TranscriptHeader());
+                store.Append("pipes", childId, "chat");
+            }
+            await store.FlushAsync();
+
+            var result = (await Call("sm.stop", new { sessionKey = "tx-tab", processIds = new[] { "tx-tab", "named-chat" } }, handler))
+                .GetProperty("result");
+            Assert.False(result.TryGetProperty("retained", out _));
+            Assert.False(_managers.ContainsKey(id));
+            await store.FlushAsync();
+            Assert.Null(await store.LoadAsync("pipes", "named-chat"));
+            Assert.Equal(new[] { "chat" }, (await store.LoadAsync("pipes", "other-chat"))!.Lines);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
     private sealed class RecordingPty : IPtyConnection

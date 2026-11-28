@@ -248,6 +248,18 @@ describe('fileTreeStore request lifecycle', () => {
     await expect(statP).resolves.toMatchObject({ found: false, error: 'session disconnected' });
   });
 
+  it('a retained disconnect settles nothing: the manager is still live', async () => {
+    const listP = fileTreeStore.list(SM, DIR);
+    emit('sm:disconnected', { sessionManagerId: SM, retained: true });
+    let settled = false;
+    void listP.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    // Settled by a real disconnect, so no deadline is left pending for the next file.
+    emit('sm:disconnected', { sessionManagerId: SM });
+    await listP;
+  });
+
   it('does not settle a different session on disconnect', async () => {
     const otherP = fileTreeStore.list('sm-other', '/x');
     emit('sm:disconnected', { sessionManagerId: SM });

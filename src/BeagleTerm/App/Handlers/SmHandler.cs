@@ -433,8 +433,13 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.disconnect",
-            new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId }, scope);
+        // What the caller ends, as the frontend named it: the daemon process ids it shows and, for a
+        // PowerShell tab, its own layout id (the shell). Forwarded as facts, bounded and validated;
+        // the daemon decides what that means for the manager (SessionManagerStopRule). The
+        // frontend never sends allProcesses — a page cannot see what other windows show.
+        var rpcParams = new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId };
+        if (NamedProcessIds(payload) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.disconnect", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -456,13 +461,44 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (!retained) _registry.Unregister(sessionManagerId);
 
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId };
-        if (retained) fields["retained"] = true;
+        if (retained)
+        {
+            fields["retained"] = true;
+            if (replyResult.TryGetProperty("shellKept", out var shellKeptEl) && shellKeptEl.ValueKind is JsonValueKind.True)
+                fields["shellKept"] = true;
+            if (replyResult.TryGetProperty("keptProcessIds", out var keptEl) && keptEl.ValueKind is JsonValueKind.Array)
+                fields["keptProcessIds"] = keptEl.Clone();
+        }
         if (reply.TryGetResult(out var result)
             && result.ValueKind is JsonValueKind.Object
             && result.TryGetProperty("found", out var foundEl)
             && foundEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
             fields["found"] = foundEl.GetBoolean();
         scope.ResultAs("sm:disconnected", fields);
+    }
+
+    /// <summary>Most ids one disconnect forwards; matches the daemon's own bound (StopRequest.MaxNamed).</summary>
+    internal const int MaxNamedProcessIds = 1024;
+
+    /// <summary>
+    /// The frontend's <c>processIds</c>: strings of 1-512 characters, de-duplicated, at most
+    /// <see cref="MaxNamedProcessIds"/>. Anything else is dropped — an id not forwarded is an id
+    /// not named, which the daemon keeps (the safe side).
+    /// </summary>
+    internal static List<string> NamedProcessIds(JsonElement payload)
+    {
+        var named = new List<string>();
+        if (payload.ValueKind is not JsonValueKind.Object
+            || !payload.TryGetProperty("processIds", out var ids) || ids.ValueKind is not JsonValueKind.Array)
+            return named;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in ids.EnumerateArray())
+        {
+            if (named.Count >= MaxNamedProcessIds) break;
+            if (id.ValueKind is JsonValueKind.String && id.GetString() is { Length: > 0 and <= 512 } s && seen.Add(s))
+                named.Add(s);
+        }
+        return named;
     }
 
     /// <summary>

@@ -17,7 +17,7 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
 import type { DesktopContext } from './desktop-shared';
-import { isLastUserOfSessionManager, processPresence, successorForegroundProcessId } from './desktop-shared';
+import { namedForEnd, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
@@ -80,9 +80,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         // The stub was killed, or its desktop closed or shut down, while the connect was out:
         // nothing will address this manager again, so stop it instead of orphaning its runspace.
         if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
-          if (isLastProcessUsingSm(result.sessionManagerId, pid)) {
-            sessionManagerStore.disconnect(result.sessionManagerId);
-          }
+          // Named by its own key: the shell this stub connected is the only thing it could own.
+          void sessionManagerStore.disconnect(result.sessionManagerId, [pid]);
           return;
         }
         ctx.updateProcess(desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
@@ -183,9 +182,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
       if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') {
-        if (isLastProcessUsingSm(result.sessionManagerId, processId)) {
-          sessionManagerStore.disconnect(result.sessionManagerId);
-        }
+        void sessionManagerStore.disconnect(result.sessionManagerId, [processId]);
         return;
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
@@ -279,7 +276,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         // never added, so nothing will ever reach this session again: it is keyed on a pid no
         // record holds. Stop it rather than leave its runspace running for nobody.
         if (!ctx.getDesktops().some((d) => d.id === desktopId)) {
-          sessionManagerStore.disconnect(result.sessionManagerId);
+          void sessionManagerStore.disconnect(result.sessionManagerId, [pid]);
           return;
         }
         createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
@@ -386,12 +383,33 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
   }
 
-  // Remote session managers can be SHARED: sm:disconnect fully disposes the
-  // SessionManagerInstance on the daemon, so it must only fire when THIS is the last process
-  // using that sm — otherwise killing one of two processes on the same remote host disposes the
-  // survivor's runspace. Scans ALL tabs. The one rule, shared with restore (desktop-shared).
-  function isLastProcessUsingSm(sessionManagerId: string, excludeProcessId: string): boolean {
-    return isLastUserOfSessionManager(ctx.getDesktops(), sessionManagerId, excludeProcessId);
+  /**
+   * The user's end of `proc` in its session manager: one `sm:disconnect` naming what the process
+   * shows (desktop-shared `namedForEnd` — its daemon terminals, plus the shell when it is its own).
+   * The daemon decides what that ends (SessionManagerStopRule) and keeps everything else in the
+   * manager — a pane on another desktop, another window's tab — answering `retained`. This window
+   * never judges whether it is the manager's "last user": it cannot see detached desktops or other
+   * windows, and that judgement disposed managers they still used.
+   *
+   * A PowerShell tab's GUI-side bridge registration (`closeSession`) is closed only once the daemon
+   * confirmed the manager is gone; a retained manager may still be reached through it.
+   */
+  function endInSessionManager(
+    proc: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId' | 'sessionManagerId' | 'sessionId'>,
+    shownDaemonIds: readonly (string | undefined)[] = []
+  ): void {
+    if (!proc.sessionManagerId) return;
+    const closeGuiSide = proc.type === 'powershell' ? proc.sessionId : undefined;
+    void sessionManagerStore.disconnect(proc.sessionManagerId, namedForEnd(proc, shownDaemonIds)).then(({ retained }) => {
+      if (closeGuiSide && !retained) send('closeSession', { sessionId: closeGuiSide });
+    });
+  }
+
+  /** The daemon ids of the live inline terminals `processId`'s blocks hold. */
+  function liveInlineDaemonIds(processId: string): string[] {
+    return (ctx.getProcessState(processId)?.executions ?? [])
+      .map((e) => ctx.getLiveInlinePtySession(e.id))
+      .filter((id): id is string => !!id);
   }
 
   function killProcess(desktopId: string, processId: string): void {
@@ -402,7 +420,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
     // Closing a process is the user's end of everything it shows. Its blocks go with it, and an
     // inline terminal in one of them used to run on unseen — its attachment row still naming the
-    // removed process, so no restore could claim it either.
+    // removed process, so no restore could claim it either. Read before they are ended: they are
+    // named to the daemon as part of what this process shows.
+    const shownInline = liveInlineDaemonIds(processId);
     deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
 
     if (proc.type === 'agent') {
@@ -412,57 +432,22 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       agentProcesses.closeChat(desktopId, processId);
       if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') return;
     } else if (proc.type === 'powershell') {
-      // sm:disconnect routes through the bridge registry keyed by sessionManagerId,
-      // not the process .sessionId (a different id space on remote channels). Only
-      // send it when no OTHER process still shares this sessionManagerId, or we'd
-      // dispose a runspace a sibling remote process is still using.
-      const lastUser = !proc.sessionManagerId || isLastProcessUsingSm(proc.sessionManagerId, processId);
-      if (proc.sessionManagerId && lastUser) {
-        send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
-      }
-      // sm:disconnect stops the DAEMON-side manager only. A local powershell tile also owns
-      // a GUI-side registration (its bridge context) that nothing else closes:
-      // page reloads and tile kills both used to leak it. closeSession is the same
-      // last-user guard because a shared remote context must outlive a sibling's kill.
-      if (proc.sessionId && lastUser) {
-        send('closeSession', { sessionId: proc.sessionId });
-      }
+      // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
+      // bridge registry keyed by sessionManagerId, not the process .sessionId.
+      endInSessionManager(proc, shownInline);
     } else if (proc.type === 'pty') {
-      // Kill the SERVER-side process explicitly.
+      // Three id spaces meet here: proc.id (the client tile, which is also the session key of a
+      // tile's own session), proc.sessionId (the legacy pty:* space, never set for a process:spawn
+      // PTY), and daemonProcessId (the id the daemon assigned at spawn — the terminal itself).
+      // Without the daemon end the tile went and the shell kept running.
       //
-      // Three id spaces meet here and only one of them can kill anything:
-      //   proc.id                 client-generated UUID for the desktop tile
-      //   proc.sessionId          the legacy pty:* space — NEVER set for a PTY created
-      //                           through process:spawn, so the pty:close below is dead code
-      //                           for every PTY the app actually creates today
-      //   processStore's model id the id the SERVER assigned at spawn — the only one
-      //                           process:kill accepts
-      //
-      // Without this the kill removed the tile and disposed the session manager, and the
-      // shell kept running: the UI said gone, the OS disagreed. Orphans then accumulated
-      // until the daemon degraded.
-      //
-      // Looked up by sessionManagerId because a PTY's SessionManagerInstance is per-process
-      // (see createPtyProcess), so this resolves to exactly this PTY's server process.
-      //
-      // A tile that knows its daemon process kills exactly that one: a tile docked from an inline
-      // terminal shares its PowerShell process's session manager (inline-pty-dock.ts), and killing
-      // everything that manager runs would take the PowerShell tab's other terminals with it.
-      if (proc.daemonProcessId) {
-        void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: proc.sessionManagerId });
-      } else if (proc.sessionManagerId) {
-        for (const serverProc of processStore.getProcessesForSessionManager(proc.sessionManagerId)) {
-          processStore.killProcess(serverProc.id);
-        }
-      }
+      // One disconnect naming the tile's terminal (and its own session, when keyed on the tile):
+      // a tile with no daemonProcessId yet names its session and the terminal its block shows, never "every
+      // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
+      if (proc.sessionManagerId) endInSessionManager(proc, shownInline);
+      else if (proc.daemonProcessId) void processStore.killProcess(proc.daemonProcessId);
 
       if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
-      // A PTY's SessionManagerInstance is per-process (stable-keyed on the process id),
-      // so it must be disposed on kill or its daemon runspace leaks. Apply the same
-      // last-user guard as powershell in case a future flow ever shares a PTY's sm.
-      if (proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId)) {
-        send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
-      }
     }
 
     ctx.removeProcess(desktopId, processId);
@@ -496,17 +481,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    * Its restart casualties are dismissed first, through their reporters' own retire: that forgets
    * their layout rows, which `desktop:removeProcess` keeps — left behind, they were adopted by the
    * desktop's anchor and reported lost again on the next reload. A lost tile's retire removes the
-   * tile itself. Whatever is left is removed here, releasing its session manager under the shared
-   * last-user rule, since a dead tile's per-process runspace otherwise outlives it on the daemon.
+   * tile itself. Whatever is left is removed here, ending what it named in its session manager
+   * (endInSessionManager), since a dead tile's per-process runspace otherwise outlives it on the daemon.
    */
   function dismissProcess(desktopId: string, processId: string): boolean {
     if (!canDismissProcess(desktopId, processId)) return false;
     for (const sessionId of interruptions.restartCasualtiesFor(processId)) interruptions.dismissSession(sessionId);
     const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     if (!proc) return true;
-    const lastUser = !!proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId);
-    if (proc.sessionManagerId && lastUser) send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
-    if (proc.type === 'powershell' && proc.sessionId && lastUser) send('closeSession', { sessionId: proc.sessionId });
+    endInSessionManager(proc);
     ctx.removeProcess(desktopId, processId);
     return true;
   }

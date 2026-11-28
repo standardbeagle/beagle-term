@@ -45,8 +45,9 @@ function createCapabilityRegistry() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
-        if (!payload.sessionManagerId) return;
+      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
+        // Retained: the daemon kept the manager (SessionManagerStopRule) — it is not gone.
+        if (!payload.sessionManagerId || payload.retained) return;
         flushSync(() => {
           const next = new Map(bySession);
           next.delete(payload.sessionManagerId!);

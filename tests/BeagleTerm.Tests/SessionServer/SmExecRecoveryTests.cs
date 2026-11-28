@@ -228,7 +228,7 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.True(abandoned.GetProperty("abandoned").GetBoolean());
 
         // Bounded by Call: the stop answers instead of failing "Timed out" forever.
-        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
         Assert.False(_managers.ContainsKey(id));
         Assert.False(_index.ContainsKey("key:stop-abandoned"));
@@ -265,7 +265,7 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
             new { sessionId = id, command = "[System.Threading.Thread]::Sleep(20000)", bashMode = false });
         await WaitUntilRunningAsync(id);
 
-        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
 
         var complete = await wire.NotificationAsync("sm.complete", stuck, Bound);
@@ -295,7 +295,7 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
             await ExecAsync(client, wire, new { sessionId = id, command = "Write-Output 'never-2'", bashMode = false }),
         };
 
-        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
         Assert.False(_managers.ContainsKey(id));
 

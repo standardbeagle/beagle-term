@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { handlers, mockSend, mockGetSessionManager, mockDisconnect } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  mockDisconnect: vi.fn(),
+  mockDisconnect: vi.fn((..._args: unknown[]): Promise<{ retained: boolean }> => Promise.resolve({ retained: false })),
   mockGetSessionManager: vi.fn((..._args: any[]): any => undefined)
 }));
 
@@ -205,17 +205,22 @@ describe('createPowerShellProcess', () => {
   });
 });
 
-describe('killProcess sm:disconnect sharing guard', () => {
+/**
+ * A kill names what the process shows and lets the daemon decide (SessionManagerStopRule). The page
+ * used to decide itself — "the last process on THIS page using the manager" — which could not see
+ * detached desktops or other windows, and disposed managers they still used.
+ */
+describe('killProcess names what it ends', () => {
   beforeEach(() => {
     handlers.clear();
     mockSend.mockClear();
+    mockDisconnect.mockClear();
+    mockDisconnect.mockImplementation(() => Promise.resolve({ retained: false }));
     mockGetSessionManager.mockReset();
     mockCreateSessionManager.mockReset();
     mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-local-default' }));
     desktopStore.cleanup();
     desktopStore.initialize();
-    // Seed two backend-authoritative desktops so we can place two processes that
-    // share one remote sessionManagerId on DIFFERENT desktops (the real bug shape).
     handlers.get('desktop:restored')?.forEach((h) => h({
       desktops: [
         { id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] },
@@ -228,89 +233,118 @@ describe('killProcess sm:disconnect sharing guard', () => {
     return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
   }
 
-  it('sends sm:disconnect for a powershell process with a unique sessionManagerId', () => {
+  /** Facts a spawn or session reply would have recorded on the process (vitest's server build keeps plain objects). */
+  function patch(desktopId: string, processId: string, fields: Partial<DesktopProcess>) {
+    Object.assign(procsOf(desktopId).find((p) => p.id === processId)!, fields);
+  }
+
+  async function settle() {
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('a PowerShell tab names its own shell', () => {
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess('d1', 'sm-wsl');
     const proc = procsOf('d1')[0];
-    mockSend.mockClear();
 
     desktopStore.killProcess('d1', proc.id);
 
-    const call = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
-    expect(call).toBeDefined();
-    expect(call![1]).toEqual({ sessionManagerId: 'sm-wsl' });
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl', [proc.id]);
   });
 
-  it('skips sm:disconnect while another desktop still shares the sessionManagerId, then sends it for the last one', () => {
-    // Two processes on different desktops reattach to the SAME remote sessionManagerId.
-    // Disposing it on the first kill would kill the survivor's runspace.
+  it('each of two tabs sharing a manager names only its own shell; no page-side last-user verdict', () => {
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess('d1', 'sm-wsl');
     desktopStore.createPowerShellProcess('d2', 'sm-wsl');
     const p1 = procsOf('d1')[0];
     const p2 = procsOf('d2')[0];
-    expect(p1.sessionManagerId).toBe('sm-wsl');
-    expect(p2.sessionManagerId).toBe('sm-wsl');
-    mockSend.mockClear();
 
-    // First kill: a sibling still uses the sm -> no disconnect.
     desktopStore.killProcess('d1', p1.id);
-    expect(mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect')).toBeUndefined();
+    expect(mockDisconnect).toHaveBeenLastCalledWith('sm-wsl', [p1.id]);
 
-    // Second kill: now the last user -> disconnect fires.
     desktopStore.killProcess('d2', p2.id);
-    const call = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
-    expect(call).toBeDefined();
-    expect(call![1]).toEqual({ sessionManagerId: 'sm-wsl' });
+    expect(mockDisconnect).toHaveBeenLastCalledWith('sm-wsl', [p2.id]);
+    expect(mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect')).toBeUndefined();
   });
 
-  it('does not send sm:disconnect for a process without a sessionManagerId', () => {
-    // createAndConnectProcess adds a stub synchronously; sessionManagerId is only set
-    // once the connection resolves. Keep the promise pending so it stays undefined.
+  it('closes the GUI-side session only once the daemon confirmed the manager gone', async () => {
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl');
+    desktopStore.createPowerShellProcess('d2', 'sm-wsl');
+    const p1 = procsOf('d1')[0];
+    patch('d1', p1.id, { sessionId: 'sess-1' });
+
+    mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: true }));
+    desktopStore.killProcess('d1', p1.id);
+    await settle();
+    expect(mockSend.mock.calls.find((c) => c[0] === 'closeSession')).toBeUndefined();
+
+    const p2 = procsOf('d2')[0];
+    patch('d2', p2.id, { sessionId: 'sess-2' });
+    desktopStore.killProcess('d2', p2.id);
+    await settle();
+    expect(mockSend.mock.calls.find((c) => c[0] === 'closeSession')![1]).toEqual({ sessionId: 'sess-2' });
+  });
+
+  it('does not disconnect a process without a sessionManagerId', () => {
     mockCreateSessionManager.mockReturnValue(new Promise(() => {}));
     desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
     const proc = procsOf('d1')[0];
     expect(proc.sessionManagerId).toBeUndefined();
-    mockSend.mockClear();
 
     desktopStore.killProcess('d1', proc.id);
 
-    expect(mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect')).toBeUndefined();
+    expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
-  it('killing a pty process sends BOTH pty:close (sessionId) and sm:disconnect (sessionManagerId)', () => {
-    // A PTY's SM is per-process, so its dedicated daemon runspace must be disposed on
-    // kill — pty:close alone leaves an orphaned runspace.
+  it('a PTY tile on its own session names its terminal and its session; pty:close still goes', () => {
     desktopStore.createPtyProcess('d1', 'shell', [], 'sm-pty');
-    // Assign a sessionId the way the backend's pty:created event would.
     handlers.get('pty:created')?.forEach((h) => h({ sessionId: 'pty-sess-1', command: 'shell' }));
     const proc = procsOf('d1').find((p) => p.type === 'pty')!;
-    expect(proc.sessionId).toBe('pty-sess-1');
-    expect(proc.sessionManagerId).toBe('sm-pty');
+    patch('d1', proc.id, { daemonProcessId: 'dp-1' });
     mockSend.mockClear();
 
     desktopStore.killProcess('d1', proc.id);
 
-    const closeCall = mockSend.mock.calls.find((c) => c[0] === 'pty:close');
-    expect(closeCall).toBeDefined();
-    expect(closeCall![1]).toEqual({ sessionId: 'pty-sess-1' });
+    expect(mockSend.mock.calls.find((c) => c[0] === 'pty:close')![1]).toEqual({ sessionId: 'pty-sess-1' });
+    expect(mockDisconnect).toHaveBeenCalledOnce();
+    const [smId, named] = mockDisconnect.mock.calls[0] as [string, string[]];
+    expect(smId).toBe('sm-pty');
+    expect([...named].sort()).toEqual(['dp-1', proc.id].sort());
+    // Never a per-process kill of everything the manager runs.
+    expect(mockSend.mock.calls.find((c) => c[0] === 'process:kill')).toBeUndefined();
+  });
 
-    const disconnectCall = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
-    expect(disconnectCall).toBeDefined();
-    expect(disconnectCall![1]).toEqual({ sessionManagerId: 'sm-pty' });
+  it('a legacy PTY tile with no daemonProcessId names just its session, never every process', () => {
+    desktopStore.createPtyProcess('d1', 'shell', [], 'sm-legacy');
+    const proc = procsOf('d1').find((p) => p.type === 'pty')!;
+    expect(proc.daemonProcessId).toBeUndefined();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', proc.id);
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-legacy', [proc.id]);
+    expect(mockSend.mock.calls.find((c) => c[0] === 'process:kill')).toBeUndefined();
+  });
+
+  it('a pane riding another session names only its terminal', () => {
+    desktopStore.createPtyProcess('d1', 'shell', [], 'sm-leader', undefined, undefined, 'leader-key');
+    const proc = procsOf('d1').find((p) => p.type === 'pty')!;
+    patch('d1', proc.id, { daemonProcessId: 'pane-dp', sessionKey: 'leader-key' });
+
+    desktopStore.killProcess('d1', proc.id);
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-leader', ['pane-dp']);
   });
 
   it('createPtyProcess passes the new process id as the SM session key (reattachable, no orphan)', async () => {
-    // Keyless local connect would otherwise get a random, unreattachable key — the
-    // exact leak this task fixes. The PTY must reuse its process id as the session key.
     desktopStore.createPtyProcess('d1');
 
     expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, expect.any(String));
     const sessionKey = mockCreateSessionManager.mock.calls[0][3];
 
-    // Flush the async re-entry that creates the process once the SM resolves.
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     const proc = procsOf('d1').find((p) => p.type === 'pty');
     expect(proc).toBeDefined();
@@ -355,13 +389,14 @@ describe('a pending connection that completes after it was cancelled', () => {
     await settle();
 
     expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab')).toBeUndefined();
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-late');
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-late', [stub.id]);
     expect(desktopStore.desktops.find((d) => d.id === 'd1')!.processes).toHaveLength(0);
   });
 
-  it('keeps a manager another process already shares', async () => {
+  it('names only its own shell when another process shares the manager — the daemon keeps the rest', async () => {
     setupSessionManager('sm-late', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess('d2', 'sm-late');
+    const sibling = desktopStore.desktops.find((d) => d.id === 'd2')!.processes[0];
     desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
     const stub = desktopStore.desktops.find((d) => d.id === 'd1')!.processes[0];
     desktopStore.killProcess('d1', stub.id);
@@ -369,7 +404,8 @@ describe('a pending connection that completes after it was cancelled', () => {
     resolveConnect({ sessionManagerId: 'sm-late' });
     await settle();
 
-    expect(mockDisconnect).not.toHaveBeenCalled();
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-late', [stub.id]);
+    expect(mockDisconnect.mock.calls.flatMap((c) => c[1] as string[])).not.toContain(sibling.id);
   });
 
   it('still opens the tab when the stub survived', async () => {
@@ -390,7 +426,7 @@ describe('a pending connection that completes after it was cancelled', () => {
     resolveConnect({ sessionManagerId: 'sm-local-late' });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-local-late');
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-local-late', [expect.any(String)]);
     expect(mockSend.mock.calls.find((c) => c[0] === 'createSession')).toBeUndefined();
   });
 });
@@ -648,12 +684,15 @@ describe('killProcess kills the server-side PTY', () => {
     }));
 
     mockSend.mockClear();
+    mockDisconnect.mockClear();
     desktopStore.killProcess('d1', tile.id);
 
-    const kill = mockSend.mock.calls.find((c) => c[0] === 'process:kill');
-    expect(kill, 'process:kill was never sent — the shell would keep running').toBeDefined();
-    expect(kill![1].processId).toBe('server-assigned-id');
-    expect(kill![1].processId).not.toBe(tile.id);
+    // Ended on the daemon by name: the SERVER process id, plus the tile's own session (keyed on
+    // the tile id) — the daemon's stop rule ends exactly these.
+    expect(mockDisconnect, 'nothing ended the shell — it would keep running').toHaveBeenCalledOnce();
+    const [smId, named] = mockDisconnect.mock.calls[0] as [string, string[]];
+    expect(smId).toBe('sm-pty');
+    expect(named).toContain('server-assigned-id');
   });
 
   it('still removes the tile from the desktop', () => {

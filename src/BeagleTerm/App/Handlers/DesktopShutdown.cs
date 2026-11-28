@@ -182,23 +182,29 @@ internal sealed class DesktopShutdown(
             catch (Exception ex) { failures.Add(ex); }
         }
 
-        // What this desktop shows, by daemon process id. A session manager can hold terminals other
-        // desktops and windows show (a tmux pane lives in its leader's session, a docked or moved
-        // terminal keeps the one it was born in), so a manager stop NAMES what it ends and the
-        // daemon keeps the rest (SessionManagerStopRule — the one owner of that decision).
+        // What this desktop shows — facts, never a verdict. A session manager can hold terminals
+        // other desktops and windows show (a tmux pane lives in its leader's session, a docked or
+        // moved terminal keeps the one it was born in), so a manager stop NAMES what it ends and
+        // the daemon keeps the rest (SessionManagerStopRule — the one owner of that decision).
+        // Named: the daemon processes shown here, and the shells this desktop owns, by the key the
+        // daemon knows them under — a PowerShell tab is the view of the shell it connected under
+        // (its persisted key), and a PTY tile owns the session keyed on its own id. A pane riding
+        // another tile's session names only its process, so the leader's shell (and whatever else
+        // it runs) is kept. The same rule as the frontend's `namedForEnd`.
+        static bool OwnsItsShell(ProcessSnapshot p)
+            => p.Type == "powershell" || (p.Type == "pty" && (p.SessionKey ?? p.Id) == p.Id);
         var shown = desktop.Processes.Select(p => p.DaemonProcessId)
             .Concat((desktop.Attachments ?? []).Where(a => a.Kind is "pty" or "claude").Select(a => a.Id))
+            .Concat(desktop.Processes.Where(OwnsItsShell).Select(p => p.SessionKey ?? p.Id))
             .OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
 
         Dictionary<string, object?> ManagerSelector(string field, string value, ProcessSnapshot process,
             bool legacyOnly = false)
         {
-            var selector = new Dictionary<string, object?> { [field] = value, ["processIds"] = shown };
-            // A PTY tile that recorded no daemon process runs in a session keyed on its own id: the
-            // manager IS the tile, so everything in it is this desktop's to end.
-            if (process.Type == "pty" && string.IsNullOrEmpty(process.DaemonProcessId)
-                && (process.SessionKey ?? process.Id) == process.Id)
-                selector["allProcesses"] = true;
+            // A live binding's manager id names the shell too when the tile owns it (the legacy
+            // URI-keyed fallback has no session key the daemon could match).
+            string[] named = field == "sessionManagerId" && OwnsItsShell(process) ? [.. shown, value] : shown;
+            var selector = new Dictionary<string, object?> { [field] = value, ["processIds"] = named };
             if (legacyOnly) selector["legacyOnly"] = true;
             return selector;
         }
@@ -239,9 +245,11 @@ internal sealed class DesktopShutdown(
             }
             // The daemon kept the manager for terminals this desktop does not show. That is the
             // rule working — unless this tile's own work is among them: a PTY tile with no recorded
-            // daemon process could not be named, so a kept manager means its process may still run.
+            // daemon process could not be named, so a kept process may be its own, still running.
             if (stopped.TryGetProperty("retained", out var retained) && retained.GetBoolean()
-                && process.Type == "pty" && string.IsNullOrEmpty(process.DaemonProcessId))
+                && process.Type == "pty" && string.IsNullOrEmpty(process.DaemonProcessId)
+                && stopped.TryGetProperty("keptProcessIds", out var keptIds)
+                && keptIds.ValueKind == JsonValueKind.Array && keptIds.GetArrayLength() > 0)
                 throw new InvalidOperationException("The tile's session holds other terminals; its own process could not be identified");
             if (stopped.TryGetProperty("keylessSessionsPresent", out var keyless) && keyless.GetBoolean())
                 throw new InvalidOperationException("Cannot attribute a legacy URI-keyed session to this desktop");

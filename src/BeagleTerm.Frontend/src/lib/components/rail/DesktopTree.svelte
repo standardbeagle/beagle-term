@@ -17,6 +17,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { namedForEnd } from '$lib/stores/desktop-shared';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { openDesktop, openNode } from '$lib/utils/rail-open';
@@ -329,7 +330,7 @@
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
           if (docked) openNode({ to: 'process', desktopId, processId });
         },
-        detach: () => { if (proc.sessionManagerId) sessionManagerStore.disconnect(proc.sessionManagerId); },
+        detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, namedForEnd(proc)); },
         clear: () => clear?.run(),
         close: () => closeProcess(desktopId, processId)
       }

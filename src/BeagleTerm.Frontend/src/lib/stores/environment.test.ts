@@ -286,6 +286,12 @@ describe('environmentStore', () => {
       expect(environmentStore.getSessionInfo('sm-kept')?.cwd).toBe('/kept');
     });
 
+    it('keeps a session manager the daemon retained (sm:disconnected retained: true)', () => {
+      emit('environment:info', { ...baseEnv, cwd: '/still', sessionId: 'sm-retained' });
+      emit('sm:disconnected', { sessionManagerId: 'sm-retained', retained: true });
+      expect(environmentStore.getSessionInfo('sm-retained')?.cwd).toBe('/still');
+    });
+
     it('caps the sessions it holds, evicting the least recently updated', () => {
       for (let i = 0; i < MAX_ENVIRONMENT_SESSIONS + 30; i++) {
         environmentStore.setCwd(`cap-${i}`, `/d${i}`);

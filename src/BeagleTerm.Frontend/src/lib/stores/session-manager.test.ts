@@ -669,9 +669,35 @@ describe('sessionManagerStore', () => {
   });
 
   describe('disconnect', () => {
-    it('sends sm:disconnect message', () => {
-      sessionManagerStore.disconnect('sm-1');
-      expect(mockSend).toHaveBeenCalledWith('sm:disconnect', { sessionManagerId: 'sm-1' });
+    it('sends sm:disconnect naming what the caller ends', () => {
+      void sessionManagerStore.disconnect('sm-1', ['tab-1', 'dp-1']);
+      expect(mockSend).toHaveBeenCalledWith('sm:disconnect',
+        expect.objectContaining({ sessionManagerId: 'sm-1', processIds: ['tab-1', 'dp-1'] }));
+    });
+
+    it('resolves retained from the daemon reply, and counts an error as retained', async () => {
+      const kept = sessionManagerStore.disconnect('sm-1', ['pane']);
+      const keptCorr = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('sm:disconnected', { sessionManagerId: 'sm-1', retained: true, correlationId: keptCorr });
+      await expect(kept).resolves.toEqual({ retained: true });
+
+      const gone = sessionManagerStore.disconnect('sm-1', ['tab-1']);
+      const goneCorr = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('sm:disconnected', { sessionManagerId: 'sm-1', correlationId: goneCorr });
+      await expect(gone).resolves.toEqual({ retained: false });
+
+      const failed = sessionManagerStore.disconnect('sm-1', ['tab-1']);
+      const failedCorr = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('sm:error', { sessionManagerId: 'sm-1', error: 'nope', correlationId: failedCorr });
+      await expect(failed).resolves.toEqual({ retained: true });
+    });
+
+    it('a retained sm:disconnected keeps the manager listed; a plain one removes it', async () => {
+      await setupSm('sm-r');
+      emit('sm:disconnected', { sessionManagerId: 'sm-r', retained: true });
+      expect(sessionManagerStore.getSessionManager('sm-r')).toBeDefined();
+      emit('sm:disconnected', { sessionManagerId: 'sm-r' });
+      expect(sessionManagerStore.getSessionManager('sm-r')).toBeUndefined();
     });
   });
 

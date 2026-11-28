@@ -221,8 +221,8 @@ function createPortForwardStore() {
 
     // ...and a closed one stops. Its ports are on a host this session no longer reaches.
     unsubscribes.push(
-      on<{ sessionManagerId?: string }>('sm:disconnected', (p) => {
-        if (p.sessionManagerId) stopWatching(p.sessionManagerId);
+      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (p) => {
+        if (p.sessionManagerId && !p.retained) stopWatching(p.sessionManagerId);
       })
     );
   }
