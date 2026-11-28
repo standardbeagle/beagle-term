@@ -159,7 +159,13 @@ internal sealed class ActivityPublisher : IDisposable
 
     /// <summary>What the agent still has running behind its turn, on the wire; null when nothing.</summary>
     internal static object? BackgroundPayload(ActivityClassifier.BackgroundWork? work) =>
-        work is { Any: true } w ? new { agents = w.Agents, shells = w.Shells, monitors = w.Monitors } : null;
+        work is { Any: true } w
+            ? new
+            {
+                agents = w.Agents, shells = w.Shells, monitors = w.Monitors,
+                subagents = w.Subagents.Select(a => new { kind = a.Kind, doing = a.Doing, waitingOn = a.WaitingOn }).ToArray(),
+            }
+            : null;
 
     public void Dispose() { _timer?.Dispose(); _timer = null; }
 }

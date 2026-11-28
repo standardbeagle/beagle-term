@@ -17,7 +17,7 @@
 import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
 import { isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
-import type { BackgroundWork } from '$lib/stores/process-activity.svelte';
+import type { BackgroundWork, Subagent } from '$lib/stores/process-activity.svelte';
 import { hostLabelOf, hostPhrases } from './connection-summary';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
@@ -73,6 +73,8 @@ export interface InboxEntry {
   foldedNeeds?: number;
   /** A host or replace card: the connection line it carries. */
   hostLine?: string[];
+  /** An agent's background agents, under its row: what each is about, and what it waits on. */
+  subagents?: Subagent[];
 }
 
 export interface InboxLists {
@@ -274,6 +276,11 @@ export function buildInbox(src: InboxSources): InboxLists {
   /** Waiting threads on a down host, counted under its card instead of listed. */
   const folded = new Map<string, number>();
 
+  const subagentsOf = (activityId: string | null): { subagents?: Subagent[] } => {
+    const list = activityId ? src.backgroundOf?.(activityId)?.subagents : undefined;
+    return list?.length ? { subagents: list } : {};
+  };
+
   const backgroundOfNode = (n: RailNode): string[] => {
     const id = activityIdOf(n);
     const said = id ? backgroundPhrase(src.backgroundOf?.(id)) : null;
@@ -327,7 +334,8 @@ export function buildInbox(src: InboxSources): InboxLists {
           ...(n.status === 'working' ? {} : { orb: 'running' as const }),
           phrases: [...(n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)]), ...backgroundOfNode(n)],
           since: n.startedAt,
-          act: null
+          act: null,
+          ...subagentsOf(activityIdOf(n))
         });
       }
     }
@@ -360,7 +368,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [d.name, ...(host ? [host] : [])],
       since: o.at,
       act: open,
-      open
+      open,
+      ...subagentsOf(o.daemonProcessId)
     });
   }
 

@@ -477,11 +477,31 @@ public class ActivityClassifierTests
     [Fact]
     public void TheFooterSays_WhatRunsBehindTheTurn()
     {
-        var working = Decide("claude", ClaudeWorking, Quiet);
-        Assert.Equal(new ActivityClassifier.BackgroundWork(2, 7, 2), working.Background);
+        static (int, int, int) Counts(ActivityClassifier.Verdict v) =>
+            (v.Background!.Agents, v.Background.Shells, v.Background.Monitors);
 
-        var between = Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5));
-        Assert.Equal(new ActivityClassifier.BackgroundWork(2, 7, 2), between.Background);
+        Assert.Equal((2, 7, 2), Counts(Decide("claude", ClaudeWorking, Quiet)));
+        Assert.Equal((2, 7, 2), Counts(Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5))));
+    }
+
+    [Fact]
+    public void ThePanelSays_WhatEachBackgroundAgentIsDoing_AndWaitingOn()
+    {
+        var subs = Decide("claude", ClaudeWorking, Quiet).Background!.Subagents;
+
+        Assert.Equal(
+        [
+            new ActivityClassifier.Subagent("general-purpose", "Decimal and JSON sent exact", "3 shells, 1 monitor"),
+            new ActivityClassifier.Subagent("general-purpose", "Running RespRowCeilingTests after RESP fix", null),
+            new ActivityClassifier.Subagent("general-purpose", "Core correctness leftovers", "2 shells"),
+        ], subs);
+    }
+
+    [Fact]
+    public void TheSamePanel_IsTheSameBackground()
+    {
+        // The publisher sends only on a change; a list compared by reference would resend every tick.
+        Assert.Equal(Decide("claude", ClaudeWorking, Quiet).Background, Decide("claude", ClaudeWorking, Quiet).Background);
     }
 
     [Fact]

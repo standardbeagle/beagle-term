@@ -402,6 +402,15 @@ describe('ended turns in To review', () => {
     expect(lists.review[0].phrases).toEqual(['finished', 'Done. All 14 tests pass.', '1 shell, 2 monitors still running']);
   });
 
+  it('lists a working agent\'s background agents under it, with what each waits on', () => {
+    const subagents = [{ kind: 'general-purpose', doing: 'Core leftovers', waitingOn: '2 shells' }, { kind: 'Explore' }];
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },
+      backgroundOf: () => ({ agents: 2, shells: 2, monitors: 0, subagents })
+    }));
+    expect(lists.working[0].subagents).toEqual(subagents);
+  });
+
   it('says what a working agent has running in the background', () => {
     const lists = buildInbox(sources({
       nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },

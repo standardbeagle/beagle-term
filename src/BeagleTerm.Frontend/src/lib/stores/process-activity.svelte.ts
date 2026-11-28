@@ -37,6 +37,15 @@ export interface BackgroundWork {
   agents: number;
   shells: number;
   monitors: number;
+  /** The background agents its panel lists, top first (it may show fewer than `agents`). */
+  subagents?: Subagent[];
+}
+
+/** One background agent: its type, what it is about, and what it is waiting on ("2 shells"). */
+export interface Subagent {
+  kind: string;
+  doing?: string;
+  waitingOn?: string;
 }
 
 interface ActivityPayload {
@@ -54,12 +63,19 @@ interface ActivityPayload {
 function backgroundOf(b: Partial<BackgroundWork> | null | undefined): BackgroundWork | undefined {
   if (!b) return undefined;
   const n = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0);
-  const work = { agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors) };
-  return work.agents || work.shells || work.monitors ? work : undefined;
+  const subagents = Array.isArray(b.subagents)
+    ? b.subagents.filter((a) => a && typeof a.kind === 'string').map((a) => ({
+        kind: a.kind,
+        ...(typeof a.doing === 'string' && a.doing ? { doing: a.doing } : {}),
+        ...(typeof a.waitingOn === 'string' && a.waitingOn ? { waitingOn: a.waitingOn } : {})
+      }))
+    : [];
+  const work: BackgroundWork = { agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors), ...(subagents.length ? { subagents } : {}) };
+  return work.agents || work.shells || work.monitors || subagents.length ? work : undefined;
 }
 
 function sameBackground(a: BackgroundWork | undefined, b: BackgroundWork | undefined): boolean {
-  return a === b || (!!a && !!b && a.agents === b.agents && a.shells === b.shells && a.monitors === b.monitors);
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
 }
 
 /** A program's own notification (`process:notify`). `seq` makes two identical ones distinct. */

@@ -68,7 +68,51 @@ internal static class ActivityClassifier
     /// </summary>
     internal sealed record BackgroundWork(int Agents, int Shells, int Monitors)
     {
-        public bool Any => Agents > 0 || Shells > 0 || Monitors > 0;
+        /// <summary>The agents the panel under the footer lists, top first; it may show fewer than <see cref="Agents"/>.</summary>
+        public IReadOnlyList<Subagent> Subagents { get; init; } = [];
+
+        public bool Any => Agents > 0 || Shells > 0 || Monitors > 0 || Subagents.Count > 0;
+
+        public bool Equals(BackgroundWork? other) =>
+            other is not null && Agents == other.Agents && Shells == other.Shells && Monitors == other.Monitors
+            && Subagents.SequenceEqual(other.Subagents);
+
+        public override int GetHashCode() => HashCode.Combine(Agents, Shells, Monitors, Subagents.Count);
+    }
+
+    /// <summary>
+    /// One background agent as Claude Code's panel draws it: "◯ general-purpose  waiting on 2 shells ·
+    /// Core correctness leftovers · since 11:09 AM". <paramref name="WaitingOn"/> is the wait ("2 shells"),
+    /// <paramref name="Doing"/> what it is about; either may be absent.
+    /// </summary>
+    internal sealed record Subagent(string Kind, string? Doing, string? WaitingOn);
+
+    /// <summary>A background agent's row in Claude Code's panel: a hollow marker, its type, two spaces, its line.</summary>
+    private static readonly Regex SubagentRow = R(@"^\s*[◯○◌]\s+(\S+)(?:\s{2,}(\S.*?))?\s*$");
+
+    private static readonly Regex WaitingOnPart = R(@"^waiting on (.+)$", RegexOptions.IgnoreCase);
+
+    private const int MaxSubagents = 8;
+
+    private static List<Subagent> SubagentsOf(string[] chrome)
+    {
+        var found = new List<Subagent>();
+        foreach (var line in chrome)
+        {
+            if (SubagentRow.Match(line) is not { Success: true } m) continue;
+            string? doing = null, waiting = null;
+            foreach (var raw in (m.Groups[2].Success ? m.Groups[2].Value : "").Split(" · "))
+            {
+                var part = raw.Trim();
+                if (part.Length == 0 || part.StartsWith("since ", StringComparison.OrdinalIgnoreCase)) continue;
+                if (WaitingOnPart.Match(part) is { Success: true } w) waiting ??= w.Groups[1].Value.Trim();
+                else doing ??= part;
+            }
+            found.Add(new Subagent(m.Groups[1].Value,
+                OscSignals.Clean(doing, OscSignals.MaxTextChars) is { Length: > 0 } d ? d : null, waiting));
+            if (found.Count == MaxSubagents) break;
+        }
+        return found;
     }
 
     /// <summary>
@@ -322,12 +366,16 @@ internal static class ActivityClassifier
     private static BackgroundWork? BackgroundOf(string program, string[] live, int chromeFrom)
     {
         if (chromeFrom < 0) return null;
-        var chrome = string.Join('\n', live[(chromeFrom + 1)..]);
+        var rows = live[(chromeFrom + 1)..];
+        var chrome = string.Join('\n', rows);
         static int Count(Regex? r, string text) =>
             r?.Match(text) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
         BackgroundMarkers.TryGetValue(program, out var agents);
         var tasks = BackgroundTasks.TryGetValue(program, out var t) ? t : default;
-        var work = new BackgroundWork(Count(agents, chrome), Count(tasks.Shells, chrome), Count(tasks.Monitors, chrome));
+        var work = new BackgroundWork(Count(agents, chrome), Count(tasks.Shells, chrome), Count(tasks.Monitors, chrome))
+        {
+            Subagents = agents is null ? [] : SubagentsOf(rows),
+        };
         return work.Any ? work : null;
     }
 

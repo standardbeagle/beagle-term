@@ -361,6 +361,17 @@
         {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
       <MetaLine phrases={metaOf(entry)} />
+      {#if entry.subagents?.length}
+        <ul class="subs" data-testid="inbox-subagents">
+          {#each entry.subagents as sub, i (i)}
+            <li class:waiting={!!sub.waitingOn} title={[sub.kind, sub.doing, sub.waitingOn && `waiting on ${sub.waitingOn}`].filter(Boolean).join(' · ')}>
+              <span class="sub-kind">{sub.kind}</span>
+              {#if sub.waitingOn}<span class="sub-wait">waiting on {sub.waitingOn}</span>{/if}
+              {#if sub.doing}<span class="sub-doing">{sub.doing}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </span>
     {#if entry.act && entry.act !== entry.open && entry.act.act !== 'restart'}
       <button
@@ -374,6 +385,28 @@
 {/snippet}
 
 <style>
+  .subs {
+    margin: 3px 0 0;
+    padding: 0 0 0 2px;
+    gap: 1px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+  .subs li {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .subs li::before {
+    content: '◯';
+    font-size: 0.8em;
+    opacity: 0.7;
+  }
+  .sub-kind { flex: none; font-weight: 600; }
+  .sub-wait { flex: none; color: var(--warning, #d29922); }
+  .sub-doing { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
   .inbox {
     display: flex;
     flex-direction: column;
