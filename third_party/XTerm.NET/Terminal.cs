@@ -62,6 +62,23 @@ public class Terminal
     /// </summary>
     public bool AltSendsEscape { get; set; }
     
+    /// <summary>
+    /// The DECSCUSR parameter the program last set (<c>CSI Ps SP q</c>, 1-6), or 0 when it never set
+    /// one or asked for the default (<c>Ps = 0</c>). Kept as the raw parameter, not as
+    /// <see cref="Options"/>' style and blink, so a snapshot can tell "the program chose a blinking
+    /// block" from "the program chose nothing" and leave the renderer's own preference alone.
+    /// </summary>
+    public int CursorShape { get; internal set; }
+
+    private readonly KittyKeyboardState _kittyKeyboardNormal = new();
+    private readonly KittyKeyboardState _kittyKeyboardAlt = new();
+
+    /// <summary>
+    /// The kitty keyboard protocol flags of the ACTIVE screen. The specification keeps one stack per
+    /// screen, so a full-screen program's flags do not outlive its alternate screen.
+    /// </summary>
+    public KittyKeyboardState KittyKeyboard => _usingAltBuffer ? _kittyKeyboardAlt : _kittyKeyboardNormal;
+
     public string Title { get; set; }
     public string? CurrentDirectory { get; set; }
     public string? CurrentHyperlink { get; set; }
@@ -374,6 +391,14 @@ public class Terminal
         AltSendsEscape = false;
         Win32InputMode = false;
         ClearColorOverrides();
+        // Mouse reporting, focus reporting, the cursor shape and the keyboard protocol are modes
+        // too: RIS ends them (xterm does), or a snapshot after a reset re-arms what it turned off.
+        _mouseTracker.TrackingMode = MouseTrackingMode.None;
+        _mouseTracker.Encoding = MouseEncoding.Default;
+        _mouseTracker.FocusEvents = false;
+        CursorShape = 0;
+        _kittyKeyboardNormal.Reset();
+        _kittyKeyboardAlt.Reset();
 
         // Reset cursor
         _buffer.SetCursor(0, 0);
@@ -628,7 +653,11 @@ public class Terminal
     internal void ReleaseAltBuffer()
     {
         if (!_usingAltBuffer)
+        {
             _altBuffer = null;
+            // The keyboard flags belong to the screen: a fresh alternate screen starts with none.
+            _kittyKeyboardAlt.Reset();
+        }
     }
 
     /// <summary>True while an alternate buffer exists (it is created lazily and released). For tests.</summary>

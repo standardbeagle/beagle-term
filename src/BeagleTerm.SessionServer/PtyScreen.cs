@@ -332,6 +332,12 @@ internal sealed class PtyScreen
             var text = XTerm.TerminalSerializer.Serialize(_terminal, new XTerm.TerminalSerializeOptions
             {
                 ScrollbackLines = ScrollbackLines,
+                // Safe here, and the reason a reattach no longer loses the mouse in lazygit / btop /
+                // yazi / neovim: the only caller is PtyOutputPump.ResumeAsync, which serializes for
+                // the screen's current HOLDER only — the one client the program's output (its
+                // DECSET 1000/1006 included) is delivered to live, the frontend's xterm, which acts
+                // on mouse modes itself. The snapshot reaches no reader the live stream would not.
+                IncludeMouseModes = true,
             });
             if (string.IsNullOrEmpty(text)) return null;
 

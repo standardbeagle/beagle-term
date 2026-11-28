@@ -51,6 +51,12 @@ public class EscapeSequenceParser
     private bool _collectOverflow;
     private bool _paramsFull;
 
+    /// <summary>The digits being read belong to a sub-parameter (a ':' came after the last ';').</summary>
+    private bool _inSubParam;
+
+    /// <summary>The current sub-parameter was past <see cref="Params.MaxSubParams"/>; its digits are dropped.</summary>
+    private bool _subParamDropped;
+
     /// <summary>What the parser is holding right now — for the bounds tests.</summary>
     internal int OscBufferCapacity => _osc.Capacity;
     internal int CollectLength => _collect.Length;
@@ -340,6 +346,10 @@ public class EscapeSequenceParser
                 break;
 
             case ParserState.CsiParam:
+                // 0-9, ':' (sub-parameter separator) and ';'. ':' used to be sent here too, but
+                // Param ignored it, so the digits either side merged: CSI 4:3 m read as 43 (a
+                // yellow background) and colon true colour (38:2::r:g:b) was lost. A private
+                // marker after the first parameter byte (< = > ?) is still ignored, as before.
                 if (code >= 0x30 && code < 0x40)
                 {
                     Param(code);
@@ -353,11 +363,6 @@ public class EscapeSequenceParser
                 {
                     Collect(code);
                     Transition(ParserState.CsiIntermediate);
-                }
-                else if (code == 0x3A) // :
-                {
-                    // Sub-parameter separator
-                    Transition(ParserState.CsiIgnore);
                 }
                 break;
 
@@ -435,6 +440,8 @@ public class EscapeSequenceParser
         _collect.Clear();
         _collectOverflow = false;
         _paramsFull = false;
+        _inSubParam = false;
+        _subParamDropped = false;
     }
 
     private void ClearOsc()
@@ -496,6 +503,8 @@ public class EscapeSequenceParser
     {
         if (code == 0x3B) // ;
         {
+            _inSubParam = false;
+            _subParamDropped = false;
             if (_params.Length >= Params.MaxLength)
             {
                 // Past the cap every further parameter of this sequence is ignored (xterm.js
@@ -505,6 +514,16 @@ public class EscapeSequenceParser
             }
             _params.AddParam(0);
         }
+        else if (code == 0x3A) // : — a sub-parameter of the current parameter follows
+        {
+            if (_paramsFull)
+                return;
+            _inSubParam = true;
+            // Empty until a digit arrives (-1), so "38:2::1:2:3" keeps its empty colour-space id.
+            // Past MaxSubParams the digits that follow are dropped rather than credited to the
+            // previous sub-parameter.
+            _subParamDropped = !_params.AddSubParam(-1);
+        }
         else if (code >= 0x30 && code <= 0x39) // 0-9
         {
             if (_paramsFull)
@@ -512,15 +531,25 @@ public class EscapeSequenceParser
 
             var digit = code - 0x30;
 
+            if (_inSubParam)
+            {
+                if (_subParamDropped)
+                    return;
+                var currentSub = Math.Max(_params.LastSubParam, 0);
+                _params.UpdateLastSubParam(Accumulate(currentSub, digit));
+                return;
+            }
+
             // Get current value of last parameter and update it, saturating rather than
             // overflowing into a negative count (xterm.js clamps too).
             var currentValue = _params.GetParam(_params.Length - 1, 0);
-            var newValue = currentValue > (Params.MaxValue - digit) / 10
-                ? Params.MaxValue
-                : currentValue * 10 + digit;
-            _params.UpdateLastParam(newValue);
+            _params.UpdateLastParam(Accumulate(currentValue, digit));
         }
+        // < = > ? after the first parameter byte: ignored (they are only meaningful as a prefix).
     }
+
+    private static int Accumulate(int current, int digit) =>
+        current > (Params.MaxValue - digit) / 10 ? Params.MaxValue : current * 10 + digit;
 
     private void DispatchCsi(int code)
     {

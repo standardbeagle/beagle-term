@@ -165,6 +165,23 @@ public enum CsiCommand
     SelectCursorStyle,
     
     /// <summary>
+    /// Request Mode (DECRQM): <c>CSI Ps $ p</c> (ANSI) and <c>CSI ? Ps $ p</c> (DEC private).
+    /// </summary>
+    RequestMode,
+
+    /// <summary>Kitty keyboard protocol: query the current flags (<c>CSI ? u</c>).</summary>
+    KittyKeyboardQuery,
+
+    /// <summary>Kitty keyboard protocol: push flags onto the stack (<c>CSI &gt; flags u</c>).</summary>
+    KittyKeyboardPush,
+
+    /// <summary>Kitty keyboard protocol: pop entries off the stack (<c>CSI &lt; n u</c>).</summary>
+    KittyKeyboardPop,
+
+    /// <summary>Kitty keyboard protocol: set flags (<c>CSI = flags ; mode u</c>).</summary>
+    KittyKeyboardSet,
+
+    /// <summary>
     /// Unknown or unsupported command.
     /// </summary>
     Unknown
