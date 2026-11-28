@@ -230,7 +230,7 @@ public sealed class RpcErrorDisclosureTests
     public async Task Dispatcher_TopLevelCatch_DoesNotDiscloseExceptionDetail()
     {
         const string secret = "/home/__DISPATCH_SENTINEL__/private";
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
 
         var output = new MemoryStream();
         var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };

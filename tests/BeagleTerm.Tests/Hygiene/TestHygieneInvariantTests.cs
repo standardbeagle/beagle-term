@@ -233,6 +233,37 @@ public class TestHygieneInvariantTests
             "with SqliteConnection.ClearPool(conn); otherwise put the class in a DisableParallelization collection.");
     }
 
+    private static readonly Regex RealStateConstructor = new(
+        @"\bnew\s+(?:[A-Za-z_][\w]*\s*\.\s*)*(?<type>SessionServer|SessionStore|SessionRegistry)\s*\(\s*\)");
+
+    // The parameterless constructors of these three open the developer's REAL state: SessionStore()
+    // ~/.config/beagleterm/sessions.db, SessionRegistry() sessions.kdl, and the production daemon
+    // SessionServer() its desktops.db (migrated on open), registry and transcripts. A test run
+    // migrated the live databases this way, and once a newer build had moved desktops.db past this
+    // tree's schema every in-process suite failed at fixture setup. Not allowlistable in spirit:
+    // use TempStore.Create(), a path overload, or SessionServer.CreateIsolatedForTests().
+    [Fact]
+    public void R7_RealStateConstructors_AreNeverUsedByTests()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in RealStateConstructor.Matches(file.Skeleton))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R7", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    $"constructs new {m.Groups["type"].Value}() — the developer's real state");
+            }
+        }
+
+        AssertClean("R7", violations,
+            "Never construct SessionStore(), SessionRegistry() or SessionServer() with no arguments in a test: each opens " +
+            "(and the stores migrate) the developer's real files. Use TempStore.Create() / a temp path overload, or " +
+            "BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests() for an in-process remote-mode daemon.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

@@ -52,7 +52,7 @@ public class BlockingRequestIsolationTests
                 "in-process");
             bridge.StartReading();
 
-            var server = new BeagleTerm.SessionServer.SessionServer();
+            var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
             var cts = new CancellationTokenSource();
             _ = server.HandleStreamClientAsync(serverClient, cts.Token);
 

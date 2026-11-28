@@ -333,7 +333,14 @@ parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessi
 migrations against it. `ServiceContainerTests` and `EventBridgeDisposeTests` did exactly that, so
 every `tman gate` silently migrated the live database. It hid for seven migrations because none of
 them removed anything; the eighth rebuilt a table and the installed build could no longer read it.
-Use `TempStore.Create()`. The store opens with `synchronous = NORMAL` (WAL): FULL fsynced every
+Use `TempStore.Create()`. **The same goes for the daemon: never `new SessionServer()` in a test.**
+That is the production remote-mode constructor; it opens `<data dir>/desktops.db` (migrating it),
+the real `sessions.kdl` and the real transcripts directory. `InProcessSessionServer` and six other daemon suites used it, so
+every in-process suite migrated the live daemon database — and once a newer build had moved
+`desktops.db` past this tree's schema, `SharedSessionServerFixture` failed every test on that
+machine. Use `SessionServer.CreateIsolatedForTests()` (remote mode, auth key, everything in a temp
+dir removed on dispose) or a nonzero-seed `SessionServer(port)`. `TestHygieneInvariantTests.R7`
+fails on a parameterless `SessionStore()`, `SessionRegistry()` or `SessionServer()` in tests. The store opens with `synchronous = NORMAL` (WAL): FULL fsynced every
 commit, which was 7.7 ms of each history insert in the app and most of the time of every
 store-backed test. Under WAL, NORMAL cannot corrupt the database; what it gives up is the last
 commit or two across an OS crash or power loss, never across an app crash.

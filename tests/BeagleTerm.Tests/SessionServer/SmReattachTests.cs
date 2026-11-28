@@ -46,7 +46,7 @@ public class SmReattachTests
     [Fact]
     public async Task Disconnect_KeepsSmAlive_ReconnectReattachesWithPreservedCwd()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
@@ -194,7 +194,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_RespectsTtl_KeepsFreshlyDetachedSm()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);
@@ -237,7 +237,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_ValueConditionalIndexRemoval_DoesNotOrphanRebinding()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);
@@ -282,7 +282,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_RemovesIndexEntry_WhenStillPointingAtSweptSm()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);
@@ -321,7 +321,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_KeepsAnAgedSm_WhileItStillOwnsARunningProcess()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);
@@ -383,7 +383,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_LogsAKeptAbandonedSmOnce_NotOnEveryTick()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);
@@ -456,7 +456,7 @@ public class SmReattachTests
     [Fact]
     public async Task ALateCleanupFromTheOldClientDoesNotDetachTheManagerANewerClientReattached()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             const string sessionKey = "desktop-vpn-blip";
@@ -525,7 +525,7 @@ public class SmReattachTests
     [Fact]
     public async Task TwoClientsRacingOneSessionKeyShareOneSessionManager()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             const string sessionKey = "desktop-raced";
@@ -571,7 +571,7 @@ public class SmReattachTests
     [Fact]
     public async Task Sweep_LeavesAnAgedSm_WhileAConnectForItsKeyIsInFlight()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             var (bridge, cts, handler) = await ConnectAsync(server);

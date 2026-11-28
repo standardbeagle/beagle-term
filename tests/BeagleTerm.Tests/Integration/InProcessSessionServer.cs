@@ -76,7 +76,9 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
         bridge.StartReading();
 
         // Start the server (no socket listener needed -- we inject the client directly)
-        var server = new SessionServer.SessionServer();
+        // Never the parameterless constructor: it opens and migrates the developer's real
+        // desktops.db (and registry, and transcripts). This one keeps all of it in a temp dir.
+        var server = SessionServer.SessionServer.CreateIsolatedForTests();
         var cts = new CancellationTokenSource();
         var clientTask = server.HandleStreamClientAsync(serverClient, cts.Token);
 

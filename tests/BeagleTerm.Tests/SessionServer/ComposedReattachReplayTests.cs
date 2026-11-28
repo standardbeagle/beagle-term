@@ -94,7 +94,7 @@ public class ComposedReattachReplayTests
     {
         SkipIfNoUnixShell();
 
-        var server = new BeagleTerm.SessionServer.SessionServer();
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
             // --- Client 1: connect, create SM, spawn a process, detach it, buffer output ---

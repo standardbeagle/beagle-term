@@ -177,16 +177,41 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     public string AuthKey { get; }
 
-    public SessionServer()
+    public SessionServer() : this(isolatedStateRoot: null)
     {
-        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
+    }
+
+    /// <summary>
+    /// A remote-mode daemon (auth key required, as on a WSL/SSH host) whose every persisted thing —
+    /// the desktops database, the session registry, the transcripts — lives in a private temp
+    /// directory removed on dispose, under a socket name private to it. For in-process tests ONLY:
+    /// the parameterless constructor opens the user's real <c>desktops.db</c> and runs migrations
+    /// on it, so every in-process suite used to migrate the developer's live daemon database — and
+    /// failed outright once a newer build had moved it to a schema this tree cannot read. The
+    /// <c>SessionStore()</c> trap again; <c>TestHygieneInvariantTests.R7</c> keeps tests off the
+    /// parameterless constructor.
+    /// </summary>
+    internal static SessionServer CreateIsolatedForTests() =>
+        new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
+            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
+
+    private SessionServer(string? isolatedStateRoot)
+    {
+        _isolatedStateRoot = isolatedStateRoot;
+        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(isolatedStateRoot is null
+            ? "session-server"
+            : $"session-server-{Path.GetFileName(isolatedStateRoot)}");
         _pidPath = Path.ChangeExtension(_socketPath, ".pid");
         _authKeyPath = _socketPath + ".key";
 #pragma warning disable CS0618
-        _registry = new SessionRegistry();
+        _registry = isolatedStateRoot is null
+            ? new SessionRegistry()
+            : new SessionRegistry(Path.Combine(isolatedStateRoot, "sessions.kdl"));
 #pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
-        _transcripts = OpenTranscripts();
+        _transcripts = isolatedStateRoot is null
+            ? OpenTranscripts()
+            : new TranscriptStore(Path.Combine(isolatedStateRoot, "transcripts"));
         _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler(ManagerCwd);
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
@@ -194,7 +219,8 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(BeagleTermPaths.DataDirectory, "desktops.db"))));
+        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
+            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"))));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;

@@ -49,6 +49,34 @@ public class InProcessDaemonIsolationTests
         Assert.False(File.Exists(registry), "the test daemon's registry outlived it");
     }
 
+    /// <summary>
+    /// The remote-mode test daemon (what <c>InProcessSessionServer</c> builds) keeps its registry —
+    /// and with it desktops.db and the transcripts, which share its directory — in a temp dir that
+    /// goes with it. The production constructor opened and migrated the user's real desktops.db, so
+    /// a machine whose database a newer build had migrated failed every in-process suite.
+    /// </summary>
+    [Fact]
+    public async Task TheIsolatedRemoteDaemonKeepsItsStateOutOfTheUsersData()
+    {
+        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var registry = server.RegistryPathForTest;
+        var stateRoot = Path.GetDirectoryName(registry)!;
+        try
+        {
+            Assert.StartsWith(Path.GetTempPath(), registry, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(Path.Combine(stateRoot, "desktops.db")),
+                "the test daemon's desktops.db is not in its private state directory");
+            Assert.False(string.IsNullOrEmpty(server.AuthKey), "remote mode must still require auth");
+            Assert.NotEqual(BeagleTerm.Utilities.SocketPathBuilder.Build("session-server"), server.SocketPath);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        Assert.False(Directory.Exists(stateRoot), "the test daemon's state directory outlived it");
+    }
+
     [Fact]
     public async Task TwoSeededDaemonsInOneProcessDoNotShareState()
     {

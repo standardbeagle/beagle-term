@@ -38,6 +38,10 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   it reads as leaked): that test's `Open()` succeeds and its first command throws
   `ObjectDisposedException: 'SQLitePCL.sqlite3'` (`AttachmentTests`, once). Open test connections
   with `Pooling=False` instead — closing one releases the file. `SessionStore` is unpooled.
+- **R7** No test constructs `SessionStore()`, `SessionRegistry()` or `SessionServer()` with no
+  arguments: each opens the developer's real files, and the stores migrate them (the daemon ctor
+  opens `desktops.db`). Use `TempStore.Create()`, a path overload, or
+  `SessionServer.CreateIsolatedForTests()`. Do not allowlist it.
 
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
