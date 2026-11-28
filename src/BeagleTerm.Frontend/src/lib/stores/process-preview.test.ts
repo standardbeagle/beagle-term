@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => tryRequest(...a) }));
 
-import { processPreview, PREVIEW_INTERVAL_MS } from './process-preview.svelte';
+import { processPreview, PREVIEW_INTERVAL_MS, PREVIEW_MAX_TYPING_DEFER_MS } from './process-preview.svelte';
+import { noteUserInput, resetUserInput } from '$lib/terminal/input-activity';
 import { pageVisibility } from './page-visibility.svelte';
 
 const reply = (previews: Record<string, { lines: string[] }>) => ({ ok: true, value: { result: { previews } } });
@@ -15,6 +16,7 @@ describe('processPreview', () => {
     processPreview.reset();
   });
   afterEach(() => {
+    resetUserInput();
     pageVisibility.setMinimized(false);
     processPreview.reset();
     vi.useRealTimers();
@@ -42,6 +44,31 @@ describe('processPreview', () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: new Error('old daemon') });
     await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
     expect(processPreview.get('d1')?.lines).toEqual(['hello']); // a transient miss must not blank the card
+    release();
+  });
+
+  it('skips interval ticks while the user is typing, but never for longer than the bound', async () => {
+    tryRequest.mockResolvedValue(reply({}));
+    const release = processPreview.watch('d1');
+    await vi.advanceTimersByTimeAsync(0);
+    const afterFirst = tryRequest.mock.calls.length;
+
+    // Typing through three ticks: none of them polls.
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS - 100);
+      noteUserInput(); // a key just before the tick
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(tryRequest.mock.calls.length).toBe(afterFirst);
+
+    // Still typing, past the bound: the card is refreshed anyway.
+    const ticks = Math.ceil(PREVIEW_MAX_TYPING_DEFER_MS / PREVIEW_INTERVAL_MS) + 1;
+    for (let i = 0; i < ticks; i++) {
+      await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS - 100);
+      noteUserInput(); // a key just before the tick
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(tryRequest.mock.calls.length).toBeGreaterThan(afterFirst);
     release();
   });
 
