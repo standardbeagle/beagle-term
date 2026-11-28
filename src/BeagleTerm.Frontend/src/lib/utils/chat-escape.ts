@@ -16,3 +16,26 @@ export function resolveChatEscapeAction(
   if (isProcessing && canBackground) return 'background';
   return 'close';
 }
+
+export type ChatCtrlCAction = 'copy' | 'abort' | 'clear' | 'arm' | 'exit';
+
+/**
+ * What Ctrl+C does in an agent chat, the way an agent CLI answers it. Selected text is copied —
+ * Ctrl+C is still copy whenever there is something to copy. Otherwise a running turn is stopped,
+ * typed text is cleared, and an idle, empty chat needs a second press (`armed`: the first one
+ * asked) to exit — ending the agent is never a single stray keystroke.
+ */
+export function resolveChatCtrlC(state: {
+  hasSelection: boolean;
+  isProcessing: boolean;
+  hasInput: boolean;
+  armed: boolean;
+}): ChatCtrlCAction {
+  if (state.hasSelection) return 'copy';
+  if (state.isProcessing) return 'abort';
+  if (state.hasInput) return 'clear';
+  return state.armed ? 'exit' : 'arm';
+}
+
+/** How long the first Ctrl+C on an idle, empty chat waits for the second. */
+export const CTRL_C_EXIT_WINDOW_MS = 1500;

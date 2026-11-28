@@ -11,7 +11,7 @@
   import AgentStatsStrip from '$lib/components/AgentStatsStrip.svelte';
   import { demandsAttention } from '$lib/utils/activity-state';
   import { attentionReason } from '$lib/utils/attention-message';
-  import { resolveChatEscapeAction } from '$lib/utils/chat-escape';
+  import { resolveChatEscapeAction, resolveChatCtrlC, CTRL_C_EXIT_WINDOW_MS } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
@@ -403,6 +403,66 @@
     }
   }
 
+  /** Set by a first Ctrl+C on an idle, empty chat; a second within the window exits. */
+  let ctrlCArmed = $state(false);
+  let ctrlCTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function disarmCtrlC() {
+    if (ctrlCTimer) clearTimeout(ctrlCTimer);
+    ctrlCTimer = null;
+    ctrlCArmed = false;
+  }
+  $effect(() => () => { if (ctrlCTimer) clearTimeout(ctrlCTimer); });
+
+  function hasSelectedText(): boolean {
+    if (inputRef && document.activeElement === inputRef && inputRef.selectionStart !== inputRef.selectionEnd) return true;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    return !!sel && !sel.isCollapsed && sel.toString() !== '';
+  }
+
+  /**
+   * Keys for the whole chat, not only its input: the input is disabled while a turn runs, so a
+   * handler on it alone could never stop one. Ctrl+C (resolveChatCtrlC) everywhere; Escape here
+   * only when the input did not already answer it.
+   */
+  function handleChatKeydown(event: KeyboardEvent) {
+    const ctrlC = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'c';
+    if (ctrlC) {
+      const action = resolveChatCtrlC({
+        hasSelection: hasSelectedText(),
+        isProcessing: session.isProcessing,
+        hasInput: session.inputValue !== '',
+        armed: ctrlCArmed
+      });
+      if (action === 'copy') return;
+      event.preventDefault();
+      event.stopPropagation();
+      switch (action) {
+        case 'abort': disarmCtrlC(); stop(); break;
+        case 'clear': disarmCtrlC(); session.inputValue = ''; handleInput(); break;
+        case 'arm':
+          ctrlCArmed = true;
+          if (ctrlCTimer) clearTimeout(ctrlCTimer);
+          ctrlCTimer = setTimeout(() => { ctrlCTimer = null; ctrlCArmed = false; flushSync(); }, CTRL_C_EXIT_WINDOW_MS);
+          break;
+        case 'exit': disarmCtrlC(); onClose?.(); break;
+      }
+      return;
+    }
+    if (ctrlCArmed) disarmCtrlC();
+    if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
+  }
+
+  // A turn disables the input, and a disabled element drops focus to the page: keep it in the
+  // chat so Ctrl+C and Escape still reach this panel mid-turn.
+  let rootRef = $state<HTMLDivElement>();
+  $effect(() => {
+    if (!inputDisabled || !rootRef || !inputRef) return;
+    if (document.activeElement === inputRef || document.activeElement === document.body) {
+      untrack(() => rootRef?.focus({ preventScroll: true }));
+    }
+  });
+
   function handleInput() {
     if (inputRef) {
       inputRef.style.height = 'auto';
@@ -531,7 +591,9 @@
   }
 </script>
 
-<div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})">
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
+  onkeydown={handleChatKeydown}>
   <StateRing state={panelState} />
   <div class="chat-header">
     <div class="header-left">
@@ -719,6 +781,9 @@
     </div>
   {/if}
 
+  {#if ctrlCArmed}
+    <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
+  {/if}
   <div class="input-area">
     <textarea
       bind:this={inputRef}
@@ -1311,6 +1376,14 @@
 
   .recovered-text {
     flex: 1;
+  }
+
+  .ai-chat:focus { outline: none; }
+
+  .ctrl-c-hint {
+    padding: 2px 12px;
+    font-size: 11px;
+    color: var(--text-muted);
   }
 
   .input-area {
