@@ -429,6 +429,11 @@
     margin-bottom: 0;
   }
 
+  /* The header's chrome is not the command: a selection shows, and copies, "$ command" and nothing else. */
+  .collapse-toggle, .badge, .pty-context, .no-output, .controls {
+    user-select: none;
+  }
+
   .collapse-toggle {
     background: none;
     border: none;

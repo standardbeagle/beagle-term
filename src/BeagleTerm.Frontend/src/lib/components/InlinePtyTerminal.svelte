@@ -52,6 +52,7 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
+  import { bufferText, registerCopySource } from '$lib/utils/block-copy';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
 
   interface Props {
@@ -617,8 +618,14 @@
     /** The bound-but-blank resync (RESYNC_UNPAINTED_MS), cleared on teardown. */
     let unpaintedResyncId: ReturnType<typeof setTimeout> | null = null;
 
+    // Its text is on a canvas: a copy across blocks asks for it here (block-copy.ts).
+    const unregisterCopy = wrapperRef
+      ? registerCopySource(wrapperRef, () => (pty ? bufferText(pty.terminal.buffer.active) : ''))
+      : null;
+
     const teardown = () => {
       destroyed = true;
+      unregisterCopy?.();
       estimateRefit?.dispose();
       estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
@@ -1261,6 +1268,16 @@
     opacity: 0.7;
     cursor: default;
     user-select: none;
+  }
+
+  /* Inside a selection that runs across blocks: the canvas cannot show the highlight, so the block does. */
+  .inline-pty:global(.copy-selected)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, var(--accent-blue) 22%, transparent);
+    pointer-events: none;
+    z-index: 5;
   }
 
   .pty-resize-handle {
