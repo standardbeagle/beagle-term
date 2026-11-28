@@ -1479,19 +1479,63 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        var result = await StopAsync(new SmStopSelector(key, id, processId,
+                LegacyOnly: request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True }),
+            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client.Id, request), ct);
+        if (result.RefusedHolder is { } holder)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                OwnershipGuard.RefusedMessage, new { holderClientId = holder }, ct);
+            return;
+        }
+        if (result.Invalid is { } invalid)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, invalid, ct);
+            return;
+        }
+        object reply = processId is not null ? new { stopped = true, found = result.Found }
+            : result.Retained ? new
+            {
+                stopped = true, found = true, retained = true,
+                keptProcessIds = result.KeptProcessIds, shellKept = result.ShellKept
+            }
+            : new { stopped = true, found = result.Found, keylessSessionsPresent = result.KeylessSessionsPresent };
+        await client.WriteResponseAsync(request.Id, reply, ct);
+    }
+
+    /// <summary>
+    /// The body of <c>sm.stop</c>, for every caller that stops by key, manager id or process id:
+    /// the RPC, and <c>desktop.shutdown</c> (<see cref="DesktopWorkStop"/>), which stops a
+    /// desktop's recorded work through exactly this path rather than a copy of it.
+    /// <paramref name="mayAct"/> answers the ownership question for a live holder
+    /// (<see cref="OwnershipGuard"/>); a refusal comes back as <see cref="SmStopResult.RefusedHolder"/>.
+    /// </summary>
+    /// <summary>Whether this daemon holds what <paramref name="selector"/> names — no side effects.</summary>
+    internal bool Holds(SmStopSelector selector)
+    {
+        if (selector.ProcessId is { } processId)
+            return _registry.Managers.Values.Any(sm => sm.GetProcess(processId) is not null);
+        if (selector.SessionKey is { } key)
+            return _registry.TryGetIndexed(SessionManagerRegistry.IndexKeyFor(key, null), out _);
+        return selector.SessionManagerId is { } id && _registry.TryGet(id, out _);
+    }
+
+    internal async Task<SmStopResult> StopAsync(SmStopSelector selector, StopRequest stop,
+        Func<string?, bool> mayAct, CancellationToken ct)
+    {
+        var (key, id, processId, legacyOnly) = selector;
         if (processId is not null)
         {
             var process = _registry.Managers.Values.Select(sm => sm.GetProcess(processId)).FirstOrDefault(p => p is not null);
             if (process is not null)
             {
-                if (await OwnershipGuard.RefuseIfForeignAsync(client, request, process.AttachedClientId, ct)) return;
+                if (!mayAct(process.AttachedClientId)) return SmStopResult.Refused(process.AttachedClientId!);
                 await process.StopAsync(ct);
                 await process.DeleteTranscriptAsync(ct);
             }
             else if (_transcripts is { } store)
                 await store.DeleteAsync(ManagedProcess.TranscriptKind, processId, ct);
-            await client.WriteResponseAsync(request.Id, new { stopped = true, found = process is not null }, ct);
-            return;
+            return new SmStopResult(Found: process is not null);
         }
 
         // The key's lock, shared with sm.connect across clients: a stop cannot miss a manager
@@ -1502,7 +1546,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
             : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
-        var stop = StopRequest.From(request);
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try
@@ -1512,31 +1555,21 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             else _registry.TryGet(id!, out sm);
             var found = sm is not null;
             var legacyKey = sm?.IndexKey;
-            if (request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True } && sm is not null
+            if (legacyOnly && sm is not null
                 && (legacyKey is null || !legacyKey.StartsWith("uri:", StringComparison.Ordinal)
                     || !_registry.IsIndexedAs(legacyKey, sm.Id)))
-            {
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "The live binding is not a current legacy session", ct);
-                return;
-            }
+                return new SmStopResult(Found: true, Invalid: "The live binding is not a current legacy session");
             if (sm is not null)
             {
-                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-                    sm.DisconnectedAt is null ? sm.ClientId : null, ct)) return;
+                var holder = sm.DisconnectedAt is null ? sm.ClientId : null;
+                if (!mayAct(holder)) return SmStopResult.Refused(holder!);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
                 // Decided before forgetting anything: a loss recorded for the shell is news no
                 // longer only once the user has ended that shell.
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
                 if (!outcome.Whole)
-                {
-                    await client.WriteResponseAsync(request.Id, new
-                    {
-                        stopped = true, found = true, retained = true,
-                        keptProcessIds = outcome.KeptProcessIds, shellKept = outcome.ShellKept
-                    }, ct);
-                    return;
-                }
+                    return new SmStopResult(Found: true, Retained: true,
+                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept);
                 await StopAndForgetAsync(sm, stop, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }
@@ -1552,7 +1585,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             // that ambiguity without stopping it or pretending the missing process key owns it.
             var keylessSessionsPresent = key is not null && !found && _registry.Managers.Values.Any(manager =>
                 manager.IndexKey?.StartsWith("uri:", StringComparison.Ordinal) == true);
-            await client.WriteResponseAsync(request.Id, new { stopped = true, found, keylessSessionsPresent }, ct);
+            return new SmStopResult(Found: found, KeylessSessionsPresent: keylessSessionsPresent);
         }
         finally
         {

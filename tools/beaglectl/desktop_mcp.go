@@ -151,11 +151,12 @@ func desktopMCPTools() []mcpTool {
 	}
 }
 
-// desktopErr adds the owner a refusal named, so an agent is told where the desktop lives.
+// desktopErr adds the owner a refusal named, so an agent is told where the desktop lives, and the
+// records a shutdown could not end (describeDesktopError).
 func desktopErr(err error) error {
 	if rpcErr, ok := err.(*RPCError); ok {
-		if owner := rpcErr.dataString("owner"); owner != "" {
-			return fmt.Errorf("%s (owned by %s)", rpcErr.Message, owner)
+		if msg := describeDesktopError(rpcErr); msg != rpcErr.Message {
+			return fmt.Errorf("%s", msg)
 		}
 	}
 	return err

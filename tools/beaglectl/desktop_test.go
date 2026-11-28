@@ -178,6 +178,32 @@ func TestDesktopShutdown_IsNotForwarded(t *testing.T) {
 	}
 }
 
+// The daemon decides what a shutdown ends; the CLI only reports it: the verdict on success as the
+// daemon sent it, and on a kept desktop each record it could not end, with the daemon's reason.
+func TestDesktopShutdown_ReportsTheDaemonsVerdict(t *testing.T) {
+	f := &fakeDesktopDaemon{}
+	if _, err := runDesktop(t, f, "shutdown", "Fleet"); err != nil {
+		t.Fatal(err)
+	}
+	if m, p := f.last(t); m != "desktop.shutdown" || p["id"] != "bbbb2222" || len(p) != 1 {
+		t.Fatalf("the CLI passes the id and nothing it decided: %s %v", m, p)
+	}
+
+	f = &fakeDesktopDaemon{err: `{"code":-32602,"message":"Could not stop all desktop work; the desktop was kept","data":{"reason":"work-running","kept":true,"failures":[{"id":"t-3","kind":"powershell","reason":"It runs on another host"}]}}`}
+	_, err := runDesktop(t, f, "shutdown", "Fleet")
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("want the daemon's refusal, got %v", err)
+	}
+	msg := describeDesktopError(rpcErr)
+	if !strings.Contains(msg, "desktop was kept") || !strings.Contains(msg, "t-3 (powershell): It runs on another host") {
+		t.Fatalf("want each failure named, got %q", msg)
+	}
+	if !strings.Contains(desktopErr(err).Error(), "t-3 (powershell)") {
+		t.Fatalf("the MCP tool reports the same: %v", desktopErr(err))
+	}
+}
+
 func TestDesktopFocus_SaysWhetherItIsAProcess(t *testing.T) {
 	f := &fakeDesktopDaemon{}
 	if _, err := runDesktop(t, f, "focus", "proc-3"); err != nil {

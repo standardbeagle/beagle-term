@@ -1,0 +1,257 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Layout;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// <c>desktop.shutdown</c> on the daemon ends the work the desktop's rows record on this host and
+/// only then forgets the rows. It used to forget the rows only, so <c>beaglectl desktop shutdown</c>
+/// and the MCP tool left every terminal, shell and chat running with nothing pointing at it.
+/// </summary>
+[Collection("IntegrationServer")]
+public sealed class DesktopShutdownRpcTests : IAsyncLifetime
+{
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly ConcurrentDictionary<string, string> _index = new();
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly SmRpcHandler _sm;
+    private readonly SessionStore _store;
+    private readonly DesktopRpcHandler _desktops;
+
+    public DesktopShutdownRpcTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        _sm = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index));
+        _store = TempStore.Create();
+        _desktops = new DesktopRpcHandler(new LayoutService(_store))
+        {
+            WorkStop = new DesktopWorkStop(_sm, acp: null, copilot: null, localHost: true),
+        };
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        await _client.DisposeAsync();
+        _store.Dispose();
+    }
+
+    private async Task<JsonElement> Call(RpcHandlerBase handler, string method, object payload)
+    {
+        _output.SetLength(0);
+        await handler.HandleAsync(method, _client,
+            new JsonRpcRequest(1L, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None);
+        var frames = Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var frame in frames.Reverse())
+        {
+            var root = JsonDocument.Parse(frame).RootElement;
+            if (root.TryGetProperty("result", out _) || root.TryGetProperty("error", out _))
+                return root.Clone();
+        }
+        throw new InvalidOperationException($"No reply among {frames.Length} frame(s) for {method}");
+    }
+
+    private Task<JsonElement> Desktop(string method, object payload) => Call(_desktops, method, payload);
+
+    private async Task<string[]> DesktopIds() =>
+        (await Desktop("desktop.list", new { })).GetProperty("result").GetProperty("desktops")
+            .EnumerateArray().Select(d => d.GetProperty("id").GetString()!).ToArray();
+
+    private async Task<JsonElement> DesktopRow(string id) =>
+        (await Desktop("desktop.list", new { })).GetProperty("result").GetProperty("desktops")
+            .EnumerateArray().Single(d => d.GetProperty("id").GetString() == id).Clone();
+
+    private async Task AddProcess(string desktopId, object process)
+    {
+        var reply = await Desktop("desktop.addProcess", new { desktopId, process });
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+    }
+
+    private async Task<string> Connect(string key)
+    {
+        var reply = await Call(_sm, "sm.connect", new { connectionKind = "local", sessionKey = key });
+        return reply.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+    }
+
+    private static ManagedProcess AddChild(SessionManagerInstance manager, string childId, RecordingPty pty)
+    {
+        var model = new ProcessModel { Id = childId, SessionManagerId = manager.Id, Kind = ProcessKind.Pty,
+            Command = "x", Name = childId, StartedAt = DateTime.UtcNow };
+        var field = typeof(SessionManagerInstance).GetField("_processes", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return ((ConcurrentDictionary<string, ManagedProcess>)field.GetValue(manager)!)[childId] =
+            new ManagedProcess(model, pty, onExited: null);
+    }
+
+    private static string[] Strings(JsonElement array) =>
+        array.EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_StopsTheRecordedShellAndInlineTerminal_ThenForgetsTheRows()
+    {
+        var id = await Connect("tab-a");
+        var inlinePty = new RecordingPty();
+        AddChild(_managers[id], "inline-1", inlinePty);
+        await Desktop("desktop.create", new { id = "d1", name = "Work" });
+        await AddProcess("d1", new { id = "tab-a", name = "pwsh", type = "powershell", sourceKind = "local" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "d1", id = "inline-1", kind = "pty", ownerProcessId = "tab-a" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        var result = reply.GetProperty("result");
+        Assert.Contains("tab-a", Strings(result.GetProperty("stopped")));
+        Assert.Contains("inline-1", Strings(result.GetProperty("stopped")));
+        Assert.True(inlinePty.Killed);
+        Assert.False(_managers.ContainsKey(id));
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    /// <summary>
+    /// The fleet incident, through the daemon: a pane on desktop B rides desktop A's tab session.
+    /// Shutting B down ends B's pane; A's shell and the agent it runs are kept and reported kept,
+    /// and keeping them does not hold B's rows.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_LeavesAnotherDesktopsShellAndProcessesAlive()
+    {
+        var id = await Connect("leader");
+        var agentPty = new RecordingPty();
+        var panePty = new RecordingPty();
+        AddChild(_managers[id], "leader-agent", agentPty);
+        AddChild(_managers[id], "fleet-pane", panePty);
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "fleet", name = "Fleet" });
+        await AddProcess("main", new { id = "leader", name = "pwsh", type = "powershell" });
+        await AddProcess("fleet", new
+        {
+            id = "fleet-p", name = "pane", type = "pty", sessionKey = "leader", daemonProcessId = "fleet-pane",
+        });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "fleet" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        var result = reply.GetProperty("result");
+        Assert.True(panePty.Killed);
+        Assert.False(agentPty.Killed);
+        Assert.True(_managers.ContainsKey(id));
+        Assert.False(_managers[id].ReleaseWhenIdle);
+        Assert.Contains("leader-agent", Strings(result.GetProperty("keptForOtherDesktops")));
+        var ids = await DesktopIds();
+        Assert.DoesNotContain("fleet", ids);
+        Assert.Contains("main", ids);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_WhoseStopFails_KeepsTheDesktop_AndSaysWhat()
+    {
+        var id = await Connect("tab-f");
+        AddChild(_managers[id], "stuck", new RecordingPty { FailKill = true, HasExited = false });
+        await Desktop("desktop.create", new { id = "d1" });
+        await AddProcess("d1", new { id = "tab-f", name = "pwsh", type = "powershell" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "d1", id = "stuck", kind = "pty", ownerProcessId = "tab-f" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        var error = reply.GetProperty("error");
+        Assert.Equal(DesktopRpcHandler.ShutdownIncompleteMessage, error.GetProperty("message").GetString());
+        var data = error.GetProperty("data");
+        Assert.Equal("work-running", data.GetProperty("reason").GetString());
+        Assert.Contains(data.GetProperty("failures").EnumerateArray(), f => f.GetProperty("id").GetString() == "stuck");
+        Assert.Contains("d1", await DesktopIds());
+    }
+
+    [Fact]
+    public async Task Shutdown_OfARecordOnAnotherHost_KeepsTheDesktop_UnlessTheCallerEndedIt()
+    {
+        await Desktop("desktop.create", new { id = "d1" });
+        await AddProcess("d1", new { id = "wsl-tab", name = "pwsh", type = "powershell", sourceKind = "wsl", sourceUri = "wsl://Ubuntu" });
+
+        var refused = await Desktop("desktop.shutdown", new { id = "d1" });
+        var failure = Assert.Single(refused.GetProperty("error").GetProperty("data").GetProperty("failures").EnumerateArray());
+        Assert.Equal("wsl-tab", failure.GetProperty("id").GetString());
+        Assert.Contains("d1", await DesktopIds());
+
+        // The GUI reaches that host through its bridge and says it ended it there.
+        var done = await Desktop("desktop.shutdown", new { id = "d1", stopped = new[] { "wsl-tab" } });
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        Assert.Equal(new[] { "wsl-tab" }, Strings(done.GetProperty("result").GetProperty("stoppedElsewhere")));
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    [Fact]
+    public async Task Shutdown_RefusesADesktopThatGainedWorkSinceTheCallerSawIt_AndStopsNothing()
+    {
+        await Desktop("desktop.create", new { id = "d1" });
+        await AddProcess("d1", new { id = "seen", name = "pwsh", type = "powershell" });
+        var expected = await DesktopRow("d1");
+        // Another window adds a terminal the user never saw.
+        await AddProcess("d1", new { id = "added", name = "remote", type = "powershell", sourceKind = "wsl", sourceUri = "wsl://x" });
+
+        var refused = await Desktop("desktop.shutdown", new { id = "d1", expected });
+        Assert.Equal("changed", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Contains("d1", await DesktopIds());
+
+        // Re-read, the same request ends what is there (the local tab is gone already; the remote
+        // one is ended by the caller on its host).
+        var fresh = await DesktopRow("d1");
+        var done = await Desktop("desktop.shutdown", new { id = "d1", expected = fresh, stopped = new[] { "added" } });
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        Assert.Contains("seen", Strings(done.GetProperty("result").GetProperty("stopped")));
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    [Fact]
+    public async Task Force_ForgetsRowsWithoutStopping_AndADaemonWithoutAStopperRefusesWork()
+    {
+        await Desktop("desktop.create", new { id = "d1" });
+        await AddProcess("d1", new { id = "far", name = "pwsh", type = "powershell", sourceKind = "workspace", sourceUri = "workspace://me@h:22" });
+
+        var bare = new DesktopRpcHandler(new LayoutService(_store));
+        var refused = await Call(bare, "desktop.shutdown", new { id = "d1" });
+        Assert.Equal("work-running", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        var forced = await Desktop("desktop.shutdown", new { id = "d1", force = true });
+        Assert.True(forced.GetProperty("result").GetProperty("forced").GetBoolean());
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    private sealed class RecordingPty : IPtyConnection
+    {
+        public bool Killed { get; private set; }
+        public bool FailKill { get; init; }
+        public bool HasExited { get; init; } = true;
+        public Stream ReaderStream { get; } = new MemoryStream();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4242;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => HasExited;
+        public void Kill()
+        {
+            if (FailKill) throw new IOException("Kill failed");
+            Killed = true;
+        }
+        public void Resize(int cols, int rows) { }
+        public void Dispose() { }
+    }
+}

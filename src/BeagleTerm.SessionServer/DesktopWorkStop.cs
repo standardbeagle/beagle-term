@@ -1,0 +1,184 @@
+using BeagleTerm.Layout;
+using BeagleTerm.Store;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>One record a shutdown could not end. <c>Reason</c> is fixed text, safe to show.</summary>
+internal sealed record DesktopStopFailure(string Id, string Kind, string Reason);
+
+/// <summary>
+/// What <see cref="DesktopWorkStop.StopAsync"/> did with a desktop's recorded work: which records
+/// ended (or were proven gone), which processes and shells the stop rule kept because something
+/// this desktop does not show still uses them, which records the caller said it had stopped on
+/// another host, and what could not be ended. Any failure keeps the desktop.
+/// </summary>
+internal sealed record DesktopStopVerdict(
+    IReadOnlyList<string> Stopped,
+    IReadOnlyList<string> KeptForOtherDesktops,
+    IReadOnlyList<string> StoppedElsewhere,
+    IReadOnlyList<DesktopStopFailure> Failures)
+{
+    public bool Complete => Failures.Count == 0;
+}
+
+/// <summary>
+/// The work half of <c>desktop.shutdown</c>: ends what a desktop's rows record on THIS host,
+/// through the same code the stop RPCs run (<see cref="SmRpcHandler.StopAsync"/> for terminals
+/// and shells, <c>acp.close</c> / <c>copilot.kill</c>'s teardown for chats), never a copy.
+///
+/// <para>
+/// <b>What it names</b> is <see cref="DesktopStopNames"/>, the rule the GUI's shutdown shares: the
+/// desktop's daemon processes and the shells its own tabs own. A manager that also runs terminals
+/// another desktop shows is kept for them by <see cref="SessionManagerStopRule"/>; that is the rule
+/// working, reported as kept, and it does not stop this desktop's rows from being forgotten.
+/// </para>
+///
+/// <para>
+/// <b>What is this host's.</b> A desktop's rows can name work on another host (a tab connected to
+/// WSL on a desktop the Windows daemon owns). This daemon ends a record only when it can show the
+/// record is its own: the work is live here, the record carries this daemon's instance id, or —
+/// on the local daemon — the record names no remote host. Anything else is ended only if the
+/// caller says it ended it (<c>stopped</c>: the GUI, which reaches every host through its bridges,
+/// passes what it stopped there); otherwise it is a failure and the desktop is kept. A record this
+/// daemon cannot place is never forgotten on a guess: forgetting it would leave its work running
+/// with nothing on any desktop pointing at it.
+/// </para>
+///
+/// <para>
+/// <b>Ownership.</b> The per-client <see cref="OwnershipGuard"/> is not asked. It stops one window
+/// ending another's terminal by id alone; here nothing is addressed by a bare id — the daemon's
+/// own record of the desktop names the work, and the windows showing that desktop are told it is
+/// gone (<c>desktop.changed</c>). Requiring the caller to hold every terminal would make
+/// <c>beaglectl desktop shutdown</c> fail whenever the window is open.
+/// </para>
+/// </summary>
+internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, CopilotRpcHandler? copilot, bool localHost)
+{
+    private static readonly Func<string?, bool> AnyHolder = _ => true;
+
+    public async Task<DesktopStopVerdict> StopAsync(DesktopSnapshot desktop, IReadOnlySet<string> stoppedElsewhere,
+        CancellationToken ct)
+    {
+        var stopped = new List<string>();
+        var kept = new List<string>();
+        var elsewhere = new List<string>();
+        var failures = new List<DesktopStopFailure>();
+        var named = DesktopStopNames.Named(desktop);
+        var stop = StopRequest.Naming(named);
+
+        // Attachments first, as the GUI does: an inline terminal or chat ends by its own id before
+        // its owner's manager is asked to stop.
+        foreach (var a in desktop.Attachments ?? [])
+        {
+            if (!DesktopAttachmentKinds.IsSession(a.Kind)) continue;
+            try
+            {
+                var owner = desktop.Processes.FirstOrDefault(p => p.Id == a.OwnerProcessId);
+                var (kind, uri) = a.SourceKind is not null || a.SourceUri is not null ? (a.SourceKind, a.SourceUri)
+                    : owner is not null ? (owner.SourceKind, owner.SourceUri) : ("?", null);
+                var live = DesktopStopNames.IsProcessAttachment(a) ? sm.Holds(SmStopSelector.Process(a.Id))
+                    : a.Kind == DesktopAttachmentKinds.Acp ? acp?.Holds(a.Id) == true
+                    : copilot?.Holds(a.Id) == true;
+                if (!live && !IsThisHost(kind, uri, a.DaemonInstanceId))
+                {
+                    Place(a.Id, a.Kind, stoppedElsewhere, elsewhere, failures);
+                    continue;
+                }
+                if (DesktopStopNames.IsProcessAttachment(a))
+                    await sm.StopAsync(SmStopSelector.Process(a.Id), stop, AnyHolder, ct);
+                else if (a.Kind == DesktopAttachmentKinds.Acp)
+                {
+                    if (acp is null) throw new InvalidOperationException();
+                    await acp.CloseIfHeldAsync(a.Id, ct);
+                }
+                else
+                {
+                    if (copilot is null) throw new InvalidOperationException();
+                    await copilot.KillIfHeldAsync(a.Id, ct);
+                }
+                stopped.Add(a.Id);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                RpcErrorScrub.LogFault("desktop shutdown: attachment", ex);
+                failures.Add(new DesktopStopFailure(a.Id, a.Kind, "It could not be stopped"));
+            }
+        }
+
+        foreach (var p in desktop.Processes)
+        {
+            try
+            {
+                if (p.Type is not ("powershell" or "pty"))
+                {
+                    if (p.State != "exited")
+                        failures.Add(new DesktopStopFailure(p.Id, p.Type, "Unknown kind of desktop process"));
+                    continue;
+                }
+                var key = DesktopStopNames.ShellKey(p);
+                var hasDaemonProcess = p.Type == "pty" && !string.IsNullOrEmpty(p.DaemonProcessId);
+                var live = sm.Holds(SmStopSelector.Key(key))
+                    || (hasDaemonProcess && sm.Holds(SmStopSelector.Process(p.DaemonProcessId!)));
+                if (!live && !IsThisHost(p.SourceKind, p.SourceUri, p.DaemonInstanceId))
+                {
+                    Place(p.Id, p.Type, stoppedElsewhere, elsewhere, failures);
+                    continue;
+                }
+
+                // A desktop PTY tile names the exact daemon process it runs: stopped by id first, so
+                // ending it never depends on which manager the key resolves to today.
+                if (hasDaemonProcess)
+                    await sm.StopAsync(SmStopSelector.Process(p.DaemonProcessId!), stop, AnyHolder, ct);
+                var result = await sm.StopAsync(SmStopSelector.Key(key), stop, AnyHolder, ct);
+                if (result.Retained)
+                {
+                    // The rule kept the manager for terminals this desktop does not show — unless
+                    // this tile's own work is among them: a PTY tile with no recorded daemon process
+                    // could not be named, so a kept process may be its own, still running.
+                    if (p.Type == "pty" && !hasDaemonProcess && result.KeptProcessIds.Count > 0)
+                    {
+                        failures.Add(new DesktopStopFailure(p.Id, p.Type,
+                            "Its session holds other terminals and its own process could not be identified"));
+                        continue;
+                    }
+                    kept.AddRange(result.KeptProcessIds);
+                }
+                // An old URI-keyed manager cannot be attributed to a key that is not indexed. The
+                // GUI resolves that with the live binding it holds and says so in `stopped`.
+                if (!result.Found && result.KeylessSessionsPresent && !stoppedElsewhere.Contains(p.Id))
+                {
+                    failures.Add(new DesktopStopFailure(p.Id, p.Type,
+                        "A legacy session on this host cannot be attributed to it"));
+                    continue;
+                }
+                stopped.Add(p.Id);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                RpcErrorScrub.LogFault("desktop shutdown: process", ex);
+                failures.Add(new DesktopStopFailure(p.Id, p.Type, "It could not be stopped"));
+            }
+        }
+
+        return new DesktopStopVerdict(stopped, kept.Distinct(StringComparer.Ordinal).ToList(), elsewhere, failures);
+    }
+
+    /// <summary>A record this daemon cannot show is its own: ended by the caller, or a failure.</summary>
+    private static void Place(string id, string kind, IReadOnlySet<string> stoppedElsewhere,
+        List<string> elsewhere, List<DesktopStopFailure> failures)
+    {
+        if (stoppedElsewhere.Contains(id)) elsewhere.Add(id);
+        else failures.Add(new DesktopStopFailure(id, kind,
+            "It runs on another host, or on one this host cannot verify; shut the desktop down from the window"));
+    }
+
+    /// <summary>
+    /// Whether a record is provably this host's without its work being live here. A recorded
+    /// instance id that is this daemon's is proof; on the local daemon so is a record naming no
+    /// remote host (a local tab). A remote daemon cannot tell its own URI from another host's of
+    /// the same kind, so for it only the instance id (or live work) proves anything.
+    /// </summary>
+    private bool IsThisHost(string? kind, string? uri, string? daemonInstanceId)
+        => (daemonInstanceId is { Length: > 0 } && daemonInstanceId == SessionServer.InstanceId)
+           || (localHost && kind is (null or "local") && string.IsNullOrEmpty(uri));
+}

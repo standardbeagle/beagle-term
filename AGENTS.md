@@ -740,13 +740,39 @@ uses, scoped to that desktop (`renderRestoredLayout(..., { only })`). **Nothing 
 consumes the `desktop:layout` broadcast**; every layout mutation is optimistic-local plus a
 granular command, so a mutation that needs the backend's contents (reattach does: processes,
 attachments, transcript) must get an explicit reply. Reattach was silently broken for as long as
-it relied on the broadcast — the Detached entry vanished and no tab appeared. `desktop:shutdown`
-now waits for backend `DesktopShutdown` to stop recorded work before deleting layout rows.
-PowerShell managers are addressed by the persisted process key through `sm.stop`, not created
-through `sm.connect`. Live bindings cover GUI-owned PTYs; legacy agent records require a verified
-host. Failed or unverified stops retain the desktop. A stopped manager remains indexed if transcript
-deletion is rejected, so the caller can retry. Bridge acquisition can still start a missing daemon
-under the transport's existing bootstrap policy.
+it relied on the broadcast — the Detached entry vanished and no tab appeared.
+
+**The daemon's `desktop.shutdown` ends the work its rows record on its own host, then forgets them**
+(`DesktopWorkStop`). It used to forget the rows only, trusting the caller to have stopped the work
+— true of the GUI, false of `beaglectl desktop shutdown` and the MCP `desktop_shutdown`, which left
+every terminal, shell and chat running with no tab, no Detached entry and nothing pointing at it.
+What it names is `DesktopStopNames` (`BeagleTerm.Services/Layout`), the one copy the GUI's
+`DesktopShutdown` also asks: the desktop's daemon process ids, inline-PTY and `/claude` attachment
+ids, and the shells its own tabs own (`OwnsItsShell`, `ShellKey`). It stops through the stop RPCs'
+own code — `SmRpcHandler.StopAsync` (the body of `sm.stop`), `acp.close`'s and `copilot.kill`'s
+teardown (`CloseIfHeldAsync` / `KillIfHeldAsync`) — so what the stop rule keeps for another desktop
+is kept, reported as `keptForOtherDesktops`, and does not hold this desktop's rows. A record is
+ended only when the daemon can show it is its own: live here, stamped with this daemon's instance
+id, or, on the local daemon, naming no remote host. Anything else — a WSL tab on a Windows desktop,
+a remote daemon's record after a restart — counts only if the caller says it ended it (`stopped`),
+otherwise it is a failure. Any failure keeps the desktop and the error's `data.failures` names each
+record and why; rows are never forgotten for work that may still run. `expected` (what the caller
+saw) is honoured by REFUSING (`reason: changed`) before anything stops when the desktop has gained
+a process or session since — ending work nobody saw is the unsafe side — and the forget is guarded
+again by the snapshot that was stopped. `force: true` forgets rows without stopping (the GUI's
+confirmed force, and the test reset's `ClearAsync`). The per-client `OwnershipGuard` is not asked:
+the daemon's own record names the work, and the windows showing it are told by `desktop.changed`.
+
+**What remains in the GUI, and why.** `desktop:shutdown` still runs `DesktopShutdown` first: only
+the GUI holds bridges to every host a desktop's rows can point at, the live bindings that resolve a
+legacy URI-keyed manager, and its own raw PTYs. It then calls the owner's `desktop.shutdown` with
+`expected` and `stopped` (everything it ended); the daemon repeats its own host's part, which is
+idempotent (gone answers `found:false`), and is the one that decides to forget. Moving the local
+host's part out of the GUI entirely (stopping only records whose route is not the owner) is the
+next step; PowerShell managers are still addressed by the persisted process key through `sm.stop`,
+never created through `sm.connect`, and a stopped manager remains indexed if transcript deletion is
+rejected, so the caller can retry. Bridge acquisition can still start a missing daemon under the
+transport's existing bootstrap policy.
 
 **A manager stop ends what its caller names, never what it does not** (`SessionManagerStopRule`, the
 one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold terminals several
@@ -754,7 +780,7 @@ desktops and windows show (a tmux pane runs in its leader's session, a docked or
 the one it was born in), and only the daemon sees them all. Callers send facts in `processIds`: the
 daemon process ids they show, plus the manager's session key or id when its shell is theirs (a
 PowerShell tab's own id; a PTY tile's id when the session is keyed on it — `namedForEnd`,
-`DesktopShutdown.OwnsItsShell`). The shell is kept unless named, so are live processes and in-flight
+`DesktopStopNames.OwnsItsShell`). The shell is kept unless named, so are live processes and in-flight
 spawns not named; the reply then says `retained` (with `shellKept` / `keptProcessIds`), and a store
 reading `sm:disconnected` as "gone" must skip `retained`. A named shell with unnamed live processes
 left is marked `ReleaseWhenIdle` for the sweep; a reattach or adoption clears the mark. Transcripts

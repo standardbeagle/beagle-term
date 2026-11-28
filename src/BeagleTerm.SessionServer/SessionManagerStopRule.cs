@@ -24,14 +24,22 @@ internal sealed class StopRequest
     public static StopRequest From(JsonRpcRequest request)
     {
         var all = request.GetParam("allProcesses") is { ValueKind: JsonValueKind.True };
-        var named = new HashSet<string>(StringComparer.Ordinal);
+        var named = new List<string>();
         if (request.GetParam("processIds") is { ValueKind: JsonValueKind.Array } ids)
             foreach (var id in ids.EnumerateArray())
-            {
-                if (named.Count >= MaxNamed) break;
-                if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 and <= 512 } s)
-                    named.Add(s);
-            }
+                if (id.ValueKind == JsonValueKind.String && id.GetString() is { } s) named.Add(s);
+        return Naming(named, all);
+    }
+
+    /// <summary>A stop naming <paramref name="ids"/> — the in-daemon callers' form of <see cref="From"/>, bounded alike.</summary>
+    public static StopRequest Naming(IEnumerable<string> ids, bool all = false)
+    {
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in ids)
+        {
+            if (named.Count >= MaxNamed) break;
+            if (s is { Length: > 0 and <= 512 }) named.Add(s);
+        }
         return new StopRequest(all, named);
     }
 
@@ -55,6 +63,32 @@ internal sealed class StopRequest
 /// <param name="KeptProcessIds">Live processes the caller did not name, which were kept.</param>
 /// <param name="ShellKept">The manager's own shell was not named and is somebody's: kept, unmarked.</param>
 internal sealed record StopOutcome(bool Whole, IReadOnlyList<string> KeptProcessIds, bool ShellKept);
+
+/// <summary>What one <c>sm.stop</c> addresses: exactly one of key, manager id or process id.</summary>
+internal sealed record SmStopSelector(string? SessionKey, string? SessionManagerId, string? ProcessId, bool LegacyOnly = false)
+{
+    public static SmStopSelector Key(string key) => new(key, null, null);
+    public static SmStopSelector Manager(string id, bool legacyOnly = false) => new(null, id, null, legacyOnly);
+    public static SmStopSelector Process(string id) => new(null, null, id);
+}
+
+/// <summary>
+/// What <see cref="SmRpcHandler.StopAsync"/> did. <see cref="RefusedHolder"/> and
+/// <see cref="Invalid"/> mean nothing was stopped; otherwise the stop succeeded, and
+/// <see cref="Retained"/> says the manager was kept for what the caller did not name.
+/// </summary>
+internal sealed record SmStopResult(
+    bool Found,
+    bool Retained = false,
+    IReadOnlyList<string>? KeptProcessIds = null,
+    bool ShellKept = false,
+    bool KeylessSessionsPresent = false,
+    string? RefusedHolder = null,
+    string? Invalid = null)
+{
+    public IReadOnlyList<string> KeptProcessIds { get; init; } = KeptProcessIds ?? [];
+    public static SmStopResult Refused(string holder) => new(Found: true, RefusedHolder: holder);
+}
 
 /// <summary>
 /// The one rule for ending a session manager: <b>a stop ends what its caller names, never what it

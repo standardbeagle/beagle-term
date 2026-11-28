@@ -231,6 +231,8 @@ public sealed class SessionServer : IAsyncDisposable
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
         };
         _processHandler.Repos = _smHandler.Repos;
+        // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -302,6 +304,8 @@ public sealed class SessionServer : IAsyncDisposable
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
         };
         _processHandler.Repos = _smHandler.Repos;
+        // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);

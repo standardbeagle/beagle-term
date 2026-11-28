@@ -390,15 +390,23 @@ internal sealed class LayoutHandler : IMessageHandler
                     // The user confirmed forgetting rows whose work could not be verified. Do not
                     // pass an expected snapshot: there was no stop to race, and a row the layout
                     // reports differently now is exactly the residue force exists to clear.
-                    await _layout.ShutdownAsync(id, null).ConfigureAwait(false);
+                    await _layout.ShutdownAsync(id, null, force: true).ConfigureAwait(false);
                 }
                 else
                 {
+                    // This window ends what it can route — every host's work, through its bridges,
+                    // and the PTYs it owns itself — and then tells the owner's daemon what it ended.
+                    // The daemon ends its own host's part again (idempotent: what is already gone
+                    // answers found:false) and is the one that decides to forget: it refuses while
+                    // anything it can see, or cannot place, is still running.
                     if (_stopDesktop is not null) await _stopDesktop(desktop, bindings);
                     else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
                         a.Kind is not ("widget" or "editor" or "viewer")) == true)
                         throw new InvalidOperationException("Desktop shutdown service is unavailable");
-                    await _layout.ShutdownAsync(id, desktop).ConfigureAwait(false);
+                    var ended = desktop.Processes.Select(process => process.Id)
+                        .Concat((desktop.Attachments ?? []).Where(a => DesktopAttachmentKinds.IsSession(a.Kind)).Select(a => a.Id))
+                        .ToArray();
+                    await _layout.ShutdownAsync(id, desktop, ended).ConfigureAwait(false);
                 }
             }
             _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
