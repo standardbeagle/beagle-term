@@ -1,0 +1,313 @@
+// @vitest-environment happy-dom
+/**
+ * The Settings screen's shared behaviour (docs/design/settings/UX.md), driven through the real
+ * overlay and the Secrets page — the page with the most to lose: a typed value.
+ */
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL component; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({
+  vault: [] as Record<string, unknown>[],
+  calls: [] as { method: string; payload: Record<string, unknown> | undefined }[],
+  failNext: null as string | null,
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  on: () => () => {},
+  send: () => {},
+  onConnectionChange: () => () => {},
+  discardQueued: () => {},
+}));
+
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: async (method: string, payload?: Record<string, unknown>) => {
+    h.calls.push({ method, payload });
+    if (h.failNext && method !== 'secret:list' && method !== 'secret:usage') {
+      const message = h.failNext;
+      h.failNext = null;
+      return { ok: false, error: { message } };
+    }
+    switch (method) {
+      case 'secret:list':
+        return { ok: true, value: { protection: 'dpapi', osProtected: true, secrets: h.vault.map((s) => ({ ...s })) } };
+      case 'secret:usage':
+        return { ok: true, value: { usage: [] } };
+      case 'secret:put':
+      case 'secret:update': {
+        const { value: _value, ...meta } = payload ?? {};
+        const at = h.vault.findIndex((s) => s.name === meta.name);
+        const prev = at >= 0 ? h.vault[at] : { lastUsed: {}, redacted: true };
+        const next = { ...prev, ...meta };
+        if (at >= 0) h.vault[at] = next;
+        else h.vault.push(next);
+        return { ok: true, value: next };
+      }
+      case 'secret:delete':
+        h.vault = h.vault.filter((s) => s.name !== payload?.name);
+        return { ok: true, value: {} };
+      default:
+        return { ok: true, value: {} };
+    }
+  },
+}));
+
+vi.mock('$lib/stores/connection.svelte', () => ({
+  connectionStore: { connectionStates: new Map([['beagle@buildhost3:22', {}]]) },
+  LOCAL_CONNECTION_KEY: 'local',
+}));
+
+import { mount, unmount, tick } from 'svelte';
+import SettingsOverlay from '../SettingsOverlay.svelte';
+import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
+import { secretsStore } from '$lib/stores/secrets.svelte';
+
+let host: HTMLElement;
+let mounted: Record<string, unknown> | null = null;
+let onClose: ReturnType<typeof vi.fn>;
+
+async function settle() {
+  for (let i = 0; i < 6; i++) {
+    await tick();
+    await Promise.resolve();
+  }
+}
+
+const q = <E extends Element = HTMLElement>(sel: string) => host.querySelector<E & HTMLElement>(sel);
+const qa = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
+const byText = (sel: string, text: string | RegExp) =>
+  qa(sel).find((el) => (typeof text === 'string' ? el.textContent?.trim() === text : text.test(el.textContent ?? '')));
+function button(text: string | RegExp): HTMLButtonElement {
+  const b = byText('button', text) as HTMLButtonElement | undefined;
+  if (!b) throw new Error(`no button ${text}`);
+  return b;
+}
+function type(el: HTMLInputElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function key(el: Element, k: string) {
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+}
+function field(label: string): HTMLInputElement {
+  const l = byText('label', new RegExp(`^${label}`)) as HTMLLabelElement | undefined;
+  const el = l && (host.querySelector<HTMLInputElement>(`#${CSS.escape(l.htmlFor)}`));
+  if (!el) throw new Error(`no field ${label}`);
+  return el;
+}
+
+async function openSecrets() {
+  settingsDialog.open({ category: 'secrets' });
+  await settle();
+  // The page may have loaded before a test seeded the vault (the screen reopens at its last page).
+  await secretsStore.refresh();
+  await settle();
+}
+
+beforeEach(async () => {
+  h.vault = [];
+  h.calls = [];
+  h.failNext = null;
+  secretsStore.secrets = [];
+  onClose = vi.fn();
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(SettingsOverlay, { target: host, props: { onClose } } as never) as Record<string, unknown>;
+  await settle();
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host.remove();
+});
+
+describe('Settings → Secrets on the collection editor', () => {
+  it('opens the add form at the top with focus in the first field, and explains an empty list', async () => {
+    await openSecrets();
+    expect(host.textContent).toContain('No secrets yet');
+    button('+ Add secret').click();
+    await settle();
+    const form = q('[data-sk-editor]')!;
+    expect(form.getAttribute('aria-label')).toBe('New secret');
+    expect(document.activeElement).toBe(field('Name'));
+  });
+
+  it('does not open in red, and on Save says what is missing and focuses it', async () => {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    expect(qa('[data-sk-editor] .sk-error')).toHaveLength(0);
+    button('Add secret').click();
+    await settle();
+    expect(host.textContent).toContain('Give the secret a name.');
+    expect(host.textContent).toContain('Paste the value.');
+    expect(document.activeElement).toBe(field('Name'));
+    expect(h.calls.some((c) => c.method === 'secret:put')).toBe(false);
+  });
+
+  it('flags a bad name as you type and a duplicate before sending', async () => {
+    h.vault = [{ name: 'TAKEN', envName: 'TAKEN', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    type(field('Name'), '1BAD');
+    await settle();
+    expect(host.textContent).toContain('Letters, digits and _ only');
+    type(field('Name'), 'TAKEN');
+    await settle();
+    expect(host.textContent).toContain('TAKEN already exists');
+  });
+
+  it('adds a secret with a typed host normalised to its connection key', async () => {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    type(field('Name'), 'OPENAI_API_KEY');
+    type(field('Value'), 'sk-test-1234567890');
+    const hostInput = q<HTMLInputElement>('input[aria-label="Another host"]')!;
+    type(hostInput, 'wsl:Ubuntu-24.04');
+    await settle();
+    button('Add host').click();
+    await settle();
+    button('Add secret').click();
+    await settle();
+    const put = h.calls.find((c) => c.method === 'secret:put');
+    expect(put?.payload).toMatchObject({ name: 'OPENAI_API_KEY', value: 'sk-test-1234567890', scopes: ['local', 'host:Ubuntu-24.04'] });
+    expect(q('[data-sk-editor]')).toBeNull();
+    expect(host.textContent).toContain('OPENAI_API_KEY');
+  });
+
+  it('keeps the editor open with the server refusal next to Save, and drops the typed value', async () => {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    type(field('Name'), 'K');
+    type(field('Value'), 'sk-test-1234567890');
+    h.failNext = 'vault is locked';
+    button('Add secret').click();
+    await settle();
+    expect(q('[data-sk-editor] .save-error')?.textContent).toContain('vault is locked');
+    expect(field('Value').value).toBe('');
+  });
+
+  it('edits in place: name fixed, value kept unless replaced, Save only once something changed', async () => {
+    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    const li = q('.sk-item.editing')!;
+    expect(li.querySelector('[data-sk-editor]')).not.toBeNull();
+    expect(field('Name').disabled).toBe(true);
+    expect(button('Save changes').disabled).toBe(true);
+    type(field('Description'), 'dev only');
+    await settle();
+    expect(button('Save changes').disabled).toBe(false);
+    button('Save changes').click();
+    await settle();
+    const update = h.calls.find((c) => c.method === 'secret:update');
+    expect(update?.payload).toMatchObject({ name: 'DEV_KEY', description: 'dev only' });
+    expect(update?.payload).not.toHaveProperty('value');
+  });
+
+  it('asks before deleting, with focus on Keep, then deletes', async () => {
+    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Delete').click();
+    await settle();
+    expect(q('[data-sk-confirm]')?.textContent).toContain('Delete DEV_KEY?');
+    expect(document.activeElement?.textContent?.trim()).toBe('Keep');
+    key(document.activeElement!, 'Escape');
+    await settle();
+    expect(q('[data-sk-confirm]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    button('Delete').click();
+    await settle();
+    (byText('[data-sk-confirm] button', 'Delete') as HTMLButtonElement).click();
+    await settle();
+    expect(h.calls.some((c) => c.method === 'secret:delete' && c.payload?.name === 'DEV_KEY')).toBe(true);
+    expect(host.textContent).toContain('No secrets yet');
+  });
+});
+
+describe('unsaved changes', () => {
+  async function startTyping() {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    type(field('Name'), 'HALF_DONE');
+    await settle();
+  }
+
+  it('Escape in a changed editor asks instead of closing Settings', async () => {
+    await startTyping();
+    key(field('Name'), 'Escape');
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Discard your changes to the new secret?');
+    button('Keep editing').click();
+    await settle();
+    expect(field('Name').value).toBe('HALF_DONE');
+  });
+
+  it('closing or switching page with changes asks first; Discard then goes', async () => {
+    await startTyping();
+    (q('button[aria-label="Close settings"]') as HTMLButtonElement).click();
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(q('.leave-bar')?.textContent).toContain('the new secret');
+    button('Discard changes').click();
+    await settle();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('an untouched editor never asks', async () => {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    (q('button[aria-label="Close settings"]') as HTMLButtonElement).click();
+    await settle();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('scalar settings', () => {
+  it('a segmented choice is one tab stop and follows the arrow keys', async () => {
+    settingsDialog.open({ category: 'privacy' });
+    await settle();
+    const group = qa('[role="radiogroup"]')[0];
+    const radios = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios.filter((r) => r.tabIndex === 0)).toHaveLength(1);
+    const before = settingsStore.clipboardWrite;
+    key(radios.find((r) => r.tabIndex === 0)!, 'ArrowRight');
+    await settle();
+    expect(settingsStore.clipboardWrite).not.toBe(before);
+    settingsStore.setClipboardWrite('allow');
+  });
+
+  it('a changed setting shows a reset that puts the default back', async () => {
+    settingsDialog.open({ category: 'general' });
+    await settle();
+    settingsStore.setInputPosition('top');
+    await settle();
+    const reset = q('button[aria-label^="Reset Command input position"]') as HTMLButtonElement;
+    expect(reset).not.toBeNull();
+    reset.click();
+    await settle();
+    expect(settingsStore.inputPosition).toBe('bottom');
+  });
+
+  it('on/off settings are switches', async () => {
+    settingsDialog.open({ category: 'general' });
+    await settle();
+    expect(qa('[role="switch"]').length).toBeGreaterThanOrEqual(2);
+  });
+});

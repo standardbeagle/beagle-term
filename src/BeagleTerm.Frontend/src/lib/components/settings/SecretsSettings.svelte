@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * Settings → Secrets (docs/design/secrets/SPEC.md §8.1). Enter a key once; every terminal on a
-   * host its scope allows starts with it in its environment. Values go out in one `secret:put` and
-   * are never shown again — rotating means typing a new one.
+   * Settings → Secrets (docs/design/secrets/SPEC.md §8.1) on the shared collection editor. Enter a
+   * key once; every terminal on a host its scope allows starts with it. Values go out in one
+   * `secret:put` and are never shown again — changing one means typing a new one.
    */
   import { onMount } from 'svelte';
   import {
@@ -10,6 +10,7 @@
     isValidSecretName,
     describeScope,
     hostScope,
+    normalizeHostKey,
     SCOPE_LOCAL,
     SCOPE_ALL_HOSTS,
     staleProcesses,
@@ -19,24 +20,33 @@
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
+  import SettingGroup from './kit/SettingGroup.svelte';
+  import CollectionEditor from './kit/CollectionEditor.svelte';
+  import Field from './kit/Field.svelte';
+  import RadioList from './kit/RadioList.svelte';
 
-  /** Null: no form open. `existing`: rotating or editing that secret. */
-  let form = $state<null | { existing: SecretInfo | null }>(null);
-  let name = $state('');
-  let value = $state('');
-  let envName = $state('');
-  let description = $state('');
-  let delivery = $state<SecretDelivery>('auto');
-  let scopes = $state<string[]>([SCOPE_LOCAL]);
+  interface SecretDraft {
+    name: string;
+    /** Typed value; required to create, and to edit only once "Replace the value" is chosen. */
+    value: string;
+    replaceValue: boolean;
+    envName: string;
+    description: string;
+    delivery: SecretDelivery;
+    scopes: string[];
+  }
+
+  // Editor-local UI state, reset each time an editor opens (createDraft/editDraft run on open).
+  let showValue = $state(false);
   let hostDraft = $state('');
-  let saving = $state(false);
-  let confirmDelete = $state<string | null>(null);
+  let hostProblem = $state<string | null>(null);
+  let hostNote = $state<string | null>(null);
 
   onMount(() => {
     void secretsStore.refresh();
   });
 
-  /** Hosts worth offering as a chip: the ones connected now and the ones already lent to. */
+  /** Hosts worth offering: the ones connected now and the ones a secret was already lent to. */
   const knownHosts = $derived.by(() => {
     const keys = new Set<string>();
     for (const key of connectionStore.connectionStates.keys())
@@ -46,74 +56,84 @@
     return [...keys].sort();
   });
 
-  const nameError = $derived(name && !isValidSecretName(name) ? 'Letters, digits and _ only; not starting with a digit' : null);
-  const envError = $derived(envName && !isValidSecretName(envName) ? 'Not a valid environment variable name' : null);
-  const canSave = $derived(
-    !saving && !!name && !nameError && !envError && scopes.length > 0 && (form?.existing ? true : value.length > 0)
-  );
-
-  function openNew() {
-    form = { existing: null };
-    name = '';
-    value = '';
-    envName = '';
-    description = '';
-    delivery = 'auto';
-    scopes = [SCOPE_LOCAL];
+  function resetEditorUi() {
+    showValue = false;
     hostDraft = '';
+    hostProblem = null;
+    hostNote = null;
   }
 
-  function openEdit(s: SecretInfo) {
-    form = { existing: s };
-    name = s.name;
-    value = '';
-    envName = s.envName === s.name ? '' : s.envName;
-    description = s.description ?? '';
-    delivery = s.delivery;
-    scopes = [...s.scopes];
-    hostDraft = '';
+  function createDraft(): SecretDraft {
+    resetEditorUi();
+    return { name: '', value: '', replaceValue: true, envName: '', description: '', delivery: 'auto', scopes: [SCOPE_LOCAL] };
   }
 
-  function close() {
-    form = null;
-    value = '';
+  function editDraft(s: SecretInfo): SecretDraft {
+    resetEditorUi();
+    return {
+      name: s.name,
+      value: '',
+      replaceValue: false,
+      envName: s.envName === s.name ? '' : s.envName,
+      description: s.description ?? '',
+      delivery: s.delivery,
+      scopes: [...s.scopes],
+    };
   }
 
-  function toggleScope(scope: string) {
-    scopes = scopes.includes(scope) ? scopes.filter((s) => s !== scope) : [...scopes, scope];
+  function validate(d: SecretDraft, ctx: { mode: 'create' | 'edit'; submitted: boolean }): Record<string, string> {
+    const e: Record<string, string> = {};
+    if (ctx.mode === 'create') {
+      if (!d.name) { if (ctx.submitted) e.name = 'Give the secret a name.'; }
+      else if (!isValidSecretName(d.name)) e.name = 'Letters, digits and _ only, not starting with a digit.';
+      else if (secretsStore.secrets.some((s) => s.name === d.name)) e.name = `${d.name} already exists — edit it instead.`;
+    }
+    if (d.replaceValue && !d.value && ctx.submitted) e.value = ctx.mode === 'create' ? 'Paste the value.' : 'Paste the new value, or keep the current one.';
+    if (d.envName && !isValidSecretName(d.envName)) e.envName = 'Not a valid environment variable name.';
+    if (d.scopes.length === 0) e.scopes = 'Choose at least one place it may be used.';
+    return e;
   }
 
-  function addHost() {
-    const key = hostDraft.trim();
-    if (!key) return;
-    const scope = hostScope(key);
-    if (!scopes.includes(scope)) scopes = [...scopes, scope];
-    hostDraft = '';
-  }
-
-  async function save() {
-    if (!canSave || !form) return;
-    saving = true;
+  async function save(d: SecretDraft, mode: 'create' | 'edit'): Promise<string | null> {
     const ok = await secretsStore.save(
       {
-        name,
-        value: value || undefined,
-        envName: envName || name,
-        description,
-        delivery,
-        scopes,
+        name: d.name,
+        value: d.replaceValue && d.value ? d.value : undefined,
+        envName: d.envName || d.name,
+        description: d.description,
+        delivery: d.delivery,
+        scopes: d.scopes,
       },
-      !!form.existing
+      mode === 'edit'
     );
-    saving = false;
     // The typed value is dropped either way; a failed save is retyped, never kept around.
-    value = '';
-    if (ok) form = null;
+    d.value = '';
+    showValue = false;
+    return ok ? null : (secretsStore.error ?? 'Could not save the secret.');
   }
 
-  async function remove(n: string) {
-    confirmDelete = null;
-    await secretsStore.remove(n);
+  async function remove(s: SecretInfo): Promise<string | null> {
+    return (await secretsStore.remove(s.name)) ? null : (secretsStore.error ?? 'Could not delete the secret.');
+  }
+
+  function toggleScope(d: SecretDraft, scope: string) {
+    d.scopes = d.scopes.includes(scope) ? d.scopes.filter((s) => s !== scope) : [...d.scopes, scope];
+  }
+
+  function addHost(d: SecretDraft) {
+    const r = normalizeHostKey(hostDraft);
+    if ('error' in r) {
+      hostProblem = r.error;
+      hostNote = null;
+      return;
+    }
+    const scope = hostScope(r.key);
+    if (!d.scopes.includes(scope)) d.scopes = [...d.scopes, scope];
+    hostProblem = null;
+    hostNote = r.note ?? (knownHosts.includes(r.key)
+      ? null
+      : `Added ${r.key}. BeagleTerm has not connected to it yet; it gets the key once you connect with exactly that user, host and port.`);
+    hostDraft = '';
   }
 
   function lastUsedText(s: SecretInfo): string {
@@ -123,185 +143,203 @@
     const [host, when] = entries[0];
     return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : host}, ${new Date(when).toLocaleString()}`;
   }
+
+  const protectionText = $derived(
+    secretsStore.protection === 'keychain' ? 'The vault key is in your macOS login keychain.'
+    : secretsStore.protection === 'libsecret' ? 'The vault key is in your desktop keyring (Secret Service).'
+    : secretsStore.osProtected ? 'The vault is protected by your Windows account.'
+    : secretsStore.protection ? 'The vault key is a file only your user can read: anyone who can read your files can open it.'
+    : ''
+  );
 </script>
 
-<section class="field">
-  <div class="field-desc">
-    Keep API keys and tokens here once. Each new terminal on a host a secret is allowed on starts with
-    it as an environment variable, on this computer, in WSL and over SSH. Nothing is written on the
-    remote host: it holds the value in memory for 12 hours at most and renews it while you are
-    connected. Terminal output that shows a value is masked as <code>‹secret:NAME›</code>.
-    {#if secretsStore.protection}
-      <br />
-      {#if secretsStore.protection === 'keychain'}
-        The vault key is in your macOS login keychain.
-      {:else if secretsStore.protection === 'libsecret'}
-        The vault key is in your desktop keyring (Secret Service).
-      {:else if secretsStore.osProtected}
-        The vault is protected by your Windows account.
-      {:else}
-        The vault key is a file only your user can read. Anyone who can read your files can open it.
-      {/if}
+{#snippet intro()}
+  API keys and tokens, entered once and lent to the hosts you allow. Values are never shown again.
+  {protectionText}
+  <details class="how">
+    <summary>How secrets reach terminals</summary>
+    <p>
+      <strong>Every new terminal</strong>: a terminal started on an allowed host has the secret as an environment
+      variable — on this computer, in WSL and over SSH. <strong>Only when asked</strong>: nothing is in the
+      environment; a program gets it with <code>beaglectl secret run NAME -- command</code>.
+    </p>
+    <p>
+      Nothing is written on a remote host: it holds the value in memory for 12 hours at most and renews it while
+      you are connected. Terminal output that shows a value is masked as <code>‹secret:NAME›</code>. A process
+      keeps the value it started with, so after changing one, restart what uses it.
+    </p>
+  </details>
+{/snippet}
+
+{#snippet emptyState()}
+  No secrets yet. Add an API key or token once here, instead of exporting it from a shell profile.
+{/snippet}
+
+{#snippet secretRow(s: SecretInfo)}
+  {@const stale = staleProcesses(s, secretsStore.usage)}
+  <div class="name-line">
+    <code class="var">{s.envName}</code>
+    {#if s.envName !== s.name}<span class="sk-muted">({s.name})</span>{/if}
+    <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : 'every new terminal'}</span>
+    {#if !s.redacted}<span class="sk-badge warn" title="Values under 8 characters are not masked in terminal output">not masked</span>{/if}
+  </div>
+  {#if s.description}<div class="sk-muted">{s.description}</div>{/if}
+  <div class="chips" aria-label="Allowed on">
+    {#each s.scopes as scope (scope)}<span class="sk-chip">{describeScope(scope)}</span>{/each}
+  </div>
+  <div class="sk-hint">{lastUsedText(s)}</div>
+  {#if stale.length > 0}
+    <div class="sk-warn" title={stale.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+      {processCount(stale.length)} still run with the previous value — restart them to pick up the new one.
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet secretEditor({ draft: d, errors, mode }: { draft: SecretDraft; errors: Record<string, string>; mode: 'create' | 'edit' })}
+  <div class="editor-grid">
+    <Field label="Name" error={errors.name}
+      hint={mode === 'edit' ? 'A name cannot be changed. To rename, add a new secret and delete this one.' : 'The environment variable it is set as, unless you choose another below.'}>
+      {#snippet children({ id, describedBy, invalid })}
+        <input {id} class="sk-input mono" bind:value={d.name} disabled={mode === 'edit'} autocomplete="off" spellcheck="false"
+          placeholder="OPENAI_API_KEY" aria-describedby={describedBy} aria-invalid={invalid} />
+      {/snippet}
+    </Field>
+
+    {#if d.replaceValue}
+      <Field label={mode === 'edit' ? 'New value' : 'Value'} error={errors.value}
+        hint={mode === 'edit' ? 'Replaces the stored value. Running processes keep the old one until restarted.' : 'Stored encrypted; it is never shown again after you save.'}>
+        {#snippet children({ id, describedBy, invalid })}
+          <div class="value-line">
+            <input {id} class="sk-input mono" type={showValue ? 'text' : 'password'} bind:value={d.value}
+              autocomplete="new-password" spellcheck="false" aria-describedby={describedBy} aria-invalid={invalid} />
+            <button type="button" class="sk-btn sk-btn-quiet" aria-pressed={showValue} aria-controls={id}
+              onclick={() => (showValue = !showValue)}>{showValue ? 'Hide' : 'Show'}</button>
+            {#if mode === 'edit'}
+              <button type="button" class="sk-btn sk-btn-quiet" onclick={() => { d.replaceValue = false; d.value = ''; showValue = false; }}>Keep current value</button>
+            {/if}
+          </div>
+        {/snippet}
+      </Field>
+    {:else}
+      <Field label="Value" hint="The stored value is kept. It is never shown.">
+        {#snippet children({ id, describedBy })}
+          <div class="value-line">
+            <input {id} class="sk-input mono" value="••••••••••••" disabled aria-describedby={describedBy} />
+            <button type="button" class="sk-btn" onclick={() => (d.replaceValue = true)}>Replace value…</button>
+          </div>
+        {/snippet}
+      </Field>
     {/if}
+
+    <Field label="Variable name" optional error={errors.envName} hint="Set it under a different variable name than the secret's own.">
+      {#snippet children({ id, describedBy, invalid })}
+        <input {id} class="sk-input mono" bind:value={d.envName} placeholder={d.name || 'Same as the name'} autocomplete="off"
+          spellcheck="false" aria-describedby={describedBy} aria-invalid={invalid} />
+      {/snippet}
+    </Field>
+
+    <Field label="Description" optional hint="What it is for, so you know later whether it is safe to delete.">
+      {#snippet children({ id, describedBy })}
+        <input {id} class="sk-input" bind:value={d.description} maxlength="500" aria-describedby={describedBy} />
+      {/snippet}
+    </Field>
   </div>
 
-  {#if secretsStore.error}
-    <div class="error" role="alert">{secretsStore.error}</div>
-  {/if}
+  <Field label="Delivery" group>
+    {#snippet children({ describedBy })}
+      <RadioList
+        label="Delivery"
+        {describedBy}
+        value={d.delivery}
+        onChange={(v) => (d.delivery = v)}
+        options={[
+          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Simplest; any program in that terminal can read it.' },
+          { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with beaglectl secret run. Better for keys that can change production.' },
+        ]}
+      />
+    {/snippet}
+  </Field>
 
-  {#if !secretsStore.unavailable}
-    {#if secretsStore.secrets.length === 0 && !secretsStore.loading}
-      <div class="empty">No secrets yet.</div>
-    {:else}
-      <ul class="secret-list" aria-label="Secrets">
-        {#each secretsStore.secrets as s (s.name)}
-          <li class="secret">
-            <div class="secret-main">
-              <div class="secret-name">
-                <code>{s.envName}</code>
-                {#if s.envName !== s.name}<span class="muted">({s.name})</span>{/if}
-                {#if s.delivery === 'on-request'}<span class="badge">on request</span>{/if}
-                {#if !s.redacted}<span class="badge warn" title="Values under 8 characters are not masked in output">not masked</span>{/if}
-              </div>
-              {#if s.description}<div class="muted">{s.description}</div>{/if}
-              <div class="chips">
-                {#each s.scopes as scope (scope)}<span class="chip">{describeScope(scope)}</span>{/each}
-              </div>
-              <div class="muted small">{lastUsedText(s)}</div>
-              {#if staleProcesses(s, secretsStore.usage).length > 0}
-                {@const stale = staleProcesses(s, secretsStore.usage)}
-                <div class="small stale" title={stale.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
-                  {processCount(stale.length)} still run with the previous value — restart them to pick up the new one
-                </div>
-              {/if}
-            </div>
-            <div class="secret-actions">
-              <button type="button" class="reset-btn" onclick={() => openEdit(s)}>Edit</button>
-              {#if confirmDelete === s.name}
-                <button type="button" class="reset-btn danger" onclick={() => remove(s.name)}>Delete {s.name}</button>
-                <button type="button" class="reset-btn" onclick={() => (confirmDelete = null)}>Cancel</button>
-              {:else}
-                <button type="button" class="reset-btn" onclick={() => (confirmDelete = s.name)}>Delete</button>
-              {/if}
-            </div>
-          </li>
+  <Field label="Allowed on" group error={errors.scopes} warning={hostNote}>
+    {#snippet children()}
+      {@const all = d.scopes.includes(SCOPE_ALL_HOSTS)}
+      <div class="scopes">
+        <label class="check">
+          <input type="checkbox" checked={d.scopes.includes(SCOPE_LOCAL)} onchange={() => toggleScope(d, SCOPE_LOCAL)} />
+          <span>This computer <span class="sk-hint">— terminals on the machine running this window</span></span>
+        </label>
+        <label class="check">
+          <input type="checkbox" checked={all} onchange={() => toggleScope(d, SCOPE_ALL_HOSTS)} />
+          <span>Every remote host <span class="sk-hint">— all WSL and SSH hosts, including ones you connect to later</span></span>
+        </label>
+        {#each [...new Set([...knownHosts, ...d.scopes.filter((s) => s.startsWith('host:')).map((s) => s.slice(5))])].sort() as key (key)}
+          <label class="check host" class:covered={all}>
+            <input type="checkbox" checked={all || d.scopes.includes(hostScope(key))} disabled={all}
+              onchange={() => toggleScope(d, hostScope(key))} />
+            <code>{key}</code>
+            {#if all}<span class="sk-hint">included in every remote host</span>
+            {:else if !knownHosts.includes(key)}<span class="sk-hint">not connected yet</span>{/if}
+          </label>
         {/each}
-      </ul>
-    {/if}
+        {#if !all}
+          <div class="add-host">
+            <input class="sk-input mono" bind:value={hostDraft} placeholder="user@host:22 or a WSL distro name"
+              aria-label="Another host" aria-invalid={!!hostProblem}
+              oninput={() => (hostProblem = null)}
+              onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHost(d); } }} />
+            <button type="button" class="sk-btn" onclick={() => addHost(d)} disabled={!hostDraft.trim()}>Add host</button>
+          </div>
+          {#if hostProblem}<div class="sk-error" role="alert">{hostProblem}</div>{/if}
+        {/if}
+      </div>
+    {/snippet}
+  </Field>
+{/snippet}
 
+<SettingGroup title="Secrets" description={intro}>
+  {#if secretsStore.unavailable}
+    <div class="sk-error" role="alert">{secretsStore.error ?? 'The secrets vault is not available on this computer.'}</div>
+  {:else}
+    <CollectionEditor
+      items={secretsStore.secrets}
+      getKey={(s) => s.name}
+      noun="secret"
+      itemLabel={(s) => s.envName}
+      searchText={(s) => `${s.name} ${s.envName} ${s.description ?? ''} ${s.scopes.join(' ')}`}
+      empty={emptyState}
+      loading={secretsStore.loading}
+      {createDraft}
+      {editDraft}
+      {validate}
+      {save}
+      {remove}
+      removeWarning={() => 'The value is erased from the vault and cannot be recovered. Processes already running keep it until they exit.'}
+      row={secretRow}
+      editor={secretEditor}
+    />
     {#each orphanedUsage(secretsStore.secrets, secretsStore.usage) as gone (gone.name)}
-      <div class="small stale" title={gone.processes.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
-        <code>{gone.name}</code> was removed, but {processCount(gone.processes.length)} started with it still run and keep its value
+      <div class="sk-warn orphan" title={gone.processes.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+        <code>{gone.name}</code> was deleted, but {processCount(gone.processes.length)} started with it still run and keep its value.
       </div>
     {/each}
-
-    {#if !form}
-      <button type="button" class="reset-btn" onclick={openNew}>Add secret</button>
-    {:else}
-      <form class="secret-form" onsubmit={(e) => { e.preventDefault(); void save(); }}>
-        <label class="field-inline">
-          <span>Name</span>
-          <input class="field-input" bind:value={name} disabled={!!form.existing} placeholder="OPENAI_API_KEY"
-            autocomplete="off" spellcheck="false" aria-invalid={!!nameError} />
-        </label>
-        {#if nameError}<div class="hint-error">{nameError}</div>{/if}
-
-        <label class="field-inline">
-          <span>{form.existing ? 'New value' : 'Value'}</span>
-          <input class="field-input" type="password" bind:value={value} autocomplete="new-password"
-            spellcheck="false" placeholder={form.existing ? 'Leave empty to keep the current value' : ''} />
-        </label>
-
-        <label class="field-inline">
-          <span>Variable</span>
-          <input class="field-input" bind:value={envName} placeholder={name || 'same as name'}
-            autocomplete="off" spellcheck="false" aria-invalid={!!envError} />
-        </label>
-        {#if envError}<div class="hint-error">{envError}</div>{/if}
-
-        <label class="field-inline">
-          <span>Description</span>
-          <input class="field-input" bind:value={description} maxlength="500" />
-        </label>
-
-        <div class="field-inline">
-          <span>Delivery</span>
-          <label class="radio-text"><input type="radio" bind:group={delivery} value="auto" /> Every new terminal</label>
-          <label class="radio-text"><input type="radio" bind:group={delivery} value="on-request" /> Only when asked for</label>
-        </div>
-
-        <div class="field-inline scopes" role="group" aria-label="Where it may be used">
-          <span>Allowed on</span>
-          <div class="chips">
-            <button type="button" class="chip toggle" aria-pressed={scopes.includes(SCOPE_LOCAL)} onclick={() => toggleScope(SCOPE_LOCAL)}>This computer</button>
-            <button type="button" class="chip toggle" aria-pressed={scopes.includes(SCOPE_ALL_HOSTS)} onclick={() => toggleScope(SCOPE_ALL_HOSTS)}>Every remote host</button>
-            {#each knownHosts as key (key)}
-              <button type="button" class="chip toggle" aria-pressed={scopes.includes(hostScope(key))} onclick={() => toggleScope(hostScope(key))}>{key}</button>
-            {/each}
-            {#each scopes.filter((s) => s.startsWith('host:') && !knownHosts.includes(s.slice(5))) as scope (scope)}
-              <button type="button" class="chip toggle" aria-pressed="true" onclick={() => toggleScope(scope)}>{describeScope(scope)}</button>
-            {/each}
-          </div>
-        </div>
-        <div class="field-inline">
-          <span></span>
-          <input class="field-input" bind:value={hostDraft} placeholder="user@host:22 or wsl:Ubuntu"
-            onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHost(); } }} />
-          <button type="button" class="reset-btn" onclick={addHost} disabled={!hostDraft.trim()}>Add host</button>
-        </div>
-        {#if scopes.length === 0}<div class="hint-error">Choose at least one place it may be used</div>{/if}
-
-        <div class="field-inline">
-          <span></span>
-          <button type="submit" class="reset-btn primary" disabled={!canSave}>{saving ? 'Saving…' : 'Save'}</button>
-          <button type="button" class="reset-btn" onclick={close}>Cancel</button>
-        </div>
-      </form>
-    {/if}
   {/if}
-</section>
+</SettingGroup>
 
 <style>
-  .field-desc { font-size: 0.85em; color: var(--text-subtle); margin-bottom: 12px; line-height: 1.4; }
-  .field-inline { display: flex; align-items: center; gap: var(--spacing-sm); margin-top: var(--spacing-sm); }
-  .field-inline > span:first-child { min-width: 7rem; color: var(--text-muted); font-size: 0.9em; }
-  .field-input {
-    background-color: var(--surface-base); color: var(--text-primary); border: 1px solid var(--border);
-    border-radius: var(--border-radius); padding: 6px 8px; font-size: 0.95em; min-width: 16rem;
-  }
-  .reset-btn {
-    margin-top: var(--spacing-sm); background: transparent; border: 1px solid var(--border);
-    border-radius: var(--border-radius); color: var(--text-muted); padding: 6px 10px; cursor: pointer;
-  }
-  .reset-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-strong); }
-  .reset-btn:disabled { opacity: 0.5; cursor: default; }
-  .reset-btn.primary { color: var(--text-primary); border-color: var(--accent, var(--border-strong)); }
-  .reset-btn.danger { color: var(--intent-error); border-color: var(--intent-error); }
-  .radio-text { display: inline-flex; align-items: center; gap: 4px; font-size: 0.9em; color: var(--text-primary); }
-  code { font-family: var(--font-mono, monospace); font-size: 0.9em; background-color: var(--surface-base); padding: 1px 4px; border-radius: 3px; }
-  .secret-list { list-style: none; padding: 0; margin: 0 0 var(--spacing-sm); }
-  .secret {
-    display: flex; justify-content: space-between; gap: var(--spacing-sm); padding: 10px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .secret-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .secret-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .secret-actions { display: flex; gap: 6px; align-items: flex-start; flex-shrink: 0; }
-  .secret-actions .reset-btn { margin-top: 0; }
-  .muted { color: var(--text-muted); font-size: 0.85em; }
-  .small { font-size: 0.8em; }
-  .stale { color: var(--warning, #c69026); margin-top: 2px; }
+  .how { margin-top: 6px; }
+  .how summary { cursor: pointer; color: var(--text-muted); }
+  .how p { margin: 6px 0 0; }
+  .name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .var { font-size: 0.92em; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-  .chip {
-    font-size: 0.8em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
-    color: var(--text-muted); background: transparent;
-  }
-  .chip.toggle { cursor: pointer; }
-  .chip.toggle[aria-pressed='true'] { color: var(--text-primary); border-color: var(--accent, var(--border-strong)); background: var(--surface-base); }
-  .badge { font-size: 0.75em; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--border); color: var(--text-muted); }
-  .badge.warn { color: var(--warning, #c69026); border-color: var(--warning, #c69026); }
-  .error { color: var(--intent-error); font-size: 0.9em; margin-bottom: var(--spacing-sm); }
-  .hint-error { color: var(--intent-error); font-size: 0.8em; margin-left: calc(7rem + var(--spacing-sm)); }
-  .empty { color: var(--text-muted); font-size: 0.9em; margin-bottom: var(--spacing-sm); }
-  .secret-form { margin-top: var(--spacing-sm); padding-top: var(--spacing-sm); border-top: 1px solid var(--border); }
+  .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
+  .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .value-line :global(.sk-input) { flex: 1; min-width: 10rem; }
+  .scopes { display: flex; flex-direction: column; gap: 4px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 0.9em; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .check.covered { opacity: 0.75; }
+  .check.host { padding-left: 22px; }
+  .add-host { display: flex; gap: 6px; padding-left: 22px; margin-top: 4px; }
+  .orphan { margin-top: 8px; }
 </style>

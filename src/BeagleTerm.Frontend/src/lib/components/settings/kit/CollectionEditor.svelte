@@ -1,0 +1,429 @@
+<!--
+  Create / read / update / delete for any list of things a Settings page owns (secrets, imported
+  colour schemes, …), with one behaviour everywhere (docs/design/settings/UX.md):
+
+  - The primary "Add" sits at the top of the list, where the eye starts; the new-item editor opens
+    right under it. Editing opens IN PLACE of the row being edited, never at the bottom of the page.
+  - One editor at a time. Opening another, Cancel, Escape, closing Settings or switching category
+    with changes typed asks first (`unsaved`); without changes they just close.
+  - Validation: format problems show as you type; "required" problems wait for the first Save, so
+    an empty form does not open covered in red. Save is never silently disabled for an invalid
+    form: it explains what to fix and moves focus to the first field that needs it.
+  - The server's refusal is shown in the editor, next to Save, and the editor stays open.
+  - Delete asks in place, names the item, says what cannot be undone and puts focus on the safe
+    choice. A list that can restore an item (`undoRemove`) deletes at once and offers Undo instead.
+  - Search appears once the list is long enough to need it.
+  - Results ("Saved OPENAI_API_KEY") are announced to screen readers; focus goes back to where the
+    user was.
+-->
+<script lang="ts" generics="T, D extends object">
+  import { onDestroy, tick, type Snippet } from 'svelte';
+  import { unsaved } from './unsaved.svelte';
+
+  type EditMode = 'create' | 'edit';
+  interface ValidateContext<T> {
+    mode: EditMode;
+    item: T | null;
+    /** True once Save was pressed: report "required" problems only then. */
+    submitted: boolean;
+  }
+  interface EditorContext<T, D> {
+    draft: D;
+    errors: Record<string, string>;
+    mode: EditMode;
+    item: T | null;
+  }
+
+  interface Props {
+    items: readonly T[];
+    getKey: (item: T) => string;
+    /** How one item is named in the UI: "secret", "colour scheme". */
+    noun: string;
+    nounPlural?: string;
+    /** The item's own name, for prompts and announcements. */
+    itemLabel: (item: T) => string;
+    /** Text the search box matches; no search without it. */
+    searchText?: (item: T) => string;
+    /** Show the search box from this many items. */
+    searchThreshold?: number;
+    /** What an empty list says (and why you would add something). */
+    empty: string | Snippet;
+    createDraft?: () => D;
+    editDraft?: (item: T) => D;
+    validate?: (draft: D, ctx: ValidateContext<T>) => Record<string, string>;
+    /** Persist the draft (the live object: clear anything sensitive in it on failure). Resolve to
+        an error message for the user, or null on success. */
+    save?: (draft: D, mode: EditMode, item: T | null) => Promise<string | null>;
+    remove?: (item: T) => Promise<string | null>;
+    /** What deleting loses, said in the confirmation ("The value is erased."). */
+    removeWarning?: (item: T) => string;
+    /** Restores a removed item. When given, delete happens at once and offers Undo. */
+    undoRemove?: (item: T) => Promise<string | null>;
+    /** Replaces the Add button (e.g. an import-from-file button). */
+    addAction?: Snippet;
+    row: Snippet<[T]>;
+    editor?: Snippet<[EditorContext<T, D>]>;
+    loading?: boolean;
+    /** A list-level problem (could not load). */
+    error?: string | null;
+  }
+
+  let {
+    items, getKey, noun, nounPlural = `${noun}s`, itemLabel, searchText, searchThreshold = 6, empty,
+    createDraft, editDraft, validate, save, remove, removeWarning, undoRemove, addAction, row, editor,
+    loading = false, error = null,
+  }: Props = $props();
+
+  let editing = $state<{ mode: EditMode; key: string | null } | null>(null);
+  let draft = $state<D | null>(null);
+  let baseline = '';
+  let submitted = $state(false);
+  let saving = $state(false);
+  let saveError = $state<string | null>(null);
+  /** An action waiting on "Discard changes?" (open another editor, cancel, …). */
+  let pendingDiscard = $state<null | (() => void)>(null);
+  let confirmRemoveKey = $state<string | null>(null);
+  let removing = $state(false);
+  let removeError = $state<string | null>(null);
+  let undoNotice = $state<{ item: T; label: string } | null>(null);
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  let status = $state('');
+  let query = $state('');
+  let rootEl: HTMLDivElement | undefined = $state();
+  let returnFocus: HTMLElement | null = null;
+
+  const editingItem = $derived(
+    editing?.mode === 'edit' ? (items.find((i) => getKey(i) === editing!.key) ?? null) : null
+  );
+  const errors = $derived(
+    draft && editing && validate ? validate(draft, { mode: editing.mode, item: editingItem, submitted }) : {}
+  );
+  const errorCount = $derived(Object.keys(errors).length);
+  const dirty = $derived(!!draft && JSON.stringify($state.snapshot(draft)) !== baseline);
+  const editorTitle = $derived(
+    editing?.mode === 'create' ? `New ${noun}` : editingItem ? `Edit ${itemLabel(editingItem)}` : ''
+  );
+  const showSearch = $derived(!!searchText && items.length >= searchThreshold);
+  const filtered = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || !searchText) return items;
+    return items.filter((i) => searchText(i).toLowerCase().includes(q));
+  });
+
+  const unregister = unsaved.register({
+    label: () => (editing?.mode === 'create' ? `the new ${noun}` : editingItem ? itemLabel(editingItem) : noun),
+    dirty: () => dirty,
+    discard: () => close(false),
+  });
+  onDestroy(() => {
+    unregister();
+    clearTimeout(undoTimer);
+  });
+
+  /** Run `action` now, or after the user agrees to drop the open editor's changes. */
+  function guarded(action: () => void) {
+    if (dirty) pendingDiscard = action;
+    else action();
+  }
+
+  function announce(text: string) {
+    // Re-set even when equal, so a second identical message is still read out.
+    status = '';
+    void tick().then(() => (status = text));
+  }
+
+  async function open(mode: EditMode, item: T | null, trigger: EventTarget | null) {
+    const start = mode === 'create' ? createDraft?.() : item && editDraft?.(item);
+    if (!start) return;
+    returnFocus = trigger instanceof HTMLElement ? trigger : null;
+    confirmRemoveKey = null;
+    editing = { mode, key: item ? getKey(item) : null };
+    draft = start;
+    baseline = JSON.stringify($state.snapshot(draft));
+    submitted = false;
+    saveError = null;
+    pendingDiscard = null;
+    await tick();
+    rootEl
+      ?.querySelector<HTMLElement>('[data-sk-editor] :is(input, select, textarea):not(:disabled):not([type="hidden"])')
+      ?.focus();
+  }
+
+  function close(restoreFocus = true) {
+    editing = null;
+    draft = null;
+    submitted = false;
+    saveError = null;
+    pendingDiscard = null;
+    if (restoreFocus) {
+      const target = returnFocus;
+      void tick().then(() => {
+        if (target?.isConnected) target.focus();
+        else rootEl?.querySelector<HTMLElement>('.sk-add')?.focus();
+      });
+    }
+    returnFocus = null;
+  }
+
+  function cancel() {
+    guarded(() => close());
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!draft || !editing || !save || saving) return;
+    submitted = true;
+    await tick();
+    if (errorCount > 0) {
+      rootEl?.querySelector<HTMLElement>('[data-sk-editor] [aria-invalid="true"]')?.focus();
+      return;
+    }
+    const label = editing.mode === 'create' ? null : editingItem ? itemLabel(editingItem) : null;
+    saving = true;
+    saveError = null;
+    const failure = await save(draft, editing.mode, editingItem);
+    saving = false;
+    if (failure) {
+      saveError = failure;
+      return;
+    }
+    announce(label ? `Saved ${label}` : `Added ${noun}`);
+    close();
+  }
+
+  function onEditorKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pendingDiscard) pendingDiscard = null;
+    else cancel();
+  }
+
+  async function askRemove(item: T, trigger: EventTarget | null) {
+    if (undoRemove) return removeNow(item);
+    returnFocus = trigger instanceof HTMLElement ? trigger : null;
+    removeError = null;
+    confirmRemoveKey = getKey(item);
+    await tick();
+    rootEl?.querySelector<HTMLElement>('[data-sk-confirm] .sk-keep')?.focus();
+  }
+
+  function keepItem() {
+    confirmRemoveKey = null;
+    removeError = null;
+    const target = returnFocus;
+    returnFocus = null;
+    void tick().then(() => target?.focus());
+  }
+
+  async function removeNow(item: T) {
+    if (!remove || removing) return;
+    const label = itemLabel(item);
+    const at = filtered.indexOf(item);
+    removing = true;
+    removeError = null;
+    const failure = await remove(item);
+    removing = false;
+    if (failure) {
+      removeError = failure;
+      if (undoRemove) announce(failure);
+      return;
+    }
+    confirmRemoveKey = null;
+    returnFocus = null;
+    announce(`Deleted ${label}`);
+    if (undoRemove) {
+      clearTimeout(undoTimer);
+      undoNotice = { item, label };
+      undoTimer = setTimeout(() => (undoNotice = null), 10_000);
+    }
+    // Focus the neighbour that took the deleted row's place, else the Add button.
+    await tick();
+    const buttons = rootEl?.querySelectorAll<HTMLElement>('.sk-item .sk-item-first');
+    (buttons?.[Math.min(at, (buttons?.length ?? 1) - 1)] ?? rootEl?.querySelector<HTMLElement>('.sk-add'))?.focus();
+  }
+
+  async function undo() {
+    if (!undoNotice || !undoRemove) return;
+    const { item, label } = undoNotice;
+    undoNotice = null;
+    clearTimeout(undoTimer);
+    const failure = await undoRemove(item);
+    announce(failure ?? `Restored ${label}`);
+  }
+</script>
+
+{#snippet editorFrame()}
+  {#if draft && editing}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form class="editor" data-sk-editor aria-label={editorTitle} onsubmit={submit} onkeydown={onEditorKey} novalidate>
+      <div class="editor-title">{editorTitle}</div>
+      {@render editor?.({ draft, errors, mode: editing.mode, item: editingItem })}
+      {#if saveError}<div class="sk-error save-error" role="alert">{saveError}</div>{/if}
+      {#if pendingDiscard}
+        <div class="discard" role="alertdialog" aria-label="Discard changes?">
+          <span>Discard your changes to {editing.mode === 'create' ? `the new ${noun}` : editingItem ? itemLabel(editingItem) : noun}?</span>
+          <!-- svelte-ignore a11y_autofocus -->
+          <button type="button" class="sk-btn" autofocus onclick={() => (pendingDiscard = null)}>Keep editing</button>
+          <button type="button" class="sk-btn sk-btn-danger" onclick={() => { const next = pendingDiscard; pendingDiscard = null; close(false); next?.(); }}>Discard</button>
+        </div>
+      {:else}
+        <div class="editor-actions">
+          <button type="submit" class="sk-btn sk-btn-primary" disabled={saving || (editing.mode === 'edit' && !dirty)}>
+            {saving ? 'Saving…' : editing.mode === 'create' ? `Add ${noun}` : 'Save changes'}
+          </button>
+          <button type="button" class="sk-btn" onclick={cancel}>Cancel</button>
+          {#if submitted && errorCount > 0}
+            <span class="sk-error">{errorCount === 1 ? 'One field needs attention' : `${errorCount} fields need attention`}</span>
+          {:else if editing.mode === 'edit' && !dirty}
+            <span class="sk-hint">No changes yet</span>
+          {/if}
+        </div>
+      {/if}
+    </form>
+  {/if}
+{/snippet}
+
+<div class="collection" bind:this={rootEl}>
+  <div class="toolbar">
+    <span class="count" aria-live="polite">
+      {#if loading && items.length === 0}Loading…{:else}{items.length} {items.length === 1 ? noun : nounPlural}{/if}
+    </span>
+    {#if showSearch}
+      <input type="search" class="sk-input search" bind:value={query} placeholder="Filter {nounPlural}"
+        aria-label="Filter {nounPlural}" />
+    {/if}
+    <span class="spacer"></span>
+    {#if addAction}
+      {@render addAction()}
+    {:else if createDraft && editor}
+      <button type="button" class="sk-btn sk-btn-primary sk-add" disabled={editing?.mode === 'create'}
+        onclick={(e) => { const t = e.currentTarget; guarded(() => void open('create', null, t)); }}>+ Add {noun}</button>
+    {/if}
+  </div>
+
+  {#if error}<div class="sk-error list-error" role="alert">{error}</div>{/if}
+
+  {#if undoNotice}
+    <div class="undo" role="status">
+      <span>Removed {undoNotice.label}.</span>
+      <button type="button" class="sk-btn sk-btn-quiet" onclick={undo}>Undo</button>
+    </div>
+  {/if}
+
+  {#if editing?.mode === 'create'}{@render editorFrame()}{/if}
+
+  {#if items.length === 0 && !loading}
+    {#if editing?.mode !== 'create'}
+      <div class="empty">{#if typeof empty === 'string'}{empty}{:else}{@render empty()}{/if}</div>
+    {/if}
+  {:else if filtered.length === 0}
+    <div class="empty">
+      No {nounPlural} match “{query}”.
+      <button type="button" class="sk-btn sk-btn-quiet" onclick={() => (query = '')}>Clear filter</button>
+    </div>
+  {:else}
+    <ul class="items" aria-label={nounPlural}>
+      {#each filtered as item (getKey(item))}
+        {@const key = getKey(item)}
+        {@const label = itemLabel(item)}
+        <li class="sk-item" class:editing={editing?.mode === 'edit' && editing.key === key}>
+          {#if editing?.mode === 'edit' && editing.key === key}
+            {@render editorFrame()}
+          {:else}
+            <div class="item-row">
+              <div class="item-main">{@render row(item)}</div>
+              {#if confirmRemoveKey !== key}
+                <div class="item-actions">
+                  {#if editDraft && editor}
+                    <button type="button" class="sk-btn sk-btn-quiet sk-item-first" aria-label="Edit {label}"
+                      onclick={(e) => { const t = e.currentTarget; guarded(() => void open('edit', item, t)); }}>Edit</button>
+                  {/if}
+                  {#if remove}
+                    <button type="button" class="sk-btn sk-btn-quiet" class:sk-item-first={!(editDraft && editor)}
+                      aria-label="Delete {label}" onclick={(e) => askRemove(item, e.currentTarget)}>Delete</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            {#if confirmRemoveKey === key}
+              <div class="confirm" data-sk-confirm role="alertdialog" tabindex="-1" aria-label="Delete {label}?"
+                onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); keepItem(); } }}>
+                <div class="confirm-text">
+                  <strong>Delete {label}?</strong>
+                  {#if removeWarning}<span class="sk-hint">{removeWarning(item)}</span>{/if}
+                  {#if removeError}<span class="sk-error" role="alert">{removeError}</span>{/if}
+                </div>
+                <div class="confirm-actions">
+                  <button type="button" class="sk-btn sk-keep" onclick={keepItem}>Keep</button>
+                  <button type="button" class="sk-btn sk-btn-danger" disabled={removing} onclick={() => removeNow(item)}>
+                    {removing ? 'Deleting…' : 'Delete'}
+                  </button>
+                </div>
+              </div>
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  <div class="sk-visually-hidden" role="status" aria-live="polite">{status}</div>
+</div>
+
+<style>
+  .collection { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .count { font-size: 0.82em; color: var(--text-subtle); }
+  .search { max-width: 16rem; }
+  .spacer { flex: 1; }
+  .items { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
+  .sk-item { border-bottom: 1px solid var(--border); }
+  .sk-item:last-child { border-bottom: none; }
+  .sk-item.editing { background-color: var(--surface-base); }
+  .item-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; }
+  .item-row:hover { background-color: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
+  .item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .item-actions { display: flex; gap: 2px; flex-shrink: 0; }
+  .confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    background-color: color-mix(in srgb, var(--intent-error) 8%, transparent);
+    border-top: 1px solid color-mix(in srgb, var(--intent-error) 40%, transparent);
+  }
+  .confirm-text { display: flex; flex-direction: column; gap: 2px; font-size: 0.9em; }
+  .confirm-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .editor {
+    padding: 14px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background-color: var(--surface-base);
+  }
+  .sk-item .editor { border: none; border-left: 3px solid var(--accent); border-radius: 0; }
+  .editor-title { font-weight: 600; font-size: 0.95em; margin-bottom: 12px; color: var(--text-primary); }
+  .editor-actions, .discard { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .discard { font-size: 0.9em; }
+  .save-error { margin-bottom: 8px; }
+  .empty {
+    padding: 18px;
+    text-align: center;
+    font-size: 0.9em;
+    color: var(--text-muted);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+  }
+  .undo {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.88em;
+    padding: 6px 10px;
+    border-radius: 5px;
+    background-color: var(--surface-base);
+    border: 1px solid var(--border);
+  }
+  .list-error { padding: 4px 0; }
+</style>

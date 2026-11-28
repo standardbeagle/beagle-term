@@ -81,6 +81,13 @@ export function importThemeText(text: string, label: string): { theme: Theme } |
   return { theme };
 }
 
+/** Put back a theme `removeCustomTheme` took out (Settings' Undo). Only imported themes. */
+export function restoreCustomTheme(theme: Theme): void {
+  if (!isTheme(theme)) return;
+  register(theme);
+  persist();
+}
+
 export function removeCustomTheme(id: string): void {
   const at = THEMES.findIndex((t) => t.id === id && id.startsWith('custom-'));
   if (at >= 0) THEMES.splice(at, 1);

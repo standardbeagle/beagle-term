@@ -5,7 +5,7 @@
  */
 
 /** The categories of the Settings screen that can be opened directly. */
-export type SettingsCategory = 'general' | 'appearance' | 'privacy' | 'shell' | 'commands';
+export type SettingsCategory = 'general' | 'appearance' | 'privacy' | 'secrets' | 'shell' | 'commands';
 
 export interface SettingsOpenRequest {
   category?: SettingsCategory;

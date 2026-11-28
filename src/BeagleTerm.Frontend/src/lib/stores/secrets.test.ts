@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount } from './secrets.svelte';
+import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, normalizeHostKey } from './secrets.svelte';
 
 const listReply = {
   ok: true,
@@ -76,6 +76,28 @@ describe('secret helpers', () => {
     expect(describeScope('hosts:*')).toBe('Every remote host');
     expect(describeScope(hostScope('beagle@buildhost3:22'))).toBe('beagle@buildhost3:22');
   });
+
+  // A host: scope must name the connection key exactly, or it lends to nothing and says nothing.
+  it.each([
+    ['beagle@buildhost3:22', 'beagle@buildhost3:22'],
+    ['beagle@buildhost3', 'beagle@buildhost3:22'],
+    ['ssh://beagle@buildhost3:2222', 'beagle@buildhost3:2222'],
+    ['  beagle@buildhost3  ', 'beagle@buildhost3:22'],
+    ['wsl:Ubuntu-24.04', 'Ubuntu-24.04'],
+    ['wsl://Ubuntu', 'Ubuntu'],
+    ['wsl://', 'default'],
+  ])('normalizeHostKey(%s) = %s', (input, key) => {
+    expect(normalizeHostKey(input)).toEqual({ key });
+  });
+
+  it('reads a bare name as a WSL distro and says so', () => {
+    const r = normalizeHostKey('Ubuntu');
+    expect(r).toMatchObject({ key: 'Ubuntu' });
+    expect('note' in r && r.note).toMatch(/WSL distro/);
+  });
+
+  it.each(['', 'a b', 'beagle@', '@host', 'beagle@host:99999', 'wsl:has space', 'user@host/path'])(
+    'refuses %j', (input) => expect(normalizeHostKey(input)).toHaveProperty('error'));
 });
 
 describe('secret usage (SPEC §5.5)', () => {
