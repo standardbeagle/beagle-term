@@ -90,6 +90,25 @@ afterEach(() => {
 });
 
 describe('DockCard docked-app surface', () => {
+  it('offers Shut down on a running card, and clicking it does not activate the card', async () => {
+    const onShutdown = vi.fn();
+    const onActivate = vi.fn();
+    render({ onShutdown, onActivate });
+    await tick();
+    const btn = host!.querySelector<HTMLButtonElement>('[data-testid="dock-shutdown"]');
+    expect(btn).not.toBeNull();
+    btn!.click();
+    expect(onShutdown).toHaveBeenCalledTimes(1);
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it('shows Close instead of Shut down when there is something gone to clear', async () => {
+    render({ onShutdown: vi.fn(), onClear: vi.fn() });
+    await tick();
+    expect(host!.querySelector('[data-testid="dock-clear"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="dock-shutdown"]')).toBeNull();
+  });
+
   it('shows the program-supplied status in place of the cwd', async () => {
     h.activity.set('p1', { state: 'unknown', status: 'Running tests (3/12)' });
     render();

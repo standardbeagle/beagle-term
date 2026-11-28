@@ -36,6 +36,7 @@
   import BackgroundJobList from './BackgroundJobList.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
+  import { processTitle } from '$lib/stores/process-title';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
 
   // The desktop's chats, for the cards of its agent processes.
@@ -75,6 +76,12 @@
   function clearFor(processId: string): { onClear?: () => void; clearLabel?: string } {
     const action = clearActionFor(desktop.id, processId);
     return action ? { onClear: action.run, clearLabel: action.label } : {};
+  }
+
+  /** The × for a running card: the same end as the rail row's ×, asked first since it is a stop. */
+  function shutDown(proc: DesktopProcess) {
+    if (!confirm(`Shut down "${processTitle(proc)}"? This ends what it is running.`)) return;
+    desktopStore.killProcess(desktop.id, proc.id);
   }
 
   const taskCount = $derived(taskStore.tasksFor(desktop.id).length);
@@ -220,6 +227,7 @@
             bringUp(proc);
           }}
           {...clearFor(proc.id)}
+          onShutdown={() => shutDown(proc)}
           chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
         />
       {/each}

@@ -48,6 +48,12 @@
     /** What `onClear` does, for its tooltip. */
     clearLabel?: string;
     /**
+     * Ends a process that is still running, for the × when there is nothing gone to clear — the
+     * dock is where processes go to get out of the way, so it must also be where one can be ended.
+     * The caller confirms first: this is a stop, unlike `onClear`.
+     */
+    onShutdown?: () => void;
+    /**
      * The chat an `agent` process presents. Its state is the chat's own (the ring the chat shows),
      * and its glance is the agent's latest words rather than a screen: a chat has no terminal.
      */
@@ -65,6 +71,7 @@
     onContextMenu,
     onClear,
     clearLabel = 'Close',
+    onShutdown,
     chat
   }: Props = $props();
 
@@ -295,6 +302,18 @@
         onclick={(e) => {
           e.stopPropagation();
           onClear();
+        }}
+      >&#215;</button>
+    {:else if onShutdown}
+      <button
+        type="button"
+        class="dock-clear"
+        data-testid="dock-shutdown"
+        title="Shut down — end this process and remove it from the desktop"
+        aria-label={`Shut down ${displayName}`}
+        onclick={(e) => {
+          e.stopPropagation();
+          onShutdown();
         }}
       >&#215;</button>
     {/if}
