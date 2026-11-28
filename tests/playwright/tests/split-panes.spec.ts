@@ -70,3 +70,43 @@ test('the divider resizes the panes, and the split and its width survive a reloa
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
   expect(await widthOf('pane-main')).toBeGreaterThan(before + 20);
 });
+
+test('the window never scrolls sideways: splits, several terminals and a narrowed window', async ({ localPage: page }) => {
+  await runCommand(page, 'echo LEFT_MARK');
+  await addSecondProcess(page);
+  await addSecondProcess(page);
+  await runCommand(page, "'W' * 600");
+  await page.keyboard.press('Control+Alt+s');
+  await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
+
+  const original = page.viewportSize();
+  // Narrow the window the way a tablet's restore, a rotation or the dock opening does: the
+  // terminals were fitted to the wider room and must not hold the shell at that width.
+  const narrow = 900;
+  await page.setViewportSize({ width: narrow, height: original?.height ?? 800 });
+  try {
+    // Programmatic focus moves were what panned an overflowing shell; drive a few.
+    await page.getByTestId('pane-main').click({ position: { x: 10, y: 10 } });
+    await page.getByTestId('pane-split').click({ position: { x: 10, y: 10 } });
+    await textarea(page).focus();
+
+    const probe = () => page.evaluate(() => {
+      const de = document.documentElement;
+      const panned = ['#app', '.app', '.content', '.main'].filter((sel) => {
+        const el = document.querySelector<HTMLElement>(sel);
+        return !!el && el.scrollLeft !== 0;
+      });
+      return {
+        fits: de.scrollWidth <= window.innerWidth,
+        scrollX: window.scrollX,
+        panned,
+        // `.main` takes the row's width rather than its widest terminal's, so nothing beside it
+        // (the dock) is pushed off the edge.
+        mainInside: document.querySelector('.main')!.getBoundingClientRect().right <= window.innerWidth
+      };
+    });
+    await expect.poll(probe).toEqual({ fits: true, scrollX: 0, panned: [], mainInside: true });
+  } finally {
+    if (original) await page.setViewportSize(original);
+  }
+});

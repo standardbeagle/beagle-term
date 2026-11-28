@@ -151,6 +151,18 @@ describe('centerFocus requests', () => {
     expect(store.current).toBeNull();
   });
 
+  it('focuses without scrolling: a focus() that scrolls pans every ancestor, the window included', () => {
+    const store = createCenterFocus({ now: () => 0, doc: () => document });
+    const root = center('d1');
+    const input = root.querySelector<HTMLTextAreaElement>('.command-input')!;
+    const focus = vi.spyOn(input, 'focus');
+    store.request('d1');
+    const req = store.current!; // the store's own (proxied) request, as its server reads it
+    expect(store.attempt(req, root, { kind: 'input' })).toBe('done');
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(input);
+  });
+
   it('waits for a target that is not mounted yet (a terminal block arriving after re-attach)', async () => {
     const store = createCenterFocus();
     const root = center('d1');

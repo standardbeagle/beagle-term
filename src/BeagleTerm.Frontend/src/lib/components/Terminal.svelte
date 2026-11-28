@@ -1064,7 +1064,9 @@ import type { Execution } from '$lib/types';
   function focusBlockAt(headers: HTMLElement[], index: number) {
     const el = headers[Math.max(0, Math.min(headers.length - 1, index))];
     if (!el) return;
-    el.focus();
+    // preventScroll: focus() would scroll every ancestor, sideways included; the block is brought
+    // into view vertically, within its own scroller, by the line below.
+    el.focus({ preventScroll: true });
     el.scrollIntoView({ block: 'nearest' });
   }
 

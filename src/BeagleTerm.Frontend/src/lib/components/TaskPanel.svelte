@@ -57,7 +57,7 @@
     await tick();
     const id = pane.executionId.replace(/["\\]/g, '\\$&');
     const header = document.querySelector<HTMLElement>(`[data-execution-id="${id}"] [data-block-header]`);
-    header?.focus();
+    header?.focus({ preventScroll: true });
     header?.scrollIntoView({ block: 'nearest' });
   }
 

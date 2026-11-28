@@ -1048,23 +1048,43 @@
 </div>
 
 <style>
+  /*
+   * The window never scrolls sideways. Two things made it, and each is closed where it starts:
+   *
+   * - `.main` is a flex item of the `.content` row, and a flex item's automatic minimum width is its
+   *   min-content width. A terminal's xterm has a fixed pixel width (cols x cell width, from the last
+   *   fit), and min-content contributions climb through every flex ancestor whatever their own
+   *   `min-width: 0` says — so `.main` could not shrink below the widest terminal it held. When the
+   *   room narrowed (the dock, the file tree, a restore from maximized, a rotation) `.main` overflowed
+   *   the row, pushed the dock past the edge, and the terminal re-fit to that too-wide parent, which
+   *   kept it too wide. `min-width: 0` lets `.main` take the width the row gives it.
+   * - `overflow: hidden` clips, but the box is still a scroll container: `focus()` and
+   *   `scrollIntoView()` on anything inside it pan it, and with no scrollbar the user cannot pan it
+   *   back. `overflow: clip` clips without being scrollable, so the shell's boxes can never be panned.
+   *   Real scrollers (panes, the output, the rail's lists) are further in and are unaffected.
+   */
   .app {
     height: 100%;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     background-color: var(--bg-primary);
+    overflow: clip;
   }
 
   .content {
     flex: 1;
-    overflow: hidden;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
     display: flex;
     flex-direction: row;
   }
 
   .main {
     flex: 1;
-    overflow: hidden;
+    min-width: 0;
+    overflow: clip;
     display: flex;
     flex-direction: column;
     position: relative;
@@ -1072,7 +1092,9 @@
 
   .desktop-content {
     flex: 1;
-    overflow: hidden;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
     display: flex;
     flex-direction: row;
   }
@@ -1088,7 +1110,7 @@
   .desktop-main {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
+    overflow: clip;
     display: flex;
     flex-direction: column;
     position: relative;

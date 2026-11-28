@@ -266,6 +266,10 @@
     font-size: 0.85em;
     color: var(--fg-secondary);
     min-height: 24px;
+    /* A tablet's maximized window is narrower than everything the bar can hold. What does not fit
+       is clipped here rather than overflowing the window, which made the whole page pannable. */
+    min-width: 0;
+    overflow-x: clip;
   }
 
   .left,
@@ -274,6 +278,11 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
+  }
+
+  /* The left side holds the only free text (a reconnect message), so it is the side that gives. */
+  .left {
+    min-width: 0;
   }
 
   .center {
@@ -399,6 +408,10 @@
   .connection-warning {
     color: var(--intent-warning);
     font-size: 0.9em;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .reconnect-btn,
