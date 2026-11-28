@@ -42,6 +42,22 @@ public class CommandTerminalTests
     }
 
     [SkippableFact]
+    public async Task ALineFeed_ReachesTheScreenAsCarriageReturnLineFeed()
+    {
+        // A program writes "\n"; a terminal's line discipline (onlcr) makes it CR LF. Without it every line
+        // starts where the last one ended - a staircase, which is what `devkey list` drew.
+        Skip.IfNot(OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is not null, "a command terminal is Linux only");
+        using var terminal = CommandTerminal.TryOpen(80, 24)!;
+        var screen = Drain(terminal);
+
+        terminal.Run("/bin/sh", ["-c", "printf 'one\\ntwo\\n'; stty -a"], null, Env, CancellationToken.None, TimeSpan.FromSeconds(1));
+        terminal.Close();
+
+        var text = await screen.WaitAsync(Budget);
+        Assert.Contains("one\r\ntwo\r\n", text);
+    }
+
+    [SkippableFact]
     public async Task TwoProgramsShareOneScreen_AndTheReaderEndsOnlyWhenTheCommandDoes()
     {
         Skip.IfNot(OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is not null, "a command terminal is Linux only");
