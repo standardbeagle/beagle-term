@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- What a terminal says it is; the frontend imports the same file (TerminalIdentity.cs). -->
+    <EmbeddedResource Include="..\BeagleTerm.Frontend\terminal-identity.json" LogicalName="terminal-identity.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
   </ItemGroup>
 

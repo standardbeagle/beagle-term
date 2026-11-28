@@ -23,6 +23,11 @@ namespace BeagleTerm.SessionServer;
 /// started from inside a real tmux — is overwritten: these terminals are not panes of that tmux,
 /// and a program told they are would split the wrong terminal.
 /// </para>
+/// <para>
+/// Claiming tmux has a cost: a program that sees <c>TMUX</c> may assume the terminal behind it is
+/// unknown and turn features off (agy dropped OSC 8 hyperlinks). What the terminal really supports
+/// is stated by <see cref="TerminalIdentity"/>, which every PTY gets whether or not it is a pane.
+/// </para>
 /// </summary>
 internal static class FakeTmuxEnvironment
 {
@@ -46,21 +51,7 @@ internal static class FakeTmuxEnvironment
         env["TMUX"] = $"{Path.Combine(shimDir, "default").Replace(',', '_')},{daemonPid ?? Environment.ProcessId},0";
         env["TMUX_PANE"] = paneId;
         PrependPath(env, shimDir);
-
-        // A program that sees TMUX assumes a real tmux, which may drop OSC 8, and stops emitting
-        // hyperlinks — agy then printed its sign-in URL as raw text hard-wrapped across five rows,
-        // which no link detector can join (osc8=false in its log the moment TMUX was set; true
-        // without it). This terminal is not tmux: the shim never touches the byte stream, and the
-        // GUI renders OSC 8 and routes it through the opener. FORCE_HYPERLINK=1 is the
-        // supports-hyperlinks convention that says so. A value the user set — inherited or on the
-        // session — is theirs and stays.
-        var hyperlinkPinned = Lookup(env, ForceHyperlinkVar) is not null
-            || overlay?.Keys.Any(k => string.Equals(k, ForceHyperlinkVar, StringComparison.Ordinal)) == true;
-        if (!hyperlinkPinned) env[ForceHyperlinkVar] = "1";
     }
-
-    /// <summary>Tells hyperlink-aware programs the terminal renders OSC 8 (see <see cref="Apply"/>).</summary>
-    public const string ForceHyperlinkVar = "FORCE_HYPERLINK";
 
     private static string? Lookup(Dictionary<string, string> env, string name) =>
         env.FirstOrDefault(kv => string.Equals(kv.Key, name,

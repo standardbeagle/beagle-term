@@ -3,6 +3,7 @@
 // in the entry bundle.
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
+import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -185,6 +186,10 @@ export function createPtyInstance(
   // bounded well below the addon's 128 MB default: a desktop holds many terminals. They are a live
   // view only — a reattach repaints the daemon's text screen, which holds no pixels.
   if (ImageAddon) terminal.loadAddon(new ImageAddon({ storageLimit: 32 }));
+
+  // Answers what xterm.js does not when a program asks which terminal this is (XTVERSION), from
+  // the same identity the daemon puts in the environment. See terminal-identity.ts.
+  registerTerminalIdentity(terminal);
 
   // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
   // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.

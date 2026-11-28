@@ -60,8 +60,7 @@ internal static class PtyEnvironment
         }
 
         // PTY-specific vars
-        env["TERM"] = "xterm-256color";
-        env["COLORTERM"] = "truecolor";
+        TerminalIdentity.Apply(env, overlay);
         env["COLUMNS"] = cols.ToString();
         env["LINES"] = rows.ToString();
 

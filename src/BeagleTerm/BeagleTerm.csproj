@@ -165,6 +165,7 @@
         Include="$(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\**\*.ps1;
                  $(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\**\*.resx;
                  $(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\packages.lock.json;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Frontend\terminal-identity.json;
                  $(MSBuildThisFileDirectory)..\BeagleTerm.Capabilities\**\*.ps1;
                  $(MSBuildThisFileDirectory)..\BeagleTerm.Capabilities\**\*.resx;
                  $(MSBuildThisFileDirectory)..\BeagleTerm.Capabilities\packages.lock.json;

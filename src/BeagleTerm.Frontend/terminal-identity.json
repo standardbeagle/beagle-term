@@ -1,0 +1,8 @@
+{
+  "$comment": "What a BeagleTerm terminal says it is. The ONE source: the daemon embeds this file (TerminalIdentity.cs) to build every PTY's environment, and the frontend imports it (terminal-identity.ts) to answer XTVERSION. version must equal package.json's (terminal-identity.test.ts).",
+  "name": "BeagleTerm",
+  "version": "1.1.0",
+  "term": "xterm-256color",
+  "colorTerm": "truecolor",
+  "hyperlinks": true
+}
