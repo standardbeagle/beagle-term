@@ -328,8 +328,19 @@ function createSessionManagerStore() {
     flushSync();
   }
 
-  function disconnect(sessionManagerId: string): void {
-    send('sm:disconnect', { sessionManagerId });
+  /**
+   * Ends what the caller names in a session manager: `processIds` are the daemon process ids it
+   * shows and, for a shell that is its own, the shell's session key (desktop-shared `namedForEnd`).
+   * The daemon decides what that means for the manager (SessionManagerStopRule): it keeps whatever
+   * else lives in it — terminals other desktops or windows show, a shell nobody named — and then
+   * answers `retained: true`. Resolves `retained` false only when the daemon confirmed the manager
+   * is gone; an error or a lost reply is not proof, so it counts as retained.
+   */
+  async function disconnect(sessionManagerId: string, processIds: readonly string[] = []): Promise<{ retained: boolean }> {
+    const outcome = await tryRequest<{ retained?: boolean }>('sm:disconnect',
+      { sessionManagerId, processIds: [...processIds] },
+      { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
+    return { retained: !outcome.ok || outcome.value?.retained === true };
   }
 
   function initialize(): void {
@@ -389,9 +400,10 @@ function createSessionManagerStore() {
     // the model listed (as `connected`, no less) is what let other stores go on treating it as
     // live — the port-forward watch re-armed itself for a session that no longer existed.
     unsubscribes.push(
-      on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
+      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
         const id = payload.sessionManagerId;
-        if (!id || !managers.has(id)) return;
+        // Retained: the daemon kept the manager for what the disconnect did not name — still live.
+        if (!id || payload.retained || !managers.has(id)) return;
 
         const next = new Map(managers);
         next.delete(id);

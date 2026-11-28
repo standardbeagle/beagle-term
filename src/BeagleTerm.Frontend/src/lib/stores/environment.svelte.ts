@@ -58,9 +58,10 @@ function createEnvironmentStore() {
 
     // The session manager is gone; its id is never reused (minted per connect), so its entry
     // could only ever be read again by mistake.
-    unsubs.push(on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
+    unsubs.push(on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
       const id = payload?.sessionManagerId;
-      if (!id || !infoBySession.has(id)) return;
+      // Retained: the daemon kept the manager (SessionManagerStopRule) — it is not gone.
+      if (!id || payload?.retained || !infoBySession.has(id)) return;
       const next = new Map(infoBySession);
       next.delete(id);
       infoBySession = next;

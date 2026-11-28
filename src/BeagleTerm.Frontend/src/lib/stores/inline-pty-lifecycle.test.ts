@@ -23,6 +23,7 @@ vi.mock('svelte', async () => {
 });
 
 const mockCreateSessionManager = vi.fn((..._args: unknown[]) => Promise.resolve({ sessionManagerId: 'sm-1' }));
+const mockDisconnect = vi.fn((..._args: unknown[]) => Promise.resolve({ retained: false }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
     // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
@@ -31,7 +32,8 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: vi.fn(() => ({ id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A' })),
     getCwd: vi.fn(() => '/work/proj'),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
-    reconnect: vi.fn()
+    reconnect: vi.fn(),
+    disconnect: (...args: unknown[]) => mockDisconnect(...args)
   }
 }));
 
@@ -832,10 +834,16 @@ describe('docking an inline terminal', () => {
     processStore.adoptProcess('process:other', 'sm-1', 'top');
     const outcome = desktopStore.dockTerminal(docked) as { ok: true; processId: string };
     mockSend.mockClear();
+    mockDisconnect.mockClear();
 
     desktopStore.killProcess('d1', outcome.processId);
 
-    expect(sent('process:kill').map((p) => p.processId)).toEqual(['process:htop']);
+    // Ended by name in the tab's manager: its own terminal, never the tab's shell or its other one.
+    expect(mockDisconnect).toHaveBeenCalledOnce();
+    const [, named] = mockDisconnect.mock.calls[0] as [string, string[]];
+    expect(named).toContain('process:htop');
+    expect(named).not.toContain('process:other');
+    expect(named).not.toContain('d1-p0');
   });
 
   // Docking moves the terminal from the tab's transcript to the tile. The tab's reconnect re-verify

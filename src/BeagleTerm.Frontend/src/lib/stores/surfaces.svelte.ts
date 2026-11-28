@@ -223,8 +223,8 @@ function createSurfacesStore() {
         on<{ sessionManagerId?: string }>('sm:connected', (p) => {
           if (p.sessionManagerId) void refresh(p.sessionManagerId);
         }),
-        on<{ sessionManagerId?: string }>('sm:disconnected', (p) => {
-          if (p.sessionManagerId) forgetHost(p.sessionManagerId);
+        on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (p) => {
+          if (p.sessionManagerId && !p.retained) forgetHost(p.sessionManagerId);
         })
       ];
     },

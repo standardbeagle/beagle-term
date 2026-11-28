@@ -35,7 +35,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     reconnect: vi.fn(),
-    disconnect: vi.fn()
+    disconnect: vi.fn(() => Promise.resolve({ retained: false }))
   }
 }));
 

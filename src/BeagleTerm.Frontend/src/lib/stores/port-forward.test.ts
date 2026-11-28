@@ -63,6 +63,13 @@ describe('portForwardStore watch lifetime', () => {
     expect(sent).toEqual([{ type: 'forward:watch', payload: { sessionManagerId: 'sm-a' } }]);
   });
 
+  it('a retained disconnect keeps watching: the daemon kept the manager', () => {
+    emit('sm:connected', { sessionManagerId: 'sm-a' });
+    sent.length = 0;
+    emit('sm:disconnected', { sessionManagerId: 'sm-a', retained: true });
+    expect(sent).toEqual([]);
+  });
+
   it('a disconnect for a session never watched sends nothing', () => {
     emit('sm:disconnected', { sessionManagerId: 'sm-unknown' });
     expect(sent).toEqual([]);

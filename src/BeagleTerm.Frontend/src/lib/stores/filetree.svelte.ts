@@ -270,9 +270,10 @@ function createFileTreeStore() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
+      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
         const smId = payload.sessionManagerId;
-        if (!smId) return;
+        // Retained: the daemon kept the manager (SessionManagerStopRule) — its bridge still answers.
+        if (!smId || payload.retained) return;
         // VPN drop / detach: settle every in-flight list/stat for this session so nodes waiting on
         // them clear their loading state instead of spinning forever (the reply will never come on
         // this bridge). Watch state is intentionally preserved — capabilities:listed re-issues the

@@ -5,8 +5,60 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// The one rule for ending a session manager: <b>a stop ends the processes its caller names, never
-/// one it does not.</b> Every caller that stops a manager — <c>sm.stop</c> by key or id,
+/// What a stop request names: <c>processIds</c> (daemon process ids, and — for the shell — the
+/// manager's session key or its id), or <c>allProcesses: true</c>. Parsed once, bounded, and asked
+/// by everything a stop decides: which processes end, whether the shell ends, which transcripts go.
+/// </summary>
+internal sealed class StopRequest
+{
+    /// <summary>Most ids a stop may name; the rest are ignored, which keeps them (the safe side).</summary>
+    internal const int MaxNamed = 1024;
+
+    private StopRequest(bool all, IReadOnlySet<string> named) { All = all; Named = named; }
+
+    /// <summary>The caller owns everything in the manager (a per-tile session, a backend reset).</summary>
+    public bool All { get; }
+
+    public IReadOnlySet<string> Named { get; }
+
+    public static StopRequest From(JsonRpcRequest request)
+    {
+        var all = request.GetParam("allProcesses") is { ValueKind: JsonValueKind.True };
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        if (request.GetParam("processIds") is { ValueKind: JsonValueKind.Array } ids)
+            foreach (var id in ids.EnumerateArray())
+            {
+                if (named.Count >= MaxNamed) break;
+                if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 and <= 512 } s)
+                    named.Add(s);
+            }
+        return new StopRequest(all, named);
+    }
+
+    public bool NamesProcess(string processId) => All || Named.Contains(processId);
+
+    /// <summary>
+    /// Whether the caller names the manager's own shell — its runspace, console history, running
+    /// and queued commands, jobs — by the session key it was connected under (a PowerShell tab's
+    /// layout process id, or a PTY tile's own id) or by the manager id.
+    /// </summary>
+    public bool NamesShell(string? sessionKey, string? managerId)
+        => All || (sessionKey is not null && Named.Contains(sessionKey))
+               || (managerId is not null && Named.Contains(managerId));
+
+    public bool NamesShell(SessionManagerInstance sm)
+        => NamesShell(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), sm.Id);
+}
+
+/// <summary>What <see cref="SessionManagerStopRule.ApplyAsync"/> decided.</summary>
+/// <param name="Whole">Nothing the caller did not name is live: stop and forget the manager.</param>
+/// <param name="KeptProcessIds">Live processes the caller did not name, which were kept.</param>
+/// <param name="ShellKept">The manager's own shell was not named and is somebody's: kept, unmarked.</param>
+internal sealed record StopOutcome(bool Whole, IReadOnlyList<string> KeptProcessIds, bool ShellKept);
+
+/// <summary>
+/// The one rule for ending a session manager: <b>a stop ends what its caller names, never what it
+/// does not.</b> Every caller that stops a manager — <c>sm.stop</c> by key or id,
 /// <c>sm.disconnect</c> — asks this, and no client re-decides it.
 ///
 /// <para>
@@ -15,52 +67,54 @@ namespace BeagleTerm.SessionServer;
 /// to another desktop keeps the session it was born in. So the processes in one manager can be
 /// shown on several desktops, in several windows, and only the daemon sees all of them. Disposing
 /// a manager kills everything in it: shutting down a desktop of tmux panes took every other
-/// terminal in the leader's session with it — a whole desktop of agents, gone in one
-/// <c>sm.stop</c>. The GUI had a copy of a "last user" guard for one of its kill paths
-/// (<c>isLastUserOfSessionManager</c>); the shutdown path had none, and no copy could see a
-/// process another window shows.
+/// terminal in the leader's session with it.
 /// </para>
 ///
 /// <para>
-/// The caller says what it is ending: <c>processIds</c> (the daemon process ids it shows), or
-/// <c>allProcesses: true</c> when the manager is wholly its own (a per-tile session, a backend
-/// reset). A live process it did not name is kept; the named ones are stopped; and the manager
-/// stays up for the kept ones, marked <see cref="SessionManagerInstance.ReleaseWhenIdle"/> so the
-/// sweep ends it once they are gone. The reply says so (<c>retained</c>, <c>keptProcessIds</c>).
-/// A caller that names nothing ends nothing it cannot see: an older client is safe by default.
+/// The manager's own shell is one more unit, named like the rest: by its session key or id in
+/// <c>processIds</c>. A keyed shell is somebody's tab, and an unkeyed one running a command or a
+/// job has work in it; either is kept unless named. Live processes not named are kept, and so are
+/// spawns still in flight (a split racing a shutdown). When the shell is kept the manager simply
+/// stays — it is a live tab. When the shell was named but other processes are kept, the manager is
+/// marked <see cref="SessionManagerInstance.ReleaseWhenIdle"/> so the sweep ends it once they are
+/// gone; a later claim (reattach, adoption) clears the mark. Transcripts go only for what was
+/// named. A caller that names nothing ends nothing it cannot see.
 /// </para>
 /// </summary>
 internal static class SessionManagerStopRule
 {
     /// <summary>
-    /// Applies the rule to <paramref name="sm"/>. Returns the ids of the live processes that were
-    /// kept — empty when the manager may be stopped whole, which the caller then does.
+    /// Applies the rule to <paramref name="sm"/>. When the outcome is <see cref="StopOutcome.Whole"/>
+    /// the manager's admission is already closed and the caller stops it whole; otherwise the named
+    /// processes have been stopped (and their transcripts deleted) here.
     /// </summary>
-    public static async Task<IReadOnlyList<string>> StopNamedKeepRestAsync(
-        SessionManagerInstance sm, JsonRpcRequest request, CancellationToken ct)
+    public static async Task<StopOutcome> ApplyAsync(SessionManagerInstance sm, StopRequest stop, CancellationToken ct)
     {
-        if (request.GetParam("allProcesses") is { ValueKind: JsonValueKind.True }) return [];
+        if (stop.All) return new StopOutcome(true, [], false);
 
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        if (request.GetParam("processIds") is { ValueKind: JsonValueKind.Array } ids)
-            foreach (var id in ids.EnumerateArray())
-                if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 and <= 512 } s)
-                    named.Add(s);
+        var shellNamed = stop.NamesShell(sm);
+        var shellKept = !shellNamed && (sm.UserOwned || sm.HasLiveShellWork);
+        var processes = sm.GetAllProcesses().ToList();
+        var live = processes.Where(p => p.Model.State != ProcessModelState.Exited).ToList();
+        var kept = live.Where(p => !stop.Named.Contains(p.Model.Id)).Select(p => p.Model.Id).ToList();
 
-        var live = sm.GetAllProcesses().Where(p => p.Model.State != ProcessModelState.Exited).ToList();
-        var kept = live.Where(p => !named.Contains(p.Model.Id)).Select(p => p.Model.Id).ToList();
-        if (kept.Count == 0) return [];
+        // Close admission atomically with the "nothing in flight" check, so a spawn cannot slip
+        // in between the verdict and the stop and be killed as part of a manager it was not in.
+        if (!shellKept && kept.Count == 0 && sm.TryCloseAdmissionUnlessSpawning())
+            return new StopOutcome(true, [], false);
 
         // Mark before stopping: a sweep landing between the stops and the mark must not find an
-        // unmarked keyed shell and keep it forever, nor a marked one with the named still running.
-        sm.ReleaseWhenIdle = true;
-        foreach (var process in live.Where(p => named.Contains(p.Model.Id)))
+        // unmarked manager and keep it forever, nor a marked one with the named still running.
+        // Never when the shell is kept: that manager is a live tab, not one awaiting its end.
+        if (!shellKept) sm.ReleaseWhenIdle = true;
+        foreach (var process in processes.Where(p => stop.Named.Contains(p.Model.Id)))
         {
-            await process.StopAsync(ct);
+            if (process.Model.State != ProcessModelState.Exited) await process.StopAsync(ct);
             await process.DeleteTranscriptAsync(ct);
         }
-        ServerLog.Log($"sm stop: kept session manager {sm.Id[..Math.Min(8, sm.Id.Length)]} for " +
-            $"{kept.Count} process(es) the caller did not name; released once they exit");
-        return kept;
+        ServerLog.Log($"sm stop: kept session manager {sm.Id[..Math.Min(8, sm.Id.Length)]}" +
+            (shellKept ? " (its shell was not named)" : "; released once the rest exit") +
+            $": {kept.Count} process(es) and {sm.SpawnsInFlight} spawn(s) the caller did not name");
+        return new StopOutcome(false, kept, shellKept);
     }
 }

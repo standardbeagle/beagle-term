@@ -748,6 +748,19 @@ host. Failed or unverified stops retain the desktop. A stopped manager remains i
 deletion is rejected, so the caller can retry. Bridge acquisition can still start a missing daemon
 under the transport's existing bootstrap policy.
 
+**A manager stop ends what its caller names, never what it does not** (`SessionManagerStopRule`, the
+one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold terminals several
+desktops and windows show (a tmux pane runs in its leader's session, a docked or moved terminal in
+the one it was born in), and only the daemon sees them all. Callers send facts in `processIds`: the
+daemon process ids they show, plus the manager's session key or id when its shell is theirs (a
+PowerShell tab's own id; a PTY tile's id when the session is keyed on it — `namedForEnd`,
+`DesktopShutdown.OwnsItsShell`). The shell is kept unless named, so are live processes and in-flight
+spawns not named; the reply then says `retained` (with `shellKept` / `keptProcessIds`), and a store
+reading `sm:disconnected` as "gone" must skip `retained`. A named shell with unnamed live processes
+left is marked `ReleaseWhenIdle` for the sweep; a reattach or adoption clears the mark. Transcripts
+go only for what was named. No client decides "last user" — the page cannot see detached desktops or
+other windows — and only the test reset (`closeAllSessions`) sends `allProcesses`.
+
 `EnsureAtLeastOneAttachedDesktop` tests **attached** desktops, not rows. Detaching the last tab
 leaves rows behind by design, so a row-count test would hand the user an empty window with their
 desktops sitting invisibly in the database. The active desktop is likewise never allowed to land on

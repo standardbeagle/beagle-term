@@ -44,7 +44,7 @@ const mockGetSessionManager = vi.fn(() => ({
 const mockCreateSessionManager = vi.fn((..._args: any[]) =>
   Promise.resolve({ sessionManagerId: 'sm-1' })
 );
-const mockDisconnect = vi.fn();
+const mockDisconnect = vi.fn((..._args: unknown[]) => Promise.resolve({ retained: false }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
 getCwd: () => undefined,
@@ -696,7 +696,7 @@ describe('a restored process killed while its connect is out', () => {
     land({ sessionManagerId: 'sm-wsl' });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl');
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl', ['proc-2']);
     expect(sent('workspace:openTab')).toEqual([]);
   });
 

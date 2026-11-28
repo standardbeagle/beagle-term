@@ -42,7 +42,8 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: vi.fn(() => ({ id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A' })),
     getCwd: vi.fn(() => '/work/proj'),
     createSessionManager: vi.fn(() => Promise.resolve({ sessionManagerId: 'sm-1' })),
-    reconnect: vi.fn()
+    reconnect: vi.fn(),
+    disconnect: vi.fn(() => Promise.resolve({ retained: false }))
   }
 }));
 

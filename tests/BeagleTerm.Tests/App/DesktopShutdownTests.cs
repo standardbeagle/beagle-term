@@ -406,9 +406,12 @@ public class DesktopShutdownTests
         }
     }
 
-    /// <summary>A legacy tile with no recorded daemon process owns the session keyed on its own id.</summary>
+    /// <summary>
+    /// A legacy tile with no recorded daemon process names the shell keyed on its own id — never
+    /// <c>allProcesses</c>: the shutdown does not see what else that session runs, the daemon does.
+    /// </summary>
     [Fact]
-    public async Task LegacyTileOnItsOwnKey_ClaimsItsWholeSession()
+    public async Task LegacyTileOnItsOwnKey_NamesItsShell_NeverAllProcesses()
     {
         var manager = new FakeBridgeManager();
         Reply(manager, """{"stopped":true,"found":true}""");
@@ -416,7 +419,54 @@ public class DesktopShutdownTests
         await new DesktopShutdown(manager, new TransportResolver(manager, manager))
             .StopAsync(Desktop(PtyTile("tile", null)));
 
-        Assert.True(Params(manager, 0).GetProperty("allProcesses").GetBoolean());
+        var stop = Params(manager, 0);
+        Assert.False(stop.TryGetProperty("allProcesses", out _));
+        Assert.Contains("tile", stop.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    /// <summary>
+    /// The leader tile and its pane on one desktop: the leader names its own shell (its key is its
+    /// id) and both terminals; the pane names only its terminal. No one sends <c>allProcesses</c>.
+    /// </summary>
+    [Fact]
+    public async Task LeaderTile_NamesItsOwnShell_AndAPaneDoesNot()
+    {
+        var manager = new FakeBridgeManager();
+        for (var i = 0; i < 4; i++) Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("leader", "p-leader", sessionKey: "leader"), PtyTile("pane", "p-pane", sessionKey: "leader")));
+
+        var managerStops = Enumerable.Range(0, manager.Bridge.SentRequests.Count).Select(i => Params(manager, i))
+            .Where(p => p.TryGetProperty("sessionKey", out _)).ToList();
+        Assert.NotEmpty(managerStops);
+        foreach (var stop in managerStops)
+        {
+            Assert.False(stop.TryGetProperty("allProcesses", out _));
+            var named = stop.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()).ToHashSet();
+            Assert.Equal(new HashSet<string?> { "p-leader", "p-pane", "leader" }, named);
+            Assert.DoesNotContain("pane", named);
+        }
+    }
+
+    /// <summary>
+    /// A legacy tile (no recorded daemon process) whose session the daemon kept for live processes
+    /// it was not named: one of them may be the tile's own terminal, so the desktop is retained.
+    /// Kept only for its shell (no kept processes), nothing of the tile's can still run: released.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"stopped":true,"found":true,"retained":true,"keptProcessIds":["unknown"],"shellKept":false}""", true)]
+    [InlineData("""{"stopped":true,"found":true,"retained":true,"keptProcessIds":[],"shellKept":true}""", false)]
+    public async Task LegacyTile_RetainedWithUnnamedLiveProcesses_RetainsTheDesktop(string reply, bool throws)
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, reply);
+
+        var stop = new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", null)));
+
+        if (throws) await Assert.ThrowsAsync<InvalidOperationException>(() => stop);
+        else await stop;
     }
 
     /// <summary>

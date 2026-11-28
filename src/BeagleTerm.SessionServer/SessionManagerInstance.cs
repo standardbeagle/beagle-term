@@ -138,10 +138,13 @@ internal sealed class SessionManagerInstance : IDisposable
     public bool UserOwned => SessionManagerRegistry.SessionKeyOf(IndexKey) is not null;
 
     /// <summary>
-    /// Set when a stop was asked for while this manager still ran processes the caller did not
+    /// Set when a stop named this manager's shell while it still ran processes the caller did not
     /// name (<see cref="SessionManagerStopRule"/>): the caller's work was ended, the rest was kept,
     /// and the manager goes as soon as nothing live is left in it. The abandonment sweep honours
     /// it without waiting out a detach TTL, and for a keyed shell too — the user already asked.
+    /// Never set when the shell itself was kept (a live tab is not awaiting its end), and cleared
+    /// by <see cref="Reattach"/>: a caller that claims the manager since (a reconnect, an
+    /// adoption, a takeover) has made it somebody's again, and the release must not dispose it.
     /// </summary>
     public bool ReleaseWhenIdle { get => Volatile.Read(ref _releaseWhenIdle); set => Volatile.Write(ref _releaseWhenIdle, value); }
     private bool _releaseWhenIdle;
@@ -809,6 +812,7 @@ internal sealed class SessionManagerInstance : IDisposable
             State = SessionManagerState.Connected;
             DisconnectedAt = null;
             KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
+            ReleaseWhenIdle = false; // claimed again: no longer awaiting its end (stop rule)
             return true;
         }
     }
@@ -855,7 +859,35 @@ internal sealed class SessionManagerInstance : IDisposable
     /// acknowledged but never run — the client then waited for an sm.complete that could not come.
     /// </summary>
     public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || !ExecQueue.IsIdle
-        || HasRunningJobs;
+        || HasRunningJobs || SpawnsInFlight > 0;
+
+    /// <summary>
+    /// Whether the manager's own shell has work in it: a command executing or queued on the
+    /// runspace, or a running job. The stop rule keeps such a shell unless the caller names it.
+    /// </summary>
+    public bool HasLiveShellWork => IsExecuting || !ExecQueue.IsIdle || HasRunningJobs;
+
+    /// <summary>
+    /// Process spawns admitted and not yet finished (published or failed). A split racing a stop
+    /// is live work the stop's caller could not have named (it has no id yet).
+    /// </summary>
+    public int SpawnsInFlight => Volatile.Read(ref _spawnsInFlight);
+    private int _spawnsInFlight;
+
+    /// <summary>
+    /// Closes admission (as <see cref="StopAsync"/> does first) unless a spawn is in flight, in
+    /// one step under the admission lock, so the stop rule's "nothing unnamed is live" verdict
+    /// cannot be overtaken by a spawn admitted between the verdict and the stop.
+    /// </summary>
+    internal bool TryCloseAdmissionUnlessSpawning()
+    {
+        lock (_processAdmission)
+        {
+            if (_spawnsInFlight > 0) return false;
+            _stopping = true;
+            return true;
+        }
+    }
 
     /// <summary>
     /// Transitions this session manager to a new state.
@@ -952,6 +984,32 @@ internal sealed class SessionManagerInstance : IDisposable
         IReadOnlyDictionary<string, string>? extraEnv = null,
         string? tmuxPane = null,
         bool jobControl = true)
+    {
+        // Counted from admission to the end, under the admission lock, so the stop rule sees it
+        // (TryCloseAdmissionUnlessSpawning) for the whole time the child may come to exist.
+        lock (_processAdmission)
+        {
+            if (_stopping || Volatile.Read(ref _disposed) != 0)
+                throw new InvalidOperationException(StoppingMessage);
+            _spawnsInFlight++;
+        }
+        try
+        {
+            return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl);
+        }
+        finally { lock (_processAdmission) _spawnsInFlight--; }
+    }
+
+    private async Task<ManagedProcess> SpawnProcessAdmittedAsync(
+        string command, string[]? args, int cols, int rows,
+        Action<string, string, int>? onExited,
+        CancellationToken cancellationToken,
+        bool usePty,
+        string? cwdOverride,
+        IReadOnlyDictionary<string, string>? extraEnv,
+        string? tmuxPane,
+        bool jobControl)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -1280,10 +1338,15 @@ internal sealed class SessionManagerInstance : IDisposable
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    internal async Task DeleteProcessTranscriptsAsync(CancellationToken ct)
+    /// <summary>
+    /// Deletes the transcripts of the processes <paramref name="named"/> selects — only what the
+    /// stop's caller named (or all, for <c>allProcesses</c>): an exited <c>/claude</c> chat's
+    /// transcript is core data another surface may still reopen.
+    /// </summary>
+    internal async Task DeleteProcessTranscriptsAsync(Func<string, bool> named, CancellationToken ct)
     {
         foreach (var child in _processes.Values.Concat(_unpublishedProcesses).ToList())
-            await child.DeleteTranscriptAsync(ct);
+            if (named(child.Model.Id)) await child.DeleteTranscriptAsync(ct);
     }
 
     /// <summary>
