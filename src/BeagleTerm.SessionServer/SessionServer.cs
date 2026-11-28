@@ -220,7 +220,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"))));
+            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
@@ -291,7 +291,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"))));
+            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
@@ -593,11 +593,13 @@ public sealed class SessionServer : IAsyncDisposable
         // reason exited PTYs are: a GUI that was disconnected at that moment still learns of the
         // exit when it reattaches. Only the EXITED ones age out — a detached-but-running agent is
         // never swept, because reaping it is precisely the loss this retention exists to prevent.
+        // Aging out retires the live entry to a recovered one; the transcript is never deleted.
         SweepExitedAgentSessions(cutoff);
     }
 
     /// <summary>
-    /// Drops agent chat sessions whose agent exited before <paramref name="cutoff"/>. Each surface
+    /// Retires agent chat sessions whose agent exited before <paramref name="cutoff"/> to recovered
+    /// entries (<see cref="AgentSessionJournal.PruneExited"/>; transcripts are kept). Each surface
     /// is isolated so one throwing handler cannot stop the others from being swept.
     /// </summary>
     internal void SweepExitedAgentSessions(DateTime cutoff)
@@ -613,7 +615,7 @@ public sealed class SessionServer : IAsyncDisposable
         {
             var pruned = prune();
             if (pruned > 0)
-                ServerLog.Log($"Pruned {pruned} exited {kind} session(s) from the agent journal");
+                ServerLog.Log($"Retired {pruned} exited {kind} session(s) from the live agent journal (transcripts kept)");
         }
         catch (Exception ex)
         {

@@ -188,8 +188,7 @@ internal sealed class AgentSessionJournal
     /// live-state notification says the agent is gone. That is the difference between a chat
     /// that comes back read-only and a toast that says "lost". It is not swept by the exited
     /// TTL (that window exists so a client learns of an exit it missed, and ten minutes is not
-    /// long enough for someone to come back after a restart); it goes when the user closes it or
-    /// when the store's retention does.
+    /// long enough for someone to come back after a restart); it goes only when the user closes it.
     /// </para>
     /// </summary>
     /// <param name="timeout">How long the read may take before what it has is used (tests).</param>
@@ -661,8 +660,24 @@ internal sealed class AgentSessionJournal
     }
 
     /// <summary>
-    /// Drops sessions whose agent exited before <paramref name="cutoff"/>. Without this the
-    /// journal would hold every finished conversation for the daemon's lifetime.
+    /// Retires sessions whose agent exited before <paramref name="cutoff"/> from the LIVE journal.
+    /// Returns how many were retired.
+    ///
+    /// <para>
+    /// A retired session is never deleted. With a store, its live entry is replaced by the
+    /// <see cref="AgentSessionEntry.Recovered"/> entry a daemon restart would have read back from
+    /// its transcript (<see cref="AgentSessionEntry.ToRecovered"/>): <c>*.list</c> reports it
+    /// <c>recovered</c>, <c>*.attach</c> replays it and opens the chat read-only, a restart of it
+    /// resumes — exactly as after a restart, without one. The transcript file is not touched.
+    /// This sweep used to delete it about ten minutes after the exit, so an agent that finished
+    /// while the GUI was away lost its conversation: transcripts are core data, and nothing
+    /// deletes one by age. The only delete is the user's close (<see cref="ForgetAsync"/>).
+    /// </para>
+    /// <para>
+    /// Without a store there is no transcript to come back from — the entry was memory-only, as a
+    /// restart would also lose it — so it is dropped as before. A recovered entry is never retired
+    /// again (see <see cref="RecoverFromStore"/>), so a session is retired at most once.
+    /// </para>
     /// </summary>
     public int PruneExited(DateTime cutoff)
     {
@@ -672,21 +687,14 @@ internal sealed class AgentSessionJournal
             // A recovered transcript is not "an exit the client missed"; see RecoverFromStore.
             if (entry.Recovered) continue;
             if (entry.ExitedAt is not { } at || at >= cutoff) continue;
-            try
+            lock (_entries)
             {
-                lock (_entries)
-                {
-                    if (!_entries.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, entry)) continue;
-                    if (_reservedCreates.ContainsKey(sessionId)) continue;
-                    _store?.Delete(_kind, sessionId);
-                    if (_entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry)))
-                        pruned++;
-                }
-            }
-            catch (InvalidOperationException ex)
-            {
-                // Keep the entry so the next sweep can retry; one full queue must not stop it.
-                ServerLog.Log($"Transcript prune deferred: {ex.GetType().Name}: {ex.Message}");
+                if (!_entries.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, entry)) continue;
+                if (_reservedCreates.ContainsKey(sessionId)) continue;
+                var retired = _store is null
+                    ? _entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry))
+                    : _entries.TryUpdate(sessionId, entry.ToRecovered(), entry);
+                if (retired) pruned++;
             }
         }
         return pruned;
@@ -765,6 +773,35 @@ internal sealed class AgentSessionEntry
         entry.DetachedAt = transcript.LastWriteUtc;
         entry.ExitedAt = transcript.LastWriteUtc;
         return entry;
+    }
+
+    /// <summary>
+    /// The entry a restart would rebuild from this session's transcript: <see cref="Recovered"/>,
+    /// exited, holding the same lines and the provider's id for a resume. What the exited sweep
+    /// leaves in place of a live entry, so a sweep and a restart are indistinguishable to
+    /// <c>*.list</c> and <c>*.attach</c>. The holder, if any, keeps holding it: a recovered entry
+    /// is attachable, and a window looking at the chat must not lose it to a timer.
+    /// </summary>
+    public AgentSessionEntry ToRecovered()
+    {
+        lock (_lock)
+        {
+            var recovered = new AgentSessionEntry(SessionId, Command, Cwd)
+            {
+                Created = Created,
+                Recovered = true,
+                // The transcript header names this daemon, and a restart would report it.
+                RecoveredFromDaemonInstanceId = SessionServer.InstanceId,
+                AgentSessionId = AgentSessionId,
+            };
+            foreach (var (_, json, _) in _transcript) recovered.Append(json);
+            recovered._dropped += _dropped;
+            recovered.LastActivity = LastActivity;
+            recovered.OwnerClientId = OwnerClientId;
+            recovered.DetachedAt = DetachedAt;
+            recovered.ExitedAt = ExitedAt;
+            return recovered;
+        }
     }
 
     /// <summary>The attached client, or null when detached. Ownership, never lifetime.</summary>

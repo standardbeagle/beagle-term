@@ -214,6 +214,50 @@ public sealed class DaemonDesktopLiveTests
         Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.moveProcess");
     }
 
+    /// <summary>
+    /// A cross-host move carries the session work the process runs (an inline PTY, a claude chat)
+    /// to the new owner — recorded there BEFORE it is forgotten on the old one — and leaves the
+    /// old desktop's bindings (a widget panel) alone. Left behind, a shutdown of the old desktop
+    /// stopped work that was now on screen on the other host's desktop. Both the explicit move and
+    /// the frontend's re-add (desktop:addProcess onto the other host) take this path.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMoveBetweenOwners_CarriesTheProcessesSessionAttachments(bool viaReAdd)
+    {
+        var (backend, local, remote, _) = Make();
+        var here = Desktop("here", "p1", "proc-1").TrimEnd('}') + """
+            ,"attachments":[
+              {"id":"pty-1","kind":"pty","ownerProcessId":"p1","command":"vim"},
+              {"id":"claude-1","kind":"claude","ownerProcessId":"p1","command":"claude","payload":"{\"launchCwd\":\"/w\"}"},
+              {"id":"widget-1","kind":"widget","ownerProcessId":"p1"},
+              {"id":"other-1","kind":"pty","ownerProcessId":"p9","command":"top"}]}
+            """;
+        local.DesktopsJson = $"[{here}]";
+        remote.DesktopsJson = $"[{Desktop("there", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        if (viaReAdd)
+            await backend.AddProcessAsync("there", new BeagleTerm.Store.DesktopProcess
+            {
+                Id = "p1", DesktopId = "there", Name = "shell", Type = "pty", DaemonProcessId = "proc-1",
+            });
+        else
+            await backend.MoveProcessAsync("p1", "there");
+
+        var recorded = remote.Calls.Where(c => c.Method == "desktop.recordAttachment").Select(c => c.Args).ToList();
+        Assert.Equal(new[] { "pty-1", "claude-1" }, recorded.Select(a => a.GetProperty("id").GetString()));
+        Assert.All(recorded, a => Assert.Equal("there", a.GetProperty("desktopId").GetString()));
+        Assert.Equal("/w", recorded[1].GetProperty("payload").GetProperty("launchCwd").GetString());
+
+        var forgotten = local.Calls.Where(c => c.Method == "desktop.forgetAttachment")
+            .Select(c => c.Args.GetProperty("id").GetString()).ToList();
+        Assert.Equal(new[] { "pty-1", "claude-1" }, forgotten);
+        Assert.Contains(local.Calls, c => c.Method == "desktop.removeProcess");
+    }
+
     [Fact]
     public async Task AMoveWithinOneOwner_IsOneMoveProcessCall()
     {

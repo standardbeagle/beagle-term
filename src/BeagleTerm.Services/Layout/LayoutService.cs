@@ -50,9 +50,12 @@ public sealed class LayoutService
     // (`desktop:reattached`). A debounced editor-draft persist paid for that snapshot on every
     // keystroke pause.
 
-    public LayoutService(SessionStore store)
+    private readonly Action<string>? _log;
+
+    public LayoutService(SessionStore store, Action<string>? log = null)
     {
         _store = store;
+        _log = log;
         Load();
     }
 
@@ -473,11 +476,124 @@ public sealed class LayoutService
             if (stored.IsForeground || target.ForegroundProcessId is null)
                 target.ForegroundProcessId = stored.Id;
 
-            if (movedFromOtherDesktop)
-                PersistLocked();
+            // A re-add onto another desktop is how the frontend moves a process: what the process
+            // runs inline goes with it, in the same transaction (see CarryOwnedSessionsLocked).
+            var carried = CarryOwnedSessionsLocked(process.Id, target);
+
+            if (movedFromOtherDesktop || carried.Count > 0)
+            {
+                try
+                {
+                    PersistLocked(attachmentWrites: carried);
+                }
+                catch
+                {
+                    UncarryLocked(carried, target);
+                    throw;
+                }
+            }
             else
                 PersistLocked(desktopId);
         }
+    }
+
+    /// <summary>
+    /// Moves every SESSION attachment <paramref name="processId"/> owns onto <paramref name="target"/>
+    /// in memory, and answers what moved (with the desktop each came from) so the caller can write
+    /// them in its persist transaction or put them back.
+    ///
+    /// <para>
+    /// A session attachment — an inline PTY, an <c>acp</c>/<c>copilot</c>/<c>claude</c> chat — is
+    /// work running INSIDE its owner process's tab. Left behind on the old desktop after a move, it
+    /// was still that desktop's to stop: shutting the old desktop down killed a claude block that
+    /// was now on screen somewhere else. Bindings (widget, editor, viewer, task, browser, panes) are
+    /// the desktop's own furniture and stay: an editor's id even names its desktop.
+    /// </para>
+    /// </summary>
+    private List<(DesktopAttachment Moved, string FromDesktopId)> CarryOwnedSessionsLocked(
+        string processId, DesktopEntry target)
+    {
+        var carried = new List<(DesktopAttachment, string)>();
+        foreach (var d in _desktops)
+        {
+            if (d.Id == target.Id) continue;
+            foreach (var a in d.Attachments.Values
+                         .Where(a => a.OwnerProcessId == processId && DesktopAttachmentKinds.IsSession(a.Kind))
+                         .ToList())
+            {
+                d.Attachments.Remove(a.AttachmentId);
+                var moved = a with { DesktopId = target.Id };
+                target.Attachments[a.AttachmentId] = moved;
+                carried.Add((moved, d.Id));
+            }
+        }
+        return carried;
+    }
+
+    /// <summary>Undoes <see cref="CarryOwnedSessionsLocked"/> after a persist that did not commit.</summary>
+    private void UncarryLocked(List<(DesktopAttachment Moved, string FromDesktopId)> carried, DesktopEntry target)
+    {
+        foreach (var (moved, fromId) in carried)
+        {
+            target.Attachments.Remove(moved.AttachmentId);
+            if (_desktops.FirstOrDefault(d => d.Id == fromId) is { } from)
+                from.Attachments[moved.AttachmentId] = moved with { DesktopId = fromId };
+        }
+    }
+
+    /// <summary>
+    /// The desktop that records <paramref name="processId"/> as one of its processes, or null.
+    /// </summary>
+    private DesktopEntry? OwnerDesktopLocked(string? processId) =>
+        string.IsNullOrEmpty(processId) ? null : _desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
+
+    /// <summary>
+    /// Repair at load: a session attachment whose owner process is recorded on ANOTHER desktop was
+    /// stranded there (by a move made before moves carried attachments, or a writer that did not
+    /// know of the move), and a shutdown of the desktop it no longer belongs to would stop it — and
+    /// deleting that desktop would cascade its row away. It is moved to its owner's desktop, written
+    /// through, and logged. Runs on every load because every read and mutation loads first, so no
+    /// snapshot ever shows the misfiled row; it costs one pass and writes only when it finds one.
+    ///
+    /// <para>
+    /// Conservative: a row with no owner, or whose owner is on no desktop here (removed, or living
+    /// on another host), is left exactly where it is — restore's adoption owns those. A failed write
+    /// is logged and leaves the rows as stored; the next load tries again.
+    /// </para>
+    /// </summary>
+    private void RepairStrandedAttachmentsLocked()
+    {
+        List<(DesktopAttachment Moved, string FromDesktopId)>? repaired = null;
+        foreach (var d in _desktops)
+        {
+            foreach (var a in d.Attachments.Values.ToList())
+            {
+                if (!DesktopAttachmentKinds.IsSession(a.Kind)) continue;
+                var owner = OwnerDesktopLocked(a.OwnerProcessId);
+                if (owner is null || owner.Id == d.Id) continue;
+                d.Attachments.Remove(a.AttachmentId);
+                var moved = a with { DesktopId = owner.Id };
+                owner.Attachments[a.AttachmentId] = moved;
+                (repaired ??= []).Add((moved, d.Id));
+            }
+        }
+        if (repaired is null) return;
+        try
+        {
+            _store.InTransaction(() =>
+            {
+                foreach (var (moved, _) in repaired) _store.UpsertDesktopAttachment(moved);
+            });
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[LayoutService] stranded attachment repair failed: {ex.GetType().Name}");
+            return;
+        }
+        foreach (var (moved, fromId) in repaired)
+            _log?.Invoke($"[LayoutService] moved stranded {moved.Kind} attachment {moved.AttachmentId} "
+                + $"from desktop {fromId} to desktop {moved.DesktopId}, where its owner process "
+                + $"{moved.OwnerProcessId} is");
     }
 
     /// <summary>
@@ -533,7 +649,21 @@ public sealed class LayoutService
             }
             if (d is null) return;
 
-            d.Attachments.TryGetValue(attachmentId, out var prior);
+            // A session lives where its owner process is. A re-record naming the desktop the process
+            // was moved away from (a chat rebinding with the desktop id it was born under) would
+            // otherwise strand it there again, for a shutdown of that desktop to stop.
+            var kindOrDefault = string.IsNullOrEmpty(kind) ? DesktopAttachmentKinds.Pty : kind;
+            if (DesktopAttachmentKinds.IsSession(kindOrDefault)
+                && OwnerDesktopLocked(ownerProcessId) is { } ownerDesktop && ownerDesktop.Id != d.Id)
+            {
+                d = ownerDesktop;
+                desktopId = ownerDesktop.Id;
+            }
+
+            // Wherever it was recorded before, it is on exactly one desktop now.
+            DesktopAttachment? prior = null;
+            foreach (var other in _desktops)
+                if (other.Attachments.Remove(attachmentId, out var found)) prior ??= found;
 
             var attachment = new DesktopAttachment
             {
@@ -543,7 +673,7 @@ public sealed class LayoutService
                 Command = command,
                 SourceKind = sourceKind,
                 SourceUri = sourceUri,
-                Kind = string.IsNullOrEmpty(kind) ? DesktopAttachmentKinds.Pty : kind,
+                Kind = kindOrDefault,
                 // Never downgrade a known owner to null on a re-record: a later update that omits
                 // it would otherwise erase the evidence restore needs.
                 DaemonInstanceId = daemonInstanceId ?? prior?.DaemonInstanceId,
@@ -633,12 +763,14 @@ public sealed class LayoutService
                 source.ForegroundProcessId = source.Processes.Count > 0 ? source.Processes[0].Id : null;
             target.Processes.Add(moving with { DesktopId = target.Id, IsForeground = false });
             target.ForegroundProcessId ??= moving.Id;
+            var carried = CarryOwnedSessionsLocked(processId, target);
             try
             {
-                PersistLocked();
+                PersistLocked(attachmentWrites: carried);
             }
             catch
             {
+                UncarryLocked(carried, target);
                 RestoreLocked(before);
                 throw;
             }
@@ -814,6 +946,8 @@ public sealed class LayoutService
                 if (d.IsActive) storedActive = d.Id;
             }
 
+            RepairStrandedAttachmentsLocked();
+
             _activeDesktopId = ResolveActiveAfterLoad(remembered, storedActive);
             // Agreeing with the store means there is nothing to write back for it; anything else
             // is a choice this process made, which PersistLocked will record.
@@ -959,7 +1093,12 @@ public sealed class LayoutService
     /// race but cannot escape it.
     /// </para>
     /// </param>
-    private void PersistLocked(string? mutatedDesktopId = null)
+    /// <param name="attachmentWrites">
+    /// Attachment rows a move carried to another desktop, written in the same transaction as the
+    /// process rows so a process and the work it runs never land on different desktops.
+    /// </param>
+    private void PersistLocked(string? mutatedDesktopId = null,
+        IReadOnlyList<(DesktopAttachment Moved, string FromDesktopId)>? attachmentWrites = null)
     {
         var activeChanged = _activeDesktopId != _persistedActiveDesktopId;
 
@@ -1017,6 +1156,10 @@ public sealed class LayoutService
 
             foreach (var desktopId in _removedDesktopIds)
                 _store.DeleteDesktop(desktopId);
+
+            if (attachmentWrites is not null)
+                foreach (var (moved, _) in attachmentWrites)
+                    _store.UpsertDesktopAttachment(moved);
         });
 
         foreach (var (entry, isActive) in writtenActive)

@@ -53,7 +53,7 @@ internal sealed class ServiceContainer : IDisposable
         ConnectionProfileService = new ConnectionProfileService(SessionStore);
         ViewFileServer = new();
         MediaServer = new MediaServer(ViewFileServer, SessionContextManager);
-        LayoutService = new LayoutService(SessionStore);
+        LayoutService = new LayoutService(SessionStore, msg => DiagnosticLog.Log(msg));
     }
 
     public BackgroundProcessManager BackgroundManager { get; }

@@ -435,8 +435,11 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
             Assert.Throws<InvalidOperationException>(() => journal.Register("new", "client", "agent", null));
             Assert.False(journal.TryGet("new", out _));
             journal.MarkExited("s");
-            Assert.Equal(0, journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
-            Assert.True(journal.TryGet("s", out _));
+            // The sweep no longer touches the store (it used to queue a delete, which this full
+            // queue refused): it retires the live entry to a recovered one and keeps the file.
+            Assert.Equal(1, journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
+            Assert.True(journal.TryGet("s", out var swept));
+            Assert.True(swept.Recovered);
             Assert.Throws<InvalidOperationException>(() => store.LoadAll("acp"));
         }
         finally { release.Set(); }

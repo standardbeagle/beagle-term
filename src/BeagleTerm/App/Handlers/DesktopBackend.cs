@@ -328,9 +328,45 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public async Task AddProcessAsync(string desktopId, DesktopProcess p)
     {
         var host = OwnerOfDesktop(desktopId);
+        // A re-add onto another host's desktop is a move (the frontend moves a process this way):
+        // the old owner's row, and the work the process runs there, must not stay behind for a
+        // shutdown of the old desktop to stop. Same-host moves are the daemon's to carry.
+        var knownFrom = _processHost.TryGetValue(p.Id, out var fh);
         await CallAsync(host, "desktop.addProcess", new { desktopId, process = p }).ConfigureAwait(false);
+        if (knownFrom && fh != host)
+            await LeaveHostAsync(fh, host, p.Id, desktopId).ConfigureAwait(false);
         _processHost[p.Id] = host;
         _processDesktop[p.Id] = desktopId;
+    }
+
+    /// <summary>
+    /// The second half of a cross-host move, after the process was added on <paramref name="to"/>:
+    /// the session attachments it owns on <paramref name="from"/> (inline PTYs, agent chats) are
+    /// recorded on the new desktop FIRST and only then forgotten on the old owner, and the process
+    /// row is removed there. A failure between the writes leaves a row on both hosts, never on
+    /// neither. Each daemon carries same-host moves itself (<c>LayoutService.MoveProcess</c>); two
+    /// daemons cannot share a transaction, so this ordering is the cross-host equivalent.
+    /// </summary>
+    private async Task LeaveHostAsync(string? from, string? to, string processId, string toDesktopId)
+    {
+        var owned = (await ListAsync(from).ConfigureAwait(false))
+            .SelectMany(d => d.Attachments ?? [])
+            .Where(a => a.OwnerProcessId == processId && DesktopAttachmentKinds.IsSession(a.Kind))
+            .ToList();
+        foreach (var a in owned)
+        {
+            object? body = a.Payload is null ? null : JsonDocument.Parse(a.Payload).RootElement.Clone();
+            await CallAsync(to, "desktop.recordAttachment", new
+            {
+                desktopId = toDesktopId, id = a.Id, kind = a.Kind, command = a.Command, ownerProcessId = a.OwnerProcessId,
+                sourceKind = a.SourceKind, sourceUri = a.SourceUri, daemonInstanceId = a.DaemonInstanceId, payload = body,
+            }).ConfigureAwait(false);
+            _attachmentHost[a.Id] = to;
+            _attachmentDesktop[a.Id] = toDesktopId;
+        }
+        await CallAsync(from, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
+        foreach (var a in owned)
+            await CallAsync(from, "desktop.forgetAttachment", new { id = a.Id }).ConfigureAwait(false);
     }
 
     public async Task RemoveProcessAsync(string processId)
@@ -386,7 +422,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             var row = await FindProcessAsync(from, processId).ConfigureAwait(false)
                 ?? throw new DesktopHostException("That host refused the request");
             await CallAsync(to, "desktop.addProcess", new { desktopId = toDesktopId, process = AsProcess(row) }).ConfigureAwait(false);
-            await CallAsync(from, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
+            await LeaveHostAsync(from, to, processId, toDesktopId).ConfigureAwait(false);
             if (row.Placement is { } placement)
                 await CallAsync(to, "desktop.setPlacement", new
                 {
