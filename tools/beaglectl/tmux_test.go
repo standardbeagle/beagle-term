@@ -54,7 +54,7 @@ func (f *fakeDaemon) Call(method string, params any) (json.RawMessage, error) {
 	case "pane.list":
 		target, _ := p["target"].(string)
 		focus := ""
-		known := strings.HasPrefix(target, "@")
+		known := strings.HasPrefix(target, "@") || strings.HasPrefix(target, "~") || target == "fleet" || target == "%5"
 		for _, row := range f.panes {
 			if row.PaneID == target {
 				focus, known = row.PaneID, true
@@ -74,6 +74,15 @@ func (f *fakeDaemon) Call(method string, params any) (json.RawMessage, error) {
 			f.panes = append(f.panes, paneRow{PaneID: "%3", Index: len(f.panes), ProcessID: "p3", Command: "cat"})
 			result = map[string]any{"paneId": "%3", "windowId": "@1", "processId": "p3"}
 		}
+	case "pane.newWindow":
+		result = map[string]any{"paneId": "%5", "windowId": "@5", "processId": "p5", "desktopId": "desk-5"}
+	case "pane.break":
+		result = map[string]any{"paneId": "%2", "windowId": "@2", "desktopId": "desk-2"}
+	case "pane.windows":
+		result = map[string]any{"windows": []map[string]any{
+			{"windowId": "@1", "index": 0, "name": "Main", "panes": 2, "activePaneId": "%1", "current": true},
+			{"windowId": "@5", "index": 1, "name": "fleet", "panes": 6, "activePaneId": "%5", "current": false},
+		}}
 	case "process.input":
 		if f.holder != "" && p["force"] != f.holder {
 			return nil, &RPCError{Code: -32602, Message: "Refused", Data: json.RawMessage(`{"holderClientId":"` + f.holder + `"}`)}
@@ -349,7 +358,8 @@ func TestSplitWindowWithoutPrintIsQuietAndTakesStartDir(t *testing.T) {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 	split := d.last("pane.split")
-	if split["cwd"] != "/repo" || split["target"] != "%1" {
+	// No -t: the session's current pane, as the daemon sees it from ours.
+	if split["cwd"] != "/repo" || split["target"] != "~%1" {
 		t.Errorf("split params %v", split)
 	}
 	if argv, _ := split["argv"].([]any); len(argv) != 2 {
@@ -511,11 +521,11 @@ func TestSelectPaneTitleAndShowOptions(t *testing.T) {
 	if p := d.last("pane.setTitle"); p["target"] != "%2" || p["title"] != "tester" {
 		t.Errorf("setTitle %v", p)
 	}
-	// Focus without a title is the window's business: nothing asked.
+	// Focus is relayed to the window, which moves the keyboard there.
 	q := newFakeDaemon()
 	runTmux(t, q, "select-pane", "-t", "%2")
-	if len(q.calls) != 0 {
-		t.Errorf("calls %v", q.methods())
+	if p := q.last("pane.layout"); p["target"] != "%2" || p["op"] != "focus" {
+		t.Errorf("focus %v (calls %v)", p, q.methods())
 	}
 	code, _, out, _ := runTmux(t, d, "show-options", "-Av", "-t", "%2", "default-shell")
 	if code != 0 || out != "/bin/bash\n" {
@@ -531,8 +541,7 @@ func TestCosmeticsAreNoOps(t *testing.T) {
 	d := newFakeDaemon()
 	for _, args := range [][]string{
 		{"set-option", "-p", "-t", "%2", "remain-on-exit", "failed"},
-		{"select-layout", "-t", "@1", "main-vertical"},
-		{"resize-pane", "-t", "%2", "-x", "30%"},
+		{"select-layout", "-t", "@1"},
 		{"has-session"},
 		{"set", "-w", "pane-border-status", "top"},
 	} {
@@ -556,5 +565,212 @@ func TestDaemonUnreachable(t *testing.T) {
 	}
 	if code, _ := r.run([]string{"list-panes"}); code == 0 || !strings.Contains(e.String(), "no session server") {
 		t.Fatalf("code=%d err=%q", code, e.String())
+	}
+}
+
+// ---- layout and windows (tmux_layout.go) --------------------------------------------------------
+
+func TestSplitWindowPlacement(t *testing.T) {
+	cases := []struct {
+		args []string
+		want map[string]any
+	}{
+		{[]string{"split-window", "-t", "%1"}, map[string]any{"dir": "v"}},
+		{[]string{"split-window", "-h", "-t", "%1", "-p", "30"}, map[string]any{"dir": "h", "percent": float64(30)}},
+		{[]string{"split-window", "-v", "-b", "-f", "-t", "%1", "-l", "25%"}, map[string]any{"dir": "v", "before": true, "full": true, "percent": float64(25)}},
+		// -l in cells is a share of the target: 30 of %1's 120 columns.
+		{[]string{"split-window", "-h", "-t", "%1", "-l", "30"}, map[string]any{"dir": "h", "percent": float64(25)}},
+		{[]string{"split-window", "-d", "-t", "%1"}, map[string]any{"detached": true}},
+	}
+	for _, c := range cases {
+		d := newFakeDaemon()
+		if code, _, _, errOut := runTmux(t, d, c.args...); code != 0 {
+			t.Fatalf("%v: code=%d err=%q", c.args, code, errOut)
+		}
+		got := d.last("pane.split")
+		for k, v := range c.want {
+			if got[k] != v {
+				t.Errorf("%v: %s=%v want %v (%v)", c.args, k, got[k], v, got)
+			}
+		}
+	}
+	for _, bad := range [][]string{
+		{"split-window", "-p", "150"}, {"split-window", "-l", "x"}, {"split-window", "-I"},
+	} {
+		d := newFakeDaemon()
+		if code, _, _, errOut := runTmux(t, d, bad...); code == 0 || errOut == "" {
+			t.Errorf("%v: code=%d err=%q", bad, code, errOut)
+		}
+		if d.last("pane.split") != nil {
+			t.Errorf("%v: split anyway", bad)
+		}
+	}
+}
+
+func TestTheFleetScript(t *testing.T) {
+	// new-window -n fleet htop; split-window -t fleet …; select-pane -T web; select-layout -t fleet tiled
+	d := newFakeDaemon()
+	code, _, _, errOut := runTmux(t, d, "new-window", "-n", "fleet", "htop", ";",
+		"split-window", "-t", "fleet", "ssh -tt web htop", ";", "select-pane", "-T", "web", ";",
+		"select-layout", "-t", "fleet", "tiled")
+	if code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	nw := d.last("pane.newWindow")
+	if nw["name"] != "fleet" || nw["target"] != "~%1" || nw["detached"] != false {
+		t.Errorf("newWindow %v", nw)
+	}
+	if argv, _ := nw["argv"].([]any); len(argv) != 1 || argv[0] != "htop" {
+		t.Errorf("argv %v", nw["argv"])
+	}
+	if p := d.last("pane.split"); p["target"] != "fleet" {
+		t.Errorf("split %v", p)
+	}
+	// The title lands on the pane the split opened, not on the caller.
+	if p := d.last("pane.setTitle"); p["target"] != "%3" || p["title"] != "web" {
+		t.Errorf("setTitle %v", p)
+	}
+	if p := d.last("pane.layout"); p["target"] != "fleet" || p["op"] != "select-layout" || p["layout"] != "tiled" {
+		t.Errorf("layout %v", p)
+	}
+}
+
+func TestSelectPaneWithNoTargetInANewInvocation_AsksForTheCurrentPane(t *testing.T) {
+	d := newFakeDaemon()
+	runTmux(t, d, "select-pane", "-T", "db")
+	if p := d.last("pane.setTitle"); p["target"] != "~%1" {
+		t.Errorf("setTitle %v", p)
+	}
+	if d.last("pane.layout") != nil {
+		t.Errorf("a title alone moved focus: %v", d.methods())
+	}
+}
+
+func TestNewSessionDetached_IsANewWindow_AndAttachedIsTheRealTmux(t *testing.T) {
+	d := newFakeDaemon()
+	code, pass, out, _ := runTmux(t, d, "new-session", "-d", "-s", "work", "-P", "-F", "#{pane_id}")
+	if code != 0 || pass {
+		t.Fatalf("code=%d passthrough=%v", code, pass)
+	}
+	if p := d.last("pane.newWindow"); p["name"] != "work" || p["detached"] != true {
+		t.Errorf("newWindow %v", p)
+	}
+	// -P reads the format from the new pane.
+	if out == "" || d.last("pane.list")["target"] != "%5" {
+		t.Errorf("out=%q list=%v", out, d.last("pane.list"))
+	}
+	if _, pass, _, _ := runTmux(t, newFakeDaemon(), "new-session", "-s", "x"); !pass {
+		t.Errorf("attached new-session should go to the real tmux")
+	}
+}
+
+func TestLayoutCommands(t *testing.T) {
+	cases := []struct {
+		args []string
+		want map[string]any
+	}{
+		{[]string{"select-layout", "-t", "@1", "even-h"}, map[string]any{"op": "select-layout", "layout": "even-horizontal", "target": "@1"}},
+		{[]string{"select-layout", "main-v"}, map[string]any{"op": "select-layout", "layout": "main-vertical", "target": "~%1"}},
+		{[]string{"select-pane", "-L"}, map[string]any{"op": "select-dir", "direction": "L"}},
+		{[]string{"select-pane", "-t", "%2", "-D"}, map[string]any{"op": "select-dir", "direction": "D", "target": "%2"}},
+		{[]string{"resize-pane", "-Z", "-t", "%2"}, map[string]any{"op": "zoom", "target": "%2"}},
+		{[]string{"resize-pane", "-t", "%2", "-x", "30%"}, map[string]any{"op": "resize-to", "axis": "x", "percent": float64(30)}},
+		{[]string{"resize-pane", "-t", "%2", "-y", "12"}, map[string]any{"op": "resize-to", "axis": "y", "cells": float64(12)}},
+		{[]string{"resize-pane", "-t", "%2", "-R", "5"}, map[string]any{"op": "resize", "direction": "R", "cells": float64(5)}},
+		{[]string{"resize-pane", "-U"}, map[string]any{"op": "resize", "direction": "U", "cells": float64(1)}},
+		{[]string{"swap-pane", "-s", "%1", "-t", "%2"}, map[string]any{"op": "swap", "target": "%1", "other": "%2"}},
+		{[]string{"swap-pane", "-D", "-t", "%1"}, map[string]any{"op": "swap", "target": "%1", "other": "%2"}},
+		{[]string{"swap-pane", "-U", "-t", "%1"}, map[string]any{"op": "swap", "target": "%1", "other": "%2"}},
+	}
+	for _, c := range cases {
+		d := newFakeDaemon()
+		if code, _, _, errOut := runTmux(t, d, c.args...); code != 0 {
+			t.Fatalf("%v: code=%d err=%q", c.args, code, errOut)
+		}
+		got := d.last("pane.layout")
+		for k, v := range c.want {
+			if got[k] != v {
+				t.Errorf("%v: %s=%v want %v (%v)", c.args, k, got[k], v, got)
+			}
+		}
+	}
+}
+
+func TestLayoutCommandsTmuxWouldRefuse(t *testing.T) {
+	for args, want := range map[string]string{
+		"select-layout spiral":        "invalid layout: spiral",
+		"select-layout main":          "ambiguous layout: main",
+		"select-layout -E":            "select-layout -E: not supported by BeagleTerm's tmux",
+		"select-pane -m":              "select-pane -m: not supported by BeagleTerm's tmux",
+		"resize-pane -M":              "resize-pane -M: not supported by BeagleTerm's tmux",
+		"resize-pane -x wide":         "width is invalid: wide",
+		"resize-pane -L x":            "adjustment is invalid: x",
+		"swap-pane -t %1":             "swap-pane: no source pane (give -s, -D or -U)",
+		"join-pane -t %1":             "join-pane: no source pane (give -s; BeagleTerm's tmux has no marked pane)",
+		"break-pane -a":               "break-pane -a: not supported by BeagleTerm's tmux",
+		"rename-window":               "rename-window: a name is required",
+		"select-layout bb62,159x48,0": "invalid layout: bb62,159x48,0 (BeagleTerm's tmux takes the preset layouts, not a layout string)",
+	} {
+		d := newFakeDaemon()
+		code, _, _, errOut := runTmux(t, d, strings.Fields(args)...)
+		if code == 0 || strings.TrimSpace(errOut) != want {
+			t.Errorf("%s: code=%d err=%q want %q", args, code, errOut, want)
+		}
+		if d.last("pane.layout") != nil || d.last("pane.join") != nil || d.last("pane.break") != nil {
+			t.Errorf("%s: relayed anyway: %v", args, d.methods())
+		}
+	}
+}
+
+func TestBreakAndJoinPane(t *testing.T) {
+	d := newFakeDaemon()
+	code, _, out, errOut := runTmux(t, d, "break-pane", "-d", "-s", "%2", "-n", "solo", "-P", "-F", "#{pane_id}")
+	if code != 0 || out != "%2\n" {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	if p := d.last("pane.break"); p["target"] != "%2" || p["name"] != "solo" || p["detached"] != true {
+		t.Errorf("break %v", p)
+	}
+	d.fail["pane.break"] = &RPCError{Code: -32602, Message: "can't break with only one pane", Data: json.RawMessage(`{"reason":"one-pane"}`)}
+	if code, _, _, errOut := runTmux(t, d, "break-pane", "-t", "%1"); code == 0 || strings.TrimSpace(errOut) != "can't break with only one pane" {
+		t.Errorf("code=%d err=%q", code, errOut)
+	}
+
+	d = newFakeDaemon()
+	if code, _, _, errOut := runTmux(t, d, "join-pane", "-h", "-s", "%2", "-t", "%1", "-l", "40%"); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	if p := d.last("pane.join"); p["source"] != "%2" || p["target"] != "%1" || p["dir"] != "h" || p["percent"] != float64(40) {
+		t.Errorf("join %v", p)
+	}
+	if code, _, _, _ := runTmux(t, newFakeDaemon(), "move-pane", "-s", "%2"); code != 0 {
+		t.Errorf("move-pane code=%d", code)
+	}
+}
+
+func TestListWindowsAndWindowNames(t *testing.T) {
+	d := newFakeDaemon()
+	code, _, out, _ := runTmux(t, d, "list-windows")
+	want := "1: Main* (2 panes) @1\n5: fleet (6 panes) @5\n"
+	if code != 0 || out != want {
+		t.Errorf("code=%d out=%q want %q", code, out, want)
+	}
+	_, _, out, _ = runTmux(t, d, "list-windows", "-F", "#{window_name}:#{pane_id}:#{window_active}")
+	if out != "Main:%1:1\nfleet:%5:0\n" {
+		t.Errorf("out=%q", out)
+	}
+	// A window answers to its name as a target.
+	r := &tmuxRun{conn: d, env: func(string) string { return "%1" }}
+	if got, err := r.paneTarget("fleet"); err != nil || got != "fleet" {
+		t.Errorf("paneTarget(fleet) = %q, %v", got, err)
+	}
+	if got, err := r.paneTarget("beagle:fleet"); err != nil || got != "fleet" {
+		t.Errorf("paneTarget(beagle:fleet) = %q, %v", got, err)
+	}
+	if code, _, _, _ := runTmux(t, d, "rename-window", "-t", "%1", "work"); code != 0 {
+		t.Errorf("rename code=%d", code)
+	}
+	if p := d.last("pane.renameWindow"); p["target"] != "%1" || p["name"] != "work" {
+		t.Errorf("rename %v", p)
 	}
 }

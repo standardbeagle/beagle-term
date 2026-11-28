@@ -69,11 +69,15 @@ export function createDesktopCore(ctx: DesktopContext) {
    * @param host Connection URI of the host whose daemon should own the desktop; omitted = this
    * computer's. The backend remembers the owner, so no later command names it.
    */
-  function createDesktop(name?: string, host?: string): string {
+  function createDesktop(name?: string, host?: string, opts: { id?: string; activate?: boolean } = {}): string {
+    // A desktop a host made itself (tmux new-window) arrives with the host's id; it is already a tab
+    // when a second notification for it arrives.
+    if (opts.id && ctx.getDesktops().some((d) => d.id === opts.id)) return opts.id;
     const desktop = makeDesktop(name ?? nextDesktopName(ctx.getDesktops()));
+    if (opts.id) desktop.id = opts.id;
     flushSync(() => {
       ctx.setDesktops([...ctx.getDesktops(), desktop]);
-      ctx.setActiveDesktopId(desktop.id);
+      if (opts.activate !== false) ctx.setActiveDesktopId(desktop.id);
     });
     sendLayoutCommand('desktop:create', host
       ? { id: desktop.id, name: desktop.name, host }

@@ -14,6 +14,11 @@
  * good, a replayed record never takes one, and a lost context falls back to the DOM renderer
  * rather than leaving a blank terminal.
  *
+ * On top of that the page keeps a BUDGET (`MAX_GPU_CONTEXTS`, below Chromium's limit): a desktop
+ * tiled with a dozen live panes, plus a docked panel or two, must not be the thing that makes
+ * Chromium drop the oldest context. A terminal that finds the budget spent draws with the DOM
+ * renderer and waits; the first context handed back goes to the longest waiter.
+ *
  * Kept free of `@xterm/*` imports so it can be unit-tested (AGENTS.md: no unit test may import
  * the emulator).
  */
@@ -44,6 +49,53 @@ export interface GpuRenderer {
 export const MAX_CONTEXT_LOSSES = 2;
 
 /**
+ * WebGL contexts the page's terminals may hold at once. Chromium keeps ~16 page-wide and silently
+ * drops the oldest past that; the margin is for everything else on the page that draws with WebGL.
+ */
+export const MAX_GPU_CONTEXTS = 12;
+
+/** A page-wide count of held contexts, with a queue of terminals waiting for one. */
+export interface GpuBudget {
+  /** Take a context if one is free. */
+  tryTake(): boolean;
+  /** Hand one back; the longest waiter (if any) is called to take it. */
+  give(): void;
+  /** Be called when a context frees up. Returns the cancel. */
+  wait(retry: () => void): () => void;
+  readonly held: number;
+}
+
+export function createGpuBudget(limit: number = MAX_GPU_CONTEXTS): GpuBudget {
+  let held = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    tryTake() {
+      if (held >= limit) return false;
+      held++;
+      return true;
+    },
+    give() {
+      if (held > 0) held--;
+      const next = waiters.shift();
+      if (next) next();
+    },
+    wait(retry) {
+      if (!waiters.includes(retry)) waiters.push(retry);
+      return () => {
+        const i = waiters.indexOf(retry);
+        if (i >= 0) waiters.splice(i, 1);
+      };
+    },
+    get held() {
+      return held;
+    }
+  };
+}
+
+/** The page's budget, shared by every terminal. */
+export const pageGpuBudget: GpuBudget = createGpuBudget();
+
+/**
  * Under automation in a dev build, terminals keep the DOM renderer: the E2E suite reads terminal
  * text out of the DOM (`toContainText` on `.xterm`), which a canvas does not have. A spec that is
  * about the GPU renderer opts back in with `window.__beagleGpuTerminals = true`. Production never
@@ -63,13 +115,18 @@ export function attachGpuRenderer<A extends GpuAddon>(
   // A is the addon's own type (inferred from `create`), so xterm's `loadAddon(ITerminalAddon)` fits.
   terminal: { loadAddon(addon: NoInfer<A>): void },
   create: (() => A) | undefined,
-  allowed: boolean = gpuRendererAllowed()
+  allowed: boolean = gpuRendererAllowed(),
+  budget: GpuBudget = pageGpuBudget
 ): GpuRenderer {
   let addon: A | undefined;
   let lossSubscription: Disposable | undefined;
   let losses = 0;
+  /** Set while queued for a context the budget did not have. */
+  let cancelWait: (() => void) | undefined;
 
   const release = (): void => {
+    cancelWait?.();
+    cancelWait = undefined;
     const current = addon;
     if (!current) return;
     addon = undefined;
@@ -81,6 +138,7 @@ export function attachGpuRenderer<A extends GpuAddon>(
     } catch (err) {
       console.warn('[pty] releasing the WebGL renderer failed', err);
     }
+    budget.give();
   };
 
   /** Set when loading failed outright (no WebGL2): asking again cannot succeed. */
@@ -88,6 +146,13 @@ export function attachGpuRenderer<A extends GpuAddon>(
 
   const acquire = (): void => {
     if (addon || unavailable || !allowed || !create || losses >= MAX_CONTEXT_LOSSES) return;
+    if (!budget.tryTake()) {
+      // Spent: stay on the DOM renderer and take the next context handed back.
+      cancelWait ??= budget.wait(retry);
+      return;
+    }
+    cancelWait?.();
+    cancelWait = undefined;
     try {
       const candidate = create();
       lossSubscription = candidate.onContextLoss(() => {
@@ -100,9 +165,14 @@ export function attachGpuRenderer<A extends GpuAddon>(
       lossSubscription?.dispose();
       lossSubscription = undefined;
       unavailable = true;
+      budget.give();
       console.warn('[pty] WebGL renderer unavailable, using the DOM renderer', err);
     }
   };
+  function retry(): void {
+    cancelWait = undefined;
+    acquire();
+  }
 
   acquire();
 

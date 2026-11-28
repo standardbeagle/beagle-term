@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { effectiveSplit, paneOf, renderableExecutions } from './desktop-executions';
+import { renderableExecutions } from './desktop-executions';
 import type { Execution } from '$lib/types';
 
 const block = (id: string, opts: { pty?: boolean; done?: boolean } = {}): Execution =>
@@ -33,32 +33,37 @@ describe('renderableExecutions', () => {
   });
 });
 
-describe('split', () => {
-  it('shows the partner whole beside the foreground, each in its own pane, and parks nothing of either', () => {
-    const r = renderableExecutions(['a', 'b'], 'a', of, 'b');
+describe('pane layout', () => {
+  it('shows every pane whole, each keyed by its process, and parks nothing of them', () => {
+    const r = renderableExecutions(['a', 'b'], 'a', of, ['a', 'b']);
     expect(r.map((x) => [x.execution.id, x.parked, x.pane])).toEqual([
-      ['a1', false, 'main'], ['a2', false, 'main'],
-      ['b1', false, 'split'], ['b2', false, 'split'], ['b3', false, 'split']
+      ['a1', false, 'a'], ['a2', false, 'a'],
+      ['b1', false, 'b'], ['b2', false, 'b'], ['b3', false, 'b']
     ]);
   });
 
-  it('keeps panes positional, so focusing the other process swaps nothing', () => {
-    const r = renderableExecutions(['a', 'b'], 'b', of, 'a');
-    expect(r.filter((x) => x.processId === 'a').every((x) => x.pane === 'main')).toBe(true);
-    expect(r.filter((x) => x.processId === 'b').every((x) => x.pane === 'split')).toBe(true);
-    expect(paneOf(['a', 'b'], 'b', 'a', 'a')).toBe('main');
+  it('keeps panes keyed by process, so focusing another pane moves nothing', () => {
+    const a = renderableExecutions(['a', 'b'], 'a', of, ['a', 'b']);
+    const b = renderableExecutions(['a', 'b'], 'b', of, ['a', 'b']);
+    expect(b.map((x) => [x.execution.id, x.pane])).toEqual(a.map((x) => [x.execution.id, x.pane]));
   });
 
-  it('parks a third process only by its live terminals', () => {
+  it('parks a process outside the layout only by its live terminals', () => {
     const t: Record<string, Execution[]> = { ...table, c: [block('c1', { pty: true }), block('c2')] };
-    const r = renderableExecutions(['a', 'b', 'c'], 'a', (id) => t[id], 'b');
+    const r = renderableExecutions(['a', 'b', 'c'], 'a', (id) => t[id], ['a', 'b']);
     expect(r.filter((x) => x.processId === 'c').map((x) => [x.execution.id, x.pane])).toEqual([['c1', 'parked']]);
   });
 
-  it('is not a split when the partner is the foreground, is gone, or there is no foreground', () => {
-    expect(effectiveSplit(['a', 'b'], 'a', 'a')).toBeNull();
-    expect(effectiveSplit(['a', 'b'], 'a', 'zzz')).toBeNull();
-    expect(effectiveSplit(['a', 'b'], null, 'b')).toBeNull();
-    expect(renderableExecutions(['a', 'b'], 'a', of, 'zzz').every((x) => x.pane !== 'split')).toBe(true);
+  it('lays out six panes at once', () => {
+    const ids = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+    const r = renderableExecutions(ids, 'p3', (id) => [block(id + 'x', { pty: true })], ids);
+    expect(r.map((x) => x.pane)).toEqual(ids);
+    expect(r.every((x) => !x.parked)).toBe(true);
+  });
+
+  it('is no layout with fewer than two panes or without the foreground among them', () => {
+    const single = (x: { pane: string }) => x.pane === 'main' || x.pane === 'parked';
+    expect(renderableExecutions(['a', 'b'], 'a', of, ['a']).every(single)).toBe(true);
+    expect(renderableExecutions(['a', 'b', 'c'], 'c', (id) => table[id] ?? [], ['a', 'b']).every(single)).toBe(true);
   });
 });

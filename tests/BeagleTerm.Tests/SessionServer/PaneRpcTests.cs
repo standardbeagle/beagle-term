@@ -208,11 +208,13 @@ public class PaneRpcTests
         var panes = byWindow.GetProperty("panes").EnumerateArray().ToArray();
         Assert.Equal([LeaderId(rig), mate], panes.Select(p => p.GetProperty("paneId").GetString()));
         Assert.Equal([0, 1], panes.Select(p => p.GetProperty("index").GetInt32()));
-        Assert.True(panes[0].GetProperty("active").GetBoolean());
-        Assert.False(panes[1].GetProperty("active").GetBoolean());
+        // As in tmux, split-window (without -d) made the new pane the window's active one; the leader
+        // still lists first.
+        Assert.False(panes[0].GetProperty("active").GetBoolean());
+        Assert.True(panes[1].GetProperty("active").GetBoolean());
         Assert.Equal("p1", panes[0].GetProperty("processId").GetString());
         Assert.Equal("researcher", panes[1].GetProperty("title").GetString());
-        Assert.Equal(LeaderId(rig), byWindow.GetProperty("focus").GetString());
+        Assert.Equal(mate, byWindow.GetProperty("focus").GetString());
         Assert.True(Path.IsPathRooted(byWindow.GetProperty("defaultShell").GetString()));
 
         var byPane = (await CallAsync(rig, "pane.list", new { target = mate })).GetProperty("result");
@@ -407,5 +409,236 @@ public class PaneRpcTests
         // Never the process's own chain: a pane change must not queue behind the pane's own input.
         Assert.NotEqual(Key("pane.kill", "%2"), DispatchOrdering.KeyFor(
             JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.input", new { processId = "%2" }))!, true));
+    }
+
+    // -- Layout: split placement, new-window, break/join, layout commands, windows ------------------
+
+    [Fact]
+    public async Task Split_RelaysHowThePaneWasPlaced()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig), dir = "h", before = true, percent = 30, full = true });
+        var split = (await NotificationAsync(rig.Window, "process.paneOpened")).GetProperty("split");
+        Assert.Equal("h", split.GetProperty("dir").GetString());
+        Assert.True(split.GetProperty("before").GetBoolean());
+        Assert.Equal(30, split.GetProperty("percent").GetInt32());
+        Assert.True(split.GetProperty("full").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Split_WithNoPlacement_IsTmuxsDefault_Stacked()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig), percent = 400 });
+        var split = (await NotificationAsync(rig.Window, "process.paneOpened")).GetProperty("split");
+        Assert.Equal("v", split.GetProperty("dir").GetString());
+        Assert.False(split.TryGetProperty("percent", out var pc) && pc.ValueKind != JsonValueKind.Null);
+        Assert.False(split.GetProperty("before").GetBoolean());
+    }
+
+    [Fact]
+    public async Task NewWindow_MakesADesktop_AWindowOfItsOwn_AndTellsTheWindowThatAsked()
+    {
+        var rig = NewRig();
+        var made = new List<string>();
+        rig.Handler.CreateWindowDesktop = name => { made.Add(name); return "desk-1"; };
+
+        var reply = await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig), name = "fleet", argv = new[] { "htop" }, detached = true });
+        var result = reply.GetProperty("result");
+        var paneId = result.GetProperty("paneId").GetString()!;
+        // Numbered by its own pane, like any spawn — not the leader's window.
+        Assert.Equal("@" + paneId[1..], result.GetProperty("windowId").GetString());
+        Assert.NotEqual(PaneRegistry.WindowId(rig.Leader), result.GetProperty("windowId").GetString());
+        Assert.Equal("desk-1", result.GetProperty("desktopId").GetString());
+        Assert.Equal(["fleet"], made);
+
+        var opened = await NotificationAsync(rig.Window, "process.windowOpened");
+        Assert.Equal("desk-1", opened.GetProperty("desktop").GetProperty("id").GetString());
+        Assert.Equal("fleet", opened.GetProperty("desktop").GetProperty("name").GetString());
+        Assert.Equal("t1", opened.GetProperty("pane").GetProperty("processId").GetString());
+        Assert.Equal("p1", opened.GetProperty("sourceProcessId").GetString());
+        Assert.True(opened.GetProperty("detached").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ANewWindow_IsATargetByName_AndASplitOfItReachesTheAskerBeforeAnyoneHoldsIt()
+    {
+        var rig = NewRig();
+        rig.Handler.CreateWindowDesktop = _ => "desk-1";
+        await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig), name = "fleet" });
+        rig.Window.Sink.SetLength(0);
+
+        // split-window -t fleet, at once: the new window has no holder yet; its opener speaks for it.
+        var split = await CallAsync(rig, "pane.split", new { target = "fleet" });
+        var windowId = split.GetProperty("result").GetProperty("windowId").GetString();
+        Assert.NotEqual(PaneRegistry.WindowId(rig.Leader), windowId);
+        var opened = await NotificationAsync(rig.Window, "process.paneOpened");
+        Assert.Equal("t1", opened.GetProperty("sourceProcessId").GetString());
+
+        var list = await CallAsync(rig, "pane.list", new { target = "fleet" });
+        Assert.Equal("fleet", list.GetProperty("result").GetProperty("windowName").GetString());
+        Assert.Equal(2, list.GetProperty("result").GetProperty("panes").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task NewWindow_WithNoDesktopStore_StillRuns_ButTellsNoWindow()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig) });
+        var result = reply.GetProperty("result");
+        Assert.True(result.TryGetProperty("paneId", out _));
+        Assert.False(result.TryGetProperty("desktopId", out var d) && d.ValueKind != JsonValueKind.Null);
+        await Task.Delay(50);
+        Assert.DoesNotContain(Frames(rig.Window), f => f.TryGetProperty("method", out var m) && m.GetString() == "process.windowOpened");
+    }
+
+    [Fact]
+    public async Task Windows_ListsEveryWindow_WithItsName_AndMarksTheTargetsCurrent()
+    {
+        var rig = NewRig();
+        rig.Handler.CreateWindowDesktop = _ => "desk-1";
+        rig.Handler.DesktopsOfProcesses = () => new Dictionary<string, (string Id, string Name)> { ["p1"] = ("d-main", "Main") };
+        await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig), name = "fleet" });
+
+        var windows = (await CallAsync(rig, "pane.windows", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("windows");
+        Assert.Equal(2, windows.GetArrayLength());
+        Assert.Equal("Main", windows[0].GetProperty("name").GetString()); // the leader's desktop names its window
+        Assert.Equal("d-main", windows[0].GetProperty("desktopId").GetString());
+        Assert.True(windows[0].GetProperty("current").GetBoolean());
+        Assert.Equal("fleet", windows[1].GetProperty("name").GetString());
+        Assert.Equal("desk-1", windows[1].GetProperty("desktopId").GetString());
+        Assert.False(windows[1].GetProperty("current").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Break_MovesThePaneToAWindowAndDesktopOfItsOwn_AndRefusesALonePane()
+    {
+        var rig = NewRig();
+        rig.Handler.CreateWindowDesktop = _ => "desk-2";
+        var lone = await CallAsync(rig, "pane.break", new { target = LeaderId(rig) });
+        Assert.Equal("can't break with only one pane", lone.GetProperty("error").GetProperty("message").GetString());
+
+        var mate = (await CallAsync(rig, "pane.split", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("paneId").GetString()!;
+        var broke = (await CallAsync(rig, "pane.break", new { target = mate, name = "solo" })).GetProperty("result");
+        Assert.Equal("@" + mate[1..], broke.GetProperty("windowId").GetString());
+        var opened = await NotificationAsync(rig.Window, "process.windowOpened");
+        Assert.Equal("t1", opened.GetProperty("movedProcessId").GetString());
+        Assert.Equal("solo", opened.GetProperty("desktop").GetProperty("name").GetString());
+        Assert.False(opened.TryGetProperty("pane", out _));
+
+        var leaderWindow = (await CallAsync(rig, "pane.list", new { target = LeaderId(rig) })).GetProperty("result");
+        Assert.Equal(1, leaderWindow.GetProperty("panes").GetArrayLength());
+        Assert.True(rig.Ptys["t1"].Killed is false);
+    }
+
+    [Fact]
+    public async Task Join_BringsAPaneIntoTheTargetsWindow_AndTellsItWhereToSplit()
+    {
+        var rig = NewRig();
+        rig.Handler.CreateWindowDesktop = _ => "desk-1";
+        var other = (await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("paneId").GetString()!;
+        rig.Window.Sink.SetLength(0);
+
+        await CallAsync(rig, "pane.join", new { source = other, target = LeaderId(rig), dir = "h" });
+        var layout = await NotificationAsync(rig.Window, "process.paneLayout");
+        Assert.Equal("join", layout.GetProperty("op").GetString());
+        Assert.Equal("t1", layout.GetProperty("processId").GetString());
+        Assert.Equal("p1", layout.GetProperty("otherProcessId").GetString());
+        Assert.Equal("h", layout.GetProperty("split").GetProperty("dir").GetString());
+        var list = (await CallAsync(rig, "pane.list", new { target = LeaderId(rig) })).GetProperty("result");
+        Assert.Equal(2, list.GetProperty("panes").GetArrayLength());
+
+        var same = await CallAsync(rig, "pane.join", new { source = LeaderId(rig), target = LeaderId(rig) });
+        Assert.True(same.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task SelectLayout_IsRelayed_WithEveryPaneOfTheWindow()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) });
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) });
+        rig.Window.Sink.SetLength(0);
+
+        var reply = await CallAsync(rig, "pane.layout", new { target = LeaderId(rig), op = "select-layout", layout = "tiled" });
+        Assert.True(reply.TryGetProperty("result", out _));
+        var layout = await NotificationAsync(rig.Window, "process.paneLayout");
+        Assert.Equal("tiled", layout.GetProperty("layout").GetString());
+        Assert.Equal(["p1", "t1", "t2"], layout.GetProperty("panes").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Theory]
+    [InlineData("select-layout", "spiral", null, null, "invalid layout")]
+    [InlineData("select-dir", null, "X", null, "invalid direction")]
+    [InlineData("resize-to", null, null, "z", "invalid size")]
+    [InlineData("rotate", null, null, null, "unknown layout command")]
+    public async Task ALayoutCommand_ThatTmuxWouldRefuse_IsRefused(string op, string? layout, string? direction, string? axis, string message)
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, "pane.layout", new { target = LeaderId(rig), op, layout, direction, axis });
+        Assert.Equal(message, reply.GetProperty("error").GetProperty("message").GetString());
+        await Task.Delay(30);
+        Assert.Empty(Frames(rig.Window));
+    }
+
+    [Fact]
+    public async Task Focus_MakesThePaneTheWindowsActiveOne_AndResizeCarriesThePanesCells()
+    {
+        var rig = NewRig();
+        var mate = (await CallAsync(rig, "pane.split", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("paneId").GetString()!;
+        await CallAsync(rig, "pane.layout", new { target = mate, op = "focus" });
+        var list = (await CallAsync(rig, "pane.list", new { target = PaneRegistry.WindowId(rig.Leader) })).GetProperty("result");
+        Assert.Equal(mate, list.GetProperty("panes").EnumerateArray().Single(p => p.GetProperty("active").GetBoolean()).GetProperty("paneId").GetString());
+        Assert.Equal("t1", rig.Handler.Panes.ResolveProcess(PaneRegistry.WindowId(rig.Leader)));
+
+        rig.Window.Sink.SetLength(0);
+        await CallAsync(rig, "pane.layout", new { target = LeaderId(rig), op = "resize", direction = "R", cells = 10 });
+        var layout = await NotificationAsync(rig.Window, "process.paneLayout");
+        Assert.Equal(10, layout.GetProperty("cells").GetInt32());
+        Assert.Equal(100, layout.GetProperty("paneCols").GetInt32());
+        Assert.Equal(30, layout.GetProperty("paneRows").GetInt32());
+    }
+
+    [Fact]
+    public async Task Swap_NamesTheOtherPane_AndAnUnknownOneIsNoPane()
+    {
+        var rig = NewRig();
+        var mate = (await CallAsync(rig, "pane.split", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("paneId").GetString()!;
+        rig.Window.Sink.SetLength(0);
+        await CallAsync(rig, "pane.layout", new { target = LeaderId(rig), op = "swap", other = mate });
+        Assert.Equal("t1", (await NotificationAsync(rig.Window, "process.paneLayout")).GetProperty("otherProcessId").GetString());
+        var bad = await CallAsync(rig, "pane.layout", new { target = LeaderId(rig), op = "swap", other = "%999" });
+        Assert.Equal("can't find pane", bad.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task RenameWindow_MakesTheNameATarget()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, "pane.renameWindow", new { target = LeaderId(rig), name = "work" });
+        Assert.Equal(rig.Leader, rig.Handler.Panes.ResolveWindow("work"));
+        Assert.Equal("p1", rig.Handler.Panes.ResolveProcess("work"));
+    }
+
+    [Fact]
+    public async Task ACommandWithNoTarget_MeansTheSessionsCurrentPane_LikeTmuxAfterNewWindowAndSplit()
+    {
+        // tmux new-window -n fleet; tmux split-window -t fleet; tmux select-pane -T web — the title
+        // lands on the new pane, not on the pane the script runs in.
+        var rig = NewRig();
+        rig.Handler.CreateWindowDesktop = _ => "desk-1";
+        Assert.Equal("p1", rig.Handler.Panes.ResolveProcess("~" + LeaderId(rig))); // nothing opened yet
+        await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig), name = "fleet" });
+        Assert.Equal("t1", rig.Handler.Panes.ResolveProcess("~" + LeaderId(rig)));
+        await CallAsync(rig, "pane.split", new { target = "fleet" });
+        Assert.Equal("t2", rig.Handler.Panes.ResolveProcess("~" + LeaderId(rig)));
+
+        await CallAsync(rig, "pane.setTitle", new { target = "~" + LeaderId(rig), title = "web" });
+        Assert.True(rig.Handler.Panes.TryGet("t2", out var titled));
+        Assert.Equal("web", titled.Title);
+
+        // -d leaves the current pane where it was.
+        await CallAsync(rig, "pane.split", new { target = "fleet", detached = true });
+        Assert.Equal("t2", rig.Handler.Panes.ResolveProcess("~" + LeaderId(rig)));
     }
 }

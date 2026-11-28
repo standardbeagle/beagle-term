@@ -8,13 +8,20 @@
  * bound to the daemon process that is already running (nothing is spawned from here — the tile
  * attaches, exactly as a docked inline terminal does in inline-pty-dock.ts).
  *
- *   process:paneOpened    → a tile beside the leader; the leader keeps the focus. The split is
- *                           two-way, so only the first teammate takes the split; later ones are tabs.
+ *   process:paneOpened    → a tile, laid into the desktop's pane layout by splitting the pane it
+ *                           names (split-window -h/-v/-b/-p/-f, desktop-panes.ts); the leader keeps
+ *                           the focus. Past MAX_PANES a further pane is a taskbar tab.
  *   process:paneRespawned → the tile is swapped in place for the new process (respawn-pane -k: the
  *                           agent replaced the placeholder `cat` with itself). Removing the old tile
  *                           does not kill anything; the daemon ends the old process itself.
  *   process:paneClosed    → the tile goes (kill-pane; the daemon already ended it).
  *   process:paneTitled    → the tile is renamed (select-pane -T: a teammate's name).
+ *   process:paneLayout    → select-layout, select-pane -t/-L/-R/-U/-D, resize-pane, swap-pane, join-pane,
+ *                           applied to the layout of the desktop showing the pane.
+ *   process:windowOpened  → new-window / new-session / break-pane: a desktop the host made, named by the
+ *                           window; a new pane's tile, or the broken-out tile, goes there. It becomes the
+ *                           active tab only when the window has focus (and not for -d); otherwise its tab
+ *                           is lit. One event, kept small: the general desktop-change broadcast replaces it.
  *
  * Only tiles on open tabs are touched. A pane whose window is on a detached desktop runs headless
  * until that desktop comes back — tmux's own contract for a pane nobody is looking at.
@@ -22,6 +29,8 @@
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import type { DesktopPanes } from './desktop-panes';
+import { isPreset, leaves, MAX_PANES, presetLayout, rects, type Direction, type SplitOptions } from '$lib/utils/pane-layout';
 
 /** A pane as the daemon describes it (PaneWire). */
 export interface TmuxPaneWire {
@@ -35,10 +44,53 @@ export interface TmuxPaneWire {
   title?: string | null;
 }
 
+/** How split-window placed the pane: -h/-v, -b, -p/-l (as a share of the target), -f. */
+export interface PaneSplitWire {
+  dir?: 'h' | 'v';
+  before?: boolean;
+  percent?: number | null;
+  full?: boolean;
+}
+
 export interface PaneOpenedPayload {
   pane?: TmuxPaneWire;
   sourceProcessId?: string;
   rootProcessId?: string | null;
+  split?: PaneSplitWire;
+}
+
+/** A layout command from the fake tmux, about the pane `processId` (a daemon process). */
+export interface PaneLayoutPayload {
+  processId?: string;
+  op?: 'select-layout' | 'focus' | 'select-dir' | 'resize' | 'resize-to' | 'zoom' | 'swap' | 'join';
+  /** select-layout: the tmux layout name. */
+  layout?: string;
+  /** select-layout: every pane of the window, in tmux order, so tabs join the layout too. */
+  panes?: string[];
+  /** select-dir / resize: L R U D. */
+  direction?: Direction;
+  /** resize: cells to move by; resize-to: cells to size to. The pane's current size comes with it. */
+  cells?: number;
+  /** resize-to: a percentage of the window instead of cells. */
+  percent?: number;
+  axis?: 'x' | 'y';
+  paneCols?: number;
+  paneRows?: number;
+  /** swap / join: the other pane. */
+  otherProcessId?: string;
+  split?: PaneSplitWire;
+}
+
+export interface WindowOpenedPayload {
+  /** The desktop the host created for the window. */
+  desktop?: { id?: string; name?: string };
+  /** A new pane (new-window); absent for break-pane, which moves `movedProcessId` instead. */
+  pane?: TmuxPaneWire;
+  movedProcessId?: string;
+  /** The pane whose terminal ran the command: its host owns the desktop. */
+  sourceProcessId?: string;
+  /** tmux -d: do not make it the current window. */
+  detached?: boolean;
 }
 
 export interface PaneRespawnedPayload {
@@ -67,9 +119,16 @@ export interface TmuxPanesDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
-  /** The process shown beside the foreground one, or null when the desktop is not split. */
-  splitPartner(desktopId: string): string | null;
-  splitWith(desktopId: string, processId: string): void;
+  panes: Pick<DesktopPanes, 'addPane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
+    | 'neighborOf' | 'layoutOf' | 'setLayout'>;
+  /** A tab for a desktop the host made (`id`), on that host; active only when `activate`. */
+  createDesktop(name: string, host: string | undefined, opts: { id: string; activate: boolean }): string;
+  /** Moves a desktop process to another desktop, its terminal kept running (break-pane, join-pane). */
+  moveProcess(processId: string, toDesktopId: string): boolean;
+  /** Whether the window has the OS focus — a new window takes the tab only then. */
+  windowFocused(): boolean;
+  /** Lights a tab the user is not looking at. */
+  lightDesktop(desktopId: string, reason: string): void;
   renameProcess(desktopId: string, processId: string, name: string): void;
   /** The daemon instance that owns a session manager's processes, for restore. */
   daemonInstanceOf(sessionManagerId: string): string | undefined;
@@ -85,6 +144,17 @@ export function paneName(pane: Pick<TmuxPaneWire, 'title' | 'command'>): string 
   if (title) return title;
   const base = (pane.command ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
   return base.replace(/\.exe$/i, '') || 'terminal';
+}
+
+/** split-window's placement as layout options. tmux's default is -v: the new pane below. */
+export function splitOptions(split: PaneSplitWire | undefined): SplitOptions {
+  const percent = typeof split?.percent === 'number' && split.percent > 0 && split.percent < 100 ? split.percent : null;
+  return {
+    dir: split?.dir === 'h' ? 'h' : 'v',
+    before: !!split?.before,
+    full: !!split?.full,
+    ...(percent ? { share: percent / 100 } : {})
+  };
 }
 
 export function createTmuxPanes(deps: TmuxPanesDeps) {
@@ -164,7 +234,8 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
 
     const tile = tileFor(pane, place.owner, sessionManagerId);
     showTile(place.desktopId, tile, pane);
-    if (!deps.splitPartner(place.desktopId)) deps.splitWith(place.desktopId, tile.id);
+    // Laid in beside the pane it split; past the cap it stays a tab.
+    deps.panes.addPane(place.desktopId, tile.id, place.owner?.id ?? null, splitOptions(payload.split));
     return true;
   }
 
@@ -179,7 +250,6 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     const { desktopId } = old;
     const d = ctx.getDesktops().find((x) => x.id === desktopId);
     const foreground = d?.foregroundProcessId ?? null;
-    const wasPartner = deps.splitPartner(desktopId) === old.process.id;
     const sessionManagerId = pane.sessionManagerId ?? old.process.sessionManagerId;
     if (!sessionManagerId) return false;
 
@@ -188,10 +258,11 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     tile.sessionKey = old.process.sessionKey ?? tile.sessionKey;
     if (!pane.title) tile.name = old.process.name;
     showTile(desktopId, tile, pane);
+    // The new process takes the old one's place in the layout before the old one leaves it.
+    deps.panes.replaceProcess(desktopId, old.process.id, tile.id);
     // Never kills (removeProcess): the daemon ends the replaced process itself.
     ctx.removeProcess(desktopId, old.process.id);
     if (foreground === old.process.id) ctx.setForeground(desktopId, tile.id);
-    if (wasPartner) deps.splitWith(desktopId, tile.id);
     return true;
   }
 
@@ -212,6 +283,122 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     return true;
   }
 
+  /** The desktop process showing a daemon process on an open tab. */
+  function shown(daemonProcessId: string | undefined): { desktopId: string; processId: string } | undefined {
+    if (!daemonProcessId) return undefined;
+    const found = deps.findDaemonProcessOwner(daemonProcessId);
+    return found && !found.detached ? { desktopId: found.desktopId, processId: found.processId } : undefined;
+  }
+
+  /** process:paneLayout. */
+  function layout(payload: PaneLayoutPayload): boolean {
+    const at = shown(payload?.processId);
+    if (!at) return false;
+    const { desktopId, processId } = at;
+    switch (payload.op) {
+      case 'select-layout': {
+        if (!payload.layout || !isPreset(payload.layout)) return false;
+        const d = ctx.getDesktops().find((x) => x.id === desktopId);
+        if (!d) return false;
+        // Every pane of the window shown on this desktop joins the layout, the layout's current
+        // order first — so a pane that became a tab earlier is laid out too (up to the cap).
+        const current = leaves(deps.panes.layoutOf(d)?.root);
+        const members = (payload.panes ?? [])
+          .map((id) => shown(id))
+          .filter((x): x is { desktopId: string; processId: string } => !!x && x.desktopId === desktopId)
+          .map((x) => x.processId);
+        const extra = [processId, ...members].filter((id, i, all) => !current.includes(id) && all.indexOf(id) === i);
+        const order = [...current, ...extra].slice(0, MAX_PANES);
+        const root = presetLayout(payload.layout, order);
+        if (!root || order.length < 2) return false;
+        deps.panes.setLayout(desktopId, { root, zoomed: null });
+        return true;
+      }
+      case 'focus':
+        ctx.setForeground(desktopId, processId);
+        return true;
+      case 'select-dir': {
+        const d = ctx.getDesktops().find((x) => x.id === desktopId);
+        const from = d?.foregroundProcessId ?? processId;
+        const next = payload.direction ? deps.panes.neighborOf(desktopId, from, payload.direction) : null;
+        if (!next || next === from) return false;
+        ctx.setForeground(desktopId, next);
+        return true;
+      }
+      case 'zoom':
+        if (!deps.panes.zoom(desktopId, processId)) return false;
+        ctx.setForeground(desktopId, processId);
+        return true;
+      case 'resize': {
+        if (!payload.direction) return false;
+        const r = paneRect(desktopId, processId);
+        const horizontal = payload.direction === 'L' || payload.direction === 'R';
+        const current = (horizontal ? payload.paneCols : payload.paneRows) || (horizontal ? 80 : 24);
+        const amount = ((payload.cells ?? 1) / current) * (horizontal ? r.w : r.h);
+        return deps.panes.resize(desktopId, processId, payload.direction, amount);
+      }
+      case 'resize-to': {
+        if (payload.axis !== 'x' && payload.axis !== 'y') return false;
+        const r = paneRect(desktopId, processId);
+        const horizontal = payload.axis === 'x';
+        let share: number;
+        if (typeof payload.percent === 'number') share = payload.percent / 100;
+        else {
+          const current = (horizontal ? payload.paneCols : payload.paneRows) || (horizontal ? 80 : 24);
+          share = ((payload.cells ?? current) / current) * (horizontal ? r.w : r.h);
+        }
+        return deps.panes.setShare(desktopId, processId, horizontal ? 'h' : 'v', share);
+      }
+      case 'swap': {
+        const other = shown(payload.otherProcessId);
+        if (!other || other.desktopId !== desktopId) return false;
+        return deps.panes.swap(desktopId, processId, other.processId);
+      }
+      case 'join': {
+        // join-pane -s <processId> -t <other>: the pane moves to the target's desktop, split beside it.
+        const target = shown(payload.otherProcessId);
+        if (!target || target.processId === processId) return false;
+        if (target.desktopId !== desktopId && !deps.moveProcess(processId, target.desktopId)) return false;
+        return deps.panes.addPane(target.desktopId, processId, target.processId, splitOptions(payload.split));
+      }
+    }
+    return false;
+  }
+
+  /** The pane's box on its desktop, or the whole area when it is shown alone. */
+  function paneRect(desktopId: string, processId: string) {
+    const d = ctx.getDesktops().find((x) => x.id === desktopId);
+    const current = d ? deps.panes.layoutOf(d) : null;
+    return rects(current).find((r) => r.id === processId) ?? { id: processId, x: 0, y: 0, w: 1, h: 1 };
+  }
+
+  /** process:windowOpened: a desktop the host made for a tmux window. */
+  function windowOpened(payload: WindowOpenedPayload): boolean {
+    const id = payload?.desktop?.id;
+    if (!id) return false;
+    const source = payload.sourceProcessId ? deps.findDaemonProcessOwner(payload.sourceProcessId) : undefined;
+    if (source?.detached) return false; // asked from a desktop nobody is looking at: headless, as tmux
+    const owner = source ? ctx.ownerOf(source.processId)?.process : undefined;
+    const host = owner?.source && owner.source.kind !== 'local' ? owner.source.uri : undefined;
+    const name = payload.desktop?.name?.trim() || 'window';
+    const existed = ctx.getDesktops().some((d) => d.id === id);
+    // The tab is taken only when the user is in this window; otherwise it is lit, never switched to.
+    const activate = !payload.detached && deps.windowFocused();
+    deps.createDesktop(name, host, { id, activate });
+    if (!existed && !activate && !payload.detached) deps.lightDesktop(id, `New window ${name}`);
+
+    if (payload.pane?.processId) {
+      if (!tileOf(payload.pane.processId)) {
+        const sessionManagerId = payload.pane.sessionManagerId ?? owner?.sessionManagerId;
+        if (sessionManagerId) showTile(id, tileFor(payload.pane, owner, sessionManagerId), payload.pane);
+      }
+    } else if (payload.movedProcessId) {
+      const moved = tileOf(payload.movedProcessId);
+      if (moved && moved.desktopId !== id) deps.moveProcess(moved.process.id, id);
+    }
+    return true;
+  }
+
   function subscribe(): Unsubscribe[] {
     const paint = <T>(handle: (payload: T) => boolean) => (payload: T) => {
       if (handle(payload)) deps.flush();
@@ -220,9 +407,11 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
       deps.on<PaneOpenedPayload>('process:paneOpened', paint(opened)),
       deps.on<PaneRespawnedPayload>('process:paneRespawned', paint(respawned)),
       deps.on<PaneClosedPayload>('process:paneClosed', paint(closed)),
-      deps.on<PaneTitledPayload>('process:paneTitled', paint(titled))
+      deps.on<PaneTitledPayload>('process:paneTitled', paint(titled)),
+      deps.on<PaneLayoutPayload>('process:paneLayout', paint(layout)),
+      deps.on<WindowOpenedPayload>('process:windowOpened', paint(windowOpened))
     ];
   }
 
-  return { opened, respawned, closed, titled, subscribe };
+  return { opened, respawned, closed, titled, layout, windowOpened, subscribe };
 }

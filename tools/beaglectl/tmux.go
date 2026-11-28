@@ -38,6 +38,9 @@ type tmuxRun struct {
 	cwd    func() (string, error)
 	out    io.Writer
 	errOut io.Writer
+	// current is the pane this invocation last opened or selected: a later command in the same
+	// invocation with no -t means it, as in tmux (tmux_layout.go).
+	current string
 }
 
 // isTmuxName reports whether this binary was started as `tmux` (tmux-shim/tmux[.exe]).
@@ -104,6 +107,16 @@ func (r *tmuxRun) run(args []string) (code int, passthrough bool) {
 	}
 	for _, c := range cmds {
 		name := tmuxAlias(c[0])
+		if name == "new-session" && r.env("TMUX_PANE") != "" {
+			// Detached, from inside BeagleTerm: a new desktop, like new-window. Attached is a person
+			// starting tmux, which the real one serves.
+			if o := parseTmuxOpts(c[1:], "cnstxyFeX"); o.flags['d'] {
+				if code := r.newWindow(o, true); code != 0 {
+					return code, false
+				}
+				continue
+			}
+		}
 		if name == "new-session" || name == "attach-session" {
 			return 0, true
 		}
@@ -200,8 +213,22 @@ func (r *tmuxRun) command(name string, args []string) int {
 		return code
 	}
 	switch name {
-	case "split-window", "new-window":
+	case "split-window":
 		return r.splitWindow(parseTmuxOpts(args, "tlpcFe"))
+	case "new-window":
+		return r.newWindow(parseTmuxOpts(args, "tcnFe"), false)
+	case "select-layout":
+		return r.selectLayout(parseTmuxOpts(args, "t"))
+	case "resize-pane":
+		return r.resizePane(parseTmuxOpts(args, "txy"))
+	case "swap-pane":
+		return r.swapPane(parseTmuxOpts(args, "st"))
+	case "break-pane":
+		return r.breakPane(parseTmuxOpts(args, "stnF"))
+	case "join-pane", "move-pane":
+		return r.joinPane(name, parseTmuxOpts(args, "stlp"))
+	case "rename-window":
+		return r.renameWindow(parseTmuxOpts(args, "t"))
 	case "respawn-pane":
 		return r.respawnPane(parseTmuxOpts(args, "tce"))
 	case "send-keys":
@@ -220,13 +247,13 @@ func (r *tmuxRun) command(name string, args []string) int {
 	case "display-message":
 		return r.displayMessage(parseTmuxOpts(args, "tFcd"))
 	case "select-pane":
-		return r.selectPane(parseTmuxOpts(args, "tT"))
+		return r.selectPaneLayout(parseTmuxOpts(args, "tTP"))
 	case "show-options", "show-window-options":
 		return r.showOptions(parseTmuxOpts(args, "t"))
-	case "has-session", "start-server", "set-option", "set-window-option", "select-layout", "resize-pane",
+	case "has-session", "start-server", "set-option", "set-window-option",
 		"refresh-client", "set-hook", "bind-key", "unbind-key", "source-file", "set-environment",
-		"rename-window", "select-window", "last-pane":
-		return 0 // the window lays itself out; nothing to configure
+		"select-window", "last-pane":
+		return 0 // nothing to configure; which desktop shows is the person's choice
 	}
 	return r.fail("unknown command: %s", name)
 }
@@ -251,6 +278,9 @@ func (r *tmuxRun) paneTarget(t string) (string, error) {
 	}
 	window, pane, hasPane := strings.Cut(rest, ".")
 	if !strings.Contains(t, ":") && !hasPane {
+		if _, err := strconv.Atoi(window); err != nil {
+			return window, nil // a window by name (new-window -n); the daemon resolves it
+		}
 		pane, window, hasPane = window, "", true
 	}
 	winTarget := ""
@@ -265,9 +295,10 @@ func (r *tmuxRun) paneTarget(t string) (string, error) {
 		winTarget = window
 	default:
 		if _, err := strconv.Atoi(window); err != nil {
-			return "", fmt.Errorf("can't find window: %s", window)
+			winTarget = window // by name
+		} else {
+			winTarget = "@" + window
 		}
-		winTarget = "@" + window
 	}
 	if !hasPane || pane == "" {
 		return winTarget, nil
@@ -306,6 +337,7 @@ type paneRow struct {
 
 type windowInfo struct {
 	WindowID     string    `json:"windowId"`
+	WindowName   string    `json:"windowName"`
 	Focus        string    `json:"focus"`
 	Panes        []paneRow `json:"panes"`
 	DefaultShell string    `json:"defaultShell"`
@@ -358,7 +390,9 @@ func (r *tmuxRun) paneVars(w *windowInfo, p *paneRow) map[string]string {
 		v["host"] = host
 		v["host_short"], _, _ = strings.Cut(host, ".")
 	}
-	if len(w.Panes) > 0 {
+	if w.WindowName != "" {
+		v["window_name"] = w.WindowName
+	} else if len(w.Panes) > 0 {
 		v["window_name"] = rowName(&w.Panes[0])
 	}
 	if p == nil {
@@ -536,11 +570,20 @@ func (r *tmuxRun) startCwd(o tmuxOpts) string {
 }
 
 func (r *tmuxRun) splitWindow(o tmuxOpts) int {
-	target, err := r.paneTarget(o.vals['t'])
+	if code, refused := r.unsupported("split-window", o, "I"); refused {
+		return code
+	}
+	target, err := r.currentTarget(o.vals['t'])
 	if err != nil {
 		return r.fail("%v", err)
 	}
 	params := map[string]any{"target": target, "argv": o.rest, "cwd": r.startCwd(o)}
+	if err := r.splitParams(o, target, params); err != nil {
+		return r.fail("%v", err)
+	}
+	if o.flags['d'] {
+		params["detached"] = true
+	}
 	raw, err := r.call("pane.split", params)
 	if err != nil {
 		return r.fail("%v", tmuxError(err, target))
@@ -549,10 +592,10 @@ func (r *tmuxRun) splitWindow(o tmuxOpts) int {
 		PaneID string `json:"paneId"`
 	}
 	_ = json.Unmarshal(raw, &reply)
-	if o.flags['P'] {
-		return r.printFormat(o.vals['F'], "#{session_name}:#{window_index}.#{pane_index}", reply.PaneID)
+	if !o.flags['d'] && reply.PaneID != "" {
+		r.current = reply.PaneID
 	}
-	return 0
+	return r.printNew(o, reply.PaneID)
 }
 
 func (r *tmuxRun) respawnPane(o tmuxOpts) int {
@@ -596,21 +639,6 @@ func (r *tmuxRun) killPane(o tmuxOpts) int {
 				return r.fail("%v", tmuxError(err, p.PaneID))
 			}
 		}
-	}
-	return 0
-}
-
-func (r *tmuxRun) selectPane(o tmuxOpts) int {
-	title, ok := o.vals['T']
-	if !ok {
-		return 0 // focus is the window's to give, not a program's
-	}
-	target, err := r.paneTarget(o.vals['t'])
-	if err != nil {
-		return r.fail("%v", err)
-	}
-	if _, err := r.call("pane.setTitle", map[string]any{"target": target, "title": title}); err != nil {
-		return r.fail("%v", tmuxError(err, target))
 	}
 	return 0
 }
@@ -662,23 +690,6 @@ func (r *tmuxRun) listPanes(o tmuxOpts) int {
 	for i := range w.Panes {
 		fmt.Fprintln(r.out, expandFormat(format, r.paneVars(w, &w.Panes[i])))
 	}
-	return 0
-}
-
-func (r *tmuxRun) listWindows(o tmuxOpts) int {
-	target, err := r.paneTarget(o.vals['t'])
-	if err != nil {
-		return r.fail("%v", err)
-	}
-	w, err := r.window(target)
-	if err != nil {
-		return r.fail("%v", err)
-	}
-	format := o.vals['F']
-	if format == "" {
-		format = "#{window_index}: #{window_name}* (#{window_panes} panes) #{window_id}"
-	}
-	fmt.Fprintln(r.out, expandFormat(format, r.paneVars(w, w.focusRow())))
 	return 0
 }
 

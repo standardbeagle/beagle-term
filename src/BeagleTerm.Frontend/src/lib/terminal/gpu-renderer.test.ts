@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  attachGpuRenderer, createGpuVisibility, gpuRendererAllowed, MAX_CONTEXT_LOSSES, type GpuAddon
+  attachGpuRenderer, createGpuBudget, createGpuVisibility, gpuRendererAllowed, MAX_CONTEXT_LOSSES, MAX_GPU_CONTEXTS,
+  type GpuAddon
 } from './gpu-renderer';
 
 function fakeAddon() {
@@ -197,5 +198,64 @@ describe('createGpuVisibility', () => {
     expect(timers.size).toBe(0);
     policy.setVisible(true);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('the page-wide WebGL budget', () => {
+  it('stays under Chromium\'s ~16 contexts, and still covers a full desktop of panes', () => {
+    expect(MAX_GPU_CONTEXTS).toBeLessThanOrEqual(14);
+    expect(MAX_GPU_CONTEXTS).toBeGreaterThanOrEqual(12);
+  });
+
+  it('a terminal past the budget draws with the DOM renderer, and takes the next context handed back', () => {
+    const budget = createGpuBudget(2);
+    const make = () => attachGpuRenderer(fakeTerminal(), () => fakeAddon(), true, budget);
+    const a = make();
+    const b = make();
+    const c = make();
+    expect([a.active, b.active, c.active]).toEqual([true, true, false]);
+    expect(budget.held).toBe(2);
+
+    a.release();
+    expect(c.active).toBe(true);
+    expect(budget.held).toBe(2);
+  });
+
+  it('the longest waiter goes first, and a released waiter leaves the queue', () => {
+    const budget = createGpuBudget(1);
+    const make = () => attachGpuRenderer(fakeTerminal(), () => fakeAddon(), true, budget);
+    const holder = make();
+    const first = make();
+    const second = make();
+    const third = make();
+    first.release(); // went out of sight while waiting: no longer in line
+    holder.release();
+    expect([first.active, second.active, third.active]).toEqual([false, true, false]);
+    second.release();
+    expect(third.active).toBe(true);
+  });
+
+  it('gives a context back when WebGL is unavailable or the context is lost', () => {
+    const budget = createGpuBudget(1);
+    attachGpuRenderer(fakeTerminal(true), () => fakeAddon(), true, budget);
+    expect(budget.held).toBe(0);
+    const addon = fakeAddon();
+    const gpu = attachGpuRenderer(fakeTerminal(), () => addon, true, budget);
+    expect(budget.held).toBe(1);
+    addon.loseContext();
+    expect(gpu.active).toBe(false);
+    expect(budget.held).toBe(0);
+  });
+
+  it('acquiring twice while waiting queues once', () => {
+    const budget = createGpuBudget(1);
+    const holder = attachGpuRenderer(fakeTerminal(), () => fakeAddon(), true, budget);
+    let created = 0;
+    const waiter = attachGpuRenderer(fakeTerminal(), () => { created++; return fakeAddon(); }, true, budget);
+    waiter.acquire();
+    waiter.acquire();
+    holder.release();
+    expect(waiter.active).toBe(true);
+    expect(created).toBe(1);
   });
 });

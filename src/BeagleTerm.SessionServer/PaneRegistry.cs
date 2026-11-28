@@ -13,6 +13,12 @@ namespace BeagleTerm.SessionServer;
 /// first — Claude Code's agent teams drop the first row as "the leader".
 /// </para>
 /// <para>
+/// A window can be named (<c>new-window -n</c>, <c>rename-window</c>) and is then a target by name.
+/// A window made by <c>new-window</c> / <c>break-pane</c> remembers the window it was opened from
+/// (<see cref="OpenerOf"/>), so a notice about it reaches the GUI that asked before any GUI holds a
+/// pane of it — <c>new-window</c> followed at once by <c>split-window -t</c> it.
+/// </para>
+/// <para>
 /// A pane outlives its process across <c>respawn-pane</c>: the number is re-pointed at the new
 /// process, and the old process's exit must not take the binding with it, so removal is by value.
 /// </para>
@@ -24,6 +30,13 @@ internal sealed class PaneRegistry
     private int _next;
     private readonly ConcurrentDictionary<string, Pane> _byProcess = new();
     private readonly ConcurrentDictionary<int, string> _byNumber = new();
+    private readonly ConcurrentDictionary<int, string> _windowNames = new();
+    private readonly ConcurrentDictionary<int, string> _windowDesktops = new();
+    private readonly ConcurrentDictionary<int, int> _openers = new();
+    private readonly ConcurrentDictionary<int, string> _activePane = new();
+    private readonly ConcurrentDictionary<int, int> _current = new();
+
+    internal const int MaxWindowNameChars = 64;
 
     /// <summary>A fresh pane number. Bind it once the process exists.</summary>
     public int Allocate() => Interlocked.Increment(ref _next);
@@ -59,18 +72,92 @@ internal sealed class PaneRegistry
             _byProcess[processId] = pane with { Cwd = cwd };
     }
 
+    /// <summary>Moves a pane to another window (break-pane, join-pane). False for a process with no pane.</summary>
+    public bool Move(string processId, int window)
+    {
+        if (!_byProcess.TryGetValue(processId, out var pane)) return false;
+        _byProcess[processId] = pane with { Window = window };
+        foreach (var kv in _activePane)
+            if (kv.Value == processId && kv.Key != window) _activePane.TryRemove(kv);
+        return true;
+    }
+
+    public void SetWindowName(int window, string? name)
+    {
+        if (name is { Length: > 0 }) _windowNames[window] = name;
+        else _windowNames.TryRemove(window, out _);
+    }
+
+    public string? WindowName(int window) => _windowNames.TryGetValue(window, out var n) ? n : null;
+
+    /// <summary>The desktop a window was given when it was made (new-window / break-pane).</summary>
+    public void SetWindowDesktop(int window, string desktopId) => _windowDesktops[window] = desktopId;
+
+    public string? WindowDesktop(int window) => _windowDesktops.TryGetValue(window, out var d) ? d : null;
+
+    public void SetOpener(int window, int opener)
+    {
+        if (window != opener) _openers[window] = opener;
+    }
+
+    public int? OpenerOf(int window) => _openers.TryGetValue(window, out var o) ? o : null;
+
+    /// <summary>The pane select-pane last chose in a window, or null (the leader then).</summary>
+    public void SetActive(int window, string processId) => _activePane[window] = processId;
+
+    public string? ActiveOf(int window) =>
+        _activePane.TryGetValue(window, out var pid) && _byProcess.TryGetValue(pid, out var p) && p.Window == window ? pid : null;
+
+    /// <summary>Every window that has a pane, in number order.</summary>
+    public IReadOnlyList<int> Windows() => _byProcess.Values.Select(p => p.Window).Distinct().Order().ToList();
+
+    /// <summary>The window with this name, when exactly one has it.</summary>
+    public int? WindowNamed(string name)
+    {
+        var live = Windows().ToHashSet();
+        var hits = _windowNames.Where(kv => kv.Value == name && live.Contains(kv.Key)).Select(kv => kv.Key).ToList();
+        return hits.Count == 1 ? hits[0] : null;
+    }
+
+    /// <summary>The window a window was ultimately opened from — the "session" it belongs to.</summary>
+    public int RootWindow(int window)
+    {
+        for (var hops = 0; hops < 16 && OpenerOf(window) is { } opener && opener != window; hops++) window = opener;
+        return window;
+    }
+
     /// <summary>
-    /// The process a target names: <c>%N</c>; <c>@N</c>, a window, names its first pane (tmux's
+    /// Makes a window its session's current one (new-window, a split, select-pane -t, without -d), so
+    /// a later command with no target lands there — tmux's "new-window; split-window splits the new
+    /// window".
+    /// </summary>
+    public void SetCurrent(int window) => _current[RootWindow(window)] = window;
+
+    /// <summary>
+    /// The pane a command with no target means, from the pane it runs in: the active pane of the
+    /// session's current window, else the caller's own pane.
+    /// </summary>
+    public string? CurrentFrom(string callerProcessId)
+    {
+        if (!_byProcess.TryGetValue(callerProcessId, out var caller)) return null;
+        return _current.TryGetValue(RootWindow(caller.Window), out var w) && FirstOf(w) is { } pid ? pid : callerProcessId;
+    }
+
+    /// <summary>
+    /// The process a target names: <c>%N</c>; <c>~%N</c>, the current pane as seen from %N; <c>@N</c>, a window, names its first pane (tmux's
     /// "the window's active pane", and the leader while it lives); or a process id as-is.
     /// </summary>
     public string? ResolveProcess(string? target)
     {
         if (string.IsNullOrEmpty(target)) return null;
+        if (target[0] == '~')
+            return ResolveProcess(target[1..]) is { } from ? CurrentFrom(from) : null;
         if (target[0] == '%' && int.TryParse(target.AsSpan(1), out var n))
             return _byNumber.TryGetValue(n, out var pid) ? pid : null;
         if (target[0] == '@')
-            return int.TryParse(target.AsSpan(1), out var w) && InWindow(w) is [var first, ..] ? first.ProcessId : null;
-        return _byProcess.ContainsKey(target) ? target : null;
+            return int.TryParse(target.AsSpan(1), out var w) ? FirstOf(w) : null;
+        if (_byProcess.ContainsKey(target)) return target;
+        return WindowNamed(target) is { } named ? FirstOf(named) : null;
     }
 
     /// <summary>
@@ -82,8 +169,14 @@ internal sealed class PaneRegistry
         if (string.IsNullOrEmpty(target)) return null;
         if (target[0] == '@')
             return int.TryParse(target.AsSpan(1), out var w) && _byProcess.Values.Any(p => p.Window == w) ? w : null;
+        if (target[0] != '%' && target[0] != '~' && !_byProcess.ContainsKey(target) && WindowNamed(target) is { } named) return named;
         return ResolveProcess(target) is { } pid && _byProcess.TryGetValue(pid, out var pane) ? pane.Window : null;
     }
+
+    /// <summary>A window's active pane: the one select-pane chose, else its first.</summary>
+    private string? FirstOf(int window) =>
+        ActiveOf(window) is { } a && _byProcess.TryGetValue(a, out var ap) && ap.Window == window ? a
+            : InWindow(window) is [var first, ..] ? first.ProcessId : null;
 
     /// <summary>The panes of a window, the pane that opened it first, then by number.</summary>
     public IReadOnlyList<(string ProcessId, Pane Pane)> InWindow(int window) =>

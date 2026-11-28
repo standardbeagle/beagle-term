@@ -198,6 +198,8 @@ public sealed class SessionServer : IAsyncDisposable
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
+        _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
@@ -267,6 +269,8 @@ public sealed class SessionServer : IAsyncDisposable
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
+        _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
