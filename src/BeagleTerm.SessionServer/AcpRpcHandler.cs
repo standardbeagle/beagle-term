@@ -425,17 +425,37 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         try
         {
-            await _acp.CloseSessionAsync(sessionId, ct);
-            _journal.MarkExited(sessionId);
-            try { await _journal.ForgetAsync(sessionId, ct); }
-            finally { _surface.ForgetPending(sessionId); }
-            ServerLog.Log($"ACP session closed: id={sessionId}");
+            await CloseCoreAsync(sessionId, ct);
             await client.WriteResponseAsync(request.Id, new { sessionId, closed = true }, ct);
         }
         catch (Exception ex)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.close", ex, ct);
         }
+    }
+
+    private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
+    {
+        await _acp.CloseSessionAsync(sessionId, ct);
+        _journal.MarkExited(sessionId);
+        try { await _journal.ForgetAsync(sessionId, ct); }
+        finally { _surface.ForgetPending(sessionId); }
+        ServerLog.Log($"ACP session closed: id={sessionId}");
+    }
+
+    /// <summary>Whether this host's journal holds the chat (running, exited or recovered).</summary>
+    internal bool Holds(string sessionId) => _journal.TryGet(sessionId, out _);
+
+    /// <summary>
+    /// <c>acp.close</c>'s teardown for <c>desktop.shutdown</c> (<see cref="DesktopWorkStop"/>):
+    /// false when this host's journal has no such chat (running, exited or recovered), true once
+    /// it is closed and forgotten. Throws when the close fails, which keeps the desktop.
+    /// </summary>
+    internal async Task<bool> CloseIfHeldAsync(string sessionId, CancellationToken ct)
+    {
+        if (!_journal.TryGet(sessionId, out _)) return false;
+        await CloseCoreAsync(sessionId, ct);
+        return true;
     }
 
     private async Task HandleAbort(ServerClient client, JsonRpcRequest request, CancellationToken ct)

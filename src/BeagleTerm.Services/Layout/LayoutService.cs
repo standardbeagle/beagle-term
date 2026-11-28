@@ -263,10 +263,10 @@ public sealed class LayoutService
     }
 
     /// <summary>
-    /// Removes a desktop and everything recorded against it. The caller is responsible for having
-    /// ended the work first — the layout knows which processes and attachments a desktop had, but
-    /// not the live session ids needed to stop them. The GUI's shutdown service resolves those
-    /// through the host. An expected snapshot prevents forgetting work added during the stop.
+    /// Removes a desktop and everything recorded against it — the rows only. The caller is
+    /// responsible for having ended the work first: on a daemon that is <c>desktop.shutdown</c>
+    /// itself (<c>DesktopWorkStop</c>), which stops what the rows record before calling this. An
+    /// expected snapshot prevents forgetting work added during the stop.
     /// </summary>
     public void ShutdownDesktop(string id, DesktopSnapshot? expected = null)
     {
@@ -279,23 +279,10 @@ public sealed class LayoutService
             if (expected is not null)
             {
                 var current = SnapshotLocked().Desktops.First(d => d.Id == id);
-                var expectedAttachments = expected.Attachments ?? [];
-                // Only a NEW session-kind attachment (no counterpart in `expected` at all) counts
-                // as work added during shutdown. A payload change on a non-session attachment —
-                // an editor's draft ticking over while the user keeps typing during the stop, a
-                // viewer's scroll position, a widget re-binding — is not new work and must not
-                // fail the shutdown. DesktopAttachmentKinds.IsSession is exactly the split
-                // AGENTS.md draws between "a live thing that must be verified" and "a binding
-                // with nothing to lose"; comparing full record equality here (as before) treated
-                // any payload edit on either kind as equivalent to a brand-new session.
-                var newSessionWork = (current.Attachments ?? []).Any(a =>
-                    DesktopAttachmentKinds.IsSession(a.Kind)
-                    && !expectedAttachments.Any(e => e.Id == a.Id));
-
-                if (current.Processes.Any(p => !expected.Processes.Any(e => e.Id == p.Id
-                        && e.Type == p.Type && e.Command == p.Command
-                        && e.SourceKind == p.SourceKind && e.SourceUri == p.SourceUri))
-                    || newSessionWork)
+                // Only NEW work counts (DesktopStopNames.GainedWork): a payload change on a binding
+                // — an editor's draft ticking over while the user keeps typing during the stop — is
+                // not new work and must not fail the shutdown.
+                if (DesktopStopNames.GainedWork(current, expected))
                     throw new InvalidOperationException("Desktop work changed during shutdown");
             }
 

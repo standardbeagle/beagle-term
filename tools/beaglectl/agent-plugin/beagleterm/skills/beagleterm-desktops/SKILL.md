@@ -28,6 +28,14 @@ window last reported them; it is empty while no window is open.
 A `<desktop>` is its id, its name (any case) or an id prefix of four or more characters. Two matches
 are an error: use the id.
 
+`shutdown` is decided by the host's session server, not by the CLI. It ends the desktop's terminals,
+shells and agent chats on this host, then forgets the desktop. The answer says what happened:
+`stopped` (ended), `keptForOtherDesktops` (a terminal the stop rule kept because another desktop's
+tab still uses its session; that is correct and does not block the shutdown) and `stoppedElsewhere`.
+If anything could not be ended, the desktop is kept and the error lists each record and why: a
+failed stop, or work on another host (such as a WSL tab on a Windows desktop). Shut that one down
+from the BeagleTerm window, which reaches every host.
+
 ## Arrange terminals
 
     beaglectl desktop move <process> fleet      # move a terminal to another desktop

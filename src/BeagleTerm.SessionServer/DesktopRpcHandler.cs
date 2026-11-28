@@ -18,9 +18,10 @@ namespace BeagleTerm.SessionServer;
 /// <item><description>There is no <c>setActive</c>: the active tab is per client.</description></item>
 /// <item><description><c>connectionProfileId</c> is ignored on the way in. Profile ids are minted per
 /// install and mean nothing to another computer; a panel names its host by <c>sourceUri</c>.</description></item>
-/// <item><description><c>desktop.shutdown</c> forgets the rows only. Stopping the desktop's work is
-/// the caller's job and must come first, as it is in <c>DesktopShutdown</c>: the layout knows which
-/// processes a desktop had, not the live session ids needed to stop them.</description></item>
+/// <item><description><c>desktop.shutdown</c> ends the work the rows record on this host first
+/// (<see cref="DesktopWorkStop"/>) and forgets the rows only when nothing it can see — or cannot
+/// place — is left running. The CLI and MCP get the whole shutdown from it; the GUI adds only what
+/// this daemon cannot reach (another host's work, its own PTYs).</description></item>
 /// </list>
 /// </para>
 ///
@@ -55,7 +56,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.create", Mutate("create", HandleCreate));
         Register("desktop.detach", Mutate("detach", HandleDetach));
         Register("desktop.reattach", HandleReattach);
-        Register("desktop.shutdown", Mutate("shutdown", HandleShutdown));
+        Register("desktop.shutdown", HandleShutdown);
         Register("desktop.rename", Mutate("rename", HandleRename));
         Register("desktop.reorder", Mutate("reorder", HandleReorder));
         Register("desktop.addProcess", Mutate("addProcess", HandleAddProcess));
@@ -299,11 +300,175 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return Done(new Change(replacementId is null ? [id] : [id, replacementId]));
     }
 
-    private Outcome HandleShutdown(JsonRpcRequest r)
+    /// <summary>Most ids a caller may say it stopped on other hosts; the rest are ignored (kept, the safe side).</summary>
+    internal const int MaxStoppedElsewhere = MaxProcessesPerDesktop + MaxAttachmentsPerDesktop;
+
+    /// <summary>Fixed public text for a shutdown that kept the desktop because work is still running.</summary>
+    internal const string ShutdownIncompleteMessage = "Could not stop all desktop work; the desktop was kept";
+
+    /// <summary>Fixed public text for a desktop that gained work after the caller read it.</summary>
+    internal const string ShutdownChangedMessage = "The desktop gained work since it was read; it was kept";
+
+    /// <summary>Desktops whose shutdown is running, so a second one (another client's) is refused, not interleaved.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _shuttingDown = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// <c>desktop.shutdown { id, expected?, stopped?, force? }</c> — ends the desktop's recorded work
+    /// on this host, then forgets its rows. The GUI, <c>beaglectl desktop shutdown</c> and the MCP
+    /// tool all end here; none of them decides what is stopped.
+    ///
+    /// <para>
+    /// <list type="bullet">
+    /// <item><description>The work is ended by <see cref="WorkStop"/> (<see cref="DesktopWorkStop"/>):
+    /// terminals, shells its tabs own, inline PTYs and agent chats, by the stop rule's naming. What
+    /// the rule keeps for another desktop is reported as kept and does not hold the rows.</description></item>
+    /// <item><description>Anything that could not be ended — a failure, a record on a host this daemon
+    /// cannot verify — keeps the desktop, and the error's <c>data.failures</c> says what and why. Rows
+    /// are never forgotten for work that may still be running unreachable.</description></item>
+    /// <item><description><c>expected</c> is the desktop as the caller last saw it (what the user agreed
+    /// to end). If the desktop has gained a process or a session since, the shutdown is REFUSED before
+    /// anything stops (<c>reason: changed</c>): ending work nobody saw is the unsafe choice, and a
+    /// refusal costs a retry. Work added while this host is stopping is caught again at the forget.</description></item>
+    /// <item><description><c>stopped</c> lists records the caller ended on other hosts (the GUI reaches
+    /// every host through its bridges). A fact, not a verdict: anything live here is ended here
+    /// regardless.</description></item>
+    /// <item><description><c>force: true</c> forgets the rows without stopping anything: the user
+    /// confirmed abandoning work that could not be verified (a decommissioned host).</description></item>
+    /// </list>
+    /// </para>
+    ///
+    /// <para>
+    /// It runs on the client's <c>desktop:layout</c> chain like every other desktop write, so the
+    /// revision it announces is in that client's write order; the stops are fast when the GUI has
+    /// already ended its part, and bounded by the stops' own deadlines otherwise.
+    /// </para>
+    /// </summary>
+    private async Task HandleShutdown(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        var id = Id(r, "id");
-        _layout.ShutdownDesktop(id);
-        return Done(new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
+        string id;
+        DesktopSnapshot? expected;
+        HashSet<string> stoppedElsewhere;
+        try
+        {
+            id = Id(request, "id");
+            expected = ParseExpected(request);
+            stoppedElsewhere = ParseStopped(request);
+        }
+        catch (Invalid bad)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct);
+            return;
+        }
+        var force = request.GetParam("force") is { ValueKind: JsonValueKind.True };
+
+        if (!_shuttingDown.TryAdd(id, 0))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Desktop shutdown is already in progress", new { reason = "in-progress" }, ct);
+            return;
+        }
+        try
+        {
+            var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == id);
+            DesktopStopVerdict? verdict = null;
+            if (desktop is not null && !force)
+            {
+                if (expected is not null && DesktopStopNames.GainedWork(desktop, expected))
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                        new { reason = "changed", kept = true }, ct);
+                    return;
+                }
+                if (HasWork(desktop))
+                {
+                    if (WorkStop is null)
+                    {
+                        // A daemon built without the stopper cannot end work; forgetting the rows
+                        // anyway is exactly the orphaning this handler exists to prevent.
+                        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownIncompleteMessage,
+                            new { reason = "work-running", kept = true }, ct);
+                        return;
+                    }
+                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct);
+                    if (!verdict.Complete)
+                    {
+                        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownIncompleteMessage,
+                            new
+                            {
+                                reason = "work-running", kept = true,
+                                failures = verdict.Failures.Select(f => new { id = f.Id, kind = f.Kind, reason = f.Reason }),
+                                stopped = verdict.Stopped,
+                                keptForOtherDesktops = verdict.KeptForOtherDesktops,
+                            }, ct);
+                        return;
+                    }
+                }
+            }
+
+            try
+            {
+                // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
+                _layout.ShutdownDesktop(id, force ? null : desktop);
+            }
+            catch (InvalidOperationException)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                    new { reason = "changed", kept = true, stopped = verdict?.Stopped ?? [] }, ct);
+                return;
+            }
+            var rev = Publish("shutdown", client.Id, OriginRequestId(request),
+                new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
+            if (request.IsNotification) return;
+            await client.WriteResponseAsync(request.Id, new
+            {
+                ok = true,
+                rev,
+                // The verdict, for the CLI and MCP to show as it is: ended, kept because another
+                // desktop still uses it, and ended by the caller on another host.
+                stopped = verdict?.Stopped ?? [],
+                keptForOtherDesktops = verdict?.KeptForOtherDesktops ?? [],
+                stoppedElsewhere = verdict?.StoppedElsewhere ?? [],
+                forced = force,
+            }, ct);
+        }
+        finally
+        {
+            _shuttingDown.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>The desktop's work-half collaborator; null in a daemon built without one, which then refuses to forget work.</summary>
+    internal DesktopWorkStop? WorkStop { get; set; }
+
+    private static bool HasWork(DesktopSnapshot d) =>
+        d.Processes.Count > 0 || (d.Attachments ?? []).Any(a => DesktopAttachmentKinds.IsSession(a.Kind));
+
+    private static readonly JsonSerializerOptions SnapshotJson = new(JsonSerializerDefaults.Web);
+
+    private static DesktopSnapshot? ParseExpected(JsonRpcRequest r)
+    {
+        if (r.GetParam("expected") is not { ValueKind: not JsonValueKind.Null } el) return null;
+        DesktopSnapshot? snapshot;
+        try { snapshot = el.ValueKind == JsonValueKind.Object ? el.Deserialize<DesktopSnapshot>(SnapshotJson) : null; }
+        catch (JsonException) { snapshot = null; }
+        if (snapshot?.Processes is null || snapshot.Processes.Count > MaxProcessesPerDesktop
+            || (snapshot.Attachments?.Count ?? 0) > MaxAttachmentsPerDesktop)
+            throw new Invalid("Invalid 'expected'");
+        return snapshot;
+    }
+
+    private static HashSet<string> ParseStopped(JsonRpcRequest r)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (r.GetParam("stopped") is not { ValueKind: not JsonValueKind.Null } el) return ids;
+        if (el.ValueKind != JsonValueKind.Array) throw new Invalid("Invalid 'stopped'");
+        foreach (var item in el.EnumerateArray())
+        {
+            if (ids.Count >= MaxStoppedElsewhere) break;
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 and <= MaxIdChars } s)
+                ids.Add(s);
+        }
+        return ids;
     }
 
     private Outcome HandleRename(JsonRpcRequest r)

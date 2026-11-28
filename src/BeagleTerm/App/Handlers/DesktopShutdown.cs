@@ -182,21 +182,11 @@ internal sealed class DesktopShutdown(
             catch (Exception ex) { failures.Add(ex); }
         }
 
-        // What this desktop shows — facts, never a verdict. A session manager can hold terminals
-        // other desktops and windows show (a tmux pane lives in its leader's session, a docked or
-        // moved terminal keeps the one it was born in), so a manager stop NAMES what it ends and
-        // the daemon keeps the rest (SessionManagerStopRule — the one owner of that decision).
-        // Named: the daemon processes shown here, and the shells this desktop owns, by the key the
-        // daemon knows them under — a PowerShell tab is the view of the shell it connected under
-        // (its persisted key), and a PTY tile owns the session keyed on its own id. A pane riding
-        // another tile's session names only its process, so the leader's shell (and whatever else
-        // it runs) is kept. The same rule as the frontend's `namedForEnd`.
-        static bool OwnsItsShell(ProcessSnapshot p)
-            => p.Type == "powershell" || (p.Type == "pty" && (p.SessionKey ?? p.Id) == p.Id);
-        var shown = desktop.Processes.Select(p => p.DaemonProcessId)
-            .Concat((desktop.Attachments ?? []).Where(a => a.Kind is "pty" or "claude").Select(a => a.Id))
-            .Concat(desktop.Processes.Where(OwnsItsShell).Select(p => p.SessionKey ?? p.Id))
-            .OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        // What this desktop shows — facts, never a verdict — by the one naming rule the daemon's
+        // own desktop.shutdown uses (DesktopStopNames): its daemon processes and the shells its own
+        // tabs own. The daemon keeps whatever else runs in a shared manager (SessionManagerStopRule).
+        static bool OwnsItsShell(ProcessSnapshot p) => DesktopStopNames.OwnsItsShell(p);
+        var shown = DesktopStopNames.Named(desktop);
 
         Dictionary<string, object?> ManagerSelector(string field, string value, ProcessSnapshot process,
             bool legacyOnly = false)
@@ -234,7 +224,7 @@ internal sealed class DesktopShutdown(
                 await Stop(ct, bridge, new { processId = process.DaemonProcessId });
             // A PTY tile's session is keyed on what it was spawned under (its own id unless
             // recorded otherwise), the same key restore reconnects it with.
-            var stopped = await Stop(ct, bridge, ManagerSelector("sessionKey", process.SessionKey ?? process.Id, process));
+            var stopped = await Stop(ct, bridge, ManagerSelector("sessionKey", DesktopStopNames.ShellKey(process), process));
             if (!stopped.GetProperty("found").GetBoolean() && live?.SessionManagerId is { } sessionManagerId
                 && (process.Type == "pty" || stopped.TryGetProperty("keylessSessionsPresent", out var legacy) && legacy.GetBoolean()))
             {

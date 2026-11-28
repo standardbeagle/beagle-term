@@ -53,11 +53,7 @@ func cmdDesktop(args []string) {
 func desktopFatal(err error) {
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) {
-		msg := rpcErr.Message
-		if owner := rpcErr.dataString("owner"); owner != "" {
-			msg += " (owned by " + owner + ")"
-		}
-		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
+		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", describeDesktopError(rpcErr))
 		if rpcErr.Reason() == "not-found" {
 			os.Exit(exitNotFound)
 		}
@@ -73,6 +69,27 @@ func desktopFatal(err error) {
 		os.Exit(exitNotFound)
 	}
 	fatal(err.Error())
+}
+
+// describeDesktopError is the daemon's refusal as it said it: the message, the owner it named, and,
+// for a shutdown that kept the desktop, each record it could not end and why. No verdict of its own.
+func describeDesktopError(e *RPCError) string {
+	msg := e.Message
+	if owner := e.dataString("owner"); owner != "" {
+		msg += " (owned by " + owner + ")"
+	}
+	var d struct {
+		Failures []struct {
+			ID     string `json:"id"`
+			Kind   string `json:"kind"`
+			Reason string `json:"reason"`
+		} `json:"failures"`
+	}
+	_ = json.Unmarshal(e.Data, &d)
+	for _, f := range d.Failures {
+		msg += fmt.Sprintf("\n  %s (%s): %s", f.ID, f.Kind, f.Reason)
+	}
+	return msg
 }
 
 func (e *RPCError) dataString(key string) string {

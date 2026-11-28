@@ -673,46 +673,56 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))
             return;
 
+        bool found;
+        try
+        {
+            found = await KillIfHeldAsync(sessionId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.kill", ex,
+                cancellationToken);
+            return;
+        }
+        if (found)
+        {
+            await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
+            return;
+        }
+        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+            _journal.DescribeMissing(sessionId), cancellationToken);
+    }
+
+    /// <summary>Whether this host holds the chat: a live handle or a journal entry.</summary>
+    internal bool Holds(string sessionId) => _sessions.ContainsKey(sessionId) || _journal.TryGet(sessionId, out _);
+
+    /// <summary>
+    /// <c>copilot.kill</c>'s teardown, shared with <c>desktop.shutdown</c> (<see cref="DesktopWorkStop"/>):
+    /// false when this host holds no such chat (no live handle and no journal entry), true once it
+    /// is ended and forgotten. Throws on a failed teardown; the chat can be killed again.
+    /// </summary>
+    internal async Task<bool> KillIfHeldAsync(string sessionId, CancellationToken ct)
+    {
         if (!_sessions.TryRemove(sessionId, out var wrapper))
         {
             // No live handle, but the journal may still hold an EXITED entry (the SDK shut the
             // session down and it is waiting for the retention sweep). Closing that chat is a
-            // valid request and simply forgets it.
-            bool forgotten;
-            try
-            {
-                forgotten = await _journal.ForgetAsync(sessionId, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // The transcript is still on disk and the entry still listed: the kill can be retried.
-                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.kill", ex,
-                    cancellationToken);
-                return;
-            }
-            if (forgotten)
-            {
-                await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
-                return;
-            }
-
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                _journal.DescribeMissing(sessionId), cancellationToken);
-            return;
+            // valid request and simply forgets it. A failed forget leaves the transcript on disk
+            // and the entry listed: the kill can be retried.
+            return await _journal.ForgetAsync(sessionId, ct);
         }
 
         try
         {
-            await EndSessionAsync(sessionId, wrapper, cancellationToken);
-            await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
+            await EndSessionAsync(sessionId, wrapper, ct);
+            return true;
         }
-        catch (Exception ex)
+        catch
         {
             // The live handle is already out of the map, whatever failed: the entry is exited
             // from here on, and a retried kill takes the no-handle path and just forgets it.
             _journal.MarkExited(sessionId);
-            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.kill", ex,
-                cancellationToken);
+            throw;
         }
     }
 

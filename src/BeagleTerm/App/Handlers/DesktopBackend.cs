@@ -25,8 +25,14 @@ internal interface IDesktopBackend
     Task CreateAsync(string? host, string? name, string? id);
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
-    /// <summary>Forgets the desktop's rows. Stopping its work is the caller's job and comes first.</summary>
-    Task ShutdownAsync(string id, DesktopSnapshot? expected);
+    /// <summary>
+    /// Shuts the desktop down on its owner. On a daemon that ends the work its rows record on that
+    /// host and then forgets them (<c>desktop.shutdown</c>); <paramref name="stoppedElsewhere"/> names
+    /// the records the caller already ended on other hosts, and <paramref name="force"/> forgets the
+    /// rows without stopping anything (the user confirmed abandoning unverifiable work).
+    /// </summary>
+    Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
+        bool force = false);
     Task RenameAsync(string id, string name);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
@@ -80,7 +86,9 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
         return Task.FromResult(new ReattachResult(true, true, layout.GetLayout()));
     }
 
-    public Task ShutdownAsync(string id, DesktopSnapshot? expected) { layout.ShutdownDesktop(id, expected); return Task.CompletedTask; }
+    public Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
+        bool force = false)
+    { layout.ShutdownDesktop(id, force ? null : expected); return Task.CompletedTask; }
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
     public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
@@ -306,12 +314,21 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return new ReattachResult(true, true, new LayoutSnapshot([desktop with { IsActive = true }], id));
     }
 
-    public async Task ShutdownAsync(string id, DesktopSnapshot? expected)
+    public async Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
+        bool force = false)
     {
-        // `expected` guards against forgetting work added during the stop; the daemon store has
-        // no such guard yet, so the stop-then-forget window is the same one a force-close has.
+        // The owner's daemon ends the work its rows record on its own host and refuses to forget
+        // anything it could not end; `expected` (what the user saw) makes it refuse a desktop that
+        // gained work since, and `stopped` names what this window ended on other hosts. The
+        // layout and attachment payloads are left out: the daemon compares identities only.
         var host = OwnerOfDesktop(id);
-        await CallAsync(host, "desktop.shutdown", new { id }).ConfigureAwait(false);
+        var seen = expected is null ? null : expected with
+        {
+            Layout = null,
+            Attachments = expected.Attachments?.Select(a => a with { Payload = null }).ToList(),
+        };
+        await CallAsync(host, "desktop.shutdown",
+            new { id, expected = seen, stopped = stoppedElsewhere, force }).ConfigureAwait(false);
         ForgetDesktop(id, expected);
         if (_activeId == id) _activeId = null;
     }
@@ -441,8 +458,10 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     {
         // Forget this computer's daemon's desktops one by one, through the same RPC a user's
         // shutdown ends in — there is deliberately no wholesale-wipe RPC on a daemon.
+        // Rows only (force): a test reset has already ended the sessions its own way, and must not
+        // be refused over a record on a host it cannot verify.
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
-            await CallAsync(null, "desktop.shutdown", new { id = d.Id }).ConfigureAwait(false);
+            await CallAsync(null, "desktop.shutdown", new { id = d.Id, force = true }).ConfigureAwait(false);
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
         _processDesktop.Clear(); _attachmentDesktop.Clear();
         _activeId = null;
