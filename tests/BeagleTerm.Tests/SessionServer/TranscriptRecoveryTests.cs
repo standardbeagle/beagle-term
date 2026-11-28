@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// second one bound to the same key, with the cut named (<see cref="ConsoleRecovery"/>), open
 /// executions closed as interrupted, and the file rewritten so a THIRD daemon recovers the
 /// second's view; a journal rebuilt from the store lists its sessions as exited-and-recovered,
-/// replays them on attach, never sweeps them by the exit TTL, and deletes the file on forget.
+/// replays them on attach, never sweeps them by the exit TTL, and deletes the file on forget
+/// only — the exited sweep retires a live chat to the same recovered entry and keeps its file.
 /// </para>
 /// </summary>
 public sealed class TranscriptRecoveryTests : IAsyncLifetime
@@ -594,16 +595,74 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal(0, new AgentSessionJournal("acp", _store).RecoverFromStore());
     }
 
-    [Fact]
-    public async Task Journal_ExitedSweep_DeletesThePersistedTranscript()
+    /// <summary>
+    /// The exited sweep retires a chat to the recovered entry a restart would have read back, and
+    /// never deletes its transcript. It used to delete the file ten minutes after the agent exited
+    /// — so an agent that finished while the GUI was away lost its conversation, which AGENTS.md
+    /// rules out ("nothing deletes a transcript by age"). This replaced a test that asserted the
+    /// deletion.
+    /// </summary>
+    [Theory]
+    [InlineData("acp")]
+    [InlineData("copilot")]
+    public async Task Journal_ExitedSweep_KeepsTheTranscript_AndTheChatComesBackRecovered(string kind)
     {
-        var journal = new AgentSessionJournal("acp", _store);
+        var journal = new AgentSessionJournal(kind, _store);
+        var reserved = journal.ReserveCreate("s1", "client-a", "agent", "/w", out _)!;
+        journal.CommitCreate(reserved, "provider-7");
+        journal.RecordAndResolveOwner("s1", "first");
+        journal.RecordAndResolveOwner("s1", "second");
+        journal.DetachClient("client-a");
+        journal.MarkExited("s1");
+
+        Assert.Equal(1, journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
+        // Retired once: a recovered entry is not on the exit clock.
+        Assert.Equal(0, journal.PruneExited(DateTime.UtcNow.AddDays(1)));
+
+        await _store.FlushAsync();
+        var file = await _store.LoadAsync(kind, "s1");
+        Assert.NotNull(file);
+        Assert.Equal(new[] { "first", "second" }, file!.Lines);
+
+        // Listed and attachable exactly as a restart would have left it — without one.
+        var restarted = new AgentSessionJournal(kind, _store);
+        Assert.Equal(1, restarted.RecoverFromStore());
+        var afterSweep = Assert.Single(journal.List());
+        var afterRestart = Assert.Single(restarted.List());
+        foreach (var s in new[] { afterSweep, afterRestart })
+        {
+            Assert.Equal("s1", s.SessionId);
+            Assert.True(s.Recovered);
+            Assert.True(s.Exited);
+            Assert.False(s.Attached);
+            Assert.Equal("agent", s.Command);
+            Assert.Equal("/w", s.Cwd);
+            Assert.Equal("provider-7", s.AgentSessionId);
+            Assert.Equal(2, s.BufferedNotifications);
+            Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId, s.RecoveredFromDaemonInstanceId);
+        }
+
+        var entry = journal.Attach("s1", "client-b");
+        Assert.NotNull(entry);
+        Assert.True(entry!.Recovered);
+        long cursor = 0;
+        Assert.Equal(new[] { "first", "second" }, entry.TakeReplayBatch("client-b", ref cursor));
+
+        // The user's close is still the one delete.
+        Assert.True(await journal.ForgetAsync("s1"));
+        Assert.Null(await _store.LoadAsync(kind, "s1"));
+    }
+
+    [Fact]
+    public void Journal_ExitedSweep_WithNoStore_DropsTheMemoryOnlyEntry()
+    {
+        // Nothing was persisted (ai.* runs without a store), so there is nothing to come back as.
+        var journal = new AgentSessionJournal("ai");
         journal.Register("s1", "client-a", null, null);
         journal.MarkExited("s1");
 
         Assert.Equal(1, journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
-
-        Assert.Null(await _store.LoadAsync("acp", "s1"));
+        Assert.Empty(journal.List());
     }
 
     [Fact]

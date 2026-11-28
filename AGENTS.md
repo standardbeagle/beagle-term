@@ -387,7 +387,9 @@ history (`SmRpcHandler.sm.getHistory`).
 `AgentSessionJournal` holds that split for all three agent surfaces: `CleanupClient` detaches,
 notifications buffer into a byte-capped ring while nobody is attached, and `*.list` / `*.attach`
 / `*.detach` bring a session back with its transcript replayed. Only sessions whose agent has
-**exited** age out; a detached-but-running one is never swept. Each surface used to keep a
+**exited** age out of the live journal, and aging out keeps the transcript: the entry becomes the
+`recovered` one a restart would read back (`AgentSessionJournal.PruneExited`); a
+detached-but-running one is never swept. Each surface used to keep a
 `sessionId → clientId` map whose removal doubled as "close the agent", so a reload killed a
 running agent while the PTY sessions beside it survived by design.
 
@@ -619,7 +621,10 @@ exited-and-`recovered` entries: `*.list` reports them, `*.attach` replays them, 
 `acp.attached` / `copilot.attached` says `recovered: true` so the chat opens read-only over the
 conversation with a standing notice instead of a "lost" toast. `/claude` has no journal, so
 restore reopens a proven casualty over `process.transcript` instead. A recovered chat is not swept
-by the exited TTL — that window is for a client that missed an exit by minutes — it goes when the
+by the exited TTL — that window is for a client that missed an exit by minutes — and a live chat
+the TTL does sweep becomes a recovered one in place, file untouched, so `*.list` / `*.attach` find it
+exactly as after a restart without one (the sweep used to delete the file ten minutes after the
+agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
 user closes it (`acp.close` / `copilot.kill` / `process.transcript {forget}` delete the file). The
 user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
 desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
@@ -767,6 +772,17 @@ discarding them). One table (`desktop_attachments`), one model
 message pair (`desktop:recordAttachment`/`desktop:forgetAttachment`), one wire array
 (`attachments`), discriminated by `kind`. Restore partitions it once, at the top of
 `restoreDesktops`; the renderer never sees a kind.
+
+**A session attachment lives on its owner process's desktop.** Moving a process
+(`LayoutService.MoveProcess`, or `AddProcess` onto another desktop — the frontend's move, tmux
+`break-pane` / `join-pane`, `beaglectl desktop move`) carries the session kinds it owns (`pty`,
+`acp`, `copilot`, `claude`) in the same transaction; a re-record naming the old desktop follows the
+owner instead; and `Load` repairs (and logs) a session row whose owner is recorded on another
+desktop. A cross-host move does the same in two writes, new owner first
+(`DaemonDesktopBackend.LeaveHostAsync`). Bindings (widget, editor, viewer, task, browser, panes)
+are the desktop's and stay. Before this, moving a PowerShell tab that ran claude inline left the
+claude row behind, and shutting down the old desktop stopped it while it was on screen elsewhere —
+the layout, not `DesktopShutdown`, is what decides which desktop's work a row is.
 
 This replaced a per-kind split — `PtySessions` + `AgentSessions`, two snapshot types, two wire
 arrays, four messages of which two were already aliases of one handler — that was justified on the
