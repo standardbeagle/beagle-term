@@ -29,7 +29,9 @@ public class InputHandler
         get
         {
             var a = AttributeData.Default;
-            a.Bg = _curAttr.Bg;
+            // Through the accessor: the raw int also carries bits of the underline colour, which
+            // a blank cell must not inherit.
+            a.SetBgColor(_curAttr.GetBgColor(), _curAttr.GetBgColorMode());
             return a;
         }
     }
@@ -611,6 +613,26 @@ public class InputHandler
                 SetCSIModeParameters(parameters, isPrivate: isPrivate);
                 break;
 
+            case CsiCommand.RequestMode:
+                RequestMode(parameters, isPrivate);
+                break;
+
+            case CsiCommand.KittyKeyboardQuery:
+                _terminal.RaiseDataReceived($"\u001b[?{_terminal.KittyKeyboard.Flags}u");
+                break;
+
+            case CsiCommand.KittyKeyboardPush:
+                _terminal.KittyKeyboard.Push(parameters.GetParam(0, 0));
+                break;
+
+            case CsiCommand.KittyKeyboardPop:
+                _terminal.KittyKeyboard.Pop(parameters.GetParam(0, 1));
+                break;
+
+            case CsiCommand.KittyKeyboardSet:
+                _terminal.KittyKeyboard.Set(parameters.GetParam(0, 0), parameters.Length > 1 ? parameters.GetParam(1, 1) : 1);
+                break;
+
             case CsiCommand.ResetMode:
                 // DEC Private Mode Reset (CSI ? Pm l)
                 ResetCSIModeParameters(parameters, isPrivate: isPrivate);
@@ -628,26 +650,11 @@ public class InputHandler
     /// </summary>
     public void HandleEsc(string finalChar, string collected)
     {
-        switch (finalChar)
+        // Only a sequence with no intermediate is one of these: ESC # 8 (DECALN) used to run
+        // DECRC as well as its own handler, and ESC ( = would have set the keypad mode.
+        if (collected.Length == 0)
         {
-            case "D": // IND - Index
-                IndexDown();
-                break;
-            case "E": // NEL - Next Line
-                NextLine();
-                break;
-            case "M": // RI - Reverse Index
-                ReverseIndex();
-                break;
-            case "c": // RIS - Reset to Initial State
-                ResetTerminal();
-                break;
-            case "7": // DECSC - Save Cursor
-                SaveCursor();
-                break;
-            case "8": // DECRC - Restore Cursor
-                RestoreCursor();
-                break;
+            HandlePlainEsc(finalChar);
         }
 
         // Charset designation sequences
@@ -672,6 +679,37 @@ public class InputHandler
                     HandleDecLineAttribute(finalChar);
                     break;
             }
+        }
+    }
+
+    private void HandlePlainEsc(string finalChar)
+    {
+        switch (finalChar)
+        {
+            case "=": // DECKPAM - application keypad
+                _terminal.ApplicationKeypad = true;
+                break;
+            case ">": // DECKPNM - normal keypad
+                _terminal.ApplicationKeypad = false;
+                break;
+            case "D": // IND - Index
+                IndexDown();
+                break;
+            case "E": // NEL - Next Line
+                NextLine();
+                break;
+            case "M": // RI - Reverse Index
+                ReverseIndex();
+                break;
+            case "c": // RIS - Reset to Initial State
+                ResetTerminal();
+                break;
+            case "7": // DECSC - Save Cursor
+                SaveCursor();
+                break;
+            case "8": // DECRC - Restore Cursor
+                RestoreCursor();
+                break;
         }
     }
 
@@ -1500,8 +1538,10 @@ public class InputHandler
                 case 3: // Italic
                     _curAttr.SetItalic(true);
                     break;
-                case 4: // Underline
-                    _curAttr.SetUnderline(true);
+                case 4: // Underline; 4:n selects a style (0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed)
+                    _curAttr.SetUnderlineStyle(parameters.HasSubParams(i)
+                        ? parameters.GetSubParam(i, 0, AttributeData.UnderlineSingle)
+                        : AttributeData.UnderlineSingle);
                     break;
                 case 5: // Blink
                     _curAttr.SetBlink(true);
@@ -1515,6 +1555,9 @@ public class InputHandler
                 case 9: // Strikethrough
                     _curAttr.SetStrikethrough(true);
                     break;
+                case 21: // Double underline (xterm, xterm.js; ECMA-48's "doubly underlined")
+                    _curAttr.SetUnderlineStyle(AttributeData.UnderlineDouble);
+                    break;
                 case 22: // Not bold/dim
                     _curAttr.SetBold(false);
                     _curAttr.SetDim(false);
@@ -1522,7 +1565,7 @@ public class InputHandler
                 case 23: // Not italic
                     _curAttr.SetItalic(false);
                     break;
-                case 24: // Not underline
+                case 24: // Not underline (any style)
                     _curAttr.SetUnderline(false);
                     break;
                 case 25: // Not blink
@@ -1541,7 +1584,7 @@ public class InputHandler
                     _curAttr.SetFgColor(param - 30);
                     break;
                 case 38: // Extended foreground color
-                    i = HandleExtendedColor(parameters, i, true);
+                    i = HandleExtendedColor(parameters, i, ColorTarget.Foreground);
                     break;
                 case 39: // Default foreground
                     _curAttr.SetFgColor(256);
@@ -1550,10 +1593,22 @@ public class InputHandler
                     _curAttr.SetBgColor(param - 40);
                     break;
                 case 48: // Extended background color
-                    i = HandleExtendedColor(parameters, i, false);
+                    i = HandleExtendedColor(parameters, i, ColorTarget.Background);
                     break;
                 case 49: // Default background
                     _curAttr.SetBgColor(257);
+                    break;
+                case 53: // Overline
+                    _curAttr.SetOverline(true);
+                    break;
+                case 55: // Not overline
+                    _curAttr.SetOverline(false);
+                    break;
+                case 58: // Underline colour
+                    i = HandleExtendedColor(parameters, i, ColorTarget.Underline);
+                    break;
+                case 59: // Default underline colour
+                    _curAttr.SetUnderlineColor(0, AttributeData.UnderlineColorDefault);
                     break;
                 case >= 90 and <= 97: // Bright foreground color
                     _curAttr.SetFgColor(param - 90 + 8);
@@ -1565,8 +1620,40 @@ public class InputHandler
         }
     }
 
-    private int HandleExtendedColor(Params parameters, int index, bool isForeground)
+    private enum ColorTarget { Foreground, Background, Underline }
+
+    /// <summary>
+    /// SGR 38 / 48 / 58 in either form, returning the index of the last parameter consumed.
+    /// </summary>
+    /// <remarks>
+    /// The colon form (ITU T.416) carries the colour in sub-parameters of the one parameter:
+    /// <c>38:5:n</c>, <c>38:2::r:g:b</c> (empty colour-space id) and the common mis-spelling
+    /// <c>38:2:r:g:b</c>. The semicolon form spends the following parameters:
+    /// <c>38;5;n</c>, <c>38;2;r;g;b</c>. A component out of range (a palette index over 255, a
+    /// channel over 255) leaves the colour unchanged rather than storing a wrapped value.
+    /// </remarks>
+    private int HandleExtendedColor(Params parameters, int index, ColorTarget target)
     {
+        if (parameters.HasSubParams(index))
+        {
+            var count = parameters.SubParamCount(index);
+            var kind = parameters.GetSubParam(index, 0, -1);
+            if (kind == 5 && count >= 2)
+            {
+                ApplyPaletteColor(target, parameters.GetSubParam(index, 1, -1));
+            }
+            else if (kind == 2 && count >= 4)
+            {
+                // Five or more: 2, colour-space id, r, g, b. Exactly four: 2, r, g, b.
+                var first = count >= 5 ? 2 : 1;
+                ApplyRgbColor(target,
+                    parameters.GetSubParam(index, first, 0),
+                    parameters.GetSubParam(index, first + 1, 0),
+                    parameters.GetSubParam(index, first + 2, 0));
+            }
+            return index;
+        }
+
         if (index + 1 >= parameters.Length)
             return index;
 
@@ -1574,38 +1661,59 @@ public class InputHandler
 
         if (colorType == 2 && index + 4 < parameters.Length) // RGB
         {
-            var r = parameters.GetParam(index + 2, 0);
-            var g = parameters.GetParam(index + 3, 0);
-            var b = parameters.GetParam(index + 4, 0);
-            var rgb = (r << 16) | (g << 8) | b;
-
-            if (isForeground)
-                _curAttr.SetFgColor(rgb, 1);
-            else
-                _curAttr.SetBgColor(rgb, 1);
-
+            ApplyRgbColor(target,
+                parameters.GetParam(index + 2, 0),
+                parameters.GetParam(index + 3, 0),
+                parameters.GetParam(index + 4, 0));
             return index + 4;
         }
         else if (colorType == 5 && index + 2 < parameters.Length) // 256 color
         {
-            var color = parameters.GetParam(index + 2, 0);
-
-            if (isForeground)
-                _curAttr.SetFgColor(color);
-            else
-                _curAttr.SetBgColor(color);
-
+            ApplyPaletteColor(target, parameters.GetParam(index + 2, 0));
             return index + 2;
         }
 
         return index;
     }
 
+    private void ApplyPaletteColor(ColorTarget target, int color)
+    {
+        if (color < 0 || color > 255)
+            return;
+        switch (target)
+        {
+            case ColorTarget.Foreground: _curAttr.SetFgColor(color); break;
+            case ColorTarget.Background: _curAttr.SetBgColor(color); break;
+            default: _curAttr.SetUnderlineColor(color, AttributeData.UnderlineColorPalette); break;
+        }
+    }
+
+    private void ApplyRgbColor(ColorTarget target, int r, int g, int b)
+    {
+        if ((uint)r > 255 || (uint)g > 255 || (uint)b > 255)
+            return;
+        var rgb = (r << 16) | (g << 8) | b;
+        switch (target)
+        {
+            case ColorTarget.Foreground: _curAttr.SetFgColor(rgb, 1); break;
+            case ColorTarget.Background: _curAttr.SetBgColor(rgb, 1); break;
+            default: _curAttr.SetUnderlineColor(rgb, AttributeData.UnderlineColorRgb); break;
+        }
+    }
+
     private void SetScrollRegion(Params parameters)
     {
-        var top = Math.Max(parameters.GetParam(0, 1), 1) - 1;
-        var bottom = Math.Max(parameters.GetParam(1, _terminal.Rows), 1) - 1;
-        _buffer.SetScrollRegion(top, bottom);
+        // DECSTBM, as xterm.js: a missing or zero parameter is its default, a bottom past the
+        // screen is the last row, and a region of fewer than two rows (top >= bottom) is ignored
+        // outright — cursor included. It used to be clamped and applied, leaving a one-row region
+        // the receiving terminal of a snapshot would refuse.
+        var top = Math.Max(parameters.GetParam(0, 1), 1);
+        var bottom = parameters.GetParam(1, 0);
+        if (bottom == 0 || bottom > _terminal.Rows)
+            bottom = _terminal.Rows;
+        if (top >= bottom)
+            return;
+        _buffer.SetScrollRegion(top - 1, bottom - 1);
         MoveCursorToHome();
     }
 
@@ -1840,6 +1948,50 @@ public class InputHandler
         }
     }
 
+    /// <summary>
+    /// DECRQM: answers <c>CSI [?] Ps ; Pm $ y</c> with Pm 1 (set), 2 (reset) or 0 (not
+    /// recognised), for the modes this emulator tracks.
+    /// </summary>
+    private void RequestMode(Params parameters, bool isPrivate)
+    {
+        var mode = parameters.GetParam(0, 0);
+        bool? state = isPrivate ? PrivateModeState(mode) : mode switch
+        {
+            4 => _terminal.InsertMode,
+            20 => false, // LNM: never set here
+            _ => null,
+        };
+        var pm = state is null ? 0 : state.Value ? 1 : 2;
+        _terminal.RaiseDataReceived($"\u001b[{(isPrivate ? "?" : "")}{mode};{pm}$y");
+    }
+
+    private bool? PrivateModeState(int mode)
+    {
+        var mouse = _terminal.GetMouseTracker();
+        return mode switch
+        {
+            1 => _terminal.ApplicationCursorKeys,
+            5 => _terminal.ReverseVideo,
+            6 => _terminal.OriginMode,
+            7 => _terminal.Options.Wraparound,
+            9 => mouse.TrackingMode == MouseTrackingMode.X10,
+            25 => _terminal.CursorVisible,
+            45 => _terminal.ReverseWraparound,
+            66 => _terminal.ApplicationKeypad,
+            1000 => mouse.TrackingMode == MouseTrackingMode.VT200,
+            1002 => mouse.TrackingMode == MouseTrackingMode.ButtonEvent,
+            1003 => mouse.TrackingMode == MouseTrackingMode.AnyEvent,
+            1004 => _terminal.SendFocusEvents,
+            1005 => mouse.Encoding == MouseEncoding.Utf8,
+            1006 => mouse.Encoding == MouseEncoding.SGR,
+            1015 => mouse.Encoding == MouseEncoding.URXVT,
+            1016 => mouse.Encoding == MouseEncoding.SGRPixels,
+            47 or 1047 or 1049 => _terminal.IsAlternateBufferActive,
+            2004 => _terminal.BracketedPasteMode,
+            _ => null,
+        };
+    }
+
     private void SetCSIModeParameters(Params parameters, bool isPrivate)
     {
         for (int i = 0; i < parameters.Length; i++)
@@ -1963,6 +2115,10 @@ public class InputHandler
 
                 case TerminalMode.MouseReportUrxvt:
                     _terminal.GetMouseTracker().Encoding = MouseEncoding.URXVT;
+                    break;
+
+                case TerminalMode.MouseReportPixel:
+                    _terminal.GetMouseTracker().Encoding = MouseEncoding.SGRPixels;
                     break;
 
                 case TerminalMode.EightBitInput:
@@ -2136,6 +2292,7 @@ public class InputHandler
                 case TerminalMode.MouseReportUtf8:
                 case TerminalMode.MouseReportSgr:
                 case TerminalMode.MouseReportUrxvt:
+                case TerminalMode.MouseReportPixel:
                     _terminal.GetMouseTracker().Encoding = MouseEncoding.Default;
                     break;
 
@@ -2272,6 +2429,7 @@ public class InputHandler
                 return;
         }
 
+        _terminal.CursorShape = ps;
         _terminal.SetCursorStyle(style, blink);
     }
 

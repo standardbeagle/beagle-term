@@ -4,6 +4,9 @@
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
+import { REPORT_ONLY_WINDOW_OPTIONS } from '$lib/terminal/window-options';
+import { registerColorSchemeReporting } from '$lib/terminal/color-scheme-report';
+import { createUserVars, parseSetUserVar } from '$lib/terminal/user-vars';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -70,6 +73,8 @@ export interface PtyInstance {
   remeasure: () => void;
   /** Whether the terminal holds a picture a program drew (sixel, iTerm2): those exist only on its canvas. */
   hasImages: () => boolean;
+  /** The user variables the program set (OSC 1337 SetUserVar), sanitized and bounded. */
+  userVars: () => Record<string, string>;
   dispose: () => void;
 }
 
@@ -111,6 +116,12 @@ export interface PtyContextListener {
    * what it always did: xterm pastes the clipboard's text, of which there is none.
    */
   onImagePaste?: (image: File) => void;
+  /**
+   * The program set or unset a user variable (OSC 1337 SetUserVar; an unset arrives as ''). The
+   * value is untrusted program output, already stripped of control characters and clamped: show
+   * it as text, never act on it.
+   */
+  onUserVar?: (name: string, value: string) => void;
 }
 
 function isWebUri(uri: string): boolean {
@@ -152,6 +163,9 @@ export function createPtyInstance(
     rescaleOverlappingGlyphs: true,
     theme: themeStore.getXtermTheme(),
     allowProposedApi: true,
+    // Size reports only, so sixel and image tools can size a picture; nothing that moves or resizes
+    // the window, nothing that reads the title back. See window-options.ts.
+    windowOptions: { ...REPORT_ONLY_WINDOW_OPTIONS },
     // OSC 8 hyperlinks ("Click here to authenticate" in a sign-in flow) are not the web-links
     // addon's: without a handler xterm runs its own confirm() + window.open(), which in the desktop
     // window is a bare WebView popup with none of the user's sign-ins and no choice of browser. They
@@ -194,6 +208,27 @@ export function createPtyInstance(
   // the same identity the daemon puts in the environment. See terminal-identity.ts.
   registerTerminalIdentity(terminal);
 
+  // Dark/light reporting: CSI ? 996 n, and a pushed report on every theme change while the program
+  // holds mode 2031 (color-scheme-report.ts). From the theme the terminal is drawn with.
+  const colorScheme = registerColorSchemeReporting(terminal, {
+    current: () => (themeStore.current.appearance === 'light' ? 'light' : 'dark'),
+    onChange: (fn) => themeStore.onChange(() => fn())
+  });
+
+  // OSC 1337 SetUserVar. Registered after the image addon so it runs first; anything that is not a
+  // SetUserVar (an iTerm2 inline image) falls through to the addon. See user-vars.ts.
+  const userVars = createUserVars();
+  terminal.parser.registerOscHandler(1337, (data) => {
+    const v = parseSetUserVar(data);
+    if (!v) return false;
+    if (userVars.apply(v)) context?.onUserVar?.(v.name, v.value);
+    return true;
+  });
+  terminal.parser.registerEscHandler({ final: 'c' }, () => {
+    userVars.clear(); // RIS forgets what the program said about itself
+    return false;
+  });
+
   // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
   // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.
   terminal.parser.registerOscHandler(52, (data) => {
@@ -233,6 +268,9 @@ export function createPtyInstance(
     if (path) context?.onCwd?.(path);
     return true;
   });
+  // Only the ConEmu cwd form (9;9) is handled here. A notification (OSC 9;text, 777, 99) and
+  // progress (9;4) are the daemon's: it reads the same stream (OscSignals.cs) and one path feeds the
+  // dock card's progress bar and attention. Handling them here too would raise each twice.
   terminal.parser.registerOscHandler(9, (data) => {
     const path = parseOsc9Cwd(data);
     if (!path) return false;
@@ -397,11 +435,13 @@ export function createPtyInstance(
       (terminal as any)._core?._renderService?.handleCharSizeChanged?.();
     },
     hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
+    userVars: () => userVars.snapshot(),
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
       container.removeEventListener('contextmenu', onContextMenu, true);
       unregisterTheme();
+      colorScheme.dispose();
       disposeTestExposure();
       renderer.release();
       terminal.dispose();

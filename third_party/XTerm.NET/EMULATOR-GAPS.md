@@ -15,8 +15,10 @@ symptom to look for.
 | OSC 52 **set** (clipboard) | `HandleClipboard` | Base64-decoded, then discarded (`TODO`) | A remote program copying to the clipboard has no effect from this emulator. |
 | OSC 52 **query** (`?`) | `HandleClipboard` | Always replies empty | Deliberate: reading the clipboard from a remote program is a leak. Do not "fix" it. |
 | OSC 1 (icon name) | `HandleOsc` | Ignored | None in practice. |
-| OSC 9, 777, 1337 and any other OSC | `HandleOsc` | `Debug.WriteLine` only | Not interpreted. The raw payload is still delivered by `Terminal.OscReceived`, which is how a host reacts to notifications, progress or prompt marks. |
-| OSC 133 (shell integration) | `HandleOsc` → `ShellIntegration` | Only `A` (prompt start) is kept: `BufferLine.IsPromptStart`, re-emitted by `TerminalSerializer`. `B`, `C` and `D;<code>` are ignored | Command-end status is not recorded anywhere. A resize that reflows a line drops its mark. |
+| OSC 9, 99, 777, 1337 and any other OSC | `HandleOsc` | `Debug.WriteLine` only | Not interpreted by the emulator, by design. The raw payload goes out on `Terminal.OscReceived`. The daemon reads OSC 9 / 9;4 / 99 / 777 from the same byte stream (`OscSignals`, from `ManagedProcess.OnOsc`) and turns them into `process:activity` / `process:notify`. The frontend xterm handles OSC 1337 `SetUserVar` (`lib/terminal/user-vars.ts`). Known gap: OSC 99 `d=0` chunks are not joined, so the body notification replaces the title. |
+| OSC 133 (shell integration) | `HandleOsc` → `ShellIntegration` | `A` marks the prompt line (`BufferLine.IsPromptStart`). `D;<code>` stores the exit status on the newest awaiting prompt (`BufferLine.ExitStatus`). The status survives a resize reflow, is cleared by an erase, and `TerminalSerializer` re-emits it (4bf0fbf1, 406cd3e4). `B` and `C` are ignored | Command start and the end of input are not recorded. Nothing needs them yet. |
+| Kitty keyboard protocol **input** | `KittyKeyboardState` | Flags are tracked per screen and survive a reattach, but key encoding is the renderer's job, and the frontend xterm.js 6 does not encode keys in the kitty protocol | A program that pushes flags still receives legacy key bytes. |
+| Mouse modes in a snapshot sent to a non-holder | `TerminalSerializeOptions.IncludeMouseModes` | Off by default. `PtyScreen` turns it on because its only serializer caller (`PtyOutputPump.ResumeAsync`) sends to the current holder | A new caller that sends a snapshot to anything other than the live renderer must leave it off. Otherwise clicks arrive in the program as typed escape sequences. |
 | DCS (device control strings) | `EscapeSequenceParser` | **Not parsed.** The event is `[Obsolete]`, kept for source compatibility. The payload is skipped up to ST / CAN / SUB | Sixel, DECRQSS and tmux passthrough do nothing. |
 | SOS / PM / APC strings | `EscapeSequenceParser` | Skipped up to ST / BEL / CAN / SUB, payload discarded | Deliberate: nothing here consumes them, and keeping a payload is an unbounded buffer. |
 | An OSC longer than `MaxOscPayloadChars`, more than 4 intermediates, more than 32 params | `EscapeSequenceParser` | Sequence dropped (params past 32 ignored) | Deliberate bounds against hostile output. |
@@ -53,6 +55,30 @@ stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set
   did: 1049 clears on entry); and RIS no longer leaves the old alternate screen's contents behind
   for a later `CSI ? 47 h`. Modes 47 and 1047 keep their alternate buffer across switches as
   before. See `README.md`, "Local modifications", "Cell memory and print-path allocation".
+
+- Control codes (2026-11-28). Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalControlCodeTests.cs`.
+  - **Colon sub-parameters.** `Params` keeps sub-params per parameter (at most 32 per sequence; an empty one is -1). The parser used to drop the `:`, so `CSI 4:3 m` read as SGR 43 (a yellow background). SGR now takes `4:0`..`4:5` (underline styles) and the T.416 colon forms of 38/48/58 (`2::r:g:b`, `2:r:g:b`, `5:n`). The semicolon forms are unchanged.
+  - **Exact CSI identifiers.** `ToCsiCommand` used to strip the `?`/`>`/`<`/`=` prefix and the intermediates, which caused three bugs:
+    - `CSI > 4;2 m` (modifyOtherKeys) ran as SGR;
+    - the kitty keyboard sequences `CSI > 1 u`, `CSI < u`, `CSI = 1;1 u` and `CSI ? u` ran as restore-cursor;
+    - `CSI > q` (XTVERSION) and `CSI 1 q` (DECLL) ran as DECSCUSR.
+
+    Identifiers are now matched exactly, and an unknown prefixed sequence is ignored. DECSCUSR is `" q"` only.
+  - **DECRQM.** `CSI ? n $ p` and `CSI n $ p` reply `$y` for the tracked modes (0 for an unknown mode).
+  - **Plain ESC sequences.** DECKPAM / DECKPNM (`ESC =` / `ESC >`) set `ApplicationKeypad`. An ESC final now dispatches only when there are no intermediates, which also fixes `ESC # 8` (DECALN) running DECRC.
+  - **Kitty keyboard flags.** `KittyKeyboardState` holds them, one stack per screen, bounded at 16 entries. The alternate screen's stack is reset with the buffer.
+  - **Mouse.** Mode 1016 (SGR pixels) is tracked.
+  - **RIS.** `Reset()` now clears the mouse modes, focus events, the cursor shape and the kitty flags.
+  - **DECSTBM.** A region of fewer than two rows is ignored, and a bottom of 0 or past the screen means the last row (xterm.js).
+  - **Attributes.**
+    - SGR 21 is a double underline (it was bold-off).
+    - SGR 53/55 set and clear overline.
+    - SGR 58/59 set and reset the underline colour.
+    - The underline style and colour are packed into spare bits of `AttributeData`'s three ints (layout in `AttributeData.cs`), so `BufferCell` stays 24 bytes.
+    - An erase fills with the background only, not the underline colour.
+  - **Snapshot.**
+    - `TerminalSerializer` emits underline styles (`4:N`), the underline colour (`58:5:n` / `58:2::r:g:b`), focus events (1004), DECKPAM, DECSCUSR (when the program chose a shape), the kitty flags (as a push), and the scroll region plus origin mode with the cursor placed again after them.
+    - With `IncludeMouseModes` it also emits the mouse tracking mode and encoding (9/1000/1002/1003, 1005/1006/1015/1016).
 
 ## Rule for new entries
 

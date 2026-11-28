@@ -35,6 +35,21 @@ public sealed class TerminalSerializeOptions
     /// reattach repaints the right cells in the wrong colours.
     /// </summary>
     public bool IncludeColors { get; set; } = true;
+
+    /// <summary>
+    /// Emit the mouse-reporting modes the program enabled (9, 1000, 1002, 1003 and the 1005 / 1006
+    /// / 1015 / 1016 encodings). Off by default.
+    ///
+    /// <para>
+    /// A receiver that does not handle mouse reports and is given these anyway turns every click
+    /// and wheel into escape sequences typed into the program as text. So the caller opts in, and
+    /// should only when the snapshot goes to the same kind of client the program's own output does —
+    /// the terminal that would have received the program's DECSET live. Without them a full-screen
+    /// program (lazygit, btop, yazi, neovim) loses its mouse on every reattach: it set the mode once
+    /// at startup and has no reason to set it again.
+    /// </para>
+    /// </summary>
+    public bool IncludeMouseModes { get; set; }
 }
 
 /// <summary>
@@ -93,7 +108,7 @@ public static class TerminalSerializer
         SerializeBuffer(terminal, sb, options);
 
         if (options.IncludeModes)
-            SerializeModes(terminal, sb);
+            SerializeModes(terminal, sb, options);
 
         if (options.IncludeTitle && !string.IsNullOrEmpty(terminal.Title))
         {
@@ -276,7 +291,11 @@ public static class TerminalSerializer
         if (attr.IsBold()) sb.Append(";1");
         if (attr.IsDim()) sb.Append(";2");
         if (attr.IsItalic()) sb.Append(";3");
-        if (attr.IsUnderline()) sb.Append(";4");
+        // Underline styles in the colon form (4:3 curly, ...), which is what the renderers
+        // parse; plain single underline stays ";4".
+        var underline = attr.GetUnderlineStyle();
+        if (underline == AttributeData.UnderlineSingle) sb.Append(";4");
+        else if (underline != 0) sb.Append(";4:").Append(underline);
         if (attr.IsBlink()) sb.Append(";5");
         if (attr.IsInverse()) sb.Append(";7");
         if (attr.IsInvisible()) sb.Append(";8");
@@ -285,8 +304,28 @@ public static class TerminalSerializer
 
         AppendColor(sb, attr.GetFgColorMode(), attr.GetFgColor(), isForeground: true);
         AppendColor(sb, attr.GetBgColorMode(), attr.GetBgColor(), isForeground: false);
+        AppendUnderlineColor(sb, attr);
 
         sb.Append('m');
+    }
+
+    /// <summary>
+    /// SGR 58 in the ITU T.416 colon form (<c>58:5:n</c>, <c>58:2::r:g:b</c>): the form the
+    /// standard defines for it, and the one xterm.js and this emulator parse.
+    /// </summary>
+    private static void AppendUnderlineColor(StringBuilder sb, AttributeData attr)
+    {
+        var color = attr.GetUnderlineColor();
+        switch (attr.GetUnderlineColorMode())
+        {
+            case AttributeData.UnderlineColorPalette:
+                sb.Append(";58:5:").Append(color);
+                break;
+            case AttributeData.UnderlineColorRgb:
+                sb.Append(";58:2::").Append((color >> 16) & 0xFF).Append(':')
+                  .Append((color >> 8) & 0xFF).Append(':').Append(color & 0xFF);
+                break;
+        }
     }
 
     /// <summary>
@@ -327,15 +366,13 @@ public static class TerminalSerializer
     }
 
     /// <summary>
-    /// Emits the DEC private modes that a repaint does not carry.
+    /// Emits the modes that a repaint does not carry, after the cells and the cursor position.
     /// </summary>
     /// <remarks>
-    /// Only modes whose state is observable and restorable are emitted. Mouse tracking is
-    /// deliberately omitted: the receiving side's input plumbing decides whether it wants mouse
-    /// reports, and turning them on for a client that does not handle them fills the session with
-    /// escape sequences typed as text.
+    /// Only modes whose state is observable and restorable are emitted. Mouse tracking only with
+    /// <see cref="TerminalSerializeOptions.IncludeMouseModes"/> (see there for why).
     /// </remarks>
-    private static void SerializeModes(Terminal terminal, StringBuilder sb)
+    private static void SerializeModes(Terminal terminal, StringBuilder sb, TerminalSerializeOptions options)
     {
         // 25 — cursor visibility. Emitted in both directions: a full-screen program that hid the
         // cursor must not get it back on reattach.
@@ -343,8 +380,53 @@ public static class TerminalSerializer
 
         if (terminal.ApplicationCursorKeys) sb.Append(Csi).Append("?1h");
         if (terminal.BracketedPasteMode) sb.Append(Csi).Append("?2004h");
-        if (terminal.OriginMode) sb.Append(Csi).Append("?6h");
         if (terminal.ReverseVideo) sb.Append(Csi).Append("?5h");
         if (terminal.InsertMode) sb.Append(Csi).Append("4h");
+        // 1004 — focus reporting. A program that asked for it (vim's autoread, tmux, neovim)
+        // otherwise never hears of focus changes again after a reattach.
+        if (terminal.SendFocusEvents) sb.Append(Csi).Append("?1004h");
+        // DECKPAM — application keypad (ESC =). The keypad sends different bytes in it.
+        if (terminal.ApplicationKeypad) sb.Append(Esc).Append('=');
+        // DECSCUSR — the cursor shape the program chose (vim's insert-mode bar). Only when it chose
+        // one: 0 means "the renderer's own default", which is not ours to override.
+        if (terminal.CursorShape is > 0 and <= 6) sb.Append(Csi).Append(terminal.CursorShape).Append(" q");
+
+        if (options.IncludeMouseModes)
+        {
+            switch (terminal.MouseTrackingMode)
+            {
+                case Input.MouseTrackingMode.X10: sb.Append(Csi).Append("?9h"); break;
+                case Input.MouseTrackingMode.VT200: sb.Append(Csi).Append("?1000h"); break;
+                case Input.MouseTrackingMode.ButtonEvent: sb.Append(Csi).Append("?1002h"); break;
+                case Input.MouseTrackingMode.AnyEvent: sb.Append(Csi).Append("?1003h"); break;
+            }
+            switch (terminal.MouseEncoding)
+            {
+                case Input.MouseEncoding.Utf8: sb.Append(Csi).Append("?1005h"); break;
+                case Input.MouseEncoding.SGR: sb.Append(Csi).Append("?1006h"); break;
+                case Input.MouseEncoding.URXVT: sb.Append(Csi).Append("?1015h"); break;
+                case Input.MouseEncoding.SGRPixels: sb.Append(Csi).Append("?1016h"); break;
+            }
+        }
+
+        // Kitty keyboard protocol flags, as a push: the receiver's stack then holds one entry, so
+        // the program's own pop on exit returns it to none. Emitted after ?1049h (at the top of the
+        // snapshot), so it lands on the screen it belongs to.
+        var kitty = terminal.KittyKeyboard.Flags;
+        if (kitty != 0) sb.Append(Csi).Append('>').Append(kitty).Append('u');
+
+        // DECSTBM and DECOM both move the cursor home, so they come last and the cursor is placed
+        // again after them. With origin mode on, CUP is relative to the top margin.
+        var buffer = terminal.Buffer;
+        var regionSet = buffer.ScrollTop != 0 || buffer.ScrollBottom != terminal.Rows - 1;
+        if (regionSet || terminal.OriginMode)
+        {
+            if (regionSet)
+                sb.Append(Csi).Append(buffer.ScrollTop + 1).Append(';').Append(buffer.ScrollBottom + 1).Append('r');
+            if (terminal.OriginMode)
+                sb.Append(Csi).Append("?6h");
+            var row = terminal.OriginMode ? buffer.Y - buffer.ScrollTop : buffer.Y;
+            sb.Append(Csi).Append(row + 1).Append(';').Append(buffer.X + 1).Append('H');
+        }
     }
 }

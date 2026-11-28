@@ -38,7 +38,8 @@ public class MouseTracker
         // Generate sequence based on encoding
         return Encoding switch
         {
-            MouseEncoding.SGR => GenerateSGRSequence(button, x, y, eventType, modifiers),
+            // SGR-pixels reports in the SGR format; this tracker is given cells, not pixels.
+            MouseEncoding.SGR or MouseEncoding.SGRPixels => GenerateSGRSequence(button, x, y, eventType, modifiers),
             MouseEncoding.URXVT => GenerateURXVTSequence(button, x, y, eventType, modifiers),
             MouseEncoding.Utf8 => GenerateUTF8Sequence(button, x, y, eventType, modifiers),
             _ => GenerateDefaultSequence(button, x, y, eventType, modifiers)
