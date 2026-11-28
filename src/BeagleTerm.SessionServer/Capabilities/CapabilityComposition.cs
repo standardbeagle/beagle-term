@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Capabilities.CodeIntel;
+
 namespace BeagleTerm.SessionServer.Capabilities;
 
 /// <summary>
@@ -14,7 +16,8 @@ internal sealed class CapabilityComposition : IDisposable
         GitRpcHandler git,
         DbRpcHandler db,
         ProcessInfoRpcHandler processInfo,
-        PasteRpcHandler paste)
+        PasteRpcHandler paste,
+        CodeIntelRpcHandler codeIntel)
     {
         Catalog = catalog;
         Capabilities = capabilities;
@@ -23,6 +26,7 @@ internal sealed class CapabilityComposition : IDisposable
         Db = db;
         ProcessInfo = processInfo;
         Paste = paste;
+        CodeIntel = codeIntel;
     }
 
     public CapabilityCatalog Catalog { get; }
@@ -32,6 +36,7 @@ internal sealed class CapabilityComposition : IDisposable
     public DbRpcHandler Db { get; }
     public ProcessInfoRpcHandler ProcessInfo { get; }
     public PasteRpcHandler Paste { get; }
+    public CodeIntelRpcHandler CodeIntel { get; }
 
     public static CapabilityComposition Create()
     {
@@ -48,6 +53,11 @@ internal sealed class CapabilityComposition : IDisposable
         catalog.Register(db);
         catalog.Register(processInfo);
         catalog.Register(paste);
+        // The host's providers (lci, …) in BEAGLE_CODEINTEL_PROVIDERS order. One registry per
+        // daemon, shared with the PowerShell surface (CodeIntelPowerShellService), so both ask the
+        // same index server per root.
+        var codeIntel = new CodeIntelRpcHandler(CodeIntelRegistry.ForHost);
+        catalog.Register(codeIntel);
 
         return new CapabilityComposition(
             catalog,
@@ -56,7 +66,8 @@ internal sealed class CapabilityComposition : IDisposable
             git,
             db,
             processInfo,
-            paste);
+            paste,
+            codeIntel);
     }
 
     public void Dispose()

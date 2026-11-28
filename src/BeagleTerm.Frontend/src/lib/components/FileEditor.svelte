@@ -41,10 +41,12 @@
     onBufferChange?: (content: string, dirty: boolean) => void;
     /** The pinned file changed: first resolved, a save moved its baseline, or save-as moved it. */
     onIdentity?: (identity: EditorFileIdentity) => void;
+    /** Put the cursor on this 1-based line once the file is open; a new `seq` is a new jump. */
+    jump?: { line: number; column?: number; seq: number } | null;
   }
 
   let {
-    filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity
+    filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity, jump
   }: Props = $props();
 
   let editorContainer: HTMLDivElement;
@@ -281,6 +283,22 @@
       });
     });
   }
+
+  // The jump a code search hit or an entry point asked for. Applied once per seq, after the
+  // document is in the view — a line past the end clamps to the last one.
+  let appliedJumpSeq = -1;
+  $effect(() => {
+    const view = editorView;
+    const target = jump;
+    if (!view || !target || isLoading || target.seq === appliedJumpSeq) return;
+    appliedJumpSeq = target.seq;
+    const doc = view.state.doc;
+    const line = doc.line(Math.min(Math.max(1, target.line), doc.lines));
+    const col = Math.max(0, Math.min((target.column ?? 1) - 1, line.length));
+    view.dispatch({ selection: { anchor: line.from + col }, scrollIntoView: true });
+    view.dispatch({ effects: EditorView.scrollIntoView(line.from + col, { y: 'center' }) });
+    view.focus();
+  });
 
   /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */
   function readDisk() {

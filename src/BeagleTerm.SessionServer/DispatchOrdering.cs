@@ -308,6 +308,20 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.CapabilityMethods.List,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample);
 
+        // Code intelligence: reads of a provider's index. Which index server serves a root is the
+        // provider's state, shared by every client and safe for concurrent use, so none of these
+        // owns a stream. Chaining them would put a slow summary of one project ahead of a search in
+        // another.
+        Add(Unordered,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Status,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Symbols,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Outline,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Definition,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.References,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Summary,
+            BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Modules);
+
         // Each save writes a file under a fresh name and touches nothing shared: no chain.
         Add(Unordered, BeagleTerm.Capabilities.PasteCapabilityMethods.SaveImage);
 
@@ -376,5 +390,7 @@ internal static class DispatchOrdering
     /// Never add a method that mutates state: a cancel can land at any point in its handler.
     /// </summary>
     public static bool IsCancellable(string method) =>
-        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp";
+        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp"
+            // A search the user has typed past: stopping it frees the index server for the next.
+            or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search;
 }

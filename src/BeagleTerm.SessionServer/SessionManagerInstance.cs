@@ -295,7 +295,10 @@ internal sealed class SessionManagerInstance : IDisposable
         new($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
             jobManager,
             converters: BeagleServices.Converters,
-            services: BeagleServices.Registrations,
+            // The daemon's own code-intelligence functions ride beside the shared services: their
+            // provider layer lives in this assembly (CodeIntelPowerShellService).
+            services: [.. BeagleServices.Registrations,
+                BeagleTerm.SessionServer.Capabilities.CodeIntel.CodeIntelPowerShellService.Registration],
             environmentVariables: environment,
             defaultPsBashRcContent: defaultPsBashRc,
             sessionEnvironment: sessionEnvironment,

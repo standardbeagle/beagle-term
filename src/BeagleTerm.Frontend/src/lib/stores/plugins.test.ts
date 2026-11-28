@@ -13,7 +13,10 @@ vi.mock('$lib/stores/messages', () => ({
     return () => {
       handlers.get(type)?.delete(handler);
     };
-  })
+  }),
+  // The plugin API reaches rpc.ts (code-intelligence clients), which needs these at import.
+  onConnectionChange: () => () => {},
+  discardQueued: () => {}
 }));
 
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: {} }));
