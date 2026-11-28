@@ -1384,28 +1384,8 @@
     inset: 0;
   }
 
-  .inline-pty:not(.exited) .pty-container :global(.xterm-viewport) {
-    overflow-y: scroll !important;
-  }
-
-  .exited .pty-container :global(.xterm-viewport) {
-    overflow-y: hidden !important;
-  }
-
-  .pty-container :global(.xterm-viewport::-webkit-scrollbar) {
-    width: var(--scrollbar-width);
-  }
-
-  .pty-container :global(.xterm-viewport::-webkit-scrollbar-track) {
-    background: var(--bg-primary);
-  }
-
-  .pty-container :global(.xterm-viewport::-webkit-scrollbar-thumb) {
-    background: var(--scrollbar-thumb);
-    border-radius: calc(var(--scrollbar-width) / 2);
-  }
-
-  .pty-container :global(.xterm-viewport::-webkit-scrollbar-thumb:hover) {
-    background: var(--scrollbar-thumb-hover);
+  /* An ended block is a record, not a scroller: xterm's own scrollbar (styled in global.css) is hidden. */
+  .exited .pty-container :global(.xterm-scrollable-element > .scrollbar) {
+    display: none;
   }
 </style>

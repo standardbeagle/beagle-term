@@ -31,8 +31,8 @@ export { computeShrinkHeight, type ShrinkBuffer } from './pty-shrink';
 export const PTY_FONT_SIZE = 14;
 export const PTY_LINE_HEIGHT = 1.0;
 export const PTY_FONT_FAMILY = 'Cascadia Mono, Consolas, Menlo, Monaco, monospace';
-// MUST match the `--scrollbar-width` CSS custom property in global.css. The xterm
-// viewport forces `overflow-y: scroll` and styles its scrollbar to that width, so the
+// MUST match the `--scrollbar-width` CSS custom property in global.css. xterm's own scrollbar
+// is drawn at that width (global.css overrides xterm 6's default 14px), so the
 // column math must reserve exactly that many pixels or the last column drifts. Keep the
 // two in sync — they are the single source of truth for usable terminal width.
 export const PTY_SCROLLBAR_WIDTH = 10;

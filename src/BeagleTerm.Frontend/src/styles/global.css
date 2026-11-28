@@ -223,3 +223,34 @@ body {
   white-space: nowrap;
   border: 0;
 }
+
+/*
+ * Every terminal's scrollbar. xterm 6 no longer scrolls its viewport natively: it draws its own
+ * scrollbar (VS Code's), visible only while scrolling or hovered and 14px wide. The old rules styled
+ * the native viewport scrollbar, which has nothing left to scroll, so the main terminal scrolled with
+ * the wheel and showed no bar at all. This keeps xterm's bar on screen whenever there is history to
+ * scroll (`.invisible.fade` is "needed, but faded out"; a bare `.invisible` is "nothing to scroll"),
+ * at the width the column math reserves (PTY_SCROLLBAR_WIDTH = --scrollbar-width) and in app colours.
+ */
+.xterm .xterm-viewport {
+  overflow-y: hidden !important;
+  scrollbar-width: none;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: var(--scrollbar-width) !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical.invisible.fade {
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 0 !important;
+  width: 100% !important;
+  border-radius: calc(var(--scrollbar-width) / 2);
+  background: var(--scrollbar-thumb) !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: var(--scrollbar-thumb-hover) !important;
+}
