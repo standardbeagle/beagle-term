@@ -496,10 +496,11 @@ public class WslSocketPollingTests
     [Fact]
     public void WslStart_ReadsTheStartReport_AndKeepsThePollAsTheFallback()
     {
-        // Both starts (the bootstrap's and the force-restart) hand the script's output to the
-        // reader; the poll is still reached when the report does not say RUNNING.
+        // Every start (the bootstrap's, the previous install's after a failed upgrade, and the
+        // force-restart) hands the script's output to the reader; the poll is still reached when
+        // the report does not say RUNNING.
         var source = File.ReadAllText(FindSource("WslConnection.cs"));
-        Assert.Equal(2, CountOf(source, "await AwaitSocketAfterStartAsync(report,"));
+        Assert.Equal(3, CountOf(source, "await AwaitSocketAfterStartAsync(report,"));
         Assert.Contains("if (DaemonStartReportedRunning(report))", source);
         Assert.Contains("await PollForSocketAsync(ct, userCt);", source);
     }

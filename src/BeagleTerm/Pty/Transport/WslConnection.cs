@@ -518,7 +518,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
 
         // Before the swap, in a call of its own (see KillOrphanDaemonsScript).
-        await RunWslAsync(KillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy");
+        var orphans = RemoteHostLayout.ReportedOrphans(
+            await RunWslAsync(RemoteHostLayout.Current.ReportAndKillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy"));
+        if (orphans.Length > 0)
+            DiagnosticLog.Log($"Stopped orphan daemon(s) of instance '{RemoteHostLayout.Current.Instance}' on {Host} " +
+                $"with no pid file (pid {orphans}) before the swap");
 
         var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd), ct, DeployTimeoutMs, "deploy"));
         LogReport("swap", swapped);
@@ -798,6 +802,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     private async Task AwaitSocketAfterStartAsync(string report, CancellationToken ct, CancellationToken userCt)
     {
+        if (DaemonStartStoppedUnbound(report))
+            DiagnosticLog.Log($"WSL daemon start on {Host}: {DaemonStoppedNote}; it was stopped and its socket/pid files removed");
         if (DaemonStartReportedRunning(report))
         {
             DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");

@@ -194,6 +194,41 @@ internal sealed class RemoteHostLayout
         }
     }
 
+    /// <summary>Prefix of the line <see cref="ReportAndKillOrphanDaemonsScript"/> prints first.</summary>
+    internal const string OrphansMarker = "ORPHANS=";
+
+    /// <summary>
+    /// <see cref="KillOrphanDaemonsScript"/>, preceded by one line naming what it is about to stop
+    /// (<c>ORPHANS=&lt;pids&gt;</c>, empty when nothing), so the GUI can log it. Found with
+    /// <c>pgrep -f</c> and the SAME instance-scoped bracket patterns, so the report can neither
+    /// name this shell nor another instance's daemon. Must run as a command of its own: a script
+    /// that ALSO starts a daemon carries the daemon's command line, unbracketed.
+    /// </summary>
+    public string ReportAndKillOrphanDaemonsScript
+    {
+        get
+        {
+            var dir = BracketDots(ServerDirName.TrimStart('.'));
+            var server = $"'[.]{dir}/workspace-server --daemon'";
+            var dll = $"'[.]{dir}/BeagleTerm[.]SessionServer[.]dll --daemon'";
+            return
+                $"echo \"{OrphansMarker}$(echo $(pgrep -f {server} 2>/dev/null) $(pgrep -f {dll} 2>/dev/null))\"; " +
+                KillOrphanDaemonsScript;
+        }
+    }
+
+    /// <summary>The pids an <see cref="ReportAndKillOrphanDaemonsScript"/> run reported, or empty.</summary>
+    internal static string ReportedOrphans(string? output)
+    {
+        if (string.IsNullOrEmpty(output)) return "";
+        foreach (var line in output.Split('\n'))
+        {
+            var t = line.Trim();
+            if (t.StartsWith(OrphansMarker, StringComparison.Ordinal)) return t[OrphansMarker.Length..].Trim();
+        }
+        return "";
+    }
+
     private static string BracketDots(string value) => value.Replace(".", "[.]", StringComparison.Ordinal);
 
     /// <summary>

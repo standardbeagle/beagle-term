@@ -776,6 +776,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             return;
         }
 
+        await StopOrphanDaemonsSshAsync(ct).ConfigureAwait(false);
         step.Progress?.Report(new ConnectionProgress(DeployStage, "Starting session daemon..."));
         await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
             async c =>
@@ -883,6 +884,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             }
 
             // 4. Swap and start.
+            await StopOrphanDaemonsSshAsync(ct).ConfigureAwait(false);
             step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
             var result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
                 c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart()), c))
@@ -1599,7 +1601,50 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private void ThrowUnlessDaemonStarted(string output)
     {
         if (DaemonStartFailure(output, DaemonSocketWaitSeconds) is { } detail)
+        {
+            if (DaemonStartStoppedUnbound(output))
+                Log($"Daemon start on {Host}: {DaemonStoppedNote}; it was stopped and its socket/pid files removed");
             throw new InvalidOperationException($"Session daemon failed to start on {Host}: {detail}");
+        }
+    }
+
+    /// <summary>
+    /// The SSH half of what WSL does before a deploy (<see cref="RemoteHostLayout.KillOrphanDaemonsScript"/>):
+    /// when no socket of THIS instance answers, stop this instance's daemons that have no pid
+    /// file — a daemon that hung before binding, from an earlier start whose shell was cut off
+    /// before it could stop it — so the start about to run is not one more beside it. Runs as a
+    /// command of its own: the deploy-and-start command carries the daemon's command line
+    /// unbracketed, which a pattern kill in the same shell could match. Instance-scoped by the
+    /// install directory, so another instance's daemon is never touched, and skipped outright
+    /// when the socket exists (a live daemon, or one the stale-socket rule has to judge) or the
+    /// pid file names a live process (a socketless daemon, whose replacement the user decides).
+    /// Best effort: a failure here is logged and the start goes ahead as before.
+    /// </summary>
+    private async Task StopOrphanDaemonsSshAsync(CancellationToken ct)
+    {
+        try
+        {
+            var output = await RunCommandAsync(
+                RemoteSocketPathPrologue + "; " +
+                $"if [ -S \"$SOCK\" ]; then echo {RemoteHostLayout.OrphansMarker}; exit 0; fi; " +
+                // A pid file naming a live process is a daemon that lost its socket (ORPHANED):
+                // replacing that one is the user's call (ServerDeployment), never this sweep's.
+                "_P=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+                $"if [ -n \"$_P\" ] && kill -0 \"$_P\" 2>/dev/null; then echo {RemoteHostLayout.OrphansMarker}; exit 0; fi; " +
+                RemoteHostLayout.Current.ReportAndKillOrphanDaemonsScript, ct);
+            var stopped = RemoteHostLayout.ReportedOrphans(output);
+            if (stopped.Length > 0)
+                Log($"Stopped orphan daemon(s) of instance '{RemoteHostLayout.Current.Instance}' on {Host} " +
+                    $"with no socket (pid {stopped}) before starting a new one");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log($"Orphan daemon check on {Host} failed ({ex.GetType().Name}: {ex.Message}); starting anyway");
+        }
     }
 
     internal static string MapArchToRid(string unameArch) => unameArch switch
