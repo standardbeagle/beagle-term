@@ -19,7 +19,8 @@ import (
 //	tmux new-window -n fleet htop; tmux split-window "ssh -tt web htop"; tmux select-pane -T web
 //
 // titles the ssh pane. Within one invocation the shim tracks it itself; across invocations the
-// daemon does (the "~%N" target: the current pane as seen from %N). Reading commands — display,
+// daemon does (the "~%N" target: the current pane as seen from %N). kill-pane and respawn-pane
+// follow the same rule, so `split-window \; kill-pane` ends the new pane. Reading commands — display,
 // list-panes, send-keys, capture-pane — keep meaning the caller's own pane, which is what agent
 // teams ask `display -p '#{pane_id}'` for.
 

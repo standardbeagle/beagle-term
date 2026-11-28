@@ -127,6 +127,19 @@ internal sealed class PaneRegistry
     }
 
     /// <summary>
+    /// Whether two panes are in one tmux session: their windows were opened, ultimately, from the same
+    /// window. Every terminal the user opens is a session of its own; a pane split from it, a window
+    /// it made with <c>new-window</c> and a pane broken out of either stay in its session.
+    /// </summary>
+    public bool SameSession(string processA, string processB) =>
+        _byProcess.TryGetValue(processA, out var a) && _byProcess.TryGetValue(processB, out var b)
+        && RootWindow(a.Window) == RootWindow(b.Window);
+
+    /// <summary>The pane a session started from — the user's own tile its agent team runs in.</summary>
+    public string? SessionLeaderOf(string processId) =>
+        _byProcess.TryGetValue(processId, out var pane) ? RootOf(RootWindow(pane.Window)) : null;
+
+    /// <summary>
     /// Makes a window its session's current one (new-window, a split, select-pane -t, without -d), so
     /// a later command with no target lands there — tmux's "new-window; split-window splits the new
     /// window".

@@ -255,7 +255,7 @@ public class PaneRpcTests
         rig.Window.Sink.SetLength(0);
 
         var reply = await CallAsync(rig, "pane.respawn",
-            new { target = mate, kill = true, argv = new[] { "cd /w && env A=b claude --agent x" } });
+            new { target = mate, kill = true, caller = LeaderId(rig), argv = new[] { "cd /w && env A=b claude --agent x" } });
 
         var result = reply.GetProperty("result");
         Assert.Equal(mate, result.GetProperty("paneId").GetString());
@@ -278,7 +278,7 @@ public class PaneRpcTests
     public async Task Respawn_KeepsThePanesDirectory_WhenNoneIsGiven()
     {
         var rig = NewRig();
-        await CallAsync(rig, "pane.respawn", new { target = LeaderId(rig), kill = true });
+        await CallAsync(rig, "pane.respawn", new { target = LeaderId(rig), kill = true, caller = LeaderId(rig) });
         Assert.Equal(Path.GetTempPath(), Assert.Single(rig.Spawns).Cwd);
     }
 
@@ -290,7 +290,7 @@ public class PaneRpcTests
             .GetProperty("result").GetProperty("paneId").GetString();
         rig.Window.Sink.SetLength(0);
 
-        var reply = await CallAsync(rig, "pane.kill", new { target = mate });
+        var reply = await CallAsync(rig, "pane.kill", new { target = mate, caller = LeaderId(rig) });
         Assert.Equal(mate, reply.GetProperty("result").GetProperty("paneId").GetString());
         Assert.True(reply.GetProperty("result").GetProperty("exited").GetBoolean());
         Assert.True(rig.Ptys["t1"].Killed);
@@ -539,7 +539,7 @@ public class PaneRpcTests
         var other = (await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig) })).GetProperty("result").GetProperty("paneId").GetString()!;
         rig.Window.Sink.SetLength(0);
 
-        await CallAsync(rig, "pane.join", new { source = other, target = LeaderId(rig), dir = "h" });
+        await CallAsync(rig, "pane.join", new { source = other, target = LeaderId(rig), dir = "h", caller = LeaderId(rig) });
         var layout = await NotificationAsync(rig.Window, "process.paneLayout");
         Assert.Equal("join", layout.GetProperty("op").GetString());
         Assert.Equal("t1", layout.GetProperty("processId").GetString());
@@ -640,5 +640,181 @@ public class PaneRpcTests
         // -d leaves the current pane where it was.
         await CallAsync(rig, "pane.split", new { target = "fleet", detached = true });
         Assert.Equal("t2", rig.Handler.Panes.ResolveProcess("~" + LeaderId(rig)));
+    }
+
+    // -- Scope: a destructive verb reaches the caller's own session only -----------------------------
+
+    /// <summary>Makes <paramref name="holder"/> hold a process, as the window does once it shows a tile.</summary>
+    private static async Task HoldAsync(Rig rig, string processId, Peer holder)
+    {
+        Assert.True(rig.Handler.TryGetLiveProcess(processId, out var managed));
+        Assert.True(await managed.AttachAsync(holder.Client, null, null));
+    }
+
+    /// <summary>A terminal of another desktop: its own window and session, held by <paramref name="holder"/>.</summary>
+    private static (string PaneId, KillablePty Pty) OtherTerminal(Rig rig, Peer holder, string id = "p9")
+    {
+        var pty = new KillablePty();
+        var managed = NewProcess(id, "bash", pty);
+        managed.AttachAndStartReading(holder.Client);
+        rig.Handler.SeedProcessForTest(managed);
+        var number = rig.Handler.Panes.Allocate();
+        rig.Handler.Panes.Bind(id, number, number);
+        return (PaneRegistry.PaneId(number), pty);
+    }
+
+    private static string? Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
+
+    private static async Task<string> SplitAsync(Rig rig) =>
+        (await CallAsync(rig, "pane.split", new { target = LeaderId(rig), caller = LeaderId(rig) }))
+        .GetProperty("result").GetProperty("paneId").GetString()!;
+
+    [Fact]
+    public async Task ALeader_KillsAndRespawnsItsOwnTeammates_ThoughTheWindowHoldsThem()
+    {
+        var rig = NewRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var mate = await SplitAsync(rig);
+        await HoldAsync(rig, "t1", rig.Window);
+        var other = await SplitAsync(rig);
+        await HoldAsync(rig, "t2", rig.Window);
+
+        var respawned = await CallAsync(rig, "pane.respawn", new { target = other, kill = true, caller = LeaderId(rig) });
+        Assert.Null(Reason(respawned));
+        Assert.True(rig.Ptys["t2"].Killed);
+
+        var killed = await CallAsync(rig, "pane.kill", new { target = mate, caller = LeaderId(rig) });
+        Assert.Null(Reason(killed));
+        Assert.True(rig.Ptys["t1"].Killed);
+    }
+
+    [Theory]
+    [InlineData("pane")]
+    [InlineData("process")]
+    [InlineData("window")]
+    [InlineData("no-caller")]
+    public async Task AnotherDesktopsTerminal_IsRefused_HoweverItIsNamed(string how)
+    {
+        var rig = NewRig();
+        var (pane, pty) = OtherTerminal(rig, rig.Window);
+        var target = how switch { "process" => "p9", "window" => "@" + pane[1..], _ => pane };
+        object args = how == "no-caller" ? new { target, kill = true } : new { target, kill = true, caller = LeaderId(rig) };
+
+        Assert.Equal("other-session", Reason(await CallAsync(rig, "pane.kill", args)));
+        Assert.Equal("other-session", Reason(await CallAsync(rig, "pane.respawn", args)));
+        Assert.False(pty.Killed);
+        Assert.Empty(rig.Spawns);
+    }
+
+    [Fact]
+    public async Task AnotherSessionsPane_CannotBeJoinedIntoMine_ToBeKilledFromThere()
+    {
+        var rig = NewRig();
+        var (pane, _) = OtherTerminal(rig, rig.Window);
+        var reply = await CallAsync(rig, "pane.join", new { source = pane, target = LeaderId(rig), caller = LeaderId(rig) });
+        Assert.Equal("other-session", Reason(reply));
+        Assert.Single(rig.Handler.Panes.InWindow(rig.Leader));
+    }
+
+    [Fact]
+    public async Task AnUnheldPaneOfAnotherSession_IsRefusedToo()
+    {
+        // Somebody's headless work: beaglectl term kill is the deliberate way to end it by id.
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // unheld, in p1's session
+        var (stranger, _) = OtherTerminal(rig, rig.Window, "p8");
+        var reply = await CallAsync(rig, "pane.kill", new { target = mate, caller = stranger });
+        Assert.Equal("other-session", Reason(reply));
+        Assert.False(rig.Ptys["t1"].Killed);
+    }
+
+    [Fact]
+    public async Task AnotherSessionsPane_GoesWhenTheCallerNamesItsHolder_LikeProcessKill()
+    {
+        var rig = NewRig();
+        var (pane, pty) = OtherTerminal(rig, rig.Window);
+        var reply = await CallAsync(rig, "pane.kill", new { target = pane, caller = LeaderId(rig), force = rig.Window.Client.Id });
+        Assert.Null(Reason(reply));
+        Assert.True(pty.Killed);
+
+        // ...and a pane the calling connection itself holds.
+        var (mine, minePty) = OtherTerminal(rig, rig.Cli, "p10");
+        Assert.Null(Reason(await CallAsync(rig, "pane.kill", new { target = mine, caller = LeaderId(rig) })));
+        Assert.True(minePty.Killed);
+    }
+
+    [Fact]
+    public async Task ATeammate_CannotEndTheSessionsLeader_ButTheLeaderCanEndItself()
+    {
+        var rig = NewRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var mate = await SplitAsync(rig);
+        var refused = await CallAsync(rig, "pane.kill", new { target = LeaderId(rig), caller = mate });
+        Assert.Equal("session-leader", Reason(refused));
+        Assert.Equal("session-leader", Reason(await CallAsync(rig, "pane.respawn", new { target = LeaderId(rig), kill = true, caller = mate })));
+        Assert.False(rig.LeaderPty.Killed);
+
+        Assert.Null(Reason(await CallAsync(rig, "pane.kill", new { target = LeaderId(rig), caller = LeaderId(rig) })));
+        Assert.True(rig.LeaderPty.Killed);
+    }
+
+    [Fact]
+    public async Task ATeammateHeldByAnotherClient_IsRefused()
+    {
+        var rig = NewRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var mate = await SplitAsync(rig);
+        var elsewhere = NewPeer(rig.Clients);
+        await HoldAsync(rig, "t1", elsewhere);
+        var reply = await CallAsync(rig, "pane.kill", new { target = mate, caller = LeaderId(rig) });
+        Assert.Equal("held-elsewhere", Reason(reply));
+        Assert.Equal(elsewhere.Client.Id, reply.GetProperty("error").GetProperty("data").GetProperty("holderClientId").GetString());
+        Assert.False(rig.Ptys["t1"].Killed);
+    }
+
+    [Fact]
+    public async Task KillOthers_EndsTheRestOfTheTargetsWindow_KeepingTheLeaderAndForeignPanes_AndSaysSo()
+    {
+        var rig = NewRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var keep = await SplitAsync(rig);          // t1: the target
+        var foreign = await SplitAsync(rig);       // t2: held by another client
+        await HoldAsync(rig, "t2", NewPeer(rig.Clients));
+        var doomed = await SplitAsync(rig);        // t3
+        await HoldAsync(rig, "t3", rig.Window);
+        var (stranger, strangerPty) = OtherTerminal(rig, rig.Window); // another window: never in the set
+
+        var result = (await CallAsync(rig, "pane.kill", new { target = keep, others = true, caller = LeaderId(rig) }))
+            .GetProperty("result");
+        Assert.Equal([doomed], result.GetProperty("killed").EnumerateArray().Select(k => k.GetString()));
+        var kept = result.GetProperty("kept").EnumerateArray()
+            .ToDictionary(k => k.GetProperty("paneId").GetString()!, k => k.GetProperty("reason").GetString());
+        Assert.Equal("leader", kept[LeaderId(rig)]);
+        Assert.Equal("held-elsewhere", kept[foreign]);
+        Assert.DoesNotContain(keep, kept.Keys);
+        Assert.DoesNotContain(stranger, kept.Keys);
+
+        Assert.True(rig.Ptys["t3"].Killed);
+        Assert.False(rig.Ptys["t1"].Killed);
+        Assert.False(rig.Ptys["t2"].Killed);
+        Assert.False(rig.LeaderPty.Killed);
+        Assert.False(strangerPty.Killed);
+    }
+
+    [Fact]
+    public void Sessions_AreTheWindowsOpenedFromOneAnother()
+    {
+        var panes = new PaneRegistry();
+        panes.Bind("lead", 1, 1);
+        panes.Bind("mate", 2, 1);
+        panes.Bind("win", 3, 3);
+        panes.SetOpener(3, 1);       // new-window from the leader's window
+        panes.Bind("other", 4, 4);   // another desktop's terminal
+        Assert.True(panes.SameSession("lead", "mate"));
+        Assert.True(panes.SameSession("mate", "win"));
+        Assert.False(panes.SameSession("lead", "other"));
+        Assert.Equal("lead", panes.SessionLeaderOf("win"));
+        Assert.Equal("other", panes.SessionLeaderOf("other"));
     }
 }

@@ -31,6 +31,10 @@ State is one of `needs-input`, `working`, `idle`, `exited`. The id every other v
 
 `term wait` exits 0 when the state is reached, 124 on timeout, 125 when there is no such terminal.
 
+`term kill` is the deliberate way to end any terminal by id: it refuses one another window holds
+unless you pass `--force <holder>`. `tmux kill-pane` is narrower — it ends only panes of your own
+session (see the beagleterm-agent-teams skill).
+
 To answer an interactive program: `send` or `key`, then `wait --after-change`, then `read`.
 Never poll `read` in a tight loop; `wait` blocks on the daemon.
 
