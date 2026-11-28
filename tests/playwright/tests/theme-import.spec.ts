@@ -1,6 +1,6 @@
 /**
  * Settings > Appearance imports a Ghostty colour scheme: the terminal colours change, the choice is
- * remembered, and Remove puts the app back on System. Stored in this browser profile's localStorage.
+ * remembered, and deleting it puts the app back on System. Stored in this browser profile's localStorage.
  */
 import { test, expect } from '../fixtures/shared';
 import { resetAppState } from '../fixtures';
@@ -17,21 +17,26 @@ test('importing a Ghostty theme applies its terminal colours and can be removed'
   await page.locator('.settings-btn').click();
   await page.getByRole('button', { name: /Appearance/ }).click();
 
-  await page.getByLabel('Import colour scheme').setInputFiles({
+  // The visible "Import from file…" button opens this hidden input.
+  await page.locator('input[type="file"][aria-label="Import colour scheme"]').setInputFiles({
     name: 'e2e-ocean.conf',
     mimeType: 'text/plain',
     buffer: Buffer.from(GHOSTTY)
   });
 
-  const chosen = page.getByRole('button', { name: 'e2e-ocean', exact: true });
-  await expect(chosen).toBeVisible({ timeout: 10_000 });
-  await expect(chosen).toHaveClass(/selected/);
+  // Imported, listed, and chosen as the scheme.
+  const imported = page.getByRole('list', { name: 'schemes' });
+  await expect(imported.getByText('e2e-ocean', { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('combobox', { name: 'Scheme' }).locator('option:checked')).toHaveText('e2e-ocean');
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()))
     .toBe('#102030');
 
-  await page.getByRole('button', { name: 'Remove e2e-ocean' }).click();
-  await expect(page.getByRole('button', { name: 'e2e-ocean', exact: true })).toHaveCount(0);
+  // Deleting it goes at once (it can be undone) and puts the app back on System.
+  await page.getByRole('button', { name: 'Delete e2e-ocean' }).click();
+  await expect(imported.getByText('e2e-ocean', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Scheme' })).toHaveValue('system');
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()))
     .not.toBe('#102030');
