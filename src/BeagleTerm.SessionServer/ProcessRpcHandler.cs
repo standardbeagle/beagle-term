@@ -725,6 +725,24 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id, new { previews }, cancellationToken);
     }
 
+    /// <summary>
+    /// The one way a client ends a process: <c>process.kill</c>, and tmux's <c>kill-pane</c> and
+    /// <c>respawn-pane -k</c>. Callers decide first whether the caller may (<see cref="OwnershipGuard"/>,
+    /// and for a pane <see cref="PaneKillVerdict"/>); this only ends it.
+    /// </summary>
+    private static async Task<PtyTermination.Outcome> EndProcessAsync(ManagedProcess managed, CancellationToken ct)
+    {
+        // Ended for certain: a polite kill, then a hard one if it is ignored. The polite kill alone
+        // (SIGHUP on Linux) let a program that ignores it answer "killed" and run on.
+        var outcome = await managed.TerminateAsync();
+        // The user ended it, so its persisted stream (a /claude chat's) goes with it. An exit
+        // the CLI chose for itself keeps the file until retention: nothing asks for it, but
+        // nothing said the user was done with it either.
+        // Awaited so a delete that fails reaches the caller as an error rather than a log line.
+        await managed.DeleteTranscriptAsync(ct);
+        return outcome;
+    }
+
     private async Task HandleProcessKill(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -753,14 +771,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Ended for certain: a polite kill, then a hard one if it is ignored. The polite kill alone
-        // (SIGHUP on Linux) let a program that ignores it answer "killed" and run on.
-        var outcome = await managed.TerminateAsync();
-        // The user ended it, so its persisted stream (a /claude chat's) goes with it. An exit
-        // the CLI chose for itself keeps the file until retention: nothing asks for it, but
-        // nothing said the user was done with it either.
-        // Awaited so a delete that fails reaches the caller as an error rather than a log line.
-        await managed.DeleteTranscriptAsync(cancellationToken);
+        var outcome = await EndProcessAsync(managed, cancellationToken);
 
         if (!request.IsNotification)
         {

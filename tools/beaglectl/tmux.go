@@ -41,6 +41,9 @@ type tmuxRun struct {
 	// current is the pane this invocation last opened or selected: a later command in the same
 	// invocation with no -t means it, as in tmux (tmux_layout.go).
 	current string
+	// socket is "-L" or "-S" when the command line named a tmux server of its own, which only a real
+	// tmux serves.
+	socket string
 }
 
 // isTmuxName reports whether this binary was started as `tmux` (tmux-shim/tmux[.exe]).
@@ -61,7 +64,7 @@ func tmuxMain(args []string) int {
 	}
 	code, passthrough := r.run(args)
 	if passthrough {
-		return realTmux(args)
+		return realTmux(args, r.socket)
 	}
 	return code
 }
@@ -74,12 +77,36 @@ func (r *tmuxRun) call(method string, params any) (json.RawMessage, error) {
 		}
 		r.conn = c
 	}
+	// Every pane.* call says which pane it comes from: the daemon decides what that pane may end
+	// (its own session's panes, never another desktop's) and what a bare target means. A fact,
+	// never a decision made here.
+	if m, ok := params.(map[string]any); ok && strings.HasPrefix(method, "pane.") {
+		if p := r.env("TMUX_PANE"); p != "" {
+			if _, set := m["caller"]; !set {
+				m["caller"] = p
+			}
+		}
+	}
 	return r.conn.Call(method, params)
 }
 
 func (r *tmuxRun) fail(format string, a ...any) int {
 	fmt.Fprintf(r.errOut, format+"\n", a...)
 	return 1
+}
+
+// ownServer reports whether -S path / -L name names the server $TMUX points at (BeagleTerm's): -S
+// with $TMUX's socket path, or -L with that socket's file name (tmux's -L default is the default
+// server, which BeagleTerm's tmux stands in for).
+func (r *tmuxRun) ownServer(flag, value string) bool {
+	socket, _, _ := strings.Cut(r.env("TMUX"), ",")
+	if socket == "" || value == "" {
+		return false
+	}
+	if flag == "-S" {
+		return filepath.Clean(value) == filepath.Clean(socket)
+	}
+	return value == filepath.Base(strings.ReplaceAll(socket, `\`, "/"))
 }
 
 // run executes a tmux command line. passthrough means "this is for the real tmux".
@@ -97,7 +124,21 @@ func (r *tmuxRun) run(args []string) (code int, passthrough bool) {
 			return 0, false
 		case a == "-C" || a == "-CC":
 			return r.fail("BeagleTerm's tmux has no control mode"), false
-		case len(a) == 2 && strings.ContainsRune("SLfcT", rune(a[1])):
+		case strings.HasPrefix(a, "-L") || strings.HasPrefix(a, "-S"):
+			// A named server (-L name) or socket (-S path) is a tmux server of the script's own, never
+			// BeagleTerm's panes: `tmux -L test kill-pane -t %1` must not end BeagleTerm's %1. The real
+			// tmux serves it, or nothing does (realTmux says so). The exception is our own server
+			// named back to us: Claude Code passes the socket from $TMUX as -S.
+			value := a[2:]
+			if value == "" && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if !r.ownServer(a[:2], value) {
+				r.socket = a[:2]
+				return 0, true
+			}
+		case len(a) == 2 && strings.ContainsRune("fcT", rune(a[1])):
 			i++ // the value
 		}
 		i++
@@ -372,8 +413,21 @@ func (w *windowInfo) focusRow() *paneRow {
 // tmuxError words a daemon refusal the way tmux does.
 func tmuxError(err error, target string) error {
 	var rpc *RPCError
-	if errors.As(err, &rpc) && rpc.Reason() == "no-pane" {
+	if !errors.As(err, &rpc) {
+		return err
+	}
+	switch rpc.Reason() {
+	case "no-pane":
 		return fmt.Errorf("can't find pane: %s", target)
+	case "other-session", "session-leader", "held-elsewhere":
+		// A refusal of a destructive verb (kill-pane, respawn-pane, join-pane -s): BeagleTerm's tmux
+		// ends only panes of the caller's own session.
+		pane := rpc.dataString("target")
+		if pane == "" {
+			pane = target
+		}
+		return fmt.Errorf("refused: pane %s: %s (BeagleTerm's tmux ends only your own session's panes; "+
+			"beaglectl term kill <id> ends a terminal you hold)", pane, refusalWords(rpc.Reason()))
 	}
 	return err
 }
@@ -600,7 +654,7 @@ func (r *tmuxRun) splitWindow(o tmuxOpts) int {
 }
 
 func (r *tmuxRun) respawnPane(o tmuxOpts) int {
-	target, err := r.paneTarget(o.vals['t'])
+	target, err := r.currentTarget(o.vals['t'])
 	if err != nil {
 		return r.fail("%v", err)
 	}
@@ -618,30 +672,48 @@ func (r *tmuxRun) respawnPane(o tmuxOpts) int {
 	return 0
 }
 
+// killPane is kill-pane. Which panes end, and which are kept, is the daemon's decision: -a sends the
+// target with others:true, and the daemon picks the rest of the target's window, keeps the leaders
+// and the panes this caller may not end, and says which.
 func (r *tmuxRun) killPane(o tmuxOpts) int {
-	target, err := r.paneTarget(o.vals['t'])
+	target, err := r.currentTarget(o.vals['t'])
 	if err != nil {
 		return r.fail("%v", err)
 	}
-	if !o.flags['a'] {
-		if _, err := r.call("pane.kill", map[string]any{"target": target}); err != nil {
-			return r.fail("%v", tmuxError(err, target))
-		}
-		return 0
+	params := map[string]any{"target": target}
+	if o.flags['a'] {
+		params["others"] = true
 	}
-	// -a: every other pane of the window.
-	w, err := r.window(target)
+	raw, err := r.call("pane.kill", params)
 	if err != nil {
-		return r.fail("%v", err)
+		return r.fail("%v", tmuxError(err, target))
 	}
-	for _, p := range w.Panes {
-		if p.PaneID != w.Focus {
-			if _, err := r.call("pane.kill", map[string]any{"target": p.PaneID}); err != nil {
-				return r.fail("%v", tmuxError(err, p.PaneID))
-			}
-		}
+	var reply struct {
+		Kept []struct {
+			PaneID string `json:"paneId"`
+			Reason string `json:"reason"`
+		} `json:"kept"`
+	}
+	_ = json.Unmarshal(raw, &reply)
+	for _, k := range reply.Kept {
+		fmt.Fprintf(r.errOut, "kill-pane: kept %s (%s)\n", k.PaneID, refusalWords(k.Reason))
 	}
 	return 0
+}
+
+// refusalWords says why the daemon would not end a pane.
+func refusalWords(reason string) string {
+	switch reason {
+	case "leader":
+		return "the window's leader"
+	case "session-leader":
+		return "the session's leader"
+	case "held-elsewhere":
+		return "another client holds it"
+	case "other-session":
+		return "it is in another session"
+	}
+	return reason
 }
 
 func (r *tmuxRun) showOptions(o tmuxOpts) int {
@@ -834,8 +906,8 @@ var tmuxNamedKeys = map[string]string{
 // ---- the real tmux ------------------------------------------------------------------------------
 
 // realTmux runs the next tmux on PATH that is not this shim, with TMUX unset so it starts or attaches
-// a real server instead of reading ours.
-func realTmux(args []string) int {
+// a real server instead of reading ours. socket is the -L / -S that sent it here, if one did.
+func realTmux(args []string, socket string) int {
 	self, _ := os.Executable()
 	selfDir := filepath.Dir(self)
 	name := "tmux"
@@ -852,6 +924,12 @@ func realTmux(args []string) int {
 			found = cand
 			break
 		}
+	}
+	if found == "" && socket != "" {
+		fmt.Fprintf(os.Stderr, "tmux: %s names a tmux server of its own, and no real tmux is installed to serve it.\n"+
+			"BeagleTerm's tmux answers only for BeagleTerm's panes, so it refuses rather than act on them;\n"+
+			"run the command without %s to drive BeagleTerm's panes.\n", socket, socket)
+		return 1
 	}
 	if found == "" {
 		fmt.Fprintln(os.Stderr, "tmux: this is BeagleTerm's tmux, which answers programs that drive panes (split-window, send-keys,\n"+

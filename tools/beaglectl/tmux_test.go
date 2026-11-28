@@ -74,6 +74,11 @@ func (f *fakeDaemon) Call(method string, params any) (json.RawMessage, error) {
 			f.panes = append(f.panes, paneRow{PaneID: "%3", Index: len(f.panes), ProcessID: "p3", Command: "cat"})
 			result = map[string]any{"paneId": "%3", "windowId": "@1", "processId": "p3"}
 		}
+	case "pane.kill":
+		if p["others"] == true {
+			// The daemon picks the set: here it kept the leader.
+			result = map[string]any{"killed": []string{"%2"}, "kept": []map[string]any{{"paneId": "%1", "reason": "leader"}}}
+		}
 	case "pane.newWindow":
 		result = map[string]any{"paneId": "%5", "windowId": "@5", "processId": "p5", "desktopId": "desk-5"}
 	case "pane.break":
@@ -180,8 +185,8 @@ func TestPassthroughForAPerson(t *testing.T) {
 
 func TestGlobalFlagsTakeTheirValues(t *testing.T) {
 	d := newFakeDaemon()
-	// Claude Code passes the socket from $TMUX back as -S; -L/-f also take a value.
-	code, _, out, errOut := runTmux(t, d, "-S", "/x/tmux-shim/default", "-L", "name", "display-message", "-p", "#{pane_id}")
+	// Claude Code passes the socket from $TMUX back as -S; -L (our socket's name) and -f also take a value.
+	code, _, out, errOut := runTmux(t, d, "-S", "/x/tmux-shim/default", "-L", "default", "-f", "/dev/null", "display-message", "-p", "#{pane_id}")
 	if code != 0 || strings.TrimSpace(out) != "%1" {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -497,21 +502,68 @@ func TestKillPane(t *testing.T) {
 	if code, _, _, _ := runTmux(t, d, "kill-pane", "-t", "%2"); code != 0 {
 		t.Fatalf("code=%d", code)
 	}
-	if d.last("pane.kill")["target"] != "%2" {
-		t.Errorf("kill %v", d.last("pane.kill"))
+	// The caller's pane goes with it: the daemon decides what this pane may end.
+	if p := d.last("pane.kill"); p["target"] != "%2" || p["caller"] != "%1" || p["others"] != nil {
+		t.Errorf("kill %v", p)
 	}
-	// -a: every pane but the target.
+	// -a: ONE call; the daemon picks the rest of the target's window and says what it kept.
 	d = newFakeDaemon()
 	d.panes = append(d.panes, paneRow{PaneID: "%3", Index: 2, ProcessID: "p3"})
-	runTmux(t, d, "killp", "-a", "-t", "%1")
-	var killed []string
-	for _, c := range d.calls {
-		if c.Method == "pane.kill" {
-			killed = append(killed, c.Params["target"].(string))
-		}
+	code, _, _, errOut := runTmux(t, d, "killp", "-a", "-t", "%2")
+	if code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
 	}
-	if strings.Join(killed, ",") != "%2,%3" {
-		t.Errorf("killed %v", killed)
+	if got := d.methods(); strings.Join(got, ",") != "pane.kill" {
+		t.Errorf("calls %v", got)
+	}
+	if p := d.last("pane.kill"); p["target"] != "%2" || p["others"] != true {
+		t.Errorf("kill -a %v", p)
+	}
+	if !strings.Contains(errOut, "kept %1 (the window's leader)") {
+		t.Errorf("err=%q", errOut)
+	}
+}
+
+func TestKillAndRespawnWithNoTarget_MeanTheSessionsCurrentPane(t *testing.T) {
+	// The daemon resolves "~%1" (the current pane as seen from %1), as for split-window: after a
+	// split, a bare kill-pane ends the new pane, not the caller.
+	d := newFakeDaemon()
+	runTmux(t, d, "kill-pane")
+	if p := d.last("pane.kill"); p["target"] != "~%1" {
+		t.Errorf("bare kill %v", p)
+	}
+	d = newFakeDaemon()
+	runTmux(t, d, "respawn-pane", "-k")
+	if p := d.last("pane.respawn"); p["target"] != "~%1" {
+		t.Errorf("bare respawn %v", p)
+	}
+	d = newFakeDaemon()
+	runTmux(t, d, "split-window", ";", "kill-pane")
+	if p := d.last("pane.kill"); p["target"] != "%3" {
+		t.Errorf("split; kill-pane killed %v, want the new pane", p)
+	}
+}
+
+func TestKillPaneRefusal_SaysWhy(t *testing.T) {
+	d := newFakeDaemon()
+	d.fail["pane.kill"] = &RPCError{Code: -32602, Message: "Refused: that pane is in another session",
+		Data: json.RawMessage(`{"reason":"other-session","target":"%7","holderClientId":"c9"}`)}
+	code, _, _, errOut := runTmux(t, d, "kill-pane", "-t", "%7")
+	if code == 0 || !strings.Contains(errOut, "refused: pane %7: it is in another session") {
+		t.Errorf("code=%d err=%q", code, errOut)
+	}
+}
+
+func TestANamedServer_IsNeverBeagleTerms(t *testing.T) {
+	// `tmux -L test kill-pane -t %1` is meant for the script's own tmux server, never BeagleTerm's %1.
+	for _, args := range [][]string{
+		{"-L", "test", "kill-pane", "-t", "%1"}, {"-Ltest", "kill-pane"}, {"-S", "/tmp/s", "send-keys", "x"},
+	} {
+		d := newFakeDaemon()
+		_, passthrough, _, _ := runTmux(t, d, args...)
+		if !passthrough || len(d.calls) != 0 {
+			t.Errorf("%v: passthrough=%v calls=%v", args, passthrough, d.methods())
+		}
 	}
 }
 

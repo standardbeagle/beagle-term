@@ -35,7 +35,7 @@ panes with no setup. Use ordinary tmux commands.
     tmux send-keys -t %3 'make test' Enter      # named keys, -l literal, -H hex, -N repeat
     tmux capture-pane -p -t %3                  # the pane's screen as text
     tmux list-panes -F '#{pane_id} #{pane_current_command}'
-    tmux kill-pane -t %3                        # -a: every pane but this one
+    tmux kill-pane -t %3                        # -a: every pane of %3's window except %3 (see Scope)
     tmux display-message -p '#{pane_id}'
     tmux select-pane -T 'reviewer' -t %3        # sets the pane title, shown in its header
     tmux show-options -v default-shell
@@ -62,8 +62,36 @@ new pane, so this opens six titled htops tiled on their own desktop:
     for h in web db cache q1 q2; do tmux split-window -t fleet "ssh -tt $h htop"; tmux select-pane -T $h; done
     tmux select-layout -t fleet tiled
 
-Reading commands (`display-message`, `list-panes`, `send-keys`, `capture-pane`) with no `-t` still
-mean your own pane. Style commands (`set-option` for styles, borders …) are accepted and do nothing.
+The same holds for `kill-pane` and `respawn-pane`: `tmux split-window \; kill-pane` ends the new
+pane, not yours. Reading commands (`display-message`, `list-panes`, `send-keys`, `capture-pane`)
+with no `-t` still mean your own pane.
+
+## Scope: what kill-pane may end
+
+Every BeagleTerm terminal is a pane, so `%N` and `@N` can name a terminal on any desktop, and
+`list-panes -a` / `list-windows` show them all. Ending one is therefore scoped to your **session**:
+the terminal you run in plus every pane split from it and every window opened (`new-window`,
+`break-pane`) from those. The session server decides; the rule is the same for `kill-pane`,
+`respawn-pane -k` and the source of `join-pane` / `move-pane`:
+
+- Your own pane: always.
+- A pane of your session: yes — a leader kills and respawns its own teammates — except the
+  session's **leader** (the terminal the team started in, your user's own tile) and a pane another
+  client (a second BeagleTerm window) holds.
+- Anything else — another desktop's terminal, another session's panes, headless or not: refused,
+  whether named as `%N`, `@N`, a window name or a process id. A cleanup loop over `list-panes -a`
+  ends only your own session's panes.
+
+A refusal is an error naming the pane and why (`refused: pane %7: it is in another session`).
+`kill-pane -a` keeps the target, the window's leader, the session's leader and any pane it may not
+end, ends the rest and prints `kill-pane: kept %1 (the window's leader)` for each it kept. To end a
+terminal outside your session on purpose, use `beaglectl term kill <id>` (it refuses a terminal
+another window holds unless you pass `--force <holder>`).
+
+Window and session names are not tmux's: `:N` and `sess:N.M` name window `@N` (window numbers are
+pane numbers, daemon-wide), and the session part is ignored. `tmux -L name …` and `tmux -S path …`
+name a tmux server of your own, never BeagleTerm's panes: they go to a real tmux when one is
+installed and are refused otherwise. Style commands (`set-option` for styles, borders …) are accepted and do nothing.
 Flags BeagleTerm cannot honour are refused with a tmux-style error rather than ignored: custom layout
 strings, `select-pane -m/-M/-e/-d`, `resize-pane -M/-T`, `split-window -I`, and the marked pane
 (`join-pane` needs `-s`).
