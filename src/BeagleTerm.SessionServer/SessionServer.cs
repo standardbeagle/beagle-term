@@ -617,9 +617,7 @@ public sealed class SessionServer : IAsyncDisposable
         try
         {
             var swept = store.SweepStale();
-            var evicted = store.EnforceTotalCap();
-            ServerLog.Log($"Transcript store at {store.Root}" + (swept > 0 ? $" (swept {swept} stale)" : "") +
-                (evicted > 0 ? $" (evicted {evicted} over the size cap)" : ""));
+            ServerLog.Log($"Transcript store at {store.Root}" + (swept > 0 ? $" (swept {swept} stale)" : ""));
         }
         catch (Exception ex)
         {

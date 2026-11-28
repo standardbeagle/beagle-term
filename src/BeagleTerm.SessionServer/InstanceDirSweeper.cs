@@ -39,9 +39,8 @@ internal sealed record InstanceDirSweepResult(int Candidates, int Removed, int K
 ///     (a daemon or an <c>--attach</c> relay of that instance). Where that cannot be checked
 ///     (no <c>/proc</c>), nothing is removed.</item>
 /// </list>
-/// With the install directory go that instance's stale deploy lock, its startup log in
-/// <c>/tmp</c>, and its transcripts (all older than their own 7-day retention by then). Its
-/// databases are left alone. Every removal and every failure is logged; nothing throws.
+/// With the install directory go that instance's stale deploy lock and its startup log in
+/// <c>/tmp</c>. Its transcripts and databases are core data and are left alone. Every removal and every failure is logged; nothing throws.
 /// <c>BEAGLE_INSTANCE_DIR_SWEEP=off</c> switches it off.
 /// </para>
 /// </summary>
@@ -88,7 +87,7 @@ internal static class InstanceDirSweeper
     /// One pass over <paramref name="home"/>. <paramref name="isLive"/> answers whether any process
     /// of an instance (name, install directory path) is running; it is asked only about a
     /// directory that is otherwise removable. <paramref name="removeExtras"/> removes what goes
-    /// with a removed instance (lock, startup log, transcripts).
+    /// with a removed instance (lock, startup log).
     /// </summary>
     internal static InstanceDirSweepResult Sweep(
         string home, string ownInstance, TimeSpan retention, DateTime nowUtc,
@@ -282,7 +281,12 @@ internal static class InstanceDirSweeper
         }
     }
 
-    /// <summary>What goes with a removed instance: its stale deploy lock, startup logs and transcripts.</summary>
+    /// <summary>
+    /// What goes with a removed instance: its stale deploy lock and startup logs — incidental files
+    /// that mean nothing without the install. Its transcripts are NOT removed: they are the record of
+    /// the user's sessions, not a byproduct of the install, and only their own retention or the
+    /// user's own close may delete them.
+    /// </summary>
     private static void RemoveExtras(string home, string instance, string dirName, Action<string> log)
     {
         void Try(string what, Action act)
@@ -298,9 +302,6 @@ internal static class InstanceDirSweeper
         foreach (var log1 in new[] { $"/tmp/beagle-term-daemon-{uid}-{instance}.log", $"/tmp/beagle-term-daemon-{uid}-{instance}.log.1" })
             if (File.Exists(log1)) Try(log1, () => File.Delete(log1));
 
-        var transcripts = Path.Combine(BeagleTermPaths.DataDirectoryFor(instance), "transcripts");
-        if (Directory.Exists(transcripts)) Try(transcripts, () => Directory.Delete(transcripts, recursive: true));
-
-        log($"instance dir sweep: removed the deploy lock, startup log and transcripts left by '{instance}'");
+        log($"instance dir sweep: removed the deploy lock and startup log left by '{instance}'");
     }
 }

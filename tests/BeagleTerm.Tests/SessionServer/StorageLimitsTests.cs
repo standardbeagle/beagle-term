@@ -6,10 +6,11 @@ using Xunit;
 namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
-/// Everything the daemon stores on a host has a retention rule, a size cap, and a low-disk
-/// answer. These pin the ones added for that: the free-space floor, the server log's hard cap,
-/// the transcript directory's TOTAL cap and leftover-temp sweep, and the sweep of named
-/// instances' install directories nobody has run in a month.
+/// Incidental files the daemon leaves on a host (logs, temp leftovers, unused install copies) have
+/// a retention rule, a size cap, and a low-disk answer; core data (transcripts, databases) is never
+/// capped or evicted by these. These pin the free-space floor, the server log's hard cap, the
+/// transcript store's leftover-temp sweep, and the sweep of named instances' install directories
+/// nobody has run in a month.
 /// </summary>
 public sealed class StorageLimitsTests : IDisposable
 {
@@ -95,84 +96,14 @@ public sealed class StorageLimitsTests : IDisposable
         Assert.True(ServerLog.HardCapBytes > ServerLog.MaxBytes);
     }
 
-    // ---- TranscriptStore total cap / low disk / leftovers ----------------------------------
-
-    private static DiskSpaceGuard Roomy(string root) => new(root, 0, "t");
-
-    [Fact]
-    public async Task TranscriptTotalCap_EvictsTheLeastRecentlyWrittenFirst()
-    {
-        var root = Path.Combine(_root, "transcripts");
-        await using var store = new TranscriptStore(root, maxFileBytes: 1000, maxTotalBytes: 2500, diskGuard: Roomy(root));
-        var dir = Path.Combine(root, "acp");
-        Directory.CreateDirectory(dir);
-        var baseTime = DateTime.UtcNow - TimeSpan.FromHours(5);
-        var files = new List<string>();
-        for (var i = 0; i < 5; i++)
-        {
-            var f = Path.Combine(dir, $"f{i}.jsonl");
-            await File.WriteAllTextAsync(f, new string('x', 1000));
-            File.SetLastWriteTimeUtc(f, baseTime + TimeSpan.FromMinutes(i)); // f0 oldest
-            files.Add(f);
-        }
-
-        var removed = store.EnforceTotalCap();
-
-        Assert.Equal(3, removed);
-        Assert.False(File.Exists(files[0]));
-        Assert.False(File.Exists(files[1]));
-        Assert.False(File.Exists(files[2]));
-        Assert.True(File.Exists(files[3]));
-        Assert.True(File.Exists(files[4]));
-        Assert.Equal(0, store.EnforceTotalCap());
-    }
-
-    [Fact]
-    public async Task TranscriptTotalCap_IsEnforcedWhileWriting()
-    {
-        var root = Path.Combine(_root, "transcripts");
-        const long cap = 8 * 1024;
-        await using (var store = new TranscriptStore(root, maxFileBytes: 4096, maxTotalBytes: cap, diskGuard: Roomy(root)))
-        {
-            var line = new string('y', 200);
-            for (var s = 0; s < 12; s++)
-            {
-                store.Begin("console", "k" + s, new TranscriptHeader { DaemonInstanceId = "d" });
-                for (var n = 0; n < 15; n++) store.Append("console", "k" + s, line);
-                await store.FlushAsync();
-            }
-        }
-
-        var total = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
-        // Checked every TotalCheckEveryBytes, so it may overshoot by at most one interval (plus a file).
-        Assert.True(total <= cap + 4096 + 4096, $"transcripts hold {total} bytes against a {cap}-byte cap");
-        Assert.True(total > 0);
-    }
-
-    [Fact]
-    public async Task TranscriptAppends_AreSkippedBelowTheDiskFloor_AndCounted()
-    {
-        var root = Path.Combine(_root, "transcripts");
-        var guard = new DiskSpaceGuard(root, floorBytes: 1024, "transcript appends", _ => 1, recheck: TimeSpan.Zero);
-        await using var store = new TranscriptStore(root, diskGuard: guard);
-
-        store.Begin("acp", "s", new TranscriptHeader { DaemonInstanceId = "d" });
-        store.Append("acp", "s", "{\"n\":1}");
-        store.Append("acp", "s", "{\"n\":2}");
-        await store.FlushAsync();
-
-        var t = await store.LoadAsync("acp", "s");
-        Assert.NotNull(t); // the header (a control) still lands
-        Assert.Empty(t!.Lines);
-        Assert.Equal(2, store.DroppedWrites);
-        Assert.True(guard.IsLow);
-    }
+    // ---- TranscriptStore leftovers ------------------------------------------------------------
+    // Transcripts are core data: no total cap and no low-disk skip. Only incidental leftovers go.
 
     [Fact]
     public async Task TranscriptSweep_RemovesAnOldLeftoverTempFile_ButNotAFreshOne()
     {
         var root = Path.Combine(_root, "transcripts");
-        await using var store = new TranscriptStore(root, diskGuard: Roomy(root));
+        await using var store = new TranscriptStore(root);
         var dir = Path.Combine(root, "console");
         Directory.CreateDirectory(dir);
         var old = Path.Combine(dir, "a.jsonl.tmp");

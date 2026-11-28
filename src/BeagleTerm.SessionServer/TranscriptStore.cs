@@ -77,14 +77,6 @@ internal sealed class TranscriptStore : IAsyncDisposable
     internal static readonly TimeSpan Retention =
         TimeSpan.FromDays(Math.Clamp(ParseEnvLong("BEAGLE_TRANSCRIPT_RETENTION_DAYS", 7), 1, 365));
 
-    /// <summary>
-    /// Cap on the whole transcript directory. The per-file cap bounds one transcript and the
-    /// retention bounds how long one lingers, but neither bounds how MANY there are: a week of
-    /// busy sessions at 8 MB each is gigabytes. Past this, the least recently written files are
-    /// deleted until the directory fits again — at daemon start, and from the writer every
-    /// <see cref="TotalCheckEveryBytes"/> written. Never less than one file's cap.
-    /// </summary>
-    internal static readonly long MaxTotalBytes = ParseEnvLong("BEAGLE_TRANSCRIPT_TOTAL_BYTES", 256L * 1024 * 1024);
 
     /// <summary>A leftover <c>.tmp</c> from a rewrite interrupted by a kill is removed once this old.</summary>
     internal static readonly TimeSpan TempFileRetention = TimeSpan.FromHours(1);
@@ -123,14 +115,6 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private long _queuedControlBytes;
     private long _dropped;
     private int _disposed;
-    private readonly long _maxTotalBytes;
-    private readonly long _totalCheckEveryBytes;
-    private readonly DiskSpaceGuard _disk;
-    /// <summary>Bytes written since the writer last measured the directory. Writer task only.</summary>
-    private long _writtenSinceTotalCheck;
-
-    /// <summary>How many written bytes between two total-size checks: an eighth of the cap, at least one file's cap.</summary>
-    internal long TotalCheckEveryBytes => _totalCheckEveryBytes;
 
     /// <summary>
     /// The first control (reset, delete, header update) that failed since the last flush. Writer
@@ -169,14 +153,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     public TranscriptStore(string root, long? maxFileBytes = null, int queueCapacity = QueueCapacity,
         Func<string, Stream>? openRead = null, int maxTrackedSizes = MaxTrackedSizes,
-        long? maxQueuedAppendBytes = null, long? maxQueuedControlBytes = null,
-        long? maxTotalBytes = null, DiskSpaceGuard? diskGuard = null)
+        long? maxQueuedAppendBytes = null, long? maxQueuedControlBytes = null)
     {
         _root = root;
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
-        _maxTotalBytes = Math.Max(maxTotalBytes ?? MaxTotalBytes, _maxFileBytes);
-        _totalCheckEveryBytes = Math.Max(_maxTotalBytes / 8, Math.Min(_maxFileBytes, _maxTotalBytes));
-        _disk = diskGuard ?? new DiskSpaceGuard(root, DiskSpaceGuard.FloorFromEnvironment(), "transcript appends");
         _maxQueuedAppendBytes = maxQueuedAppendBytes ?? MaxQueuedAppendBytes;
         _maxQueuedControlBytes = maxQueuedControlBytes ?? MaxQueuedControlBytes;
         _openRead = openRead ?? (path => File.OpenRead(path));
@@ -473,74 +453,6 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return swept;
     }
 
-    /// <summary>
-    /// Deletes the least recently written transcripts until the directory holds at most
-    /// <paramref name="maxTotalBytes"/> (default: this store's cap). Returns how many files went.
-    /// Safe to call only where nothing else writes — at daemon start, before the first write, or
-    /// from the writer task itself (<see cref="MaybeEnforceTotalCap"/>). Never throws: a file that
-    /// cannot be measured or deleted is logged and skipped.
-    /// </summary>
-    public int EnforceTotalCap(long? maxTotalBytes = null)
-    {
-        var cap = maxTotalBytes ?? _maxTotalBytes;
-        if (!Directory.Exists(_root)) return 0;
-
-        var files = new List<(string Path, long Length, DateTime Written)>();
-        long total = 0;
-        try
-        {
-            foreach (var path in Directory.EnumerateFiles(_root, "*.jsonl*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    var info = new FileInfo(path);
-                    files.Add((path, info.Length, info.LastWriteTimeUtc));
-                    total += info.Length;
-                }
-                catch (Exception ex)
-                {
-                    ServerLog.Log($"Transcript size check skipped {Path.GetFileName(path)}: {ex.GetType().Name}");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"Transcript size check failed: {ex.GetType().Name}: {ex.Message}");
-            return 0;
-        }
-        if (total <= cap) return 0;
-
-        var before = total;
-        var removed = 0;
-        foreach (var (path, length, _) in files.OrderBy(f => f.Written))
-        {
-            if (total <= cap) break;
-            try
-            {
-                File.Delete(path);
-                _sizes.Remove(path);
-                total -= length;
-                removed++;
-            }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"Transcript cap could not remove {Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
-        ServerLog.Log($"Transcript directory was {before} bytes, over its {cap}-byte cap " +
-            $"(BEAGLE_TRANSCRIPT_TOTAL_BYTES); removed the {removed} least recently written, now {total} bytes");
-        return removed;
-    }
-
-    /// <summary>Writer task only: re-measures the directory once enough has been written since the last look.</summary>
-    private void MaybeEnforceTotalCap(long justWritten)
-    {
-        _writtenSinceTotalCheck += justWritten;
-        if (_writtenSinceTotalCheck < _totalCheckEveryBytes) return;
-        _writtenSinceTotalCheck = 0;
-        EnforceTotalCap();
-    }
-
     // ---- internals ----
 
     private void Enqueue(Op op)
@@ -715,10 +627,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 break;
 
             case ResetOp reset:
-                // Not refused for low disk: a reset is bounded by the per-file cap and is a
-                // control whose caller waits on it; it is the continuous appends that are skipped.
                 WriteWhole(reset.Path, reset.Header, reset.Lines);
-                MaybeEnforceTotalCap(Math.Max(0, SizeOf(reset.Path)));
                 break;
 
             case UpdateHeaderOp update:
@@ -740,13 +649,6 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     return;
                 }
                 var bytes = append.Bytes;
-                var room = _disk.HasRoom(out var transition);
-                if (transition is not null) ServerLog.Log(transition);
-                if (!room)
-                {
-                    Interlocked.Increment(ref _dropped);
-                    return;
-                }
                 if (size + bytes.Length > _maxFileBytes)
                 {
                     // Compact leaves room for the incoming record rather than assuming that
@@ -763,7 +665,6 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
                     fs.Write(bytes);
                 TrackSize(append.Path, size + bytes.Length);
-                MaybeEnforceTotalCap(bytes.Length);
                 break;
             }
         }
