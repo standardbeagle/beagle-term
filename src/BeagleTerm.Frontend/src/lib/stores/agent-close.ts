@@ -62,7 +62,7 @@ export function reportUnconfirmedStartClose(what: string): void {
   );
 }
 
-/** Silence budget for a transcript delete — the daemon may be busy compacting the file. */
+/** Silence budget for a transcript delete — the daemon may be busy archiving the file. */
 const TRANSCRIPT_FORGET_SILENCE_MS = 20_000;
 
 /**

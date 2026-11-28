@@ -7,8 +7,9 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// The durable half of the tmux contract: what a daemon writes so the NEXT daemon can hand back
 /// what this one did. The store is line-oriented, bounded, and best effort; these pin the parts
-/// that are easy to get subtly wrong — the header round trip, the per-file cap compacting to the
-/// newer half, key hashing (a client id is never a path component), retention, and deletion.
+/// that are easy to get subtly wrong — the header round trip, the per-file cap moving the older
+/// half to an archive without losing a line, key hashing (a client id is never a path component),
+/// no age-based deletion, and deletion taking the archive with it.
 /// </summary>
 public sealed class TranscriptStoreTests : IAsyncLifetime
 {
@@ -441,55 +442,188 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         finally { release.Set(); }
     }
 
+    private static string Padded(int i) => $"{{\"i\":{i},\"pad\":\"{new string('x', 80)}\"}}";
+
+    /// <summary>
+    /// The cap bounds the LIVE file — what replay loads — and nothing else: overflow moves the
+    /// older lines to the archive, the newest stay live, and archive + live is every line in order.
+    /// </summary>
     [Fact]
-    public async Task OverflowingTheCap_CompactsToTheNewerHalf()
+    public async Task OverflowingTheCap_ArchivesOlderLines_KeepsNewer_LosesNothing()
     {
         _store.Begin("console", "k", new TranscriptHeader());
-        // ~100 bytes each against a 4 KB cap: the file cannot hold them all.
+        // ~100 bytes each against a 4 KB cap: the live file cannot hold them all.
         for (var i = 0; i < 200; i++)
-            _store.Append("console", "k", $"{{\"i\":{i},\"pad\":\"{new string('x', 80)}\"}}");
+            _store.Append("console", "k", Padded(i));
 
-        var t = await _store.LoadAsync("console", "k");
+        var live = await _store.LoadAsync("console", "k");
+        var full = await _store.LoadAsync("console", "k", includeArchive: true);
 
-        Assert.NotNull(t);
-        Assert.True(t!.Lines.Count < 200, "the cap did not evict anything");
-        Assert.True(t.Lines.Count > 0);
-        // The NEWEST survive, oldest go first — the same policy as every ring in the daemon.
-        Assert.Contains("\"i\":199,", t.Lines[^1]);
-        Assert.DoesNotContain(t.Lines, l => l.Contains("\"i\":0,"));
-        Assert.True(new FileInfo(_store.PathFor("console", "k")).Length <= 4096 + 200,
-            "file is not bounded by the cap");
+        Assert.NotNull(live);
+        Assert.True(live!.Lines.Count < 200, "the cap did not move anything out of the live file");
+        Assert.True(live.Lines.Count > 0);
+        Assert.Equal(Padded(199), live.Lines[^1]);
+        Assert.Equal(0, live.ArchivedLineCount);
+        Assert.True(new FileInfo(_store.PathFor("console", "k")).Length <= 4096,
+            "live file is not bounded by the cap");
+
+        Assert.Equal(Enumerable.Range(0, 200).Select(Padded), full!.Lines);
+        Assert.Equal(200 - live.Lines.Count, full.ArchivedLineCount);
+        Assert.True(File.Exists(TranscriptStore.ArchivePathOf(_store.PathFor("console", "k"))));
+        Assert.Equal(0, _store.DroppedWrites);
     }
 
     /// <summary>
-    /// A pipes transcript's lines are base64 CHUNKS of a line protocol, so compacting to the newer
-    /// half cuts wherever a read happened to end. What survives must begin on a protocol line, or
-    /// a chat recovered after a restart opens with a line no parser can read.
+    /// A pipes transcript's lines are base64 CHUNKS of a line protocol, so the cut between archive
+    /// and live falls wherever a read happened to end. The live file must begin on a protocol
+    /// line (a recovered chat opens with a line a parser can read), and archive + live must still
+    /// be the exact byte stream — the split chunk's head goes to the archive, its rest stays live.
     /// </summary>
     [Fact]
-    public async Task PipesCompaction_KeptStreamBeginsOnAProtocolLineBoundary()
+    public async Task PipesArchive_LiveBeginsOnAProtocolLine_AndArchivePlusLiveIsTheWholeStream()
     {
         static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+        static string Decode(IEnumerable<string> lines) =>
+            string.Concat(lines.Select(l => Encoding.UTF8.GetString(Convert.FromBase64String(l))));
 
         _store.Begin("pipes", "p", new TranscriptHeader());
+        var expected = new StringBuilder();
         // Every protocol line straddles two chunks, so no chunk boundary is a line boundary.
         for (var i = 0; i < 200; i++)
         {
-            _store.Append("pipes", "p", B64($"{{\"i\":{i},\"pad\":\"{new string('x', 30)}"));
-            _store.Append("pipes", "p", B64($"{new string('y', 30)}\"}}\n"));
+            var a = $"{{\"i\":{i},\"pad\":\"{new string('x', 30)}";
+            var b = $"{new string('y', 30)}\"}}\n{{\"j\":{i}}}\n";
+            _store.Append("pipes", "p", B64(a));
+            _store.Append("pipes", "p", B64(b));
+            expected.Append(a).Append(b);
         }
 
-        var t = await _store.LoadAsync("pipes", "p");
+        var live = await _store.LoadAsync("pipes", "p");
+        var full = await _store.LoadAsync("pipes", "p", includeArchive: true);
 
-        Assert.NotNull(t);
-        Assert.True(t!.Lines.Count < 400, "the cap did not evict anything");
-        var stream = string.Concat(t.Lines.Select(l => Encoding.UTF8.GetString(Convert.FromBase64String(l))));
-        Assert.StartsWith("{\"i\":", stream);
-        Assert.EndsWith("\"i\":199,\"pad\":\"" + new string('x', 30) + new string('y', 30) + "\"}\n", stream);
+        Assert.True(live!.Lines.Count < 400, "the cap did not move anything out of the live file");
+        var stream = Decode(live.Lines);
+        Assert.StartsWith("{\"", stream);
         foreach (var line in stream.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             using var _ = System.Text.Json.JsonDocument.Parse(line);
         }
+        Assert.Equal(expected.ToString(), Decode(full!.Lines));
+    }
+
+    /// <summary>
+    /// A line over the live-file cap but under the framing bound is written, not refused. It is
+    /// archived on the next overflow like any other.
+    /// </summary>
+    [Fact]
+    public async Task LineLargerThanTheCap_IsWritten_ThenArchived()
+    {
+        var big = new string('b', 6000); // cap is 4096
+        _store.Begin("acp", "big", new TranscriptHeader());
+        _store.Append("acp", "big", "before");
+        _store.Append("acp", "big", big);
+
+        var afterBig = await _store.LoadAsync("acp", "big");
+        Assert.Equal(big, afterBig!.Lines[^1]);
+
+        _store.Append("acp", "big", "after");
+        var live = await _store.LoadAsync("acp", "big");
+        var full = await _store.LoadAsync("acp", "big", includeArchive: true);
+
+        Assert.Equal(new[] { "after" }, live!.Lines);
+        Assert.Equal(new[] { "before", big, "after" }, full!.Lines);
+        Assert.Equal(0, _store.DroppedWrites);
+    }
+
+    /// <summary>
+    /// Disk full, an I/O error: the move fails. The live file must be left exactly as it was —
+    /// never compacted by discarding — and appends past the cap still land in it.
+    /// </summary>
+    [Fact]
+    public async Task ArchiveFailure_KeepsTheLiveFileIntact_AndAppendsContinuePastTheCap()
+    {
+        _store.Begin("console", "f", new TranscriptHeader());
+        await _store.FlushAsync();
+        // A directory where the archive file should be: every open of it fails.
+        var archive = TranscriptStore.ArchivePathOf(_store.PathFor("console", "f"));
+        Directory.CreateDirectory(archive);
+        try
+        {
+            for (var i = 0; i < 100; i++)
+                _store.Append("console", "f", Padded(i));
+
+            var live = await _store.LoadAsync("console", "f");
+
+            Assert.Equal(Enumerable.Range(0, 100).Select(Padded), live!.Lines);
+            Assert.True(new FileInfo(_store.PathFor("console", "f")).Length > 4096,
+                "appends past the cap were not written to the live file");
+            Assert.Equal(0, _store.DroppedWrites);
+        }
+        finally
+        {
+            Directory.Delete(archive);
+        }
+    }
+
+    [Fact]
+    public async Task Delete_RemovesTheArchiveToo()
+    {
+        _store.Begin("acp", "d", new TranscriptHeader());
+        for (var i = 0; i < 100; i++)
+            _store.Append("acp", "d", Padded(i));
+        await _store.FlushAsync();
+        var live = _store.PathFor("acp", "d");
+        var archive = TranscriptStore.ArchivePathOf(live);
+        Assert.True(File.Exists(archive));
+
+        await _store.DeleteAsync("acp", "d");
+
+        Assert.False(File.Exists(live));
+        Assert.False(File.Exists(archive));
+        Assert.Null(await _store.LoadAsync("acp", "d", includeArchive: true));
+    }
+
+    /// <summary>
+    /// An archive is never a transcript to <see cref="TranscriptStore.LoadAll(string, TimeSpan?)"/>:
+    /// its lines are arbitrary JSON, and one could read as a header.
+    /// </summary>
+    [Fact]
+    public async Task LoadAll_DoesNotListArchives()
+    {
+        _store.Begin("copilot", "c", new TranscriptHeader());
+        for (var i = 0; i < 100; i++)
+            _store.Append("copilot", "c", Padded(i));
+        await _store.FlushAsync();
+        Assert.True(File.Exists(TranscriptStore.ArchivePathOf(_store.PathFor("copilot", "c"))));
+
+        var all = _store.LoadAll("copilot");
+
+        Assert.Equal(new[] { "c" }, all.Select(t => t.Header.Key));
+    }
+
+    /// <summary>
+    /// A crash mid-append leaves a torn last line in the archive. It is cut back before the next
+    /// append (that fragment was still whole in the live file), so it never fuses with the next
+    /// line, and a read skips it.
+    /// </summary>
+    [Fact]
+    public async Task TornArchiveTail_IsCutBack_BeforeTheNextMove()
+    {
+        _store.Begin("console", "t", new TranscriptHeader());
+        for (var i = 0; i < 60; i++)
+            _store.Append("console", "t", Padded(i));
+        await _store.FlushAsync();
+        var archive = TranscriptStore.ArchivePathOf(_store.PathFor("console", "t"));
+        var before = (await _store.LoadAsync("console", "t", includeArchive: true))!.Lines;
+        await File.AppendAllTextAsync(archive, "{\"torn\":");
+
+        Assert.Equal(before, (await _store.LoadAsync("console", "t", includeArchive: true))!.Lines);
+
+        for (var i = 60; i < 200; i++)
+            _store.Append("console", "t", Padded(i));
+        var full = await _store.LoadAsync("console", "t", includeArchive: true);
+
+        Assert.Equal(Enumerable.Range(0, 200).Select(Padded), full!.Lines);
     }
 
     [Fact]
@@ -545,18 +679,38 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Assert.Equal(new[] { "a", "b" }, all.Select(t => t.Header.Key));
     }
 
+    /// <summary>
+    /// Transcripts are core data: no age deletes them, however long untouched. What the start-up
+    /// sweep removes is incidental — a rewrite temp file a dead writer left behind.
+    /// </summary>
     [Fact]
-    public async Task SweepStale_DeletesOnlyFilesOlderThanRetention()
+    public async Task SweepLeftovers_NeverDeletesOldTranscripts_OnlyLeftoverTempFiles()
     {
         _store.Begin("acp", "old", new TranscriptHeader());
+        for (var i = 0; i < 100; i++)
+            _store.Append("acp", "old", Padded(i));
         _store.Begin("acp", "fresh", new TranscriptHeader());
         await _store.FlushAsync();
-        File.SetLastWriteTimeUtc(_store.PathFor("acp", "old"), DateTime.UtcNow - TranscriptStore.Retention - TimeSpan.FromDays(1));
+        var oldLive = _store.PathFor("acp", "old");
+        var oldArchive = TranscriptStore.ArchivePathOf(oldLive);
+        var ancient = DateTime.UtcNow - TimeSpan.FromDays(3650);
+        File.SetLastWriteTimeUtc(oldLive, ancient);
+        File.SetLastWriteTimeUtc(oldArchive, ancient);
 
-        var swept = _store.SweepStale();
+        var staleTemp = _store.PathFor("acp", "crashed") + ".tmp";
+        await File.WriteAllTextAsync(staleTemp, "partial");
+        File.SetLastWriteTimeUtc(staleTemp, DateTime.UtcNow - TranscriptStore.LeftoverTempAge - TimeSpan.FromMinutes(1));
+        var liveTemp = _store.PathFor("acp", "writing") + ".tmp";
+        await File.WriteAllTextAsync(liveTemp, "in progress");
+
+        var swept = _store.SweepLeftovers();
 
         Assert.Equal(1, swept);
-        Assert.Null(await _store.LoadAsync("acp", "old"));
+        Assert.False(File.Exists(staleTemp));
+        Assert.True(File.Exists(liveTemp), "a temp file young enough to be a live writer's was swept");
+        Assert.True(File.Exists(oldArchive));
+        var old = await _store.LoadAsync("acp", "old", includeArchive: true);
+        Assert.Equal(Enumerable.Range(0, 100).Select(Padded), old!.Lines);
         Assert.NotNull(await _store.LoadAsync("acp", "fresh"));
     }
 

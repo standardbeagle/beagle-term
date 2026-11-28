@@ -39,7 +39,7 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. |
 | `BEAGLE_PATHS_FILE` and the location variables | See [File locations](#file-locations). |
-| `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_TRANSCRIPT_RETENTION_DAYS`, `BEAGLE_TRANSCRIPT_FILE_BYTES` | Where transcripts go (or `off`), how long they are kept (default 7 days) and the per-file cap (default 8 MB). |
+| `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_TRANSCRIPT_FILE_BYTES` | Where transcripts go (or `off`), and the live-file size (default 8 MB) past which older lines move to an archive beside it. Transcripts are never deleted by age or size, only when you close or end what they record. |
 
 The complete list is in the documentation site under Reference, Environment variables.
 

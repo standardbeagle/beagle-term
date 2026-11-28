@@ -17,7 +17,6 @@ description: Environment variables that BeagleTerm and beaglectl read.
 | `BEAGLE_PHOTINO_LOG_VERBOSITY` | App | `0`-`3`. Photino's own console logging, off (`0`) by default. It logs every message the window sends, on the UI thread, so set it only to debug Photino. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Daemon | Server-side scrollback lines. Default 500. |
 | `BEAGLE_TRANSCRIPT_DIR` | Daemon | `off` or a directory for transcripts. |
-| `BEAGLE_TRANSCRIPT_RETENTION_DAYS` | Daemon | Transcript retention. Default 7. |
-| `BEAGLE_TRANSCRIPT_FILE_BYTES` | Daemon | Per-file cap. Default 8 MB. |
+| `BEAGLE_TRANSCRIPT_FILE_BYTES` | Daemon | Live transcript size past which older lines move to an archive file (nothing is deleted). Default 8 MB. |
 | `BEAGLE_SPARE_HOST` | Daemon | `off` disables the pre-built spare PowerShell host. |
 | `BEAGLE_AUTO_REPLACE_SERVER` | Daemon connect | `1` auto-approves replacing an older remote server. For headless tests only; never set it for a real user. |

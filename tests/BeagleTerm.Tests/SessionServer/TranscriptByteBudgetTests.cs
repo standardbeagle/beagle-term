@@ -77,7 +77,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CompactionLeavesRoomForIncomingRecord_FileNeverExceedsCap()
+    public async Task ArchiveLeavesRoomForIncomingRecord_LiveFileNeverExceedsCap_NothingLost()
     {
         const long cap = 2048;
         await using var store = new TranscriptStore(_root, maxFileBytes: cap);
@@ -90,6 +90,9 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         Assert.True(info.Length <= cap, $"file is {info.Length} bytes, cap {cap}");
         var t = await store.LoadAsync("console", "k");
         Assert.EndsWith(new string('b', 1500), t!.Lines[^1]);
+        var full = await store.LoadAsync("console", "k", includeArchive: true);
+        Assert.Equal(Enumerable.Range(0, 40).Select(i => new string('a', 90) + i).Append(new string('b', 1500)), full!.Lines);
+        Assert.Equal(0, store.DroppedWrites);
     }
 
     [Fact]
@@ -103,5 +106,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(new FileInfo(store.PathFor("console", "k")).Length <= cap);
+        // What does not fit the live file is archived, not dropped.
+        Assert.Equal(lines, (await store.LoadAsync("console", "k", includeArchive: true))!.Lines);
     }
 }

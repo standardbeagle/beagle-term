@@ -100,7 +100,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.SendGated(sid, "acp.permissionRequest", new { sessionId = sid, request });
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
-        // entry and its transcript linger until the retention sweep or an explicit close.
+        // entry lingers until the exited TTL or an explicit close; its transcript until the close.
         Action<string> onExited = OnAgentExited;
         // The agent's own settings (model/mode/effort). Forwarded like any other event so a
         // remote session gets the same model picker a local one does — but never BEFORE

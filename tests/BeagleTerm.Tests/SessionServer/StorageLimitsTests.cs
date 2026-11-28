@@ -110,9 +110,9 @@ public sealed class StorageLimitsTests : IDisposable
         var fresh = Path.Combine(dir, "b.jsonl.tmp");
         await File.WriteAllTextAsync(old, "x");
         await File.WriteAllTextAsync(fresh, "x");
-        File.SetLastWriteTimeUtc(old, DateTime.UtcNow - TranscriptStore.TempFileRetention - TimeSpan.FromMinutes(5));
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow - TranscriptStore.LeftoverTempAge - TimeSpan.FromMinutes(5));
 
-        store.SweepStale();
+        store.SweepLeftovers();
 
         Assert.False(File.Exists(old));
         Assert.True(File.Exists(fresh));

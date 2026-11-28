@@ -155,4 +155,46 @@ public sealed class TranscriptControlRpcTests : IAsyncLifetime
         if (recovered) Assert.Equal(original, await File.ReadAllBytesAsync(path));
         else Assert.False(File.Exists(path));
     }
+
+    /// <summary>
+    /// A recovered /claude chat replays the LIVE file by default (bounded by the cap); asking for
+    /// <c>includeArchive</c> hands back the whole stream, archive first, with the split reported.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessTranscript_IncludeArchive_ReturnsArchivePlusLive(bool includeArchive)
+    {
+        await using var store = new TranscriptStore(_root, maxFileBytes: 2048);
+        store.Begin(ManagedProcess.TranscriptKind, "gone", new TranscriptHeader { DaemonInstanceId = "old" });
+        var chunks = Enumerable.Range(0, 100)
+            .Select(i => Convert.ToBase64String(Encoding.UTF8.GetBytes($"{{\"i\":{i},\"pad\":\"{new string('x', 30)}\"}}\n")))
+            .ToList();
+        foreach (var c in chunks) store.Append(ManagedProcess.TranscriptKind, "gone", c);
+        await store.FlushAsync();
+
+        using var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "process.transcript",
+            includeArchive ? new { processId = "gone", includeArchive = true } : (object)new { processId = "gone" }))!;
+        await new ProcessRpcHandler(new(), new(), store)
+            .HandleAsync("process.transcript", client, request, CancellationToken.None);
+
+        using var response = JsonDocument.Parse(output.ToArray());
+        var result = response.RootElement.GetProperty("result");
+        var returned = result.GetProperty("chunks").EnumerateArray().Select(e => e.GetString()!).ToList();
+        var archived = result.GetProperty("archivedChunks").GetInt32();
+        if (includeArchive)
+        {
+            Assert.Equal(chunks, returned);
+            Assert.True(archived > 0);
+        }
+        else
+        {
+            Assert.True(returned.Count < chunks.Count);
+            Assert.Equal(chunks.Skip(chunks.Count - returned.Count), returned);
+            Assert.Equal(0, archived);
+        }
+    }
 }

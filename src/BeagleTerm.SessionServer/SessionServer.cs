@@ -606,7 +606,8 @@ public sealed class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens the production transcript store and sweeps what nobody came back for. Failure to
+    /// Opens the production transcript store and sweeps rewrite temp files a dead writer left.
+    /// Transcripts themselves are never swept — they go only by the user's own act. Failure to
     /// open is logged and leaves the daemon memory-only: persistence is never a reason not to
     /// serve sessions.
     /// </summary>
@@ -616,8 +617,8 @@ public sealed class SessionServer : IAsyncDisposable
         if (store is null) return null;
         try
         {
-            var swept = store.SweepStale();
-            ServerLog.Log($"Transcript store at {store.Root}" + (swept > 0 ? $" (swept {swept} stale)" : ""));
+            var swept = store.SweepLeftovers();
+            ServerLog.Log($"Transcript store at {store.Root}" + (swept > 0 ? $" (swept {swept} leftover temp files)" : ""));
         }
         catch (Exception ex)
         {

@@ -776,7 +776,7 @@ internal sealed class AgentSessionEntry
     /// <summary>When the agent process exited; null while it is running.</summary>
     public DateTime? ExitedAt { get; private set; }
 
-    /// <summary>Records that the agent is gone. The transcript is kept for the retention window.</summary>
+    /// <summary>Records that the agent is gone. The transcript is kept until the user closes the chat.</summary>
     public void MarkExited()
     {
         lock (_lock) { ExitedAt ??= DateTime.UtcNow; }
