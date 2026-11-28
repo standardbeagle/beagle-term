@@ -117,16 +117,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
     private static string RemoteServerPath => $"~/{RemoteServerDir}/{RemoteServerBinary}";
 
-    /// <summary>Name prefix of the payload upload inside the server directory.</summary>
-    internal const string UploadNamePrefix = ".workspace-server-deploy";
+    /// <summary>
+    /// The prefix uploads had when they went INTO the install directory; the staged deploy sweeps
+    /// any a build before it left there (<see cref="StagedDeploy.LegacyUploadPrefix"/>).
+    /// </summary>
+    internal const string UploadNamePrefix = StagedDeploy.LegacyUploadPrefix;
 
     /// <summary>
-    /// The payload upload's file name, unique to one lock owner. It was one fixed name for every
-    /// deployer: a contender that judged a slow upload's lock stale wrote its own payload into the
-    /// very file the first was still uploading and about to unpack.
+    /// The payload upload's file name, unique to one lock owner, BESIDE the install directory
+    /// (<see cref="RemoteHostLayout.UploadFileName"/>). It was one fixed name for every deployer: a
+    /// contender that judged a slow upload's lock stale wrote its own payload into the very file
+    /// the first was still uploading and about to unpack. It went inside the install directory
+    /// until the upgrade became staged, and the install is now renamed aside whole.
     /// </summary>
     internal static string UploadFileName(DeployLockOwner owner) =>
-        $"{UploadNamePrefix}.{DeployLockOwner.Sanitize(owner.Token)}.tar.gz";
+        RemoteHostLayout.Current.UploadFileName(owner.Token);
 
     // Per-stage timeouts replace the former single outer deadline as the primary
     // timeout mechanism. The outer ConnectTimeout in WorkspaceConnectionManager is
@@ -214,6 +219,17 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// for the daemon socket to appear. 30s covers cold-start JIT on first run.
     /// </summary>
     private const int DaemonStartTimeoutMs = 30_000;
+
+    /// <summary>
+    /// Timeout for the stage-and-verify exec of an upgrade (<see cref="StagedDeploy.PrepareScript"/>):
+    /// unpacking the payload beside the install and running its <c>--version</c> (itself capped at
+    /// <see cref="StagedDeploy.VersionCheckSeconds"/>). Nothing running is touched in it, so running
+    /// out of time costs the upgrade, never the working server.
+    /// </summary>
+    private const int StageTimeoutMs = 60_000;
+
+    /// <summary>Timeout for the free-space preflight that runs before anything is uploaded.</summary>
+    private const int PreflightTimeoutMs = 15_000;
 
     /// <summary>
     /// Timeout for opening the bridge exec channel (workspace-server --attach).
@@ -748,44 +764,249 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         await RunCommandAsync(script, cts.Token).ConfigureAwait(false);
     }
 
-    /// <summary>SFTP-uploads the payload when deploying, then deploys and starts in one exec.</summary>
+    /// <summary>
+    /// Starts the daemon, or — when the decision needs a new payload — runs the staged upgrade
+    /// (<see cref="DeployStagedAsync"/>).
+    /// </summary>
     private protected override async Task DeployAndStartAsync(DeployStep step, CancellationToken ct)
     {
-        var (server, decision) = (step.Server, step.Decision);
-        var remoteDir = $"{_remoteHome}/{RemoteServerDir}";
-        var versionFile = $"{remoteDir}/" + (server.UseFd ? ".version-fd" : ".version");
-
-        // Upload pre-built tar via SFTP if deploying. Named for this lock's owner, so even a
-        // deployer that did steal the lock could never write into the file being unpacked here.
-        string? remoteTar = null;
-        if (decision.NeedsDeploy)
+        if (step.Decision.NeedsDeploy)
         {
-            remoteTar = $"{remoteDir}/{UploadFileName(step.Lock)}";
+            await DeployStagedAsync(step, ct).ConfigureAwait(false);
+            return;
+        }
+
+        step.Progress?.Report(new ConnectionProgress(DeployStage, "Starting session daemon..."));
+        await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
+            async c =>
+            {
+                ThrowUnlessDaemonStarted(await RunCommandAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), c));
+                return true;
+            });
+    }
+
+    /// <summary>
+    /// The staged upgrade over SSH (<see cref="StagedDeploy"/>), in four execs so each has its own
+    /// budget and a failure names its step:
+    /// <list type="number">
+    ///   <item>preflight — sweep leftovers, check there is room for the upload AND the unpacked payload;</item>
+    ///   <item>SFTP upload beside the install;</item>
+    ///   <item>stage and verify — nothing running is touched;</item>
+    ///   <item>swap and start — stop the old daemon, swap by rename (rolled back on failure), start.</item>
+    /// </list>
+    /// Any failure before the swap leaves the old daemon serving: the connect attaches to it (or
+    /// starts the previous install when nothing was running) and the connection reports the failed
+    /// upgrade (<see cref="RemoteConnectionBase.RecordFailedUpgrade"/>). A swap that was rolled back
+    /// starts the restored install. Only a host left with no runnable install fails the connect.
+    /// </summary>
+    private async Task DeployStagedAsync(DeployStep step, CancellationToken ct)
+    {
+        var server = step.Server;
+        var layout = RemoteHostLayout.Current;
+        var token = step.Lock.Token;
+        var remoteTar = $"{_remoteHome}/{layout.UploadFileName(token)}";
+        var tarWord = PosixShell.Quote(remoteTar);
+
+        StagedDeploy.SweepLocalTempTars(LocalTempTarPrefix, LogDeploy);
+
+        var (localTar, tempTar) = await ResolveLocalTarAsync(server.EmbeddedDir!, ct).ConfigureAwait(false);
+        try
+        {
+            var unpacked = StagedDeploy.MeasureUnpackedBytes(server.EmbeddedDir!);
+            var tarBytes = new FileInfo(localTar).Length;
+
+            // 1. Room for the upload and the staged copy, before a byte is sent.
+            step.Progress?.Report(new ConnectionProgress(DeployStage, "Checking space for the session server..."));
+            var preflight = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, PreflightTimeoutMs, "bootstrap:deploy",
+                c => RunCommandAsync(StagedDeploy.PreflightScript(layout, token,
+                    StagedDeploy.RequiredKb(unpacked, tarBytes), tarWord), c)).ConfigureAwait(false));
+            LogReport("preflight", preflight);
+            if (!preflight.SpaceOk)
+            {
+                await KeepPreviousServerAsync(step, preflight.Failed ? preflight : Failure("space", "no report"), ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // 2. Upload, beside the install. Named for this lock's owner, so even a deployer that
+            // did steal the lock could never write into the file being unpacked here.
             step.Progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
-            var uploadInactivityTimeoutMs = ComputeUploadTimeoutMs();
             try
             {
-                await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
-                    c => UploadTarAsync(server.EmbeddedDir!, remoteDir, remoteTar, c.Progress, c.CancellationToken),
+                await RunUploadWithInactivityTimeoutAsync(ct, ComputeUploadTimeoutMs(),
+                    async c =>
+                    {
+                        await UploadTarAsync(localTar, remoteTar, c.Progress, c.CancellationToken);
+                        return true;
+                    },
                     step.Progress);
             }
-            catch
+            catch (Exception ex)
             {
                 // A cancelled or failed upload leaves a partial payload of up to ~100 MB; remove
                 // it on the cleanup budget, which still works once the connect is cancelled.
                 // (The next deploy also sweeps any upload left untouched for ten minutes.)
-                try { await RunHostCleanupAsync($"rm -f {PosixShell.Quote(remoteTar)}; exit 0", CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception cleanupEx) { Log($"{Host}: could not remove a partial upload: {cleanupEx.Message}"); }
-                throw;
+                await CleanupHostAsync($"rm -f {tarWord}", "a partial upload").ConfigureAwait(false);
+                if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
+                LogDeploy($"{Host}: upload failed: {ex}");
+                if (!await TryKeepPreviousServerAsync(step, Failure("upload", ex.Message), ct).ConfigureAwait(false))
+                    throw;
+                return;
+            }
+
+            // 3. Stage and verify, beside the running install.
+            step.Progress?.Report(new ConnectionProgress(DeployStage, "Unpacking session server..."));
+            StagedDeploy.Report staged;
+            try
+            {
+                staged = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, StageTimeoutMs, "bootstrap:deploy",
+                    c => RunCommandAsync(BuildPrepareScript(layout, token, tarWord, server.UseFd, server.LocalHash,
+                        StagedDeploy.RequiredKb(unpacked), _dotnetPath), c)).ConfigureAwait(false));
+            }
+            catch (Exception ex)
+            {
+                await CleanupHostAsync(
+                    $"{StagedDeploy.PathsScript(layout, token)}; rm -rf \"$_ST\"; rm -f {tarWord}",
+                    "the staging directory and upload").ConfigureAwait(false);
+                if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
+                LogDeploy($"{Host}: staging failed: {ex}");
+                if (!await TryKeepPreviousServerAsync(step, Failure("extract", ex.Message), ct).ConfigureAwait(false))
+                    throw;
+                return;
+            }
+            LogReport("stage", staged);
+            if (!staged.Staged)
+            {
+                await KeepPreviousServerAsync(step, staged.Failed ? staged : Failure("extract", "no report"), ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // 4. Swap and start.
+            step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
+            var result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
+                c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart()), c))
+                .ConfigureAwait(false);
+            var swapped = StagedDeploy.Parse(result);
+            LogReport("swap", swapped);
+
+            if (swapped.Installed)
+            {
+                ThrowUnlessDaemonStarted(result);
+                return;
+            }
+
+            var startFailure = DaemonStartFailure(result, DaemonSocketWaitSeconds);
+            if (swapped.Rollback == "kept" && startFailure is null)
+            {
+                RecordFailedUpgrade(server.LocalHash, swapped.UserPhrase());
+                return;
+            }
+            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
+                detail: $"Staged upgrade on {Host} failed at the swap ({swapped.FailedDetail}; rollback " +
+                        $"{swapped.Rollback ?? "unknown"}): {startFailure ?? "no daemon"}",
+                stage: "bootstrap:deploy", host: Host, hint: swapped.UserPhrase());
+        }
+        finally
+        {
+            if (tempTar is not null)
+            {
+                try { File.Delete(tempTar); }
+                catch (Exception ex) { LogDeploy($"could not remove the local payload {Path.GetFileName(tempTar)}: {ex.Message}"); }
             }
         }
+    }
 
-        // Deploy + Start daemon in a single SSH call
-        step.Progress?.Report(new ConnectionProgress(DeployStage,
-            decision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
-        await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
-            c => DeployAndStartDaemonSshAsync(decision.NeedsDeploy, decision.NeedsDaemonStart, remoteDir,
-                remoteTar, versionFile, server.LocalHash, c));
+    /// <summary>The local temp tars a dev-tree connect builds; swept when a crash left one behind.</summary>
+    internal const string LocalTempTarPrefix = "beagle-deploy-";
+
+    /// <summary>The shipped tar, or one built now from the payload directory (dev tree) that the caller deletes.</summary>
+    private async Task<(string LocalTar, string? TempTar)> ResolveLocalTarAsync(string embeddedDir, CancellationToken ct)
+    {
+        var localTar = Utilities.ServerDeployment.FindEmbeddedServerTar(_remoteRid!, _useFd);
+        if (localTar is not null) return (localTar, null);
+
+        var tempTar = Path.Combine(Path.GetTempPath(), $"{LocalTempTarPrefix}{Guid.NewGuid():N}.tar.gz");
+        try
+        {
+            await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tempTar, ct);
+        }
+        catch
+        {
+            try { File.Delete(tempTar); } catch (Exception ex) { LogDeploy($"could not remove a partial local payload: {ex.Message}"); }
+            throw;
+        }
+        return (tempTar, tempTar);
+    }
+
+    /// <summary>A failure the GUI observed itself (an exec that threw), in the scripts' report shape.</summary>
+    private static StagedDeploy.Report Failure(string stage, string detail) =>
+        new(null, stage, detail, null, null, null, null, Array.Empty<string>());
+
+    /// <summary>
+    /// The upgrade failed before anything running was stopped: keep the previous server — attach to
+    /// it if it serves, start it if it does not — and say so; or, with no runnable previous install,
+    /// fail the connect naming why.
+    /// </summary>
+    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    {
+        if (!await TryKeepPreviousServerAsync(step, failure, ct).ConfigureAwait(false))
+            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
+                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                        "no previous session server of this flavor to keep",
+                stage: "bootstrap:deploy", host: Host, hint: failure.UserPhrase());
+    }
+
+    private async Task<bool> TryKeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    {
+        // Only an install of THIS flavor (its marker was there) can be started or attached with
+        // this flavor's command.
+        if (LastKnownRemoteVersion is null) return false;
+
+        string result;
+        try
+        {
+            result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
+                c => RunCommandAsync(RemoteSocketPathPrologue + "; " +
+                    StagedDeploy.StartPreviousScript(RemoteHostLayout.Current, _useFd, BuildDaemonStart()), c))
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            LogDeploy($"{Host}: could not start the previous session server after a failed upgrade: {ex.Message}");
+            return false;
+        }
+
+        if (DaemonStartFailure(result, DaemonSocketWaitSeconds) is { } why)
+        {
+            LogDeploy($"{Host}: the previous session server did not start after a failed upgrade: {why}");
+            return false;
+        }
+
+        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase());
+        return true;
+    }
+
+    /// <summary>Runs a cleanup on the cleanup budget; a failure is logged, never thrown.</summary>
+    private async Task CleanupHostAsync(string script, string what)
+    {
+        try { await RunHostCleanupAsync(script + "; exit 0", CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { LogDeploy($"{Host}: could not remove {what}: {ex.Message}"); }
+    }
+
+    private void LogReport(string step, StagedDeploy.Report report)
+    {
+        foreach (var warning in report.Warnings) LogDeploy($"{Host}: deploy {step}: {warning}");
+        if (report.Failed)
+            LogDeploy($"{Host}: deploy {step} failed at {report.FailedStage}: {report.FailedDetail}" +
+                      (report.Rollback is null ? "" : $" (rollback: {report.Rollback})"));
+    }
+
+    /// <summary>Deploy events go to the diagnostic log as well as stderr: they are what a later "why is it old" asks about.</summary>
+    private static void LogDeploy(string message)
+    {
+        Log(message);
+        BeagleTerm.App.DiagnosticLog.Log($"[WorkspaceConnection] {message}");
     }
 
     /// <summary>
@@ -895,53 +1116,23 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         CancellationToken CancellationToken);
 
     /// <summary>
-    /// Uploads the pre-built tar.gz via SFTP with per-chunk progress reporting.
-    /// Falls back to runtime tar creation in dev mode.
-    /// Returns the remote path of the uploaded tar.
+    /// Uploads <paramref name="localTar"/> via SFTP to <paramref name="remoteTar"/> (beside the
+    /// install directory, in the home directory, which exists) with per-chunk progress reporting.
     /// </summary>
-    private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir, string remoteTar,
+    private async Task UploadTarAsync(string localTar, string remoteTar,
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
-        // Prefer pre-built tar, fall back to runtime creation
-        var localTar = Utilities.ServerDeployment.FindEmbeddedServerTar(_remoteRid!, _useFd);
-        string? tempTar = null;
+        using var sftp = await _client!.OpenSftpClientAsync(ct);
 
-        if (localTar is null)
-        {
-            // Dev mode fallback: create tar at runtime
-            tempTar = Path.Combine(Path.GetTempPath(), $"beagle-deploy-{Guid.NewGuid():N}.tar.gz");
-            await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tempTar, ct);
-            localTar = tempTar;
-        }
+        // Use progress-reporting stream wrapper so the caller sees per-chunk updates.
+        // SftpClient.UploadFileAsync(Stream, ...) reads from the stream internally;
+        // the ProgressStream intercepts each Read() to track bytes transferred.
+        var totalBytes = new FileInfo(localTar).Length;
+        using var fileStream = File.OpenRead(localTar);
+        using var progressStream = new UploadProgressStream(fileStream, totalBytes, progress);
 
-        try
-        {
-            using var sftp = await _client!.OpenSftpClientAsync(ct);
-
-            // Ensure remote directory exists
-            var attrs = await sftp.GetAttributesAsync(remoteDir, followLinks: true, ct);
-            if (attrs is null)
-                await sftp.CreateDirectoryAsync(remoteDir, createParents: true, cancellationToken: ct);
-
-            // Use progress-reporting stream wrapper so the caller sees per-chunk updates.
-            // SftpClient.UploadFileAsync(Stream, ...) reads from the stream internally;
-            // the ProgressStream intercepts each Read() to track bytes transferred.
-            var totalBytes = new FileInfo(localTar).Length;
-            using var fileStream = File.OpenRead(localTar);
-            using var progressStream = new UploadProgressStream(fileStream, totalBytes, progress);
-
-            await sftp.UploadFileAsync(progressStream, remoteTar, overwrite: true,
-                cancellationToken: ct);
-        }
-        finally
-        {
-            if (tempTar is not null)
-            {
-                try { File.Delete(tempTar); } catch { /* best effort */ }
-            }
-        }
-
-        return remoteTar;
+        await sftp.UploadFileAsync(progressStream, remoteTar, overwrite: true,
+            cancellationToken: ct);
     }
 
     /// <summary>
@@ -1022,93 +1213,40 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// The deploy step that unpacks the uploaded payload over <paramref name="remoteDir"/>.
-    ///
-    /// <para><paramref name="remoteDir"/> and <paramref name="versionFile"/> are built from the
-    /// host's reported <c>$HOME</c>, so they are <see cref="PosixShell.Quote"/>d rather than
-    /// interpolated raw (a home directory with a space or an apostrophe split or ended the
-    /// command). The step is one <c>&amp;&amp;</c> chain: it used to be
-    /// <c>... &amp;&amp; mv ...; chmod ... &amp;&amp; echo hash &gt; .version</c>, and the
-    /// <c>;</c> restarted the chain, so a failed extraction still wrote the NEW version hash
-    /// over whatever was on disk — the next connect then trusted a payload that never landed.
-    /// Any failure now exits non-zero (reported by <c>RunCommandAsync</c>) before the marker.</para>
-    ///
-    /// <para>The old payload is CLEARED before the new one is unpacked, markers included — the
-    /// WSL deploy has always replaced its directory whole, and this one only removed the binary.
-    /// Unpacking over the old directory left the other flavor's version marker behind: an FD
-    /// deploy wrote <c>.version-fd</c>, a later SC deploy (dotnet gone) overwrote the FD
-    /// <c>deps.json</c> with the SC one, and when dotnet came back the FD marker still matched, so
-    /// nothing was redeployed and every daemon died with "Could not resolve CoreCLR path" for good.
-    /// A stale payload's leftover modules were the same hazard in a quieter form. Kept: logs (the
-    /// daemon writes <c>server.log</c> here) and deploy uploads, of which this connect's own is
-    /// one; uploads abandoned by a cancelled connect are swept once they have sat untouched for
-    /// ten minutes (a file still being written has a fresh mtime).</para>
+    /// The stage-and-verify exec (<see cref="StagedDeploy.PrepareScript"/>), recording its process
+    /// group in the held lock first so a cancelled connect's release can end it, and clearing the
+    /// record when it is done. Touches nothing the running daemon uses.
     /// </summary>
-    internal static string BuildExtractScript(string remoteDir, string tarName, string? localHash, string versionFile)
-    {
-        var tar = PosixShell.Quote(tarName);
-        return
-            $"{{ cd {PosixShell.Quote(remoteDir)} && " +
-            $"find . -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' ! -name '{UploadNamePrefix}*' -exec rm -rf {{}} + && " +
-            $"tar xzf {tar} && " +
-            $"{{ if [ -f BeagleTerm.SessionServer ]; then mv BeagleTerm.SessionServer {RemoteServerBinary}; fi; }} && " +
-            $"chmod +x {RemoteServerBinary} && " +
-            $"rm -f {tar} *.pdb && " +
-            $"find . -maxdepth 1 -name '{UploadNamePrefix}*' -mmin +10 -exec rm -f {{}} + && " +
-            // Written beside the marker and renamed over it: atomic, so a reader never sees half a
-            // hash, and it replaces a marker the deploying user cannot write in place (a stray
-            // root-owned one) because only the DIRECTORY needs to be writable for a rename.
-            $"echo {PosixShell.Quote(localHash ?? string.Empty)} > {PosixShell.Quote(versionFile + ".tmp")} && " +
-            $"mv -f {PosixShell.Quote(versionFile + ".tmp")} {PosixShell.Quote(versionFile)}; }} " +
-            "|| { echo 'beagle-term: deploying the session server failed' >&2; exit 1; }";
-    }
+    /// <param name="tarWord">The uploaded archive as a shell word (<see cref="PosixShell.Quote"/>d: it is built from the host's reported <c>$HOME</c>).</param>
+    internal static string BuildPrepareScript(RemoteHostLayout layout, string token, string tarWord, bool useFd,
+        string? localHash, long requiredKb, string? dotnetPath) =>
+        string.Join("; ",
+            RecordDeployerScript,
+            StagedDeploy.PrepareScript(new StagedDeploy.PrepareSpec(layout, token,
+                TarSetup: $"_TAR={tarWord} && [ -f \"$_TAR\" ]", RemoveTar: true, UseFd: useFd,
+                LocalHash: localHash, RequiredKb: requiredKb,
+                DotnetWord: PosixShell.Quote(dotnetPath ?? "dotnet"))),
+            ClearDeployerScript);
 
     /// <summary>
-    /// Single SSH call that conditionally deploys and/or starts the daemon.
+    /// The swap-and-start exec: stop the old daemon by its pid file and swap the staged install in
+    /// (<see cref="StagedDeploy.SwapScript"/>), clear the deployer record, remove a stale gallery
+    /// PsBash after a successful install, then start the daemon if there is an install of this
+    /// flavor to start — the new one, or the previous one the swap put back.
     /// </summary>
-    private async Task DeployAndStartDaemonSshAsync(
-        bool deploy, bool startDaemon, string remoteDir,
-        string? remoteTar, string versionFile, string? localHash, CancellationToken ct)
-    {
-        var parts = new List<string>();
-
-        // Socket path setup
-        parts.Add(RemoteSocketPathPrologue);
-
-        if (deploy && remoteTar is not null)
-        {
-            var tarName = System.IO.Path.GetFileName(remoteTar);
-
-            // So a cancelled deploy can be ended by the lock's release (see RecordDeployerScript).
-            parts.Add(RecordDeployerScript);
-
-            // Kill existing daemon via PID file
-            parts.Add(
-                KillDaemonByPidFileScript);
-
-            // Extract tar, rename binary, set permissions, write version file, clean up
-            parts.Add(BuildExtractScript(remoteDir, tarName, localHash, versionFile));
-
-            // Remove any stale PSGallery PsBash install — the version-matched module
-            // ships embedded in the session server and is imported by path at runspace
-            // init. A leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
-            parts.Add(Utilities.PsBashDeployment.GetCleanupScript());
-
-            // The writing is done; nothing past here needs ending by a release.
-            parts.Add(ClearDeployerScript);
-        }
-
-        if (startDaemon)
-        {
-            // Start the daemon and wait for its socket (see DaemonStartScript).
-            parts.Add(BuildDaemonStart());
-        }
-
-        var result = await RunCommandAsync(string.Join("; ", parts), ct);
-
-        if (startDaemon)
-            ThrowUnlessDaemonStarted(result);
-    }
+    internal static string BuildSwapAndStartScript(RemoteHostLayout layout, string token, string tarWord, bool useFd,
+        string startScript) =>
+        string.Join("; ",
+            RemoteSocketPathPrologue,
+            RecordDeployerScript,
+            StagedDeploy.SwapScript(layout, token, useFd, tarWord),
+            ClearDeployerScript,
+            // Remove any stale PSGallery PsBash install — the version-matched module ships
+            // embedded in the session server and is imported by path at runspace init. A
+            // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
+            $"if [ \"$_DS\" = installed ]; then {Utilities.PsBashDeployment.GetCleanupScript()}; fi",
+            $"if [ \"$_DS\" = installed ] || {{ [ \"$_DS\" = kept ] && {StagedDeploy.StartableInstallTest(useFd)}; }}; " +
+            $"then {startScript}; else echo '{DaemonStartFailedMarker}no session server is installed'; fi");
 
     /// <summary>
     /// Timeout for the health RPC probe used to verify the bridge is alive.

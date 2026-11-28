@@ -620,8 +620,12 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         // Kill-by-pid-file and the stale-socket removal are one shared host script now,
         // RemoteConnectionBase.KillDaemonByPidFileScript (SSH and WSL had drifting copies). The
         // assertions follow the script to where it lives, and pin that the force start uses it.
-        Assert.True(source.Contains("KillDaemonByPidFileScript"),
-            "ForceStartDaemonSshAsync must run the shared kill-by-pid-file script.");
+        // The SSH deploy stops the old daemon inside the staged swap (StagedDeploy.SwapScript), and
+        // starts a kept previous install through StagedDeploy.StartPreviousScript — both run it.
+        var stagedSource = ReadSourceFileOrSkip("StagedDeploy.cs");
+        Assert.True(source.Contains("StagedDeploy.") &&
+                    stagedSource.Contains("{RemoteConnectionBase.KillDaemonByPidFileScript}"),
+            "The SSH deploy must stop the old daemon with the shared kill-by-pid-file script.");
         var baseSource = ReadSourceFileOrSkip("RemoteConnectionBase.cs");
 
         // Must kill any existing daemon before starting fresh

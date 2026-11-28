@@ -1,0 +1,409 @@
+using System.Diagnostics;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Text;
+using BeagleTerm.Pty.Transport;
+using Xunit;
+
+namespace BeagleTerm.Tests.Pty;
+
+/// <summary>
+/// The staged upgrade (<see cref="StagedDeploy"/>) RUN in a real POSIX <c>sh</c> against a temp
+/// <c>$HOME</c>: a good payload replaces the install and leaves nothing behind; a corrupt one, a
+/// payload that fails its check, or a host short of space leaves the previous install and its
+/// marker exactly as they were. <c>HOME</c> is set on the child only (test-hygiene R1); no real
+/// <c>~/.beagle-term*</c>, socket or daemon is touched — the swap's pid-file kill is pointed at a
+/// socket path inside the temp home that nothing binds.
+/// </summary>
+public sealed class StagedDeployShellTests : IDisposable
+{
+    private const string Token = "tok";
+    private static readonly RemoteHostLayout Layout = RemoteHostLayout.For(null);
+    private readonly string _home = Directory.CreateTempSubdirectory("beagle-staged-").FullName;
+
+    private string Install => Path.Combine(_home, ".beagle-term");
+    private string Upload => Path.Combine(_home, Layout.UploadFileName(Token));
+    private string Posix(string path) => path.Replace('\\', '/');
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_home, recursive: true); } catch { /* best effort */ }
+    }
+
+    // ---- the happy path -------------------------------------------------------------------
+
+    [SkippableFact]
+    public async Task Upgrade_ReplacesTheInstall_KeepsItsLogs_AndLeavesNoStagingBackupOrUpload()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer), ("BeagleTerm.SessionServer.deps.json", "{\"sc\":true}"));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + Swap(useFd: false, removeUpload: true));
+
+        var prepare = StagedDeploy.Parse(output);
+        Assert.True(prepare.Installed, output);
+        Assert.Equal("sc-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version"))).Trim());
+        // The FD marker of the previous flavor is gone with the previous payload, as is its stale module.
+        Assert.False(File.Exists(Path.Combine(Install, ".version-fd")));
+        Assert.False(File.Exists(Path.Combine(Install, "Stale.Module.dll")));
+        Assert.Equal("{\"sc\":true}", await File.ReadAllTextAsync(Path.Combine(Install, "BeagleTerm.SessionServer.deps.json")));
+        Assert.True(File.Exists(Path.Combine(Install, "workspace-server")));
+        Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
+        Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        AssertNoLeftovers();
+    }
+
+    [SkippableFact]
+    public async Task FirstDeploy_WithNoPreviousInstall_Installs()
+    {
+        var sh = RequireShell();
+        WritePayload(Upload, ("BeagleTerm.SessionServer.dll", "dll"), ("BeagleTerm.SessionServer", FakeServer));
+
+        var output = Run(sh, Prepare(useFd: true, "fd-hash", dotnet: null) + "; " + Swap(useFd: true, removeUpload: true));
+
+        Assert.True(StagedDeploy.Parse(output).Installed, output);
+        Assert.Equal("fd-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version-fd"))).Trim());
+        AssertNoLeftovers();
+    }
+
+    // ---- failures leave the previous install --------------------------------------------------
+
+    [SkippableFact]
+    public async Task CorruptTar_LeavesTheOldInstallAndMarker_AndNoLeftovers()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        await File.WriteAllBytesAsync(Upload, Encoding.ASCII.GetBytes("this is not a gzip archive at all"));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash"));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.Equal("extract", report.FailedStage);
+        Assert.False(report.Staged);
+        await AssertOldFdInstallIntactAsync();
+        AssertNoLeftovers();
+    }
+
+    [SkippableFact]
+    public async Task APayloadWithoutTheServerFile_FailsItsVerify_AndLeavesTheOldInstall()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("README", "no server here"));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash"));
+
+        Assert.Equal("verify", StagedDeploy.Parse(output).FailedStage);
+        await AssertOldFdInstallIntactAsync();
+        AssertNoLeftovers();
+    }
+
+    [SkippableFact]
+    public async Task AServerThatCrashesOnVersion_FailsItsVerify_AndLeavesTheOldInstall()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(HasTimeout(sh), "no `timeout` on this host, so the run check is skipped by design");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", "#!/bin/sh\necho 'Could not resolve CoreCLR path' >&2\nexit 131\n"));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash"));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.Equal("verify", report.FailedStage);
+        Assert.Contains("CoreCLR", report.FailedDetail);
+        await AssertOldFdInstallIntactAsync();
+        AssertNoLeftovers();
+    }
+
+    [SkippableFact]
+    public async Task InsufficientSpace_FailsBeforeAnythingIsTouched_NamingTheShortfall()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var before = Snapshot(Install);
+
+        // An exbibyte: more than any test machine has free.
+        const long requiredKb = 1L << 40;
+        var output = Run(sh, Prepare(useFd: false, "sc-hash", requiredKb: requiredKb));
+
+        var report = StagedDeploy.Parse(output);
+        Skip.If(report.Warnings.Any(w => w.Contains("free space")), "df is not readable here");
+        Assert.Equal("space", report.FailedStage);
+        Assert.Equal(requiredKb, report.NeedKb);
+        Assert.True(report.FreeKb < requiredKb);
+        Assert.Equal(Posix(_home), report.Path);
+        var phrase = report.UserPhrase();
+        Assert.Contains("MB needed in " + Posix(_home), phrase);
+        Assert.Contains("short by", phrase);
+
+        Assert.Equal(before, Snapshot(Install));
+        Assert.False(Directory.Exists(Path.Combine(_home, Layout.StagingDirName(Token))));
+        AssertNoLeftovers();
+    }
+
+    [SkippableFact]
+    public async Task APreflightShortOfSpace_ReportsIt_WithoutStagingAnything()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+
+        var output = Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1L << 40, PosixShell.Quote(Posix(Upload))));
+        var report = StagedDeploy.Parse(output);
+        Skip.If(report.Warnings.Any(w => w.Contains("free space")), "df is not readable here");
+
+        Assert.Equal("space", report.FailedStage);
+        Assert.False(report.SpaceOk);
+        Assert.True(StagedDeploy.Parse(Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1, null))).SpaceOk);
+        await AssertOldFdInstallIntactAsync();
+    }
+
+    [SkippableFact]
+    public async Task ASwapWithNothingStaged_KeepsThePreviousInstall()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+
+        var output = Run(sh, Swap(useFd: false, removeUpload: false));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.Equal("swap", report.FailedStage);
+        Assert.Equal("kept", report.Rollback);
+        await AssertOldFdInstallIntactAsync();
+    }
+
+    // ---- leftovers ---------------------------------------------------------------------------
+
+    [SkippableFact]
+    public async Task EveryDeploy_SweepsStaleLeftovers_ButNotFreshOnes_OrAnotherInstancesOrItsOwnUpload()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        var old = DateTime.UtcNow - TimeSpan.FromMinutes(30);
+
+        var staleStaging = MakeDir(Layout.StagingDirName("dead"), old);
+        var stalePrevious = MakeDir(Layout.PreviousDirName("dead"), old);
+        var staleUpload = MakeFile(Layout.UploadFileName("dead"), old);
+        var staleLegacy = MakeFile(Path.Combine(".beagle-term", ".workspace-server-deploy.dead.tar.gz"), old);
+        var freshStaging = MakeDir(Layout.StagingDirName("live"), DateTime.UtcNow);
+        var otherInstance = MakeDir(RemoteHostLayout.For("dev").StagingDirName("dead"), old);
+        var ownUpload = MakeFile(Layout.UploadFileName(Token), old);
+
+        Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1, PosixShell.Quote(Posix(ownUpload))));
+
+        Assert.False(Directory.Exists(staleStaging));
+        Assert.False(Directory.Exists(stalePrevious));
+        Assert.False(File.Exists(staleUpload));
+        Assert.False(File.Exists(staleLegacy));
+        Assert.True(Directory.Exists(freshStaging), "a deploy younger than the stale bound was swept");
+        Assert.True(Directory.Exists(otherInstance), "another instance's staging was swept");
+        Assert.True(File.Exists(ownUpload), "this deploy's own upload was swept");
+        await AssertOldFdInstallIntactAsync();
+    }
+
+    [SkippableFact]
+    public async Task AnInstallAKilledDeployMovedAside_IsRestoredBeforeTheSweep()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        // Killed between the swap's two renames: no install, the old one under .previous-*.
+        Directory.Move(Install, Path.Combine(_home, Layout.PreviousDirName("dead")));
+        Directory.SetLastWriteTimeUtc(Path.Combine(_home, Layout.PreviousDirName("dead")), DateTime.UtcNow.AddHours(-1));
+
+        var output = Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1, null));
+
+        Assert.Contains(StagedDeploy.Parse(output).Warnings, w => w.Contains("restored"));
+        await AssertOldFdInstallIntactAsync();
+    }
+
+    // ---- keeping the previous server ------------------------------------------------------------
+
+    [SkippableFact]
+    public async Task StartPrevious_StartsAnInstallOfThisFlavor_AndRefusesTheOther()
+    {
+        var sh = RequireShell();
+        await WriteOldFdInstallAsync();
+        var sock = $"SOCK=\"{Posix(_home)}/run/s.sock\"; ";
+
+        var fd = Run(sh, sock + StagedDeploy.StartPreviousScript(Layout, useFd: true, "echo STARTED"));
+        Assert.Contains("STARTED", fd);
+
+        var sc = Run(sh, sock + StagedDeploy.StartPreviousScript(Layout, useFd: false, "echo STARTED"));
+        Assert.DoesNotContain("STARTED", sc);
+        Assert.Contains("no previous session server is installed", sc);
+    }
+
+    // ---- pure helpers ------------------------------------------------------------------------
+
+    [Fact]
+    public void RequiredKb_AddsAMarginOfTenPercent_WithA64MbFloor()
+    {
+        Assert.Equal(64 * 1024 + 1, StagedDeploy.RequiredKb(1024));
+        var gb = 1024L * 1024 * 1024;
+        Assert.Equal((gb + gb / 10 + 1023) / 1024, StagedDeploy.RequiredKb(gb));
+        Assert.Equal(StagedDeploy.RequiredKb(2 * gb), StagedDeploy.RequiredKb(gb, gb));
+    }
+
+    [Fact]
+    public void UserPhrase_NeverEchoesHostOutput()
+    {
+        var report = StagedDeploy.Parse(
+            StagedDeploy.FailedMarker + "extract tar: /home/u/secret: Cannot write: No space left on device\n");
+        Assert.Equal("extract", report.FailedStage);
+        Assert.DoesNotContain("secret", report.UserPhrase());
+
+        var space = StagedDeploy.Parse(StagedDeploy.FailedMarker + "space need_kb=204800 free_kb=10240 path=relative\u0007x\n");
+        Assert.Equal("not enough disk space on the host to stage the upgrade: 200 MB needed, 10 MB free (short by 190 MB)",
+            space.UserPhrase());
+    }
+
+    [Fact]
+    public void LocalTempTarSweep_RemovesOnlyStaleTarsWithItsPrefix()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-temp-sweep-").FullName;
+        try
+        {
+            var stale = Path.Combine(dir, "beagle-wsl-deploy-old.tar.gz");
+            var fresh = Path.Combine(dir, "beagle-wsl-deploy-new.tar.gz");
+            var other = Path.Combine(dir, "something-else.tar.gz");
+            foreach (var f in new[] { stale, fresh, other }) File.WriteAllText(f, "x");
+            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+            File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddHours(-1));
+
+            StagedDeploy.SweepLocalTempTars("beagle-wsl-deploy-", _ => { }, dir);
+
+            Assert.False(File.Exists(stale));
+            Assert.True(File.Exists(fresh));
+            Assert.True(File.Exists(other));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    // ---- fixtures ----------------------------------------------------------------------------
+
+    private const string FakeServer = "#!/bin/sh\necho 'beagle-session-server 9.9.9'\n";
+
+    private string Prepare(bool useFd, string hash, long requiredKb = 1, string? dotnet = "dotnet") =>
+        StagedDeploy.PrepareScript(new StagedDeploy.PrepareSpec(Layout, Token,
+            TarSetup: $"_TAR={PosixShell.Quote(Posix(Upload))} && [ -f \"$_TAR\" ]", RemoveTar: true,
+            UseFd: useFd, LocalHash: hash, RequiredKb: requiredKb, DotnetWord: useFd ? dotnet : null));
+
+    private string Swap(bool useFd, bool removeUpload) =>
+        $"SOCK=\"{Posix(_home)}/run/s.sock\"; " +
+        StagedDeploy.SwapScript(Layout, Token, useFd, removeUpload ? PosixShell.Quote(Posix(Upload)) : null);
+
+    private async Task WriteOldFdInstallAsync()
+    {
+        Directory.CreateDirectory(Install);
+        await File.WriteAllTextAsync(Path.Combine(Install, ".version-fd"), "fd-hash");
+        await File.WriteAllTextAsync(Path.Combine(Install, "BeagleTerm.SessionServer.dll"), "old dll");
+        await File.WriteAllTextAsync(Path.Combine(Install, "BeagleTerm.SessionServer.deps.json"), "{\"fd\":true}");
+        await File.WriteAllTextAsync(Path.Combine(Install, "Stale.Module.dll"), "old");
+        await File.WriteAllTextAsync(Path.Combine(Install, "server.log"), "keep me");
+        await File.WriteAllTextAsync(Path.Combine(Install, "server.log.1"), "rotated");
+    }
+
+    private async Task AssertOldFdInstallIntactAsync()
+    {
+        Assert.Equal("fd-hash", await File.ReadAllTextAsync(Path.Combine(Install, ".version-fd")));
+        Assert.Equal("old dll", await File.ReadAllTextAsync(Path.Combine(Install, "BeagleTerm.SessionServer.dll")));
+        Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
+        Assert.False(File.Exists(Path.Combine(Install, ".version")));
+    }
+
+    /// <summary>No staging directory, previous install or upload of this instance is left in the home directory.</summary>
+    private void AssertNoLeftovers()
+    {
+        var left = Directory.EnumerateFileSystemEntries(_home)
+            .Select(Path.GetFileName)
+            .Where(n => n!.StartsWith(".beagle-term.", StringComparison.Ordinal))
+            .ToList();
+        Assert.True(left.Count == 0, "left behind: " + string.Join(", ", left));
+    }
+
+    private static string Snapshot(string dir) =>
+        string.Join("\n", Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(f => $"{Path.GetFileName(f)}={File.ReadAllText(f)}@{File.GetLastWriteTimeUtc(f).Ticks}"));
+
+    private string MakeDir(string name, DateTime mtime)
+    {
+        var path = Path.Combine(_home, name);
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, "x"), "x");
+        Directory.SetLastWriteTimeUtc(path, mtime);
+        return path;
+    }
+
+    private string MakeFile(string name, DateTime mtime)
+    {
+        var path = Path.Combine(_home, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "partial");
+        File.SetLastWriteTimeUtc(path, mtime);
+        return path;
+    }
+
+    private static void WritePayload(string path, params (string Name, string Content)[] files)
+    {
+        using var file = File.Create(path);
+        using var gz = new GZipStream(file, CompressionLevel.Fastest);
+        using var tar = new TarWriter(gz, TarEntryFormat.Pax);
+        foreach (var (name, content) in files)
+        {
+            tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, name)
+            {
+                DataStream = new MemoryStream(Encoding.ASCII.GetBytes(content)),
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            });
+        }
+    }
+
+    private static string RequireShell()
+    {
+        var sh = FindPosixShWithCoreutils();
+        Skip.If(sh is null, "no POSIX sh with find/tar/df on this machine");
+        return sh!;
+    }
+
+    private bool HasTimeout(string sh) => Run(sh, "command -v timeout >/dev/null 2>&1 && echo YES").Contains("YES");
+
+    /// <summary>A POSIX sh whose PATH reaches find/tar/gzip/df (Git's usr/bin on Windows).</summary>
+    private static string? FindPosixShWithCoreutils()
+    {
+        if (!OperatingSystem.IsWindows()) return File.Exists("/bin/sh") ? "/bin/sh" : null;
+        foreach (var root in new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        })
+        {
+            var candidate = Path.Combine(root, "Git", "usr", "bin", "sh.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>Runs <paramref name="script"/> with HOME pointed at the temp home; returns stdout + stderr.</summary>
+    private string Run(string sh, string script)
+    {
+        var psi = new ProcessStartInfo(sh)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(script);
+        // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
+        psi.Environment["HOME"] = Posix(_home);
+        psi.Environment["PATH"] = Path.GetDirectoryName(sh) + Path.PathSeparator
+            + Environment.GetEnvironmentVariable("PATH");
+        using var p = Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        Assert.True(p.WaitForExit(60_000), "the deploy script did not finish");
+        return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
+    }
+}

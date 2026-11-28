@@ -167,6 +167,20 @@ describe('connectionStore', () => {
       expect(line).toContain('nobody answered');
     });
 
+    it('says when the upgrade failed and the previous server was kept', () => {
+      emit('connection:olderServerAttached', {
+        connectionKey: 'host', localVersion: '6078e415aa', remoteVersion: '37716594bb',
+        reason: 'upgrade-failed', detail: 'not enough disk space on the host to stage the upgrade'
+      });
+
+      const notice = connectionStore.getOlderServer('host');
+      expect(notice?.reason).toBe('upgrade-failed');
+      const line = describeOlderServer('host', notice!);
+      expect(line).toContain('upgrading it to 6078e415 failed');
+      expect(line).toContain('not enough disk space');
+      expect(line).toContain('retries the upgrade');
+    });
+
     it('goes with the next state change, which starts a new attempt', () => {
       emit('connection:olderServerAttached', { connectionKey: 'k', reason: 'declined' });
       emit('connection:stateChanged', { connectionKey: 'k', state: 'connected' });

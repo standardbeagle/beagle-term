@@ -41,7 +41,11 @@ public sealed class RemoteHostLayoutWslTests
 
             string extract;
             using (RemoteHostLayout.UseForTest("dev"))
-                extract = WslConnection.BuildExtractScript(tar, "hash-dev", "~/.beagle-term-dev/.version");
+                extract = WslConnection.BuildPrepareScript("tok", tar, useFd: false, "hash-dev", 1, null) + "; " +
+                          // The swap alone, with its pid-file kill aimed at a socket in the temp
+                          // home: BuildSwapScript's prologue would aim it at the distro's real dev daemon.
+                          "SOCK=\"$HOME/no.sock\"; " +
+                          StagedDeploy.SwapScript(RemoteHostLayout.Current, "tok", useFd: false, tarWord: null);
 
             var output = await RunInTempHomeAsync(
                 // The default instance's install, and a stale file in the dev one.
@@ -261,7 +265,7 @@ public sealed class RemoteHostLayoutWslTests
         using var tar = new TarWriter(gz, TarEntryFormat.Pax);
         var entry = new PaxTarEntry(TarEntryType.RegularFile, "BeagleTerm.SessionServer")
         {
-            DataStream = new MemoryStream(Encoding.ASCII.GetBytes("#!/bin/sh\nexit 0\n")),
+            DataStream = new MemoryStream(Encoding.ASCII.GetBytes("#!/bin/sh\necho beagle-session-server test\n")),
             Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
         };
         tar.WriteEntry(entry);
