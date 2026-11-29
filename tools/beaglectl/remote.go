@@ -29,6 +29,10 @@ func normalizeInstance(name string) string {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 			b.WriteRune(r)
+		case r > 0xFFFF:
+			// C# walks UTF-16 code units, so a character outside the BMP is two chars there and becomes
+			// two dashes; one dash here named a different instance directory than the GUI's.
+			b.WriteString("--")
 		default:
 			b.WriteByte('-')
 		}

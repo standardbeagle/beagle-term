@@ -103,33 +103,48 @@ func opExitStatus(sub string, result json.RawMessage) int {
 }
 
 // takeOpFlags pulls --timeout <seconds> and --force <clientId> out of args. timeoutSec is -1 when absent.
+// takeOpFlags removes --timeout and --force. A flag missing its value is an error: it used to fall
+// through into remaining, so `op wait --timeout` sent "--timeout" as the operation id and reported a
+// misleading not-found (exit 125).
 func takeOpFlags(args []string) (timeoutSec float64, force string, remaining []string) {
+	timeoutSec, force, remaining, err := parseOpFlags(args)
+	if err != nil {
+		fatal(err.Error())
+	}
+	return timeoutSec, force, remaining
+}
+
+func parseOpFlags(args []string) (timeoutSec float64, force string, remaining []string, err error) {
 	timeoutSec = -1
 	for i := 0; i < len(args); i++ {
 		switch {
-		case args[i] == "--timeout" && i+1 < len(args):
-			i++
-			if v, err := strconv.ParseFloat(args[i], 64); err == nil && v >= 0 {
-				timeoutSec = v
-			} else {
-				fatal(fmt.Sprintf("invalid --timeout %q", args[i]))
+		case args[i] == "--timeout" || args[i] == "--force":
+			if i+1 >= len(args) {
+				return 0, "", nil, fmt.Errorf("%s needs a value", args[i])
 			}
-		case strings.HasPrefix(args[i], "--timeout="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(args[i], "--timeout="), 64)
-			if err != nil || v < 0 {
-				fatal(fmt.Sprintf("invalid %s", args[i]))
+			i++
+			if args[i-1] == "--force" {
+				force = args[i]
+				continue
+			}
+			v, perr := strconv.ParseFloat(args[i], 64)
+			if perr != nil || v < 0 {
+				return 0, "", nil, fmt.Errorf("invalid --timeout %q", args[i])
 			}
 			timeoutSec = v
-		case args[i] == "--force" && i+1 < len(args):
-			i++
-			force = args[i]
+		case strings.HasPrefix(args[i], "--timeout="):
+			v, perr := strconv.ParseFloat(strings.TrimPrefix(args[i], "--timeout="), 64)
+			if perr != nil || v < 0 {
+				return 0, "", nil, fmt.Errorf("invalid %s", args[i])
+			}
+			timeoutSec = v
 		case args[i] == "--running":
 			// handled by the caller via hasFlag
 		default:
 			remaining = append(remaining, args[i])
 		}
 	}
-	return
+	return timeoutSec, force, remaining, nil
 }
 
 func hasFlag(args []string, flag string) bool {
