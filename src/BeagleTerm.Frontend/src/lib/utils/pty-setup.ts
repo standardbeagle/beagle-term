@@ -22,6 +22,8 @@ import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-ente
 import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedImage } from './terminal-image-paste';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
+import { registerPathLinks } from '$lib/terminal/path-links';
+import type { PathMatch } from './agent-path-links';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
@@ -100,6 +102,11 @@ export interface PtyContextListener {
    * which name where it opens (link-open.svelte.ts).
    */
   onLink?: (uri: string, event: MouseEvent) => void;
+  /**
+   * A file path printed in the terminal was clicked (path-links.ts). The owner opens it on the
+   * terminal's host. Without it, paths stay plain text.
+   */
+  onPath?: (path: PathMatch, event: MouseEvent) => void;
   /** A right click on a link: the owner shows the link menu there. */
   onLinkMenu?: (uri: string, at: { x: number; y: number }) => void;
   /**
@@ -184,6 +191,8 @@ export function createPtyInstance(
       })
     : new WebLinksAddon();
   terminal.loadAddon(webLinksAddon);
+  const onPath = context?.onPath;
+  const disposePathLinks = onPath ? registerPathLinks(terminal, onPath) : null;
 
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
@@ -423,6 +432,7 @@ export function createPtyInstance(
       container.removeEventListener('contextmenu', onContextMenu, true);
       unregisterTheme();
       colorScheme.dispose();
+      disposePathLinks?.();
       disposeTestExposure();
       renderer.release();
       terminal.dispose();

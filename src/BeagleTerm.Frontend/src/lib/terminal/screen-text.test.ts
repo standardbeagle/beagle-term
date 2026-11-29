@@ -170,3 +170,24 @@ describe('screenRuns', () => {
     expect(screenRuns({ length: 2, getLine: () => undefined }, theme)).toEqual([]);
   });
 });
+
+describe('linkRuns: file paths', () => {
+  it('makes a printed path its own run carrying the path, and leaves a URL a URL', () => {
+    const runs = linkRuns([{ text: 'see /tmp/out/promo/ and https://a.io/x/y.ts', style: '' }]);
+    expect(runs).toEqual([
+      { text: 'see ', style: '' },
+      { text: '/tmp/out/promo/', style: '', path: { start: 4, end: 19, path: '/tmp/out/promo/' } },
+      { text: ' and ', style: '' },
+      { text: 'https://a.io/x/y.ts', style: '', href: 'https://a.io/x/y.ts' }
+    ]);
+  });
+
+  it('keeps the line number of a file reference', () => {
+    const runs = linkRuns([{ text: 'at src/lib/foo.ts:12', style: '' }]);
+    expect(runs[1]).toEqual({ text: 'src/lib/foo.ts:12', style: '', path: { start: 3, end: 20, path: 'src/lib/foo.ts', line: 12 } });
+  });
+
+  it('links nothing in prose', () => {
+    expect(linkRuns([{ text: 'and/or v1.2.3 Node.js', style: '' }])).toEqual([{ text: 'and/or v1.2.3 Node.js', style: '' }]);
+  });
+});

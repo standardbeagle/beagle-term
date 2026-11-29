@@ -11,6 +11,7 @@
  */
 
 import { urlsIn } from '$lib/utils/link-scan';
+import { findPaths, type PathMatch } from '$lib/utils/agent-path-links';
 
 export interface CellLike {
   getWidth(): number;
@@ -59,6 +60,8 @@ export interface TextRun {
   style: string;
   /** The web address this run is part of. */
   href?: string;
+  /** The file path this run is part of (agent-path-links.ts), when it is not a web address. */
+  path?: PathMatch;
 }
 
 export interface ScreenRow {
@@ -121,9 +124,14 @@ export function cellStyle(cell: CellLike, theme: ScreenTheme): string {
   return parts.join(';');
 }
 
-/** Where each web address sits in `text`, found the way the keyboard's link picker finds them (link-scan.ts). */
-function linkSpans(text: string): Array<{ start: number; end: number; href: string }> {
-  const spans: Array<{ start: number; end: number; href: string }> = [];
+type LinkSpan = { start: number; end: number; href?: string; path?: PathMatch };
+
+/**
+ * Where each web address sits in `text`, found the way the keyboard's link picker finds them
+ * (link-scan.ts), then each file path the live terminal links (path-links.ts) that is not inside one.
+ */
+function linkSpans(text: string): LinkSpan[] {
+  const spans: LinkSpan[] = [];
   let from = 0;
   for (const href of urlsIn(text)) {
     const start = text.indexOf(href, from);
@@ -131,7 +139,13 @@ function linkSpans(text: string): Array<{ start: number; end: number; href: stri
     spans.push({ start, end: start + href.length, href });
     from = start + href.length;
   }
-  return spans;
+  if (!/[/\\.]/.test(text)) return spans;
+  const urls = spans.slice();
+  for (const path of findPaths(text)) {
+    if (urls.some((u) => path.start < u.end && path.end > u.start)) continue;
+    spans.push({ start: path.start, end: path.end, path });
+  }
+  return spans.sort((a, b) => a.start - b.start);
 }
 
 /**
@@ -151,7 +165,10 @@ function linkPieces(runs: TextRun[]): TextRun[][] {
       const link = links.find((l) => pos >= l.start && pos < l.end);
       const nextStart = links.find((l) => l.start > pos)?.start ?? runEnd;
       const end = Math.min(link ? link.end : nextStart, runEnd);
-      pieces.push({ text: run.text.slice(pos - at, end - at), style: run.style, ...(link ? { href: link.href } : {}) });
+      pieces.push({
+        text: run.text.slice(pos - at, end - at), style: run.style,
+        ...(link?.href ? { href: link.href } : {}), ...(link?.path ? { path: link.path } : {})
+      });
       pos = end;
     }
     out.push(pieces);

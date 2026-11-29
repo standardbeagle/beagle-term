@@ -32,6 +32,10 @@
   import { onMount, untrack } from 'svelte';
   import { openLink, linkMenu, targetFromModifiers, type LinkOrigin } from '$lib/stores/link-open.svelte';
   import { linksOnScreen } from '$lib/utils/link-scan';
+  import { resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
+  import { findSessionProcess } from '$lib/utils/object-actions';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { imagePasteText } from '$lib/stores/image-paste';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
@@ -244,8 +248,31 @@
    * in the user's browser. Shift / Ctrl names where it opens; a right click or the keyboard offers
    * both (link-open.svelte.ts).
    */
+  // Absent outside the app shell (a mounted test); paths then stay plain text.
+  const overlayManager = (() => { try { return getOverlayManager(); } catch { return undefined; } })();
+
+  /**
+   * A path printed here names a file on this terminal's host: it opens in the viewer owned by the
+   * desktop process holding this terminal's session, so the viewer reads it there. A relative path
+   * is resolved against the directory the program last reported (OSC 7), else its session's cwd.
+   */
+  function openPath(match: PathMatch) {
+    const overlay = overlayManager?.activeOverlay;
+    const smId = answeringManager ?? sessionManagerId;
+    if (!overlay || !overlayManager) return;
+    const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
+    const base = desktopStore.getExecutionRenderState(_executionId)?.cwd ?? sessionManagerStore.getCwd(smId) ?? cwd;
+    overlayManager.openViewer(overlay, resolveAgentPath(match.path, base), { ownerProcessId: owner?.processId ?? null });
+  }
+  function openTextPath(event: MouseEvent, match: PathMatch) {
+    event.preventDefault();
+    event.stopPropagation();
+    openPath(match);
+  }
+
   function linkContext() {
     return {
+      ...(overlayManager ? { onPath: (match: PathMatch) => openPath(match) } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
       onLinksRequested: (rows: string[], at: { x: number; y: number }) => {
@@ -1370,6 +1397,13 @@
       draggable="false"
       onclick={(e) => openTextLink(e, run.href!)}
       oncontextmenu={(e) => textLinkMenu(e, run.href!)}
+    >{run.text}</a>{:else if run.path}<a
+      href="file://{run.path.path}"
+      class="pty-path"
+      style={run.style || null}
+      draggable="false"
+      title="Open {run.path.path}"
+      onclick={(e) => openTextPath(e, run.path!)}
     >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
   {/if}
   {#if spawnFailure}
