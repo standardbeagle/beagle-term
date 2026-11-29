@@ -224,6 +224,7 @@ internal static class DispatchOrdering
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
+            "process.resolvePath",
             // A wait reads activity for up to an hour: queued on the process's chain it would hold its input.
             "process.waitActivity",
             // A request to the window, not to the process: nothing of the process's own is touched.

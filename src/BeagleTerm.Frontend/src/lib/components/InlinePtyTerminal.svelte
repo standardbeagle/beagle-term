@@ -32,7 +32,8 @@
   import { onMount, untrack } from 'svelte';
   import { openLink, linkMenu, targetFromModifiers, type LinkOrigin } from '$lib/stores/link-open.svelte';
   import { linksOnScreen } from '$lib/utils/link-scan';
-  import { resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
+  import { tryRequest } from '$lib/stores/rpc';
+  import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
   import { findSessionProcess } from '$lib/utils/object-actions';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -256,23 +257,34 @@
    * desktop process holding this terminal's session, so the viewer reads it there. A relative path
    * is resolved against the directory the program last reported (OSC 7), else its session's cwd.
    */
-  function openPath(match: PathMatch) {
+  async function openPath(match: PathMatch) {
     const overlay = overlayManager?.activeOverlay;
     const smId = answeringManager ?? sessionManagerId;
     if (!overlay || !overlayManager) return;
     const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
     const base = desktopStore.getExecutionRenderState(_executionId)?.cwd ?? sessionManagerStore.getCwd(smId) ?? cwd;
-    overlayManager.openViewer(overlay, resolveAgentPath(match.path, base), { ownerProcessId: owner?.processId ?? null });
+    let target = resolveAgentPath(match.path, base);
+    // A relative path is relative to the program that printed it, which may stand somewhere other
+    // than the terminal started (an agent working in another repo): the host decides which file it
+    // names, from where each process in the terminal is working. An older daemon, or no answer,
+    // keeps this window's guess.
+    if (!isAbsolutePath(match.path) && smId) {
+      const outcome = await tryRequest<{ path?: string | null; exists?: boolean }>('process:resolve-path', {
+        sessionManagerId: smId, processId, path: match.path, fallbackCwd: base ?? undefined
+      }, { timeoutMs: 5_000 });
+      if (outcome.ok && outcome.value.exists && outcome.value.path) target = outcome.value.path;
+    }
+    overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
   }
   function openTextPath(event: MouseEvent, match: PathMatch) {
     event.preventDefault();
     event.stopPropagation();
-    openPath(match);
+    void openPath(match);
   }
 
   function linkContext() {
     return {
-      ...(overlayManager ? { onPath: (match: PathMatch) => openPath(match) } : {}),
+      ...(overlayManager ? { onPath: (match: PathMatch) => { void openPath(match); } } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
       onLinksRequested: (rows: string[], at: { x: number; y: number }) => {

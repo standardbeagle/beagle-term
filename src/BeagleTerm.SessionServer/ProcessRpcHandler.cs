@@ -246,6 +246,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.preview", HandlePreview);
         RegisterPaneMethods();
         RegisterUnplacedMethods();
+        RegisterResolvePathMethods();
     }
 
     /// <summary>The daemon's repository identities, as <see cref="SmRpcHandler.Repos"/>; shared when wired.</summary>

@@ -95,6 +95,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:attach", HandleProcessAttachAsync);
         register("process:transcript", HandleProcessTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
+        register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
     }
 
@@ -624,6 +625,46 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["sessionManagerId"] = sessionManagerId,
             ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
+    /// Which file a path a terminal printed names. Its own host's daemon decides (process.resolvePath):
+    /// only it can see where each process in the terminal is working.
+    /// </summary>
+    private async Task HandleResolvePathAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:resolve-path", ids);
+        string? Str(string name) =>
+            payload.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        if (Str("path") is not { Length: > 0 and <= 4096 } path)
+        {
+            scope.Error("Missing required 'path' parameter");
+            return;
+        }
+        var args = new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = path };
+        if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
+        if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.resolvePath"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["path"] = result.TryGetProperty("path", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : null,
+            ["exists"] = result.TryGetProperty("exists", out var ex) && ex.ValueKind == JsonValueKind.True,
         });
     }
 
