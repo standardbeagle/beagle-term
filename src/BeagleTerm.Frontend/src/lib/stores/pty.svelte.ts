@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { on, send } from './messages';
 import { tryRequest } from './rpc';
 import type {
@@ -82,6 +83,7 @@ function createPtyStore() {
         });
         // Force reactivity by reassigning
         workspaceConnections = new Map(workspaceConnections);
+        flushSync();
       })
     );
 
@@ -94,6 +96,7 @@ function createPtyStore() {
           error: payload.error
         });
         workspaceConnections = new Map(workspaceConnections);
+        flushSync();
       })
     );
 
@@ -117,7 +120,10 @@ function createPtyStore() {
             changed = true;
           }
         }
-        if (changed) workspaceConnections = new Map(workspaceConnections);
+        if (changed) {
+          workspaceConnections = new Map(workspaceConnections);
+          flushSync();
+        }
       })
     );
 
