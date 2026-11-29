@@ -34,9 +34,14 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
 Addresses are a `%N` pane id, a `processId`, `@N` (a window: the whole team), `*`, or a unique name
 (the pane title). Every command takes `--json`; `beaglectl msg --help` lists the flags.
 
-Inside a terminal you are always that terminal: `--from`/`--as` are only for callers outside one.
-That identity is a convention between cooperating processes, not a security boundary — anything
-running as your user can reach the daemon.
+Inside a terminal you are always that terminal: the daemon knows it from a secret in your
+environment (`BEAGLE_PROCESS_TOKEN` — never print or pass it on), and a `--from`/`--as` naming
+another terminal is refused. Outside a BeagleTerm terminal you are no terminal at all: you can send
+(as a plain client) but have no mailbox to read.
+
+A typed message into a terminal the user's window holds is delivered when it is a pane of your own
+tmux session or the terminal you report to; anything else comes back `user-held` and is never
+retried for you. Use the mailbox instead, or ask the user.
 
 ## In tmux
 

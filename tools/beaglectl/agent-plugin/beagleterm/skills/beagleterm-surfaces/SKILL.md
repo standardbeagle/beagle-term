@@ -8,8 +8,11 @@ description: Show the user something richer than terminal text beside your Beagl
 A surface is something you post for the BeagleTerm window to draw beside your terminal. You own it
 (you are the terminal you run in: BEAGLE_PROCESS_ID / TMUX_PANE), you choose its `id`, and posting
 the same id again replaces it in place. It lives as long as your process. A pinned one stays after
-you exit, read-only, until the user dismisses it. Nothing you post runs anything on its own: every
-action needs the user to press it.
+you exit, read-only, until the user dismisses it (the window lists them under "Ended"), anyone
+closes it (`beaglectl surface close <id> --owner <processId>`, `surface_close` with `owner`), or it
+ages out (BeagleTerm keeps at most 64 of them, for a day). Nothing you post runs anything on its own:
+every action needs the user to press it, and only the window can press it — another terminal
+cannot answer your question for the user, or post, update or close your surfaces.
 
 ## Keep a status visible
 

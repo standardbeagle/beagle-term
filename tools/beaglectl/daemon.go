@@ -120,5 +120,20 @@ func ConnectDaemon() (*Client, error) {
 			return nil, err
 		}
 	}
+	client.token = processTokenFor(ep.SocketPath, os.Getenv)
 	return client, nil
+}
+
+// processTokenFor is the terminal's token when it may be sent to the daemon at socket: only to the
+// daemon that started this terminal (BEAGLE_DAEMON_SOCKET names it), or, when nothing names one, to the
+// daemon discovery found. Sent nowhere else — it is the terminal's credential, like the socket key.
+func processTokenFor(socket string, getenv func(string) string) string {
+	token := getenv(ProcessTokenEnv)
+	if token == "" {
+		return ""
+	}
+	if own := getenv("BEAGLE_DAEMON_SOCKET"); own != "" && own != socket {
+		return ""
+	}
+	return token
 }

@@ -808,8 +808,10 @@ func (r *tmuxRun) sendKeys(o tmuxOpts) int {
 	// (Enter is \r, C-c is \x03) survive JSON.
 	params := map[string]any{"processId": processID, "data": base64.StdEncoding.EncodeToString([]byte(text))}
 	if _, err := r.call("process.input", params); err != nil {
-		// A pane another window holds — the window showing it — refuses a stranger's typing unless the
-		// stranger names that holder. The agent named the pane; that is the intent the guard asks for.
+		// A pane another AGENT's client holds refuses a stranger's typing unless the stranger names that
+		// holder; the agent named the pane, which is the intent the guard asks for. A pane the user's
+		// window holds names no holder: the daemon already lets a pane of the caller's own session in,
+		// and anything else is the user's to allow, never this shim's.
 		holder := holderOf(err)
 		if holder == "" {
 			return r.fail("%v", err)

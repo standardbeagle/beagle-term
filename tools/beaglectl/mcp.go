@@ -170,6 +170,9 @@ func toolError(msg string) map[string]any {
 
 // describeErr turns a daemon error into something an agent can act on.
 func describeErr(err error) string {
+	if heldByUser(err) {
+		return userHeldText(err, "")
+	}
 	if holder := holderOf(err); holder != "" {
 		return fmt.Sprintf("%v. Another client (%s) holds this terminal. Do not override without telling the user; "+
 			"to proceed anyway repeat the call with force=%q.", err, holder, holder)
@@ -274,7 +277,8 @@ func mcpTools() []mcpTool {
 
 func terminalMCPTools() []mcpTool {
 	idProp := map[string]map[string]any{"id": str("processId from terminal_list")}
-	forceProp := str("Another client's id, only to override a refusal that named it.")
+	forceProp := str("Another agent's client id, only to override a refusal that named it; or \"user\" to ask the user " +
+		"to allow it in the window when their window holds the terminal (only after the user agreed).")
 	return []mcpTool{
 		{
 			Name:        "terminal_list",

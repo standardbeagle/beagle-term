@@ -136,14 +136,14 @@ Usage:
   beaglectl op get <id>             Read one operation: state, exit code, output tail
   beaglectl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
                                 (124 still running, 125 unknown, 130 cancelled)
-  beaglectl op cancel <id> [--force <clientId>]   Stop it; naming the holder to override one
+  beaglectl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   beaglectl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   beaglectl term read <id> [--json]         The visible screen as plain text
   beaglectl term send <id> <text> [--enter] Type text into a terminal
   beaglectl term key <id> <key>...          Press keys: enter esc tab up down ctrl-c ...
   beaglectl term wait <id> --until <needs-input|working|idle|exited> [--timeout <s>] [--after-change]
                                 (0 reached, 124 timed out, 125 no such terminal)
-  beaglectl term kill <id> [--force <clientId>]   End a terminal
+  beaglectl term kill <id> [--force <clientId>|user]   End a terminal ("user": ask the user in the window)
   beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
   beaglectl desktop list                   This host's desktops (tabs), plus those the window says other hosts own

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 )
 
@@ -17,6 +18,48 @@ type Client struct {
 	nextID atomic.Int64
 	// hint, when set, supplies context for a read failure (a remote relay's stderr).
 	hint func() string
+	// token is this terminal's BEAGLE_PROCESS_TOKEN, sent as callerToken on the requests where the
+	// daemon has to know which terminal is asking (see callerTokenMethods). Empty outside a BeagleTerm
+	// terminal, on a remote host's connection, and for a daemon other than the one that started this
+	// terminal. A secret: never printed, never logged, never part of an error.
+	token string
+}
+
+// ProcessTokenEnv is where a BeagleTerm terminal finds the secret that proves which terminal it is.
+const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
+
+// callerTokenMethods are the method prefixes whose daemon handlers derive the caller from its token:
+// the mailbox and sender (msg.*), a surface's owner (surface.*), what a terminal may type into, end or
+// split (process.*, pane.*, operation.*). The daemon ignores a claimed as/from/caller that the token
+// does not back, so an old beaglectl that sends none acts as no terminal.
+var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation."}
+
+func wantsCallerToken(method string) bool {
+	for _, p := range callerTokenMethods {
+		if strings.HasPrefix(method, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// withCallerToken returns params with callerToken added, when params is (or marshals to) a JSON
+// object. Anything else is returned unchanged.
+func withCallerToken(params any, token string) any {
+	if params == nil {
+		return map[string]any{"callerToken": token}
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return params
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return params
+	}
+	tok, _ := json.Marshal(token)
+	obj["callerToken"] = tok
+	return obj
 }
 
 // Connect establishes a connection to the Unix domain socket.
@@ -45,6 +88,9 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
+	}
+	if c.token != "" && wantsCallerToken(method) {
+		params = withCallerToken(params, c.token)
 	}
 	if params != nil {
 		req["params"] = params

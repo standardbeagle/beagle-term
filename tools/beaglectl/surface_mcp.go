@@ -161,15 +161,19 @@ func surfaceMCPTools() []mcpTool {
 		},
 		{
 			Name:        "surface_close",
-			Description: "Remove a surface you posted.",
-			InputSchema: schema(map[string]map[string]any{"id": str("The surface's id."), "as": asProp}, "id"),
+			Description: "Remove a surface you posted, or (with owner) one a terminal that has exited left behind.",
+			InputSchema: schema(map[string]map[string]any{"id": str("The surface's id."), "as": asProp,
+				"owner": str("Only for a surface whose terminal has exited: that terminal's processId.")}, "id"),
 			Annotations: destructive,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
+				id, err := requireStr(a, "id")
 				if err != nil {
 					return "", err
 				}
-				id, err := requireStr(a, "id")
+				if owner := strArg(a, "owner"); owner != "" {
+					return surfaceCall(s, a, "surface.close", map[string]any{"ownerProcessId": owner, "id": id})
+				}
+				self, err := s.surfaceSelf(a)
 				if err != nil {
 					return "", err
 				}

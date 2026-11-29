@@ -20,7 +20,8 @@ const surfaceUsage = `beaglectl surface — show things beside this terminal and
   beaglectl surface ask <id> <markdown|-> [--title t] [--choice id=Label]... [--comment] [--wait 600]
                                     Ask and wait: prints the answer; exit 0 answered, 2 dismissed, 124 timeout
   beaglectl surface wait [<id>] [--wait 600]                        Wait for presses on your surfaces (JSON)
-  beaglectl surface close <id>
+  beaglectl surface close <id> [--owner <processId>]               Remove one; --owner: a surface left by a
+                                    terminal that has exited (anyone may close those)
   beaglectl surface list                                            Every surface on this host (JSON)
 
 Kinds: markdown table chart form list progress frame. "-" reads the text or JSON from stdin.
@@ -285,8 +286,15 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 		return 0
 
 	case "close":
+		owner, args := takeStringFlag(args, "--owner")
 		if len(args) != 1 {
-			return fail("usage: beaglectl surface close <id>")
+			return fail("usage: beaglectl surface close <id> [--owner <processId>]")
+		}
+		if owner != "" {
+			// A gone owner's surface: nobody is left to close it, so the daemon lets anyone. It refuses
+			// while the owner still runs; then only that terminal (or the user in the window) may.
+			_, code := call("surface.close", map[string]any{"ownerProcessId": owner, "id": args[0]})
+			return code
 		}
 		if !needSelf() {
 			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
