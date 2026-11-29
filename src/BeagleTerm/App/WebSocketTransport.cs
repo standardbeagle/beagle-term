@@ -430,7 +430,14 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
         StopAsync().GetAwaiter().GetResult();
         _cts?.Dispose();
-        try { _listener?.Close(); } catch (ObjectDisposedException) { }
+        // On Linux the managed HttpListener removes each prefix through HttpEndPointManager, which
+        // BINDS the endpoint to do it. StopAsync's Stop() already removed them and released the
+        // port, so this Close() binds again - and throws "Address already in use" when something
+        // took the freed port in between (another test, another checkout's gate). Removing a prefix
+        // that is already gone has nothing left to undo, so that failure is not a failed dispose.
+        try { _listener?.Close(); }
+        catch (ObjectDisposedException) { }
+        catch (HttpListenerException) { }
     }
 
     /// <summary>

@@ -19,6 +19,25 @@ public class WebSocketTransportShutdownTests
         Assert.Equal(WebSocketState.Aborted, socket.State);
     }
 
+    /// <summary>
+    /// Stop releases the port, and on Linux the Close in Dispose binds it again to remove prefixes
+    /// Stop already removed. Something that takes the freed port in between must not make Dispose
+    /// throw (the gate saw "Address already in use" from SlowHttpRequest_DoesNotBlockLaterRequests).
+    /// </summary>
+    [Fact]
+    public async Task Dispose_AfterStop_WhileThePortIsTakenByAnother_DoesNotThrow()
+    {
+        var (transport, port) = await StartOnFreePortAsync((_, _) => Task.FromResult(false));
+        await transport.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        using var squatter = new TcpListener(IPAddress.Loopback, port);
+        try { squatter.Start(); }
+        catch (SocketException) { /* still held by the listener on this platform: nothing to race */ }
+
+        var thrown = Record.Exception(transport.Dispose);
+
+        Assert.Null(thrown);
+    }
+
     [Fact]
     public async Task SlowHttpRequest_DoesNotBlockLaterRequests()
     {
