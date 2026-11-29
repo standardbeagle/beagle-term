@@ -477,6 +477,53 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// An archive is never trimmed, and an archive-inclusive read loaded all of it into one string:
+    /// any client's <c>process.transcript {includeArchive}</c> was an unbounded allocation. The
+    /// read is streamed now and keeps the newest archive lines within its budget, saying it cut.
+    /// </summary>
+    [Fact]
+    public async Task ArchiveInclusiveRead_IsBounded_KeepsTheNewest_AndSaysItCut()
+    {
+        var root = Path.Combine(_root, "bounded");
+        await using var store = new TranscriptStore(root, maxFileBytes: 4096, maxArchiveReadBytes: 2000);
+        store.Begin("pipes", "p", new TranscriptHeader());
+        for (var i = 0; i < 200; i++) store.Append("pipes", "p", Padded(i));
+
+        var full = await store.LoadAsync("pipes", "p", includeArchive: true);
+
+        Assert.NotNull(full);
+        Assert.True(full!.ArchiveTruncated);
+        var archived = full.Lines.Take(full.ArchivedLineCount).ToList();
+        Assert.InRange(archived.Sum(l => l.Length), 1, 2000);
+        // Contiguous with the live part: the newest archive lines, then the live file, in order.
+        var first = System.Text.Json.JsonDocument.Parse(full.Lines[0]).RootElement.GetProperty("i").GetInt32();
+        Assert.Equal(Enumerable.Range(first, 200 - first).Select(Padded), full.Lines);
+        Assert.True(first > 0);
+    }
+
+    /// <summary>
+    /// A reset rewrites the live file and never touches the archive: the archive is the same key's
+    /// older history (core data), and lines a later overflow moves are appended after it.
+    /// </summary>
+    [Fact]
+    public async Task Reset_KeepsTheArchive_AndLaterOverflowAppendsToIt()
+    {
+        _store.Begin("console", "r", new TranscriptHeader());
+        for (var i = 0; i < 100; i++) _store.Append("console", "r", Padded(i));
+        await _store.FlushAsync();
+        var archivePath = TranscriptStore.ArchivePathOf(_store.PathFor("console", "r"));
+        var before = await File.ReadAllTextAsync(archivePath);
+
+        _store.Reset("console", "r", new TranscriptHeader(), []);
+        for (var i = 1000; i < 1100; i++) _store.Append("console", "r", Padded(i));
+        await _store.FlushAsync();
+
+        var after = await File.ReadAllTextAsync(archivePath);
+        Assert.StartsWith(before, after);
+        Assert.True(after.Length > before.Length);
+    }
+
+    /// <summary>
     /// A pipes transcript's lines are base64 CHUNKS of a line protocol, so the cut between archive
     /// and live falls wherever a read happened to end. The live file must begin on a protocol
     /// line (a recovered chat opens with a line a parser can read), and archive + live must still

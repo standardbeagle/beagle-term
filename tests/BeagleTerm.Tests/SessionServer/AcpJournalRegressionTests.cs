@@ -166,8 +166,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.Equal(bytes, await File.ReadAllBytesAsync(_store.PathFor("acp", "s")));
     }
 
+    /// <summary>
+    /// The commit used to RESET the file to the new entry's lines, so restarting a recovered chat
+    /// erased the conversation it continued. The recorded lines stay, the new ones follow them.
+    /// </summary>
     [Fact]
-    public async Task RecoveredCreate_CommitKeepsHandshakeEventsAndProviderId()
+    public async Task RecoveredCreate_CommitAppendsAfterTheRecoveredTranscript_KeepsProviderId()
     {
         var recovered = await Recover();
         var entry = _journal.ReserveCreate("s", "owner", "new-command", "new-cwd", out var previous);
@@ -182,7 +186,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         var stored = await _store.LoadAsync("acp", "s");
         Assert.Equal("provider-session", stored!.Header.AgentSessionId);
         Assert.Equal("new-command", stored.Header.Command);
-        Assert.Equal(new[] { "handshake-event", "live-event" }, stored.Lines);
+        Assert.Equal(new[] { "recovered-transcript", "handshake-event", "live-event" }, stored.Lines);
         Assert.False(entry.Recovered);
         Assert.Null(entry.ExitedAt);
     }
