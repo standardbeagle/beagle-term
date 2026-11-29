@@ -527,6 +527,12 @@ public static class CommandAliasResolver
     {
         var line = BashAliasExpansion.ToCommandLine(inv);
         var head = inv.Argv[0];
+        // The shell-invocation checks read the words AFTER the program, at head.Length into the
+        // line they are given — so they get the line without its `env K=V` prefix. Given `line`,
+        // `BT_X=1 sh --pinned` was read from "v BT_X=1 sh …", whose first word is no flag: a shell
+        // that ps-bash also defines (sh, bash) went to the session instead of a terminal, and
+        // `env K=V bash -c …` to a terminal instead of the session.
+        var programLine = BashAliasExpansion.ToCommandLine(inv with { Env = [] });
         if (IsPowerShellSyntax(head) || PowerShellKeywords.Contains(head))
             return new PtyRoutingDecision(false, null);
 
@@ -540,10 +546,10 @@ public static class CommandAliasResolver
         var runsNative = underlying.CommandType is System.Management.Automation.CommandTypes.Application
             or System.Management.Automation.CommandTypes.ExternalScript;
         if (!runsNative)
-            return IsShadowedInteractiveShell(line, head, runspace)
+            return IsShadowedInteractiveShell(programLine, head, runspace)
                 ? new PtyRoutingDecision(true, line)
                 : new PtyRoutingDecision(false, null);
-        return IsNonInteractiveShellInvocation(line, head)
+        return IsNonInteractiveShellInvocation(programLine, head)
             ? new PtyRoutingDecision(false, null)
             : new PtyRoutingDecision(true, line);
     }

@@ -82,10 +82,18 @@ public sealed class MediaServerTests : IDisposable
     [Fact]
     public async Task AForeignHostHeader_IsRefused()
     {
+        _contexts.RegisterBridgeSession("media-s", new WslTransportConfig { Distro = "Ubuntu" });
         using var req = new HttpRequestMessage(HttpMethod.Get, Url());
         req.Headers.Host = "evil.example";
         using var res = await _http.SendAsync(req).WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(421, (int)res.StatusCode);
+
+        // Who refuses depends on the listener. On Windows http.sys hands the request over and
+        // MediaServer's own Host check answers 421. .NET's managed HttpListener (Linux, macOS)
+        // routes by Host against the registered prefix, finds none for a foreign Host and answers
+        // 404 itself, before the handler runs. A wildcard prefix would let the handler see it, but
+        // the managed listener binds a wildcard to every interface, which is worse than the code.
+        Assert.Equal(OperatingSystem.IsWindows() ? 421 : 404, (int)res.StatusCode);
+        Assert.Empty(_bridgeManager.Bridge.SentRequests);
     }
 
     [Fact]

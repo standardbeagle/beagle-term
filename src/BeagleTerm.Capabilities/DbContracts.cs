@@ -179,10 +179,28 @@ public sealed record DbConnectRequest
     [JsonPropertyName("accessMode")] public string AccessMode { get; }
 
     /// <summary>A fully qualified Windows path, or a POSIX absolute path (rooted, no backslashes).</summary>
+    /// <remarks>
+    /// Each shape is judged by its own rules on every host. <c>Path.IsPathFullyQualified</c> answers
+    /// with the RUNNING host's rules, so on a Linux daemon it called <c>/</c> and
+    /// <c>/tmp\mixed.sqlite</c> fully qualified and the POSIX guards below never ran.
+    /// </remarks>
     public static bool IsAbsoluteHostPath(string path)
         => !string.IsNullOrWhiteSpace(path)
-           && (System.IO.Path.IsPathFullyQualified(path)
+           && (IsFullyQualifiedWindowsPath(path)
                || (path.Length > 1 && path[0] == '/' && !path.Contains('\\')));
+
+    /// <summary>
+    /// Windows' "fully qualified", on any host: drive-rooted (<c>C:\x</c>, <c>C:/x</c>) or UNC /
+    /// device (<c>\\server\share</c>, <c>\\?\C:\x</c>). A single leading separator is rooted but
+    /// drive-relative to Windows, so a POSIX path is never one.
+    /// </summary>
+    private static bool IsFullyQualifiedWindowsPath(string path)
+    {
+        static bool IsSep(char c) => c is '\\' or '/';
+        if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && IsSep(path[2]))
+            return true;
+        return path.Length >= 3 && path[0] == '\\' && IsSep(path[1]) && !IsSep(path[2]);
+    }
 }
 
 public sealed record DbConnectResult(

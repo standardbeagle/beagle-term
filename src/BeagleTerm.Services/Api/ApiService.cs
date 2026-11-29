@@ -425,8 +425,10 @@ public sealed class ApiService : IDisposable
 
     private static Uri? ResolveUri(string requestUri, ApiSession? session)
     {
-        // Absolute URI - use as-is
-        if (Uri.TryCreate(requestUri, UriKind.Absolute, out var absoluteUri))
+        // Absolute URI - use as-is. A leading '/' is a path on the session's origin, never an
+        // absolute URI: on Unix, Uri.TryCreate("/users", Absolute) succeeds as file:///users, so
+        // every session-relative request on a Linux host skipped the base URL and its headers.
+        if (!requestUri.StartsWith('/') && Uri.TryCreate(requestUri, UriKind.Absolute, out var absoluteUri))
             return absoluteUri;
 
         // Relative URI - prepend session base URL
