@@ -79,6 +79,19 @@ function sent(type: string) {
   return mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1]);
 }
 
+/**
+ * Answers the latest session open this page sent for `processId`, under that request's
+ * correlation id -- the only `session:created` a page binds. Resolves once it has settled.
+ */
+async function answerOpen(processId: string, fields: Record<string, unknown>) {
+  const request = [...mockSend.mock.calls].reverse()
+    .find(([t, p]) => (t === 'createSession' || t === 'workspace:openTab')
+      && (p as { processId?: string }).processId === processId)?.[1] as { correlationId: string } | undefined;
+  if (!request) throw new Error(`no session open was sent for ${processId}`);
+  emit('session:created', { ...fields, processId, correlationId: request.correlationId });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
 import { desktopStore } from './desktop.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
@@ -682,7 +695,7 @@ describe('inline PTY reattach on restore', () => {
     restoreWslDesktopWithPtys([]);
     await Promise.resolve();
     await Promise.resolve();
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
 
     emit('sm:history', RUNNING_HISTORY);
 
@@ -730,7 +743,7 @@ describe('inline PTY reattach on restore', () => {
     restoreWslDesktopWithPtys([]);
     await Promise.resolve();
     await Promise.resolve();
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
 
     emit('sm:output', { sessionId: 'sm-wsl', executionId: 'x-run', output: { content: 'during restore' } });
     emit('sm:history', RUNNING_HISTORY);
@@ -764,7 +777,7 @@ describe('inline PTY reattach on restore', () => {
     restoreWslDesktopWithPtys([]);
     await Promise.resolve();
     await Promise.resolve();
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
 
     emit('sm:history', {
       sessionManagerId: 'sm-wsl',
@@ -817,7 +830,7 @@ describe('detaching and reattaching in the same page', () => {
     await Promise.resolve();
     // The tab's session is up: a binding without one is not warm (see "a reattach that must not
     // be warm" below).
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
     emit('sm:processes', {
       sessionManagerId: 'sm-wsl',
       processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
@@ -1045,7 +1058,7 @@ describe('a reattach that must not be warm', () => {
     // Connected, but its session:created has not arrived yet when the tab is closed.
     desktopStore.createDesktop('Other');
     desktopStore.closeDesktop('d1');
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
     mockSend.mockClear();
     mockCreateSessionManager.mockClear();
 
@@ -1059,7 +1072,7 @@ describe('a reattach that must not be warm', () => {
     expect(sent('workspace:openTab')).toEqual([
       expect.objectContaining({ processId: 'proc-ps', sessionManagerId: 'sm-wsl' })
     ]);
-    emit('session:created', { sessionId: 'sess-ps-2', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps-2', name: 'PowerShell' });
     const proc = desktopStore.desktops.find((d) => d.id === 'd1')?.processes[0];
     expect(proc?.sessionId).toBe('sess-ps-2');
   });
@@ -1068,7 +1081,7 @@ describe('a reattach that must not be warm', () => {
     restoreWslDesktopWithPtys([]);
     await Promise.resolve();
     await Promise.resolve();
-    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
     desktopStore.createDesktop('Other');
     desktopStore.closeDesktop('d1');
 

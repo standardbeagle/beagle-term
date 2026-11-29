@@ -46,6 +46,21 @@ function emit(type: string, payload: unknown) {
 }
 
 /**
+ * Answers the latest session open this page sent (for `processId`, or the latest of any), under
+ * that request's correlation id -- the only `session:created` a page binds. Resolves after the
+ * request's promise has settled.
+ */
+async function answerOpen(fields: Record<string, unknown>, processId?: string) {
+  const request = [...mockSend.mock.calls].reverse()
+    .find(([t, p]) => (t === 'createSession' || t === 'workspace:openTab')
+      && (processId === undefined || (p as { processId?: string }).processId === processId))?.[1] as
+      { correlationId: string; processId: string } | undefined;
+  if (!request) throw new Error(`no session open was sent${processId ? ` for ${processId}` : ''}`);
+  emit('session:created', { ...fields, processId: request.processId, correlationId: request.correlationId });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+/**
  * Thin renderer: the frontend no longer invents a desktop on init — it renders
  * the backend's authoritative layout (delivered via desktop:restored). Seed one
  * default desktop the way the backend would so tests have a desktop to operate
@@ -73,7 +88,7 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 
 import { desktopStore } from './desktop.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
-import { interruptions } from '$lib/stores/interruptions.svelte';
+import { interruptions, QUIET_RETRY_DELAYS_MS } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -146,7 +161,7 @@ describe('connectionStatus lifecycle', () => {
     expect(proc!.connectionStatus).toBeUndefined();
   });
 
-  it('session:created clears the pending state (sessionId gets set)', () => {
+  it('session:created clears the pending state (sessionId gets set)', async () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
@@ -159,11 +174,7 @@ describe('connectionStatus lifecycle', () => {
     expect(foregroundProcess()!.connectionStatus).toBe('Starting PowerShell...');
     expect(foregroundProcess()!.sessionId).toBeUndefined();
 
-    emit('session:created', {
-      sessionId: 'sess-123',
-      name: 'PowerShell',
-      host: 'wsl://Ubuntu'
-    });
+    await answerOpen({ sessionId: 'sess-123', name: 'PowerShell', host: 'wsl://Ubuntu' });
 
     expect(foregroundProcess()!.sessionId).toBe('sess-123');
   });
@@ -172,7 +183,7 @@ describe('connectionStatus lifecycle', () => {
     expect(foregroundProcess()).toBeNull();
   });
 
-  it('connectionStatus getter returns null when foreground process has sessionId', () => {
+  it('connectionStatus getter returns null when foreground process has sessionId', async () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
@@ -183,11 +194,7 @@ describe('connectionStatus lifecycle', () => {
       message: 'Ready'
     });
 
-    emit('session:created', {
-      sessionId: 'sess-456',
-      name: 'PowerShell',
-      host: 'wsl://Ubuntu'
-    });
+    await answerOpen({ sessionId: 'sess-456', name: 'PowerShell', host: 'wsl://Ubuntu' });
 
     const proc = foregroundProcess()!;
     expect(proc.sessionId).toBe('sess-456');
@@ -224,167 +231,46 @@ describe('desktop initialization options', () => {
   });
 });
 
-describe('session:created host matching', () => {
+describe('session:created binds only this page\'s own open', () => {
   beforeEach(() => {
     handlers.clear();
+    mockSend.mockClear();
     mockGetSessionManager.mockReset();
     desktopStore.cleanup();
     desktopStore.initialize();
     seedDesktop();
   });
 
-  it('remote session with host matches correct pending process by URI', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-ssh', 'ssh', 'ssh://my-server');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
-
-    emit('session:created', {
-      sessionId: 'sess-remote-1',
-      name: 'PowerShell',
-      host: 'ssh://my-server'
-    });
-
-    const proc = foregroundProcess();
-    expect(proc).not.toBeNull();
-    expect(proc!.sessionId).toBe('sess-remote-1');
-  });
-
-  it('local session (no host) matches local pending process by connectionKind', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-local', 'local', null);
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local');
-
-    emit('session:created', {
-      sessionId: 'sess-local-1',
-      name: 'PowerShell'
-    });
-
-    const proc = foregroundProcess();
-    expect(proc).not.toBeNull();
-    expect(proc!.sessionId).toBe('sess-local-1');
-  });
-
-  it('does not match process that already has sessionId', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-local', 'local', null);
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local');
-
-    // First session:created assigns the sessionId
-    emit('session:created', { sessionId: 'sess-first', name: 'PowerShell' });
-    expect(foregroundProcess()!.sessionId).toBe('sess-first');
-
-    // Second session:created should not overwrite the already-matched process
-    emit('session:created', { sessionId: 'sess-second', name: 'PowerShell' });
-    expect(foregroundProcess()!.sessionId).toBe('sess-first');
-  });
-
-  it('multiple pending processes -- matches the right one by URI', () => {
+  // Every backend sender of session:created echoes the request's ids, and every open this page
+  // sends is a correlated request. An uncorrelated one is another client's (another window
+  // restoring the same layout shares the process ids): binding it gave the tab that client's
+  // session -- by process id, or as "the one pending tab on that host".
+  it('two pending tabs: an uncorrelated session:created binds neither, by host or by process id', async () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManagers([
-      { id: 'sm-alpha', connectionKind: 'ssh', connectionUri: 'ssh://host-alpha' },
-      { id: 'sm-beta', connectionKind: 'ssh', connectionUri: 'ssh://host-beta' },
+      { id: 'sm-local', connectionKind: 'local', connectionUri: null },
+      { id: 'sm-ssh', connectionKind: 'ssh', connectionUri: 'ssh://my-server' },
     ]);
-    desktopStore.createPowerShellProcess(desktopId, 'sm-alpha');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-beta');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-local');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh', 'proc-ssh');
+    const procOf = (id: string) => desktopStore.desktops[0].processes.find((p) => p.id === id)!;
 
-    // Create session for host-beta specifically
-    emit('session:created', {
-      sessionId: 'sess-beta',
-      name: 'PowerShell',
-      host: 'ssh://host-beta'
-    });
+    emit('session:created', { sessionId: 'sess-guess-local', name: 'PowerShell' });
+    emit('session:created', { sessionId: 'sess-guess-ssh', name: 'PowerShell', host: 'ssh://my-server' });
+    emit('session:created', { sessionId: 'sess-by-pid', name: 'PowerShell', processId: 'proc-local' });
+    emit('session:created', { sessionId: 'sess-other-window', processId: 'proc-ssh', correlationId: 'other-window' });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
 
-    const desktop = desktopStore.desktops[0];
-    const betaProc = desktop.processes.find((p) => p.sessionManagerId === 'sm-beta');
-    const alphaProc = desktop.processes.find((p) => p.sessionManagerId === 'sm-alpha');
-
-    expect(betaProc!.sessionId).toBe('sess-beta');
-    expect(alphaProc!.sessionId).toBeUndefined();
-  });
-
-  it('no matching process -- no crash, no mutation', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-ssh', 'ssh', 'ssh://existing-host');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
-
-    const processesBefore = desktopStore.desktops[0].processes.map((p) => ({
-      id: p.id,
-      sessionId: p.sessionId
-    }));
-
-    // Emit with a host that does not match any pending process
-    expect(() => {
-      emit('session:created', {
-        sessionId: 'sess-orphan',
-        name: 'PowerShell',
-        host: 'ssh://unknown-host'
-      });
-    }).not.toThrow();
-
-    const processesAfter = desktopStore.desktops[0].processes.map((p) => ({
-      id: p.id,
-      sessionId: p.sessionId
-    }));
-
-    expect(processesAfter).toEqual(processesBefore);
-  });
-});
-
-describe('session:created rebind adoption (processId-correlated)', () => {
-  beforeEach(() => {
-    handlers.clear();
-    mockSend.mockClear();
-    mockGetSessionManager.mockReset();
-    desktopStore.cleanup();
-    desktopStore.initialize();
-    seedDesktop();
-  });
-
-  it('adopts a new sessionId for a rebind reply on a LOCAL process and closes the superseded one', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-local', 'local', null);
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-1');
-
-    emit('session:created', { sessionId: 'sess-first', name: 'PowerShell', processId: 'proc-1' });
-    expect(foregroundProcess()!.sessionId).toBe('sess-first');
-
-    mockSend.mockClear();
-    // A reconnect rebind resends createSession for the same process; the daemon restart minted
-    // a fresh session id.
-    emit('session:created', { sessionId: 'sess-second', name: 'PowerShell', processId: 'proc-1' });
-
-    expect(foregroundProcess()!.sessionId).toBe('sess-second');
-    expect(mockSend).toHaveBeenCalledWith('closeSession', { sessionId: 'sess-first' });
-  });
-
-  it('adopts a new sessionId for a rebind reply on a REMOTE process without closing anything', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-ssh', 'ssh', 'ssh://my-server');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh', 'proc-remote');
-
-    emit('session:created', { sessionId: 'sess-a', name: 'PowerShell', processId: 'proc-remote' });
-    expect(foregroundProcess()!.sessionId).toBe('sess-a');
-
-    mockSend.mockClear();
-    // Remote: sessionId === sessionManagerId (WorkspaceMessageHandler.cs:407); a daemon restart
-    // mints a new one, and there is nothing live on the old daemon left to close.
-    emit('session:created', { sessionId: 'sess-b', name: 'PowerShell', processId: 'proc-remote' });
-
-    expect(foregroundProcess()!.sessionId).toBe('sess-b');
+    expect(procOf('proc-local').sessionId).toBeUndefined();
+    expect(procOf('proc-ssh').sessionId).toBeUndefined();
     expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
-  });
 
-  it('a duplicate reply with the SAME sessionId is a no-op', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    setupSessionManager('sm-local', 'local', null);
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-dup');
-
-    emit('session:created', { sessionId: 'sess-only', name: 'PowerShell', processId: 'proc-dup' });
-    mockSend.mockClear();
-    emit('session:created', { sessionId: 'sess-only', name: 'PowerShell', processId: 'proc-dup' });
-
-    expect(foregroundProcess()!.sessionId).toBe('sess-only');
-    expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
+    // Each tab's own answer binds that tab and no other.
+    await answerOpen({ sessionId: 'sess-ssh', host: 'ssh://my-server' }, 'proc-ssh');
+    expect(procOf('proc-ssh').sessionId).toBe('sess-ssh');
+    expect(procOf('proc-local').sessionId).toBeUndefined();
+    await answerOpen({ sessionId: 'sess-local' }, 'proc-local');
+    expect(procOf('proc-local').sessionId).toBe('sess-local');
   });
 });
 
@@ -550,17 +436,13 @@ describe('workspace:progress process matching', () => {
     expect(proc!.connectionStatus).toBe('Installing session server...');
   });
 
-  it('does NOT match process with sessionId already set', () => {
+  it('does NOT match process with sessionId already set', async () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-ssh', 'ssh', 'ssh://my-server');
     desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
 
     // Assign sessionId via session:created
-    emit('session:created', {
-      sessionId: 'sess-assigned',
-      name: 'PowerShell',
-      host: 'ssh://my-server'
-    });
+    await answerOpen({ sessionId: 'sess-assigned', name: 'PowerShell', host: 'ssh://my-server' });
     expect(foregroundProcess()!.sessionId).toBe('sess-assigned');
 
     // Progress after session assignment should not update connectionStatus
@@ -950,35 +832,44 @@ describe('a failed connect removes only a fresh stub', () => {
     expect(interruptions.forOwner('p-restored')).toBe('unverified');
   });
 
-  it('says nothing about a failed reconnect that a quiet retry recovers', () => {
+  it('says nothing about a failed reconnect that a quiet retry recovers', async () => {
     seedDesktop();
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
     notificationStore.dismissAll();
 
-    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+    vi.useFakeTimers();
+    try {
+      emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
 
-    // Inside the quiet window the tab is kept and not yet marked failed.
-    expect(processIds()).toEqual(['p-live']);
-    expect(desktopStore.desktops[0].processes[0].connectionStatus).not.toBe('Connection failed: Bridge lost');
-    expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
-    expect(interruptions.forOwner('p-live')).toBeUndefined();
+      // Inside the quiet window the tab is kept and not yet marked failed.
+      expect(processIds()).toEqual(['p-live']);
+      expect(desktopStore.desktops[0].processes[0].connectionStatus).not.toBe('Connection failed: Bridge lost');
+      expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
+      expect(interruptions.forOwner('p-live')).toBeUndefined();
 
-    // The rebind lands under the same session.
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
-    interruptions.endQuietRecovery();
+      // The quiet retry rebinds the tab: a NEW open, under its own correlation id...
+      mockSend.mockClear();
+      await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS[0]);
+      expect(mockSend).toHaveBeenCalledWith('workspace:openTab', expect.objectContaining({ processId: 'p-live' }));
+      // ...and its answer lands under the same session.
+      await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
+      interruptions.endQuietRecovery();
 
-    expect(interruptions.forOwner('p-live')).toBeUndefined();
-    expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
-    expect(notificationStore.notifications).toHaveLength(0);
+      expect(interruptions.forOwner('p-live')).toBeUndefined();
+      expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
+      expect(notificationStore.notifications).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('keeps a tab created on this page once it has connected', () => {
+  it('keeps a tab created on this page once it has connected', async () => {
     seedDesktop();
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
 
     // A reconnect rebind re-sent workspace:openTab for it, and that failed.
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
@@ -993,11 +884,11 @@ describe('a failed connect removes only a fresh stub', () => {
    * One event, one toast. The kept tab's interruption carries the retry and the pane marker; the
    * handler's own "connection failed" toast beside it said the same thing a second time.
    */
-  it('raises only the interruption toast for a kept tab', () => {
+  it('raises only the interruption toast for a kept tab', async () => {
     seedDesktop();
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
     notificationStore.dismissAll();
 
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
@@ -1006,10 +897,10 @@ describe('a failed connect removes only a fresh stub', () => {
     expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
   });
 
-  it('raises only the interruption toast for a kept local tab on session:error', () => {
+  it('raises only the interruption toast for a kept local tab on session:error', async () => {
     seedDesktop();
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-local-x', 'p-live');
-    emit('session:created', { sessionId: 'sess-live', name: 'PowerShell', processId: 'p-live' });
+    await answerOpen({ sessionId: 'sess-live', name: 'PowerShell' }, 'p-live');
     notificationStore.dismissAll();
 
     emit('session:error', { error: 'runspace failed', processId: 'p-live' });
@@ -1047,17 +938,22 @@ describe('a failed connect removes only a fresh stub', () => {
     expect(restoreStatus.connectFailure('p-local')).toBeDefined();
   });
 
-  it('clears the failure once the tab session comes up', () => {
+  it('clears the failure once the tab session comes up', async () => {
     seedDesktop();
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
     emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
     interruptions.endQuietRecovery();
     expect(restoreStatus.connectFailure('p-live')).toBeDefined();
 
-    // The retry reattached under the same session id — a "duplicate" reply that still proves life.
-    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    // The retry opens the tab again (its own request) and is answered under the same session
+    // id: a "duplicate" reply that still proves life.
+    mockSend.mockClear();
+    restoreStatus.connectFailure('p-live')!.retry();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(mockSend).toHaveBeenCalledWith('workspace:openTab', expect.objectContaining({ processId: 'p-live' }));
+    await answerOpen({ sessionId: 'sess-live', name: 'Ubuntu' }, 'p-live');
 
     expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
     expect(interruptions.reasonFor('sess-live')).toBeUndefined();
@@ -1142,9 +1038,9 @@ describe('a session attached from another connection', () => {
     mockSessionManagers.set('sm-ssh', sm);
     mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-ssh' ? sm : undefined));
 
-    emit('session:created', {
+    desktopStore.adoptAttachedSession({
       sessionId: 'ps-remote-1', sessionKey: 'original-tab-key', name: 'WS: andy@box', host: 'andy@box:22',
-      desktopId: 'd1', type: 'ps', cwd: '~'
+      desktopId: 'd1', cwd: '~'
     });
     const proc = foregroundProcess()!;
     expect(proc.source).toEqual({ kind: 'ssh', uri: 'workspace://box', cwd: '~' });
@@ -1158,11 +1054,11 @@ describe('a session attached from another connection', () => {
     expect(foregroundProcess()!.sessionManagerId).toBe('sm-attached');
   });
 
-  it('a key no connected manager answers to opens no tab, rather than one that cannot run anything', () => {
+  it('a key no connected manager answers to opens no tab, rather than one that cannot run anything', async () => {
     const before = desktopStore.desktops[0].processes.length;
-    emit('session:created', {
-      sessionId: 'ps-remote-2', sessionKey: 'k', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1', type: 'ps'
-    });
+    expect(desktopStore.adoptAttachedSession({
+      sessionId: 'ps-remote-2', sessionKey: 'k', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1'
+    })).toBeNull();
     expect(desktopStore.desktops[0].processes).toHaveLength(before);
     expect(mockCreateSessionManager).not.toHaveBeenCalled();
   });
