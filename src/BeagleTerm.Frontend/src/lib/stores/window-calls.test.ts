@@ -69,6 +69,9 @@ describe('window:call registry', () => {
     expect(normaliseHost('')).toBe('local');
     expect(normaliseHost('local')).toBe('local');
     expect(normaliseHost('wsl:Ubuntu')).toBe('wsl:Ubuntu');
+    // The backend stamps a call with the host's URI; terminals are keyed by connection key.
+    expect(normaliseHost('workspace://alice@myhost:22')).toBe('alice@myhost:22');
+    expect(normaliseHost('wsl://Ubuntu')).toBe('Ubuntu');
   });
 });
 
