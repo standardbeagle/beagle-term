@@ -222,7 +222,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
+            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
@@ -298,7 +298,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
+            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };

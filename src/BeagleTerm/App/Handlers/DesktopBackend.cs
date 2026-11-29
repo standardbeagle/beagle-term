@@ -18,8 +18,13 @@ internal sealed record ReattachResult(bool Reattached, bool Known, LayoutSnapsho
 /// </summary>
 internal interface IDesktopBackend
 {
-    /// <summary>The desktops owned by <paramref name="host"/> (null = this computer's daemon).</summary>
-    Task<LayoutSnapshot> GetLayoutAsync(string? host);
+    /// <summary>
+    /// The desktops owned by <paramref name="host"/> (null = this computer's daemon). With
+    /// <paramref name="makeATabIfNone"/> (this computer only) a desktop is made there when it has no
+    /// attached one — for restore to ask once it has seen that NO host has one; a host with none of
+    /// its own while the window has others' is not a reason to make anything.
+    /// </summary>
+    Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false);
     /// <summary>One desktop wherever its owner is, or null when none is known by that id.</summary>
     Task<DesktopSnapshot?> FindDesktopAsync(string id);
     Task CreateAsync(string? host, string? name, string? id);
@@ -80,7 +85,7 @@ internal sealed class DesktopHostException(string message, bool unsupported = fa
 /// <summary>The GUI's own <see cref="LayoutService"/>, unchanged: what every desktop used to be.</summary>
 internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBackend
 {
-    public Task<LayoutSnapshot> GetLayoutAsync(string? host) => Task.FromResult(layout.GetLayout());
+    public Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false) => Task.FromResult(layout.GetLayout());
     public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>
@@ -284,14 +289,16 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         if (forgot) ScheduleDirectory();
     }
 
-    public async Task<LayoutSnapshot> GetLayoutAsync(string? host)
+    public async Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false)
     {
         host = Normalize(host);
         var desktops = await ListAsync(host).ConfigureAwait(false);
 
-        // The window must always have a desktop to show. Only THIS computer's daemon is made to
-        // hold one; asking another host for its desktops must never create anything on it.
-        if (host is null && desktops.All(d => d.DetachedAt is not null))
+        // The window must always have a desktop to show — the window, not each host: restore asks
+        // for this only after seeing that no host has an attached desktop. Asking on every listing
+        // of this computer made a "Desktop N" here whenever its own were all closed, however many
+        // tabs other hosts had. Only THIS computer's daemon is ever made to hold one.
+        if (makeATabIfNone && host is null && desktops.All(d => d.DetachedAt is not null))
         {
             var id = Guid.NewGuid().ToString("N");
             await CallAsync(null, "desktop.create", new { id }).ConfigureAwait(false);

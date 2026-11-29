@@ -151,6 +151,39 @@ public sealed class DesktopLifecycleTests : IDisposable
         Assert.NotNull(Find(layout, only)!.DetachedAt);
     }
 
+    /// <summary>
+    /// A daemon's store holds one host's desktops, and the window shows every host's: it must not
+    /// make a desktop of its own when its last one is closed or shut down — the window may well have
+    /// tabs from other hosts, and a fresh "Desktop N" kept coming back on the host the user had just
+    /// emptied. A replacement the window names is still made, because the window asked for it.
+    /// </summary>
+    [Fact]
+    public void AHostsStore_ClosingOrShuttingDownItsLastDesktop_MakesNoneOfItsOwn()
+    {
+        var svc = new LayoutService(_store, keepsAWindowTab: false);
+        var closed = svc.CreateDesktop("demo");
+        var shut = svc.CreateDesktop("Desktop X");
+
+        svc.DetachDesktop(closed);
+        svc.ShutdownDesktop(shut);
+
+        var layout = svc.ListDesktops();
+        Assert.Empty(Attached(layout));
+        Assert.Equal(closed, Assert.Single(layout.Desktops).Id);
+    }
+
+    [Fact]
+    public void AHostsStore_StillMakesTheReplacementTheWindowNamed()
+    {
+        var svc = new LayoutService(_store, keepsAWindowTab: false);
+        var only = svc.CreateDesktop("only");
+
+        svc.DetachDesktop(only, "gui-minted-id", "Desktop 2");
+
+        var attached = Assert.Single(Attached(svc.ListDesktops()));
+        Assert.Equal("gui-minted-id", attached.Id);
+    }
+
     [Fact]
     public void DetachingAnOrdinaryTab_IgnoresAReplacementId()
     {

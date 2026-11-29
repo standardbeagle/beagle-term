@@ -56,6 +56,12 @@ export interface DesktopMenuActs {
   close(desktopId: string): void;
   reorder(fromIndex: number, toIndex: number): void;
   attachSession(desktopId: string): void;
+  /**
+   * Shuts the desktop down — ends its work and forgets it — asking first
+   * (`confirmShutdownDesktop`). Offered beside Close so ending a tab is one act, not a close
+   * followed by a shutdown from the Detached list.
+   */
+  shutdown?(desktopId: string): void;
   /** Disconnects the host (`connection:detach`); it asks the user first. */
   disconnectHost(connectionKey: string, label: string): void;
   /**
@@ -102,6 +108,11 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
       acts.close(desktopId);
     }
   });
+
+  if (acts.shutdown) {
+    const shutdown = acts.shutdown;
+    items.push({ label: 'Shut Down…', action: () => shutdown(desktopId) });
+  }
 
   items.push({
     label: 'Close All Others',

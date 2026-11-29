@@ -165,4 +165,23 @@ describe('buildDesktopMenu', () => {
     item(items, 'Disconnect devbox…').action();
     expect(r.calls).toEqual([['attachSession', 'b'], ['disconnectHost', 'u@devbox:22', 'devbox']]);
   });
+
+  it('offers Shut Down beside Close when given the act, for any tab including the last', () => {
+    const { acts, calls } = recorder();
+    const shut: string[] = [];
+    const items = buildDesktopMenu(facts({ desktops: [desk('b')] }), { ...acts, shutdown: (id) => shut.push(id) });
+    const labels = items!.map((i) => i.label);
+    expect(labels.indexOf('Shut Down…')).toBe(labels.indexOf('Close') + 1);
+    const shutdown = item(items, 'Shut Down…');
+    expect(shutdown.disabled).toBeFalsy();
+    shutdown.action();
+    expect(shut).toEqual(['b']);
+    expect(calls).toEqual([]);
+  });
+
+  it('has no Shut Down without the act', () => {
+    const { acts } = recorder();
+    expect(buildDesktopMenu(facts(), acts)!.some((i) => i.label === 'Shut Down…')).toBe(false);
+  });
 });
+

@@ -1844,16 +1844,15 @@ function createDesktopStore() {
       },
       /** A tab closed (or ended) elsewhere stops being a tab here; its sessions are not touched. */
       dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number } | null) {
+        // The window's last tab went elsewhere: the window makes its own replacement. No daemon
+        // does any more — each sees only its own host's desktops (see core.forgetDesktop).
+        if (desktops.length === 1 && desktops[0].id === id) core.createDesktop();
         const idx = desktops.findIndex((d) => d.id === id);
         flushSync(() => {
           if (idx !== -1) {
             const updated = desktops.filter((d) => d.id !== id);
-            // Never left on a desktop that is not a tab; an empty window keeps the closed one
-            // until the daemon's replacement arrives (desktop.changed carries it as a row).
-            if (updated.length > 0) {
-              if (activeDesktopId === id) activeDesktopId = updated[Math.min(idx, updated.length - 1)].id;
-              desktops = updated;
-            }
+            if (activeDesktopId === id) activeDesktopId = updated[Math.min(idx, updated.length - 1)].id;
+            desktops = updated;
           }
           const others = detachedDesktops.filter((d) => d.id !== id);
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;

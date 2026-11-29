@@ -815,6 +815,15 @@ leaves rows behind by design, so a row-count test would hand the user an empty w
 desktops sitting invisibly in the database. The active desktop is likewise never allowed to land on
 a detached one, which would be active-but-not-visible.
 
+**"The window always has a tab" is the WINDOW's promise, never a host's.** A daemon's
+`LayoutService` holds only its own host's desktops, so it is built `keepsAWindowTab: false` and
+makes nothing when its last one is closed or shut down (a replacement the window NAMES is still
+made). It used to, and so did restore for this computer's daemon: closing "demo" or shutting down
+"Desktop X" brought back a fresh "Desktop N" on that host, however many tabs other hosts had. Now
+restore asks for a tab (`GetLayoutAsync(null, makeATabIfNone: true)`) only after seeing that no
+host has an attached desktop, and the frontend replaces its own last tab when it goes, by its own
+shutdown (`forgetDesktop`) or another client's (`remote.dropTab`).
+
 **Every desktop write is announced, and a window applies only what others did.** The daemon publishes
 each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision minted inside the
 `desktop:layout` chain, the op, the origin, the full resulting rows) to clients that sent

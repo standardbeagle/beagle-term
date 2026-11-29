@@ -220,6 +220,10 @@ export function createDesktopCore(ctx: DesktopContext) {
    * command: the caller already awaited that request. See `desktopStore.shutdownDesktop`.
    */
   function forgetDesktop(id: string) {
+    // The window always has a tab, and only the window can keep that promise: a host's daemon
+    // sees its own desktops alone, so it no longer makes one when its last goes (it brought a
+    // "Desktop N" back on the host the user had just emptied, however many tabs other hosts had).
+    if (ctx.getDesktops().length === 1 && ctx.getDesktops()[0].id === id) createDesktop();
     const desktops = ctx.getDesktops();
     const idx = desktops.findIndex((d) => d.id === id);
 

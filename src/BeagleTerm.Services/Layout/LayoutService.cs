@@ -52,12 +52,24 @@ public sealed class LayoutService
 
     private readonly Action<string>? _log;
 
-    public LayoutService(SessionStore store, Action<string>? log = null)
+    /// <param name="keepsAWindowTab">
+    /// Whether this store, on its own, guarantees an attached desktop — true for the GUI's own layout,
+    /// which IS the window. A daemon's store passes false: it holds one host's desktops, the window
+    /// shows every host's, and "the window always has a tab" can only be decided where all of them
+    /// are seen (the frontend's close, the GUI backend's restore). Each daemon enforcing it alone is
+    /// what brought a fresh "Desktop N" back on a host the moment its last desktop was closed or shut
+    /// down, while the window still had tabs from other hosts. A replacement the window names on a
+    /// detach is still created.
+    /// </param>
+    public LayoutService(SessionStore store, Action<string>? log = null, bool keepsAWindowTab = true)
     {
         _store = store;
         _log = log;
+        _keepsAWindowTab = keepsAWindowTab;
         Load();
     }
+
+    private readonly bool _keepsAWindowTab;
 
     private sealed class DesktopEntry
     {
@@ -973,6 +985,16 @@ public sealed class LayoutService
     private void EnsureAttachedDesktopWith(string? replacementId, string? replacementName)
     {
         var attached = _desktops.Where(d => d.DetachedAt is null).ToList();
+        if (attached.Count == 0 && !_keepsAWindowTab && replacementId is null)
+        {
+            // One host's store with nothing attached: nothing is active here, and nothing is made.
+            if (_activeDesktopId is not null)
+            {
+                _activeDesktopId = null;
+                PersistLocked();
+            }
+            return;
+        }
         if (attached.Count > 0)
         {
             if (_activeDesktopId is null || attached.All(d => d.Id != _activeDesktopId))

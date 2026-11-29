@@ -221,8 +221,16 @@ internal sealed class LayoutHandler : IMessageHandler
         {
             if (_failRestore && Interlocked.Decrement(ref _failuresRemaining) >= 0)
                 throw new InvalidOperationException($"{FailRestoreEnvVar} is set");
-            payload = LayoutWire.ToRestoredPayload(await _layout.GetLayoutAsync(null).ConfigureAwait(false));
-            await AddHostsAsync(p, payload).ConfigureAwait(false);
+            var local = await _layout.GetLayoutAsync(null).ConfigureAwait(false);
+            var (hostDesktops, unreachable, hostsHaveATab) = await ListHostsAsync(p).ConfigureAwait(false);
+            // The window has a tab if ANY host has an attached desktop; only when none does is one
+            // made, on this computer (IDesktopBackend.GetLayoutAsync).
+            if (!hostsHaveATab && local.Desktops.All(d => d.DetachedAt is not null))
+                local = await _layout.GetLayoutAsync(null, makeATabIfNone: true).ConfigureAwait(false);
+            payload = LayoutWire.ToRestoredPayload(local);
+            payload["desktops"] = ((object[])payload["desktops"]!).Concat(hostDesktops).ToArray();
+            if (p.TryGetProperty("hosts", out var hostsAsked) && hostsAsked.ValueKind == JsonValueKind.Array)
+                payload["unreachableHosts"] = unreachable.ToArray();
         }
         catch (Exception ex)
         {
@@ -519,11 +527,13 @@ internal sealed class LayoutHandler : IMessageHandler
     /// in <c>unreachableHosts</c> and its desktops are simply absent — never deleted, and never a
     /// reason to fail the restore of this computer's own.
     /// </summary>
-    private async Task AddHostsAsync(JsonElement p, Dictionary<string, object?> payload)
+    private async Task<(List<object> Desktops, List<object> Unreachable, bool AnyAttached)> ListHostsAsync(JsonElement p)
     {
-        if (!p.TryGetProperty("hosts", out var hosts) || hosts.ValueKind != JsonValueKind.Array) return;
-        var desktops = new List<object>((object[])payload["desktops"]!);
+        var desktops = new List<object>();
         var unreachable = new List<object>();
+        var anyAttached = false;
+        if (!p.TryGetProperty("hosts", out var hosts) || hosts.ValueKind != JsonValueKind.Array)
+            return (desktops, unreachable, anyAttached);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var h in hosts.EnumerateArray().Take(MaxHosts))
         {
@@ -533,14 +543,14 @@ internal sealed class LayoutHandler : IMessageHandler
             {
                 var snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
                 desktops.AddRange(LayoutWire.ToRestoredPayloadFor(snapshot, host));
+                anyAttached |= snapshot.Desktops.Any(d => d.DetachedAt is null);
             }
             catch (DesktopHostException ex)
             {
                 unreachable.Add(new { host, reason = ex.Unsupported ? "unsupported" : "unreachable" });
             }
         }
-        payload["desktops"] = desktops.ToArray();
-        payload["unreachableHosts"] = unreachable.ToArray();
+        return (desktops, unreachable, anyAttached);
     }
 
     internal const int MaxHosts = 16;

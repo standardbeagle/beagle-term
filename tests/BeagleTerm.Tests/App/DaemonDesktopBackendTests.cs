@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
@@ -50,14 +51,48 @@ public sealed class DaemonDesktopBackendTests
     }
 
     [Fact]
-    public async Task ThisComputersDaemon_IsMadeToHoldADesktop_WhenItHasNoneAttached()
+    public async Task ThisComputersDaemon_IsMadeToHoldADesktop_OnlyWhenAskedForTheWindowsTab()
     {
         var (backend, local, _) = Make();
-        local.DesktopsJson = "[]";
+        local.DesktopsJson = $"[{Desktop("closed", detached: true)}]";
 
+        // A listing is a listing: a host whose own desktops are all closed while other hosts have
+        // tabs is not a reason to make one (that is what brought "Desktop N" back after a close).
         await backend.GetLayoutAsync(null);
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.create");
 
+        await backend.GetLayoutAsync(null, makeATabIfNone: true);
         Assert.Contains(local.Calls, c => c.Method == "desktop.create");
+    }
+
+    /// <summary>
+    /// Restore makes a tab only when the WINDOW has none — no host it asked has an attached desktop.
+    /// Deciding it per host made a "Desktop N" on this computer on every reload after its own
+    /// desktops were closed, while the window had tabs from other hosts.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Restore_MakesATab_OnlyWhenNoHostHasOne(bool hostHasATab, bool expectCreate)
+    {
+        var (backend, local, remote) = Make();
+        local.DesktopsJson = $"[{Desktop("closed", detached: true)}]";
+        remote.DesktopsJson = hostHasATab ? $"[{Desktop("far")}]" : "[]";
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new LayoutHandler(new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend)
+            .Register((type, h) => handlers[type] = h);
+
+        await handlers["desktop:restore"](J("""{"hosts":["workspace://me@host:22"]}"""));
+
+        Assert.Equal(expectCreate, local.Calls.Any(c => c.Method == "desktop.create"));
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "desktop.create");
+        using var reply = JsonDocument.Parse(transport.Snapshot()[^1]);
+        Assert.Equal("desktop:restored", reply.RootElement.GetProperty("type").GetString());
+        var ids = reply.RootElement.GetProperty("payload").GetProperty("desktops").EnumerateArray()
+            .Select(d => d.GetProperty("id").GetString()).ToList();
+        Assert.Contains("closed", ids);
+        Assert.Equal(hostHasATab, ids.Contains("far"));
     }
 
     [Fact]
