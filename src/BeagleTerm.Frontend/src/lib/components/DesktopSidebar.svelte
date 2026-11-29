@@ -11,6 +11,7 @@
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
+  import EndedSurfacesSection from './rail/EndedSurfacesSection.svelte';
   import RailFilter from './rail/RailFilter.svelte';
   import FilterResults from './rail/FilterResults.svelte';
   import { filterResults, matchCountText } from '$lib/utils/rail-filter';
@@ -515,6 +516,7 @@
       />
 
       <NotOpenSection {collapsed} />
+      <EndedSurfacesSection {collapsed} />
       </div>
     </div>
     </div>

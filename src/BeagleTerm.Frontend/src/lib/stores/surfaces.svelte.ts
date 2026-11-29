@@ -211,6 +211,21 @@ function createSurfacesStore() {
         removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
       return outcome.ok ? null : outcome.error.message;
     },
+    /**
+     * Surfaces whose terminal has exited (state `closed`: the daemon keeps a gone owner's pins,
+     * read-only, until someone closes them or they age out). Their terminal's strip is gone with
+     * the terminal, so the rail lists them, newest first, to be dismissed.
+     */
+    get ended(): Surface[] {
+      return Object.values(byKey)
+        .filter((s) => s.state === 'closed')
+        .sort((a, b) => b.seq - a.seq);
+    },
+    /** Dismisses each of `list`. Resolves to the first refusal text, or null. */
+    async dismissAll(list: Surface[]): Promise<string | null> {
+      const results = await Promise.all(list.map((s) => this.dismiss(s)));
+      return results.find((r) => r !== null) ?? null;
+    },
 
     refresh,
     changed,
