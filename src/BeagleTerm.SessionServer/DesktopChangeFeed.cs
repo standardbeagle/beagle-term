@@ -14,7 +14,8 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Subscribers are of two kinds. Every subscriber gets <c>desktop.changed</c>. A subscriber that
 /// said it is a <b>window</b> (the GUI's bridge) also gets the requests only a window can act on —
-/// <c>desktop.focusRequested</c>, <c>desktop.splitRequested</c>, <c>desktop.forwardRequested</c> —
+/// <c>desktop.focusRequested</c>, <c>desktop.splitRequested</c>, <c>desktop.forwardRequested</c>,
+/// <c>window.callRequested</c> —
 /// and its presence is how the daemon knows whether "no BeagleTerm window is attached".
 /// </para>
 ///
@@ -125,11 +126,26 @@ internal sealed class DesktopChangeFeed
     /// </summary>
     public string? NotifyOneWindow(string method, object payload)
     {
-        var line = JsonRpcProtocol.SerializeNotification(method, payload);
-        foreach (var sub in _subscribers.Values.Where(s => s.Window).OrderByDescending(s => s.Order))
-            if (sub.Queue.Writer.TryWrite(line)) return sub.ClientId;
+        foreach (var window in WindowsByPreference(null))
+            if (NotifyWindow(window, method, payload)) return window;
         return null;
     }
+
+    /// <summary>
+    /// The subscribed windows in the order a once-only request tries them: <paramref name="prefer"/>
+    /// first when it is a subscribed window, then newest first.
+    /// </summary>
+    public IReadOnlyList<string> WindowsByPreference(string? prefer)
+    {
+        var windows = _subscribers.Values.Where(s => s.Window).OrderByDescending(s => s.Order).Select(s => s.ClientId).ToList();
+        if (prefer is not null && windows.Remove(prefer)) windows.Insert(0, prefer);
+        return windows;
+    }
+
+    /// <summary>Queues a window-only notification to the window <paramref name="clientId"/>; false when it did not take it.</summary>
+    public bool NotifyWindow(string clientId, string method, object payload) =>
+        _subscribers.TryGetValue(clientId, out var sub) && sub.Window
+        && sub.Queue.Writer.TryWrite(JsonRpcProtocol.SerializeNotification(method, payload));
 
     private static async Task DrainAsync(Subscriber sub)
     {

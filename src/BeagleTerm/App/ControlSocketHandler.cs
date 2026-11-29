@@ -38,6 +38,28 @@ internal sealed class ControlSocketHandler
         return await SessionRuntimeProxy.ForContextAsync(bridge).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The control socket's <c>window</c> method: <c>{domain, cmd, args?, processId?, timeoutMs?}</c>
+    /// to the window hub. A failure is a <see cref="ControlCommandException"/> carrying the reason.
+    /// </summary>
+    internal static async Task<object?> CallWindowAsync(WindowHub windows, JsonElement p, CancellationToken ct)
+    {
+        static string? Str(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        var domain = Str(p, "domain")!;
+        var cmd = Str(p, "cmd")!;
+        JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a.Clone() : null;
+        TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.TryGetInt32(out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(ms) : null;
+        // The control socket is the GUI machine's own user (it holds the control key); a processId it
+        // names is a placement hint for the page, not an identity the daemon vouches for.
+        var answer = await windows.CallAsync(domain, cmd, args, Str(p, "processId"), host: null, timeout, ct).ConfigureAwait(false);
+        if (answer.Ok) return answer.Result;
+        var reason = WindowCallContract.ReasonOrFailed(answer.Reason);
+        throw new ControlCommandException(WindowCallContract.Reasons[reason], reason, answer.Detail);
+    }
+
     public void Wire()
     {
         if (_browser is { } hub)
@@ -51,6 +73,10 @@ internal sealed class ControlSocketHandler
                     ? TimeSpan.FromMilliseconds(ms) : null;
                 return await hub.CallAsync(cmd, panelId, args, timeout, ct).ConfigureAwait(false);
             };
+
+            // The same request a daemon's window.call relays, straight to the page: this machine's
+            // CLI needs no daemon round trip. No host (the page reads that as this computer).
+            _services.ControlSocket.WindowHandler = (p, ct) => CallWindowAsync(hub.Windows, p, ct);
         }
 
         _services.ControlSocket.ExecHandler = async (command, sessionId) =>

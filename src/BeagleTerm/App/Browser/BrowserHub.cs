@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Terminal;
@@ -21,21 +20,28 @@ internal sealed class BrowserHub : IDisposable
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
 
-    private readonly MessageSender _sender;
     private readonly Func<Uri, BrowserProxy> _startProxy;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly Dictionary<string, BrowserProxy> _proxies = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _proxyLock = new();
     private bool _disposed;
 
-    public BrowserHub(MessageSender sender, Func<Uri, BrowserProxy>? startProxy = null)
+    /// <param name="windows">
+    /// The page round trip this shares with window.call; a hub of its own when omitted.
+    /// </param>
+    public BrowserHub(MessageSender sender, Func<Uri, BrowserProxy>? startProxy = null, WindowHub? windows = null)
     {
-        _sender = sender;
+        Windows = windows ?? new WindowHub(sender);
         _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri));
     }
 
+    /// <summary>
+    /// The request/response round trip to the page. <c>browser:command</c> is one of its uses; a
+    /// daemon's <c>window.call</c> and the control socket's <c>window</c> are the others.
+    /// </summary>
+    public WindowHub Windows { get; }
+
     /// <summary>Number of calls waiting on the window. For tests and diagnostics.</summary>
-    public int PendingCount => _pending.Count;
+    public int PendingCount => Windows.PendingCount;
 
     /// <summary>
     /// Sends one command to the window and returns the page's result.
@@ -43,44 +49,26 @@ internal sealed class BrowserHub : IDisposable
     public async Task<JsonElement> CallAsync(string cmd, string? panelId, JsonElement? args,
         TimeSpan? timeout, CancellationToken ct)
     {
-        var correlationId = Guid.NewGuid().ToString("N");
-        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[correlationId] = tcs;
+        JsonElement payload;
         try
         {
-            _sender.Send("browser:command", new { correlationId, panelId, cmd, args });
-            return await tcs.Task.WaitAsync(timeout ?? DefaultTimeout, ct).ConfigureAwait(false);
+            payload = await Windows.BrowserCommandAsync(cmd, panelId, args, timeout ?? DefaultTimeout, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             throw new ControlCommandException(
                 "No BeagleTerm window answered the browser command. Is a window open, and is the panel still showing?");
         }
-        finally
-        {
-            _pending.TryRemove(correlationId, out _);
-        }
+
+        if (payload.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+            return payload.TryGetProperty("result", out var r) ? r.Clone() : default;
+        var error = payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String
+            ? e.GetString() : null;
+        throw new ControlCommandException(string.IsNullOrWhiteSpace(error) ? "The page reported an error" : error);
     }
 
     /// <summary>The window's answer to <c>browser:command</c> (<c>browser:result</c>).</summary>
-    public void Complete(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        if (string.IsNullOrEmpty(ids.CorrelationId) || !_pending.TryGetValue(ids.CorrelationId, out var tcs))
-            return;
-
-        var ok = payload.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
-        if (ok)
-        {
-            tcs.TrySetResult(payload.TryGetProperty("result", out var r) ? r.Clone() : default);
-        }
-        else
-        {
-            var error = payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String
-                ? e.GetString() : null;
-            tcs.TrySetException(new ControlCommandException(string.IsNullOrWhiteSpace(error) ? "The page reported an error" : error));
-        }
-    }
+    public void Complete(JsonElement payload) => Windows.Complete(payload);
 
     /// <summary>
     /// The proxy for <paramref name="url"/>'s origin, started on first use. Returns where the iframe
@@ -150,7 +138,6 @@ internal sealed class BrowserHub : IDisposable
             _proxies.Clear();
             _lastUsed.Clear();
         }
-        foreach (var tcs in _pending.Values)
-            tcs.TrySetException(new ControlCommandException("BeagleTerm is shutting down"));
+        Windows.Dispose();
     }
 }

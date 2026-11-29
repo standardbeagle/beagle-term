@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
+using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
@@ -126,6 +127,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformForwardAsync(bridge, p.Clone());
+                    break;
+                case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = PerformWindowCallAsync(host, bridge, p.Clone());
                     break;
             }
         }
@@ -302,6 +306,64 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.forwardResult not delivered: {ex.GetType().Name}");
         }
     }
+
+    // -- Window calls -----------------------------------------------------------------------------
+
+    private readonly WindowHub? _windows;
+
+    /// <summary>
+    /// A daemon's <c>window.call</c>: performed in the page (<see cref="WindowHub.CallAsync"/>, which
+    /// sends <c>window:call</c> with <c>host</c> = the host whose bridge asked, so a path names a file
+    /// ON THAT HOST) and answered with <c>window.callResult</c> on the same bridge. Only the daemon's
+    /// fixed vocabulary goes back: the hub has already reduced the page's answer to a reason and a
+    /// scrubbed detail. Not resolved here: the page owns overlays, and the caller's process id is
+    /// passed through for it to place them.
+    /// </summary>
+    private async Task PerformWindowCallAsync(string? host, ISessionBridge from, JsonElement p)
+    {
+        var callId = p.TryGetProperty("callId", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+        if (string.IsNullOrEmpty(callId)) return;
+        WindowHub.Answer answer;
+        try
+        {
+            var domain = Str(p, "domain");
+            var cmd = Str(p, "cmd");
+            if (_windows is null) answer = new WindowHub.Answer(false, null, "no-window", null);
+            else if (domain is null || !WindowCallContract.Domains.Contains(domain)) answer = new WindowHub.Answer(false, null, "unsupported", null);
+            else if (!WindowCallContract.IsCommandWord(cmd)) answer = new WindowHub.Answer(false, null, "invalid", null);
+            else
+            {
+                JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a : null;
+                TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.ValueKind == JsonValueKind.Number
+                    && t.TryGetDouble(out var ms) && ms > 0 ? TimeSpan.FromMilliseconds(ms) : null;
+                answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), host, timeout, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] window call failed: {ex.GetType().Name}");
+            answer = new WindowHub.Answer(false, null, "failed", null);
+        }
+        try
+        {
+            await from.SendRequestAsync("window.callResult", new
+            {
+                callId,
+                ok = answer.Ok,
+                result = answer.Ok ? answer.Result : null,
+                reason = answer.Ok ? null : answer.Reason,
+                detail = answer.Ok ? null : answer.Detail,
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] window.callResult not delivered: {ex.GetType().Name}");
+        }
+    }
+
+    private static string? Str(JsonElement p, string name) =>
+        p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     /// <summary>Every desktop this window can reach, freshly listed; a host that cannot be asked is skipped.</summary>
     private async Task<List<(string? Host, DesktopSnapshot Row)>> ReachableDesktopsAsync()

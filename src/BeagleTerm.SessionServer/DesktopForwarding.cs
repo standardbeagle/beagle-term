@@ -1,6 +1,5 @@
-using System.Collections.Concurrent;
-using System.Text.Json;
 using BeagleTerm.Layout;
+using Answer = BeagleTerm.SessionServer.WindowRequests.Answer;
 
 namespace BeagleTerm.SessionServer;
 
@@ -41,8 +40,6 @@ internal sealed class DesktopForwarding(DesktopChangeFeed feed)
 
     internal sealed record DirectoryProcess(string Id, string? DaemonProcessId, string Name);
 
-    /// <summary>What the window answered. <see cref="Reason"/> is one of a fixed set (see <see cref="Reasons"/>).</summary>
-    internal sealed record Answer(bool Ok, JsonElement? Result, string? Reason, string? Owner);
 
     /// <summary>The reasons a window may give, and the fixed text each is reported with.</summary>
     internal static readonly IReadOnlyDictionary<string, string> Reasons = new Dictionary<string, string>
@@ -58,7 +55,7 @@ internal sealed class DesktopForwarding(DesktopChangeFeed feed)
         ["no-window"] = "That desktop is not on this host, and no BeagleTerm window is attached to forward the edit",
     };
 
-    private readonly ConcurrentDictionary<string, (string Window, TaskCompletionSource<Answer> Done)> _pending = new();
+    private readonly WindowRequests _requests = new(feed, MaxPending);
     private readonly object _directoryGate = new();
     private readonly Dictionary<string, (long Seq, IReadOnlyList<DirectoryEntry> Entries)> _byWindow = new(StringComparer.Ordinal);
     private long _directorySeq;
@@ -111,45 +108,20 @@ internal sealed class DesktopForwarding(DesktopChangeFeed feed)
     private sealed record ProcHit(string Owner, DirectoryProcess P);
 
     /// <summary>
-    /// Hands a request to one window and waits for its answer. Null when no window took it (the
-    /// caller's "no window attached").
+    /// Hands a request to one window and waits for its answer (<see cref="WindowRequests"/>, the
+    /// mechanism window.call shares). Null when no window took it (the caller's "no window attached").
     /// </summary>
-    public async Task<Answer?> ForwardAsync(Func<string, object> payloadFor, TimeSpan timeout, CancellationToken ct)
-    {
-        if (_pending.Count >= MaxPending) return new Answer(false, null, "busy", null);
-        var forwardId = Guid.NewGuid().ToString("N");
-        var done = new TaskCompletionSource<Answer>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Registered before it is sent: a fast window must find its entry.
-        _pending[forwardId] = ("", done);
-        try
-        {
-            var window = feed.NotifyOneWindow("desktop.forwardRequested", payloadFor(forwardId));
-            if (window is null) return null;
-            _pending[forwardId] = (window, done);
-            try
-            {
-                return await done.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                return new Answer(false, null, "timeout", null);
-            }
-        }
-        finally
-        {
-            _pending.TryRemove(forwardId, out _);
-        }
-    }
+    public Task<Answer?> ForwardAsync(Func<string, object> payloadFor, TimeSpan timeout, CancellationToken ct) =>
+        _requests.SendAsync("desktop.forwardRequested", payloadFor, timeout, preferWindow: null, ct);
 
     /// <summary>Settles a forward. Only the window it was handed to may answer it.</summary>
     public bool Complete(string windowClientId, string forwardId, Answer answer) =>
-        _pending.TryGetValue(forwardId, out var p) && p.Window == windowClientId && p.Done.TrySetResult(answer);
+        _requests.Complete(windowClientId, forwardId, answer);
 
     /// <summary>A window that goes away answers everything it was handed: it never will.</summary>
     public void ForgetWindow(string clientId)
     {
-        foreach (var (_, p) in _pending)
-            if (p.Window == clientId) p.Done.TrySetResult(new Answer(false, null, "window-gone", null));
+        _requests.ForgetWindow(clientId);
         lock (_directoryGate)
         {
             // The last window's list stays (it only ever names an owner); any other leaves with it.

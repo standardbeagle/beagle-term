@@ -241,6 +241,9 @@ internal static class DispatchOrdering
         Add(Unordered,
             "desktop.subscribe", "desktop.focus", "desktop.split", "desktop.directory", "desktop.forward",
             "desktop.forwardResult");
+        // Window calls (WindowCallRpcHandler): a request to the window that waits up to 120s for its
+        // answer and owns no stream of this daemon's; its answer must never queue behind it.
+        Add(Unordered, "window.call", "window.callResult");
         // Process messaging (MessageRpcHandler). A sender's messages stay in the order it sent them, one
         // chain per sender; different senders never wait on each other. A typed delivery writes the target's
         // terminal directly — never through the target's own process chain, which belongs to the client

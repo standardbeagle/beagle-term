@@ -55,6 +55,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return _processOwners.TryGetValue(processId, out var ownerId) && _clients.TryGetValue(ownerId, out client!);
     }
 
+    /// <summary>The id of the connected client holding <paramref name="processId"/>, or null.</summary>
+    internal string? HolderClientIdOf(string processId) =>
+        TryGetOwnerClient(processId, out var owner) ? owner.Id : null;
+
     /// <summary>Test seam: name the client that owns an indexed process.</summary>
     /// <summary>
     /// Sends <paramref name="process"/>'s pending OSC notifications to <paramref name="owner"/> as

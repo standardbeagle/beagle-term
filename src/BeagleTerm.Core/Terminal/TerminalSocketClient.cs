@@ -158,6 +158,13 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         await WriteLineAsync(json, cancellationToken);
     }
 
+    /// <summary>Writes a JSON-RPC error response carrying <c>error.data</c>.</summary>
+    public async Task WriteErrorAsync(object? id, int code, string message, object? data, CancellationToken cancellationToken)
+    {
+        var json = JsonRpcProtocol.SerializeErrorResponse(id, code, message, data);
+        await WriteLineAsync(json, cancellationToken);
+    }
+
     /// <summary>
     /// Writes a JSON-RPC notification to the client.
     /// </summary>

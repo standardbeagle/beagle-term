@@ -8,7 +8,7 @@ namespace BeagleTerm.Terminal;
 /// <summary>
 /// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (beaglectl).
 /// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
-/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send, browser
+/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send, browser, window
 /// </summary>
 public sealed class ControlSocket : IAsyncDisposable
 {
@@ -42,6 +42,14 @@ public sealed class ControlSocket : IAsyncDisposable
     /// reported as a generic internal error.
     /// </summary>
     public Func<JsonElement, CancellationToken, Task<object?>>? BrowserHandler { get; set; }
+
+    /// <summary>
+    /// <c>window</c>: one request to the window's overlays and panels (<c>domain</c>, <c>cmd</c>,
+    /// <c>args</c>, optional <c>processId</c> / <c>timeoutMs</c>) — the control-socket door to the same
+    /// window hub the daemons' <c>window.call</c> reaches, for a CLI on the GUI's own machine. Throw
+    /// <see cref="ControlCommandException"/> with a reason from <see cref="WindowCallContract.Reasons"/>.
+    /// </summary>
+    public Func<JsonElement, CancellationToken, Task<object?>>? WindowHandler { get; set; }
 
     public string SocketPath { get; }
     public string AuthKey { get; }
@@ -233,6 +241,10 @@ public sealed class ControlSocket : IAsyncDisposable
 
             case "browser":
                 await HandleBrowser(client, request, cancellationToken);
+                break;
+
+            case "window":
+                await HandleWindow(client, request, cancellationToken);
                 break;
 
             default:
@@ -499,6 +511,53 @@ public sealed class ControlSocket : IAsyncDisposable
         }
     }
 
+    private async Task HandleWindow(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        if (!WindowCallContract.Domains.Contains(request.GetStringParam("domain") ?? ""))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                WindowCallContract.Reasons["unsupported"], new { reason = "unsupported" }, cancellationToken);
+            return;
+        }
+        if (!WindowCallContract.IsCommandWord(request.GetStringParam("cmd")))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                WindowCallContract.Reasons["invalid"], new { reason = "invalid", detail = "Invalid 'cmd'" }, cancellationToken);
+            return;
+        }
+        if (WindowHandler is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                WindowCallContract.Reasons["no-window"], new { reason = "no-window" }, cancellationToken);
+            return;
+        }
+
+        try
+        {
+            var result = await WindowHandler(request.Params!.Value.Clone(), cancellationToken);
+            await client.WriteResponseAsync(request.Id, result, cancellationToken);
+        }
+        catch (ControlCommandException ex)
+        {
+            var reason = WindowCallContract.ReasonOrFailed(ex.Reason);
+            object data = ex.Detail is null ? new { reason } : new { reason, detail = ex.Detail };
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                WindowCallContract.Reasons[reason], data, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // The client went away; there is nobody to answer.
+        }
+        catch (Exception)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                WindowCallContract.Reasons["failed"], new { reason = "failed" }, cancellationToken);
+        }
+    }
+
     /// <summary>
     /// Serialize an arbitrary value into a JSON-safe representation.
     /// </summary>
@@ -600,4 +659,15 @@ public sealed class ControlStatusResult
 public sealed class ControlCommandException : Exception
 {
     public ControlCommandException(string message) : base(message) { }
+
+    /// <param name="reason">A word from a fixed set the caller can branch on (<see cref="WindowCallContract.Reasons"/>), sent as <c>error.data.reason</c>.</param>
+    /// <param name="detail">An optional scrubbed detail, sent as <c>error.data.detail</c>.</param>
+    public ControlCommandException(string message, string reason, string? detail = null) : base(message)
+    {
+        Reason = reason;
+        Detail = detail;
+    }
+
+    public string? Reason { get; }
+    public string? Detail { get; }
 }

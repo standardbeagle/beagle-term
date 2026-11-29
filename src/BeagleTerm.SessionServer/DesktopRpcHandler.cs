@@ -53,10 +53,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <summary>The live-update stream (tests read its revision).</summary>
     internal DesktopChangeFeed Feed => _feed;
 
+    /// <summary>
+    /// <c>window.*</c>: requests to the window's overlays and panels. It reaches windows through this
+    /// feed's window subscriptions, so it lives beside it and ends with the same client cleanup.
+    /// </summary>
+    internal WindowCallRpcHandler Window { get; }
+
     public DesktopRpcHandler(LayoutService layout)
     {
         _layout = layout;
         _forwarding = new DesktopForwarding(_feed);
+        Window = new WindowCallRpcHandler(_feed);
         Register("desktop.list", HandleList);
         Register("desktop.resolve", HandleResolve);
         Register("desktop.create", Mutate("create", HandleCreate));
@@ -82,11 +89,12 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.forwardResult", HandleForwardResult);
     }
 
-    /// <summary>A disconnecting client's subscription, and any forward it was asked to perform, end with it.</summary>
+    /// <summary>A disconnecting client's subscription, and any forward or window call it was asked to perform, end with it.</summary>
     public void CleanupClient(string clientId)
     {
         _feed.Unsubscribe(clientId);
         _forwarding.ForgetWindow(clientId);
+        Window.CleanupClient(clientId);
     }
 
     // -- Plumbing -------------------------------------------------------------

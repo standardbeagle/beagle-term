@@ -309,7 +309,7 @@ internal sealed partial class DesktopRpcHandler
             return;
         }
         var settled = _forwarding.Complete(client.Id, forwardId,
-            new DesktopForwarding.Answer(ok, result?.Clone(), reason, owner));
+            new WindowRequests.Answer(ok, result?.Clone(), reason, owner));
         if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { settled }, ct);
     }
 }

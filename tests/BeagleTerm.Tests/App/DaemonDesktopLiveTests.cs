@@ -302,4 +302,110 @@ public sealed class DaemonDesktopLiveTests
         Assert.Equal(0, local.Subscribers);
         Assert.Equal(0, remote.Subscribers);
     }
+
+    // -- window.call ------------------------------------------------------------------------------
+
+    private sealed class PageTransport : BeagleTerm.App.IMessageTransport
+    {
+        private readonly object _gate = new();
+        private readonly List<JsonElement> _sent = [];
+#pragma warning disable CS0067
+        public event Action<string>? MessageReceived;
+#pragma warning restore CS0067
+        public void Send(string message) { lock (_gate) _sent.Add(J(message)); }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+        public List<JsonElement> Sent { get { lock (_gate) return [.. _sent]; } }
+        public JsonElement? Find(string type) =>
+            Sent.Where(m => m.GetProperty("type").GetString() == type).Select(m => (JsonElement?)m.GetProperty("payload")).FirstOrDefault();
+    }
+
+    private static (DaemonDesktopBackend Backend, FakeDaemon Remote, PageTransport Page, BeagleTerm.App.WindowHub Hub) MakeWithWindow()
+    {
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote");
+        var page = new PageTransport();
+        var hub = new BeagleTerm.App.WindowHub(new MessageSender(page, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var backend = new DaemonDesktopBackend(
+            (host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (_, _) => { }, windows: hub);
+        return (backend, remote, page, hub);
+    }
+
+    [Fact]
+    public async Task ADaemonsWindowCall_ReachesThePage_WithItsHost_AndIsAnsweredOnTheSameBridge()
+    {
+        var (backend, remote, page, hub) = MakeWithWindow();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("window.callRequested", """{"callId":"c1","domain":"editor","cmd":"open","args":{"path":"/srv/app/main.go"},"callerProcessId":"proc-7","timeoutMs":30000}""");
+        await Until(() => page.Find("window:call") is not null);
+        var cmd = page.Find("window:call")!.Value;
+        Assert.Equal("workspace://me@buildhost2:22", cmd.GetProperty("host").GetString());
+        Assert.Equal("editor", cmd.GetProperty("domain").GetString());
+        Assert.Equal("open", cmd.GetProperty("cmd").GetString());
+        Assert.Equal("proc-7", cmd.GetProperty("callerProcessId").GetString());
+        Assert.Equal("/srv/app/main.go", cmd.GetProperty("args").GetProperty("path").GetString());
+        Assert.Null(page.Find("window:command")); // the older, unrelated message is left alone
+
+        hub.Complete(J($$$"""{"correlationId":"{{{cmd.GetProperty("correlationId").GetString()}}}","ok":true,"result":{"id":"ed-1"}}"""));
+        await Until(() => remote.Calls.Any(c => c.Method == "window.callResult"));
+        var answer = remote.Calls.Single(c => c.Method == "window.callResult").Args;
+        Assert.Equal("c1", answer.GetProperty("callId").GetString());
+        Assert.True(answer.GetProperty("ok").GetBoolean());
+        Assert.Equal("ed-1", answer.GetProperty("result").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task APagesRefusal_GoesBackAsAFixedReason_NeverItsOwnWords()
+    {
+        var (backend, remote, page, hub) = MakeWithWindow();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("window.callRequested", """{"callId":"c1","domain":"editor","cmd":"close","args":{"id":"ed-1"},"callerProcessId":null}""");
+        remote.Raise("window.callRequested", """{"callId":"c2","domain":"editor","cmd":"close","args":{"id":"ed-2"},"callerProcessId":null}""");
+        await Until(() => page.Sent.Count(m => m.GetProperty("type").GetString() == "window:call") == 2);
+        var calls = page.Sent.Where(m => m.GetProperty("type").GetString() == "window:call").Select(m => m.GetProperty("payload")).ToList();
+        string IdFor(string editor) => calls.Single(c => c.GetProperty("args").GetProperty("id").GetString() == editor).GetProperty("correlationId").GetString()!;
+
+        hub.Complete(J($$"""{"correlationId":"{{IdFor("ed-1")}}","ok":false,"reason":"dirty","detail":"/home/me/secret.txt"}"""));
+        hub.Complete(J($$"""{"correlationId":"{{IdFor("ed-2")}}","ok":false,"reason":"exploded at C:/Users/me","detail":"stack"}"""));
+        await Until(() => remote.Calls.Count(c => c.Method == "window.callResult") == 2);
+        var answers = remote.Calls.Where(c => c.Method == "window.callResult").ToDictionary(c => c.Args.GetProperty("callId").GetString()!, c => c.Args);
+
+        Assert.Equal("dirty", answers["c1"].GetProperty("reason").GetString());
+        Assert.Equal("failed", answers["c2"].GetProperty("reason").GetString());
+        Assert.DoesNotContain("secret", answers["c1"].GetRawText());
+        Assert.DoesNotContain("Users", answers["c2"].GetRawText());
+        Assert.DoesNotContain("stack", answers["c2"].GetRawText());
+    }
+
+    [Fact]
+    public async Task ABrowserWindowCall_TakesTheBrowserPanelPath()
+    {
+        var (backend, remote, page, hub) = MakeWithWindow();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("window.callRequested", """{"callId":"b1","domain":"browser","cmd":"click","args":{"panelId":"p1","selector":"#go"},"callerProcessId":null}""");
+        await Until(() => page.Find("browser:command") is not null);
+        var cmd = page.Find("browser:command")!.Value;
+        Assert.Equal("click", cmd.GetProperty("cmd").GetString());
+        Assert.Equal("p1", cmd.GetProperty("panelId").GetString());
+        Assert.Equal("#go", cmd.GetProperty("args").GetProperty("selector").GetString());
+
+        hub.Complete(J($$$"""{"correlationId":"{{{cmd.GetProperty("correlationId").GetString()}}}","ok":true,"result":{"clicked":true}}"""));
+        await Until(() => remote.Calls.Any(c => c.Method == "window.callResult"));
+        var answer = remote.Calls.Single(c => c.Method == "window.callResult").Args;
+        Assert.True(answer.GetProperty("result").GetProperty("clicked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AWindowCall_WithNoPage_IsAnsweredNoWindow()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        remote.Raise("window.callRequested", """{"callId":"c9","domain":"viewer","cmd":"list","args":null,"callerProcessId":null}""");
+        await Until(() => remote.Calls.Any(c => c.Method == "window.callResult"));
+        Assert.Equal("no-window", remote.Calls.Single(c => c.Method == "window.callResult").Args.GetProperty("reason").GetString());
+    }
 }

@@ -165,12 +165,17 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// Sends a message to the frontend (<c>desktop:changed</c>, <c>desktop:focusRequested</c>,
     /// <c>desktop:splitRequested</c>). Null: no live updates — each bridge is then never subscribed.
     /// </param>
+    /// <param name="windows">
+    /// Performs a daemon's <c>window.call</c> in the page (<c>window.callRequested</c> →
+    /// <c>window:call</c>). Null: such requests are answered <c>no-window</c>.
+    /// </param>
     public DaemonDesktopBackend(Func<string?, CancellationToken, Task<ISessionBridge>> acquire, TimeSpan? listBudget = null,
-        Action<string, object>? notify = null)
+        Action<string, object>? notify = null, WindowHub? windows = null)
     {
         _acquire = acquire;
         _listBudget = listBudget ?? TimeSpan.FromSeconds(8);
         _notify = notify;
+        _windows = windows;
     }
 
     /// <summary>
