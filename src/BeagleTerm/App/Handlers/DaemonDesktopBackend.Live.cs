@@ -362,6 +362,23 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         }
     }
 
+    /// <summary>
+    /// A typed desktop reference resolved by <see cref="DesktopReference"/> over every desktop this
+    /// window reaches, for <see cref="WindowHub.ResolveDesktop"/>: one id, or <c>not-found</c> /
+    /// <c>ambiguous</c>.
+    /// </summary>
+    internal async Task<(string? Id, string? Reason)> ResolveDesktopRefAsync(string desktopRef, CancellationToken ct)
+    {
+        var all = await ReachableDesktopsAsync().ConfigureAwait(false);
+        var (m, hits) = DesktopReference.Resolve(all, desktopRef, x => x.Row.Id, x => x.Row.Name);
+        return m switch
+        {
+            DesktopReferenceMatch.One => (hits[0].Row.Id, null),
+            DesktopReferenceMatch.Many => (null, "ambiguous"),
+            _ => (null, "not-found"),
+        };
+    }
+
     private static string? Str(JsonElement p, string name) =>
         p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 

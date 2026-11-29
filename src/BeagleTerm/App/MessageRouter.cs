@@ -204,6 +204,8 @@ public sealed class MessageRouter : IDisposable
         // control socket's browser / window methods use.
         windows: _browserHub.Windows);
         _desktopBackend = desktopBackend;
+        // window.call's typed desktop reference is resolved by the one rule, over every host.
+        _browserHub.Windows.ResolveDesktop = desktopBackend.ResolveDesktopRefAsync;
         // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
         _smHandler.FindDesktop = desktopBackend.FindDesktopAsync;
         _terminalHandler = new TerminalExecutionHandler(

@@ -123,12 +123,11 @@ describe('target resolution', () => {
     expect(locateProcess(deps, 'zzz')).toBeUndefined();
   });
 
-  it('picks the desktop: resolved id, exact id, unique name; else the caller, else the active one', () => {
+  it('picks the desktop: resolved id, exact id (names are resolved by the backend); else the caller, else the active one', () => {
     const { deps } = setup();
     expect(targetDesktop(deps, { desktopId: 'd2' }, ctx()).id).toBe('d2');
-    expect(targetDesktop(deps, { desktop: 'Remote' }, ctx()).id).toBe('d2');
-    expect(targetDesktop(deps, { desktop: 'remote' }, ctx()).id).toBe('d2');
-    expect(() => targetDesktop(deps, { desktop: 'MAIN' }, ctx())).toThrow(expect.objectContaining({ reason: 'ambiguous' }));
+    expect(targetDesktop(deps, { desktop: 'd2' }, ctx()).id).toBe('d2');
+    expect(() => targetDesktop(deps, { desktop: 'Remote' }, ctx())).toThrow(expect.objectContaining({ reason: 'not-found' }));
     expect(() => targetDesktop(deps, { desktop: 'nope' }, ctx())).toThrow(expect.objectContaining({ reason: 'not-found' }));
     expect(targetDesktop(deps, {}, ctx({ callerProcessId: 'proc-s' })).id).toBe('d2');
     expect(targetDesktop(deps, {}, ctx()).id).toBe('d1');

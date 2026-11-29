@@ -135,17 +135,17 @@ export function locateProcess(deps: WindowCommandDeps, id: string | null | undef
   return undefined;
 }
 
-/** A typed desktop reference: the backend's resolved id, else an exact id, else a unique name. */
+/**
+ * The desktop a call names. The GUI backend resolves a typed reference by the one rule
+ * (`DesktopReference`, over every host) and sends `desktopId`; this does not re-implement it. A bare
+ * `desktop` reaching here (no resolver ran) is honoured only as an exact id.
+ */
 function namedDesktop(deps: WindowCommandDeps, args: Record<string, unknown>): Desktop | undefined {
   const ref = str(args.desktopId) ?? str(args.desktop);
   if (!ref) return undefined;
-  const desktops = deps.desktops();
-  const exact = desktops.find((d) => d.id === ref);
-  if (exact) return exact;
-  const named = desktops.filter((d) => d.name.toLowerCase() === ref.toLowerCase());
-  if (named.length > 1) throw new WindowCommandError('ambiguous', `more than one desktop is named ${short(ref)}`);
-  if (named.length === 0) throw new WindowCommandError('not-found', `no desktop ${short(ref)}`);
-  return named[0];
+  const exact = deps.desktops().find((d) => d.id === ref);
+  if (!exact) throw new WindowCommandError('not-found', `no desktop ${short(ref)}`);
+  return exact;
 }
 
 /** `args.desktop`, else the desktop holding the caller, else the active desktop. */

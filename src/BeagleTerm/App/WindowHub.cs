@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Terminal;
 
@@ -39,6 +40,14 @@ internal sealed class WindowHub : IDisposable
     private volatile bool _disposed;
 
     public WindowHub(MessageSender sender) => _sender = sender;
+
+    /// <summary>
+    /// Resolves a typed desktop reference (<c>args.desktop</c>) to one desktop id, or says why not
+    /// (<c>not-found</c> / <c>ambiguous</c>), by the one rule over every host this window reaches
+    /// (<see cref="DaemonDesktopBackend.ResolveDesktopRefAsync"/>). Set by the router; null in tests,
+    /// where the reference is passed through as typed.
+    /// </summary>
+    public Func<string, CancellationToken, Task<(string? Id, string? Reason)>>? ResolveDesktop { get; set; }
 
     /// <summary>Calls waiting on the page (tests and diagnostics).</summary>
     public int PendingCount => _pending.Count;
@@ -105,6 +114,20 @@ internal sealed class WindowHub : IDisposable
                 // The page's own message, scrubbed to a detail; never a message of its own.
                 var error = page.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
                 return new Answer(false, null, "failed", WindowCallContract.ScrubDetail("failed", error));
+            }
+
+            // A typed desktop reference is resolved HERE, once, for every entry point (a daemon's
+            // window.call and the control socket's window method): the page acts on desktopId and
+            // never re-implements the rule over its own tabs.
+            if (ResolveDesktop is { } resolve && args is { ValueKind: JsonValueKind.Object } typed
+                && typed.TryGetProperty("desktop", out var dr) && dr.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(dr.GetString()) && !typed.TryGetProperty("desktopId", out _))
+            {
+                var (id, why) = await resolve(dr.GetString()!, ct).ConfigureAwait(false);
+                if (id is null) return new Answer(false, null, WindowCallContract.ReasonOrFailed(why ?? "not-found"), null);
+                var obj = JsonNode.Parse(typed.GetRawText())!.AsObject();
+                obj["desktopId"] = id;
+                args = JsonSerializer.SerializeToElement(obj);
             }
 
             var answer = await RoundTripAsync("window:call", correlationId => new

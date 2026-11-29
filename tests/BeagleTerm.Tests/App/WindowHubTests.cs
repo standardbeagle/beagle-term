@@ -72,6 +72,32 @@ public sealed class WindowHubTests : IDisposable
     }
 
     [Fact]
+    public async Task ATypedDesktopReference_IsResolvedOnce_AndThePageGetsItsId()
+    {
+        var asked = new List<string>();
+        _hub.ResolveDesktop = (r, _) =>
+        {
+            asked.Add(r);
+            return Task.FromResult<(string?, string?)>(r == "work" ? ("desk-9", null) : (null, r == "dup" ? "ambiguous" : "not-found"));
+        };
+
+        var call = _hub.CallAsync("editor", "open", J("""{"path":"/x","desktop":"work"}"""), null, null, Bound, CancellationToken.None);
+        var sent = await NextAsync("window:call");
+        Assert.Equal("desk-9", sent.GetProperty("args").GetProperty("desktopId").GetString());
+        Assert.Equal("work", sent.GetProperty("args").GetProperty("desktop").GetString());
+        _hub.Complete(J($$$"""{"correlationId":"{{{sent.GetProperty("correlationId").GetString()}}}","ok":true,"result":{}}"""));
+        Assert.True((await call.WaitAsync(Bound)).Ok);
+
+        // Ambiguous and unknown references never reach the page.
+        var many = await _hub.CallAsync("editor", "open", J("""{"path":"/x","desktop":"dup"}"""), null, null, Bound, CancellationToken.None);
+        Assert.Equal("ambiguous", many.Reason);
+        var none = await _hub.CallAsync("viewer", "list", J("""{"desktop":"gone"}"""), null, null, Bound, CancellationToken.None);
+        Assert.Equal("not-found", none.Reason);
+        Assert.Single(_page.Sent, m => m.GetProperty("type").GetString() == "window:call");
+        Assert.Equal(["work", "dup", "gone"], asked);
+    }
+
+    [Fact]
     public async Task TheControlSocketsWindowMethod_FailsWithTheReason_NotThePagesText()
     {
         var call = ControlSocketHandler.CallWindowAsync(_hub,
