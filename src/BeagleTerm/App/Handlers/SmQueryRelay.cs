@@ -13,12 +13,19 @@ internal sealed class SmQueryRelay : IMessageHandler
     private readonly MessageSender _sender;
     private readonly SessionTransportRegistry _registry;
     private readonly BridgeRequestPipeline _pipeline;
+    private readonly Func<JsonElement, Task<List<string>?>> _nameEnding;
 
-    public SmQueryRelay(MessageSender sender, SessionTransportRegistry registry, BridgeRequestPipeline pipeline)
+    /// <param name="nameEnding">
+    /// What a request's <c>ending</c> facts name (SmHandler's DesktopStopNames path, the one rule
+    /// <c>sm:disconnect</c> and the daemon's shutdown use); null when the request carries none.
+    /// </param>
+    public SmQueryRelay(MessageSender sender, SessionTransportRegistry registry, BridgeRequestPipeline pipeline,
+        Func<JsonElement, Task<List<string>?>> nameEnding)
     {
         _sender = sender;
         _registry = registry;
         _pipeline = pipeline;
+        _nameEnding = nameEnding;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -103,9 +110,11 @@ internal sealed class SmQueryRelay : IMessageHandler
         var scope = MethodScope("sm:clear-history", ids, sessionManagerId);
 
         // The daemon clears a timeline only for a caller that names its shell (the stop rule's
-        // `processIds`); the page sends what it shows, this relays it sanitized, the daemon decides.
+        // `processIds`). The page says only WHICH process asks (`ending`); what that names is read
+        // from the layout record by DesktopStopNames, and the daemon decides. Naming nothing is the
+        // safe side: the daemon refuses a clear that does not name the shell.
         var rpcParams = SessionParams(sessionManagerId);
-        if (SmHandler.NamedProcessIds(payload) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
         var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearHistory", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)

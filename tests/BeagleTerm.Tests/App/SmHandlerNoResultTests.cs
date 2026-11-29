@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -280,6 +281,51 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal(42, payload.GetProperty("throughSeq").GetInt64());
         Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    /// <summary>
+    /// The page says only WHICH process asks for the clear (<c>ending</c>); the backend names what
+    /// that owns from the layout record by the stop rule's DesktopStopNames, and the daemon decides.
+    /// A PowerShell tab names its own shell, so the daemon may clear the shell's timeline.
+    /// </summary>
+    [Fact]
+    public async Task ClearHistory_NamesWhatTheEndingOwns_FromTheLayoutRecord()
+    {
+        _handler.FindDesktop = id => Task.FromResult<DesktopSnapshot?>(id == "d1"
+            ? new DesktopSnapshot("d1", "D", 0, true, null, DateTime.UtcNow,
+                [new ProcessSnapshot("tab", "tab", "powershell", null, null, "local", null, null, "running", true, 0)])
+            : null);
+        _bridge.NextResult = """{ "throughSeq": 3 }""";
+
+        await Dispatch("sm:clear-history",
+            """{ "sessionManagerId": "sm-1", "correlationId": "c1", "ending": { "desktopId": "d1", "processId": "tab", "type": "powershell" } }""");
+
+        var sent = Assert.Single(_bridge.SentParams);
+        var named = sent.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Contains("tab", named);
+    }
+
+    /// <summary>
+    /// A tile riding another tab's manager (a tmux pane, a PTY tile with no shell of its own) names
+    /// no shell, so the clear goes out naming nothing and the daemon refuses it — the shared
+    /// timeline is not one pane's to wipe. And a request with no ending names nothing either.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1" }""")]
+    [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1", "ending": { "desktopId": "nowhere", "processId": "pane", "type": "pty", "sessionKey": "leader" } }""")]
+    public async Task ClearHistory_ForACallerThatOwnsNoShell_NamesNoShell(string payloadJson)
+    {
+        _handler.FindDesktop = _ => Task.FromResult<DesktopSnapshot?>(null);
+        _bridge.NextResult = """{ "throughSeq": 3 }""";
+
+        await Dispatch("sm:clear-history", payloadJson);
+
+        var sent = Assert.Single(_bridge.SentParams);
+        var named = sent.TryGetProperty("processIds", out var ids)
+            ? ids.EnumerateArray().Select(e => e.GetString()).ToArray()
+            : [];
+        Assert.DoesNotContain("leader", named);
+        Assert.DoesNotContain("sm-1", named);
     }
 
     /// <summary>A reply that does not name the cut is not a success the caller can act on.</summary>
@@ -607,6 +653,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <summary>Every method sent, in order, so a test can see a retry happened.</summary>
         public List<string> Sent { get; } = [];
 
+        /// <summary>The params of every request, serialized, in the order sent.</summary>
+        public List<JsonElement> SentParams { get; } = [];
+
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
@@ -615,6 +664,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
             CancellationToken ct = default)
         {
             Sent.Add(method);
+            SentParams.Add(JsonSerializer.SerializeToElement(@params));
             if (DeadForNextRequests > 0)
             {
                 DeadForNextRequests--;

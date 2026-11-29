@@ -24,7 +24,7 @@ import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/typ
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
-import { appendExecution, backgroundExecution, endExecution, endedExecution, namedForEnd, type EndReason } from './desktop-shared';
+import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
@@ -223,14 +223,14 @@ export function createExecutionActions(ctx: DesktopContext) {
    */
   function clearTranscript(processId: string) {
     removeExecutions(processId, () => false);
-    const proc = ctx.getDesktops()
-      .flatMap((d) => d.processes)
-      .find((p) => p.id === processId);
+    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
+    const proc = desktop?.processes.find((p) => p.id === processId);
     const sessionManagerId = proc?.sessionManagerId;
     if (!proc || !sessionManagerId) return;
     // The timeline is the SHELL's; the daemon clears it only for a caller that names the shell as
-    // its own (the stop rule's facts). A tile riding another tab's manager does not, and is refused.
-    void tryRequest('sm:clear-history', { sessionManagerId, processIds: namedForEnd(proc) }).then((outcome) => {
+    // its own. The page sends only which process asks (`ending` facts); the backend names what that
+    // owns by the stop rule's DesktopStopNames, and a tile riding another tab's manager is refused.
+    void tryRequest('sm:clear-history', { sessionManagerId, ending: endingOf(desktop?.id, proc) }).then((outcome) => {
       if (!outcome.ok) {
         console.warn(`[execution-actions] sm:clear-history failed for ${processId}: ${outcome.error.message}`);
       }

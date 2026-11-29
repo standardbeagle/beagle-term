@@ -41,7 +41,7 @@ public sealed class RestoreVerdictTests
             """);
         var pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(new Manager(bridge), null, registry), (_, _) => { }, "test");
-        var relay = new SmQueryRelay(sender, registry, pipeline);
+        var relay = new SmQueryRelay(sender, registry, pipeline, _ => Task.FromResult<List<string>?>(null));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         relay.Register((t, h) => routes[t] = h);
 
@@ -88,7 +88,7 @@ public sealed class RestoreVerdictTests
         var pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(new Manager(new AnsweringBridge("""{ "processes": [] }""")), null, registry),
             (_, _) => { }, "test");
-        var relay = new SmQueryRelay(sender, registry, pipeline);
+        var relay = new SmQueryRelay(sender, registry, pipeline, _ => Task.FromResult<List<string>?>(null));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         relay.Register((t, h) => routes[t] = h);
 

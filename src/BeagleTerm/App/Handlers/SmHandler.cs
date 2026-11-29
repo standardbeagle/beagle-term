@@ -96,7 +96,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _pipeline = new BridgeRequestPipeline(routes, wire, nameof(SmHandler));
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
         _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
-        _queries = new SmQueryRelay(sender, _registry, _pipeline);
+        _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync);
     }
 
     /// <summary>
@@ -553,6 +553,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                 row?.SessionKey ?? e.SessionKey, row?.DaemonProcessId ?? e.DaemonProcessId, desktop?.Attachments))
             .Distinct(StringComparer.Ordinal)
             .Take(MaxNamedProcessIds).ToList();
+    }
+
+    /// <summary>What a request's <c>ending</c> names, or null when it carries no (valid) ending.</summary>
+    private async Task<List<string>?> NameEndingAsync(JsonElement payload)
+    {
+        if (ReadEnding(payload) is not { } ending) return null;
+        var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
+        return NamedForEnding(ending, desktop);
     }
 
     private async Task<DesktopSnapshot?> FindEndingDesktopAsync(string? desktopId)

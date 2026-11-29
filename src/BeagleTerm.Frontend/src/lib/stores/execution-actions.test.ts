@@ -1612,14 +1612,14 @@ describe('clearing a transcript clears the daemon history of that process', () =
     unsubs.forEach((u) => u());
   });
 
-  it('names what the clearing tab owns (its shell), so the daemon can refuse a clear of a shared timeline', () => {
+  it('sends only which process asks (facts), never a naming of its own — the backend names, the daemon decides', () => {
     const { actions, unsubs } = setup();
 
     actions.clear();
 
-    // A PowerShell tab owns its shell: it is named by the tab's id (its session key).
-    const sent = clearRequests()[0] as unknown as { processIds?: string[] };
-    expect(sent.processIds).toEqual(['p-front']);
+    const sent = clearRequests()[0] as unknown as { processIds?: string[]; ending?: { processId: string; type?: string } };
+    expect(sent.processIds).toBeUndefined();
+    expect(sent.ending?.processId).toBe('p-front');
     unsubs.forEach((u) => u());
   });
 
