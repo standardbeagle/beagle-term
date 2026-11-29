@@ -111,7 +111,9 @@ public sealed class ProcessService
                 if (tree)
                     StopChildProcesses(pid, graceful, timeoutSeconds, ct);
 
-                return StopSingleProcess(proc, graceful, timeoutSeconds);
+                // The root's force kill takes its whole tree when one was asked for: where the
+                // children cannot be walked (no /proc), that is the only part of the tree reached.
+                return StopSingleProcess(proc, graceful, timeoutSeconds, killTree: tree);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -707,7 +709,7 @@ public sealed class ProcessService
         return descending ? ordered.Reverse() : ordered;
     }
 
-    private static bool StopSingleProcess(SysProcess proc, bool graceful, int timeoutSeconds)
+    private static bool StopSingleProcess(SysProcess proc, bool graceful, int timeoutSeconds, bool killTree = false)
     {
         try
         {
@@ -716,16 +718,15 @@ public sealed class ProcessService
 
             if (graceful)
             {
-                proc.CloseMainWindow();
+                // The graceful request is the platform's own: a window close on Windows, SIGTERM
+                // on Unix. CloseMainWindow alone was used everywhere, and on Unix (no main window)
+                // it does nothing, so every "graceful" stop waited out its timeout and SIGKILLed.
+                RequestExit(proc);
                 if (proc.WaitForExit(timeoutSeconds * 1000))
                     return true;
-
-                // Graceful failed, force kill
-                proc.Kill();
-                return proc.WaitForExit(3000);
             }
 
-            proc.Kill();
+            proc.Kill(entireProcessTree: killTree);
             return proc.WaitForExit(3000);
         }
         catch (InvalidOperationException)
@@ -738,11 +739,20 @@ public sealed class ProcessService
         }
     }
 
+    private static void RequestExit(SysProcess proc)
+    {
+        if (OperatingSystem.IsWindows())
+            proc.CloseMainWindow();
+        else
+            BeagleTerm.Utilities.UnixSignal.Send(proc.Id, BeagleTerm.Utilities.UnixSignal.SIGTERM);
+    }
+
     private static void StopChildProcesses(int parentPid, bool graceful, int timeoutSeconds, CancellationToken ct)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
-            // On non-Linux, use Kill(entireProcessTree: true) via the parent
+            // No /proc to walk: the root's own force kill takes the tree (killTree), and a
+            // graceful stop reaches the root alone.
             return;
         }
 

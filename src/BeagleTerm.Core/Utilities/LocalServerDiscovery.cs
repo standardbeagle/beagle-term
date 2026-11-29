@@ -116,10 +116,18 @@ public static class LocalServerDiscovery
     public static bool StopRunning(string reason = "stop requested", Action<string>? log = null)
     {
         var endpoint = ReadLive();
-        Clear();
-        if (endpoint is null) return false;
+        if (endpoint is null)
+        {
+            Clear();
+            return false;
+        }
 
-        return Stop(endpoint, reason, log).Stopped;
+        // Clear only once the daemon is gone. Clearing first (as this did) left a daemon that
+        // refused the stop — another user's pid, a kill denied — running with no discovery entry,
+        // so the next launch started a second daemon beside it instead of finding this one.
+        var stopped = Stop(endpoint, reason, log).Stopped;
+        if (stopped) Clear();
+        return stopped;
     }
 
     /// <summary>A live local daemon found in some runtime namespace.</summary>

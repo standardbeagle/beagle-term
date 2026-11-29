@@ -167,7 +167,7 @@ internal static class BashAliasExpansion
     internal static string Quote(string s)
         => s.Length > 0 && s.All(IsInert)
             ? s
-            : "'" + s.Replace("'", "'\\''") + "'";
+            : BeagleTerm.Pty.Transport.PosixShell.Quote(s);
 
     /// <summary>A character bash gives no meaning to in an unquoted word (ASCII only: a letter in another script is left quoted).</summary>
     internal static bool IsInert(char c) => char.IsAsciiLetterOrDigit(c) || "-_./=:@%+,".Contains(c);

@@ -176,8 +176,7 @@ internal static class SessionEnvironmentTickets
         return file;
     }
 
-    // POSIX single-quoting: everything literal, a ' closes, escapes, and reopens.
-    private static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
+    private static string Quote(string value) => BeagleTerm.Pty.Transport.PosixShell.Quote(value);
 
     /// <summary>Whether <paramref name="path"/> is a ticket this type issued.</summary>
     internal static bool IsTicketPath(string path) =>

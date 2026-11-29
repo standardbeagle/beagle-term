@@ -91,10 +91,10 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task Status_ParsesPorcelainOutputOnTheServer()
     {
-        const string output = "# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n? new.txt\n";
+        const string output = "# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0? new.txt\0";
         var handler = new GitRpcHandler(new GitService((_, args, cwd, _) =>
         {
-        Assert.Equal(["status", "--porcelain=v2", "--branch"], args);
+            Assert.Equal(["status", "--porcelain=v2", "--branch", "-z"], args);
             Assert.Equal("/repo", cwd);
             return Task.FromResult((output, "", 0));
         }));

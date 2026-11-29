@@ -172,6 +172,8 @@ public record GitCommitInfo
 public record GitCommitFileStat
 {
     public required string Path { get; init; }
+    /// <summary>The path before a rename or copy; null otherwise.</summary>
+    public string? OldPath { get; init; }
     public int Insertions { get; init; }
     public int Deletions { get; init; }
     public bool IsBinary { get; init; }

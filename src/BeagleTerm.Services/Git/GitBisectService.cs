@@ -27,8 +27,7 @@ public sealed class GitBisectService : GitServiceBase
     public async Task<GitCommandResult> BisectGood(
         string dir, string? rev = null, CancellationToken ct = default)
     {
-        IReadOnlyList<string> args = !string.IsNullOrEmpty(rev) ? ["bisect", "good", "--", rev] : ["bisect", "good"];
-        return await RunGitAsync(args, dir, ct).ConfigureAwait(false);
+        return await RunGitAsync(MarkArgs("good", rev), dir, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -37,8 +36,7 @@ public sealed class GitBisectService : GitServiceBase
     public async Task<GitCommandResult> BisectBad(
         string dir, string? rev = null, CancellationToken ct = default)
     {
-        IReadOnlyList<string> args = !string.IsNullOrEmpty(rev) ? ["bisect", "bad", "--", rev] : ["bisect", "bad"];
-        return await RunGitAsync(args, dir, ct).ConfigureAwait(false);
+        return await RunGitAsync(MarkArgs("bad", rev), dir, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -47,8 +45,20 @@ public sealed class GitBisectService : GitServiceBase
     public async Task<GitCommandResult> BisectSkip(
         string dir, string? rev = null, CancellationToken ct = default)
     {
-        IReadOnlyList<string> args = !string.IsNullOrEmpty(rev) ? ["bisect", "skip", "--", rev] : ["bisect", "skip"];
-        return await RunGitAsync(args, dir, ct).ConfigureAwait(false);
+        return await RunGitAsync(MarkArgs("skip", rev), dir, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>git bisect good|bad|skip [&lt;rev&gt;]</c>. The revision is guarded as a non-option instead
+    /// of behind <c>--</c>: bisect's terms take revisions only, git does not accept <c>--</c> there,
+    /// and it rejected the mark as a bad revision named "--" — every mark of a named revision
+    /// failed.
+    /// </summary>
+    private static IReadOnlyList<string> MarkArgs(string term, string? rev)
+    {
+        if (string.IsNullOrEmpty(rev)) return ["bisect", term];
+        RequireNonOption(rev, nameof(rev));
+        return ["bisect", term, rev];
     }
 
     /// <summary>

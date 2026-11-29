@@ -295,6 +295,24 @@ public class SessionStoreTests : IDisposable
         Assert.NotEqual(history[0].Id, history[1].Id);
     }
 
+    /// <summary>
+    /// The production writer appended a row per connect forever. It now keeps the most recent
+    /// <see cref="SessionStore.MaxConnectionHistoryEntries"/> rows, oldest evicted first.
+    /// </summary>
+    [Fact]
+    public void AddHistoryEntry_IsBounded_KeepingTheNewest()
+    {
+        var cap = SessionStore.MaxConnectionHistoryEntries;
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < cap + 3; i++)
+            _store.AddHistoryEntry(MakeHistoryEntry("ssh") with { UsedAt = t0.AddMinutes(i), Command = $"c{i}" });
+
+        var history = _store.GetRecentHistory(limit: cap + 10);
+        Assert.Equal(cap, history.Count);
+        Assert.Equal($"c{cap + 2}", history[0].Command);
+        Assert.DoesNotContain(history, h => h.Command is "c0" or "c1" or "c2");
+    }
+
     [Fact]
     public void GetRecentHistory_OrderedByUsedAtDescending()
     {
