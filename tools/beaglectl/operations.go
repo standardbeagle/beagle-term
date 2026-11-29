@@ -68,22 +68,7 @@ func cmdOp(args []string) {
 
 		result, err := client.Call(method, params)
 		if err != nil {
-			var rpcErr *RPCError
-			if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
-				fmt.Fprintf(os.Stderr, "beaglectl: %s\n", rpcErr.Message)
-				os.Exit(exitNotFound)
-			}
-			if heldByUser(err) {
-				fatal(userHeldText(err, force))
-			}
-			if holder := holderOf(err); holder != "" {
-				// The daemon refuses to let one client stop work another is attached to, unless the
-				// caller names that holder. Say who it is so the override is a decision, not a guess.
-				fmt.Fprintf(os.Stderr, "beaglectl: %v\nbeaglectl: held by client %s; to stop it anyway: beaglectl op %s %s --force %s\n",
-					err, holder, sub, remaining[0], holder)
-				os.Exit(1)
-			}
-			fatal(err.Error())
+			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}
 		outputJSON(json.RawMessage(result), pretty)
 		os.Exit(opExitStatus(sub, result))
@@ -118,33 +103,48 @@ func opExitStatus(sub string, result json.RawMessage) int {
 }
 
 // takeOpFlags pulls --timeout <seconds> and --force <clientId> out of args. timeoutSec is -1 when absent.
+// takeOpFlags removes --timeout and --force. A flag missing its value is an error: it used to fall
+// through into remaining, so `op wait --timeout` sent "--timeout" as the operation id and reported a
+// misleading not-found (exit 125).
 func takeOpFlags(args []string) (timeoutSec float64, force string, remaining []string) {
+	timeoutSec, force, remaining, err := parseOpFlags(args)
+	if err != nil {
+		fatal(err.Error())
+	}
+	return timeoutSec, force, remaining
+}
+
+func parseOpFlags(args []string) (timeoutSec float64, force string, remaining []string, err error) {
 	timeoutSec = -1
 	for i := 0; i < len(args); i++ {
 		switch {
-		case args[i] == "--timeout" && i+1 < len(args):
-			i++
-			if v, err := strconv.ParseFloat(args[i], 64); err == nil && v >= 0 {
-				timeoutSec = v
-			} else {
-				fatal(fmt.Sprintf("invalid --timeout %q", args[i]))
+		case args[i] == "--timeout" || args[i] == "--force":
+			if i+1 >= len(args) {
+				return 0, "", nil, fmt.Errorf("%s needs a value", args[i])
 			}
-		case strings.HasPrefix(args[i], "--timeout="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(args[i], "--timeout="), 64)
-			if err != nil || v < 0 {
-				fatal(fmt.Sprintf("invalid %s", args[i]))
+			i++
+			if args[i-1] == "--force" {
+				force = args[i]
+				continue
+			}
+			v, perr := strconv.ParseFloat(args[i], 64)
+			if perr != nil || v < 0 {
+				return 0, "", nil, fmt.Errorf("invalid --timeout %q", args[i])
 			}
 			timeoutSec = v
-		case args[i] == "--force" && i+1 < len(args):
-			i++
-			force = args[i]
+		case strings.HasPrefix(args[i], "--timeout="):
+			v, perr := strconv.ParseFloat(strings.TrimPrefix(args[i], "--timeout="), 64)
+			if perr != nil || v < 0 {
+				return 0, "", nil, fmt.Errorf("invalid %s", args[i])
+			}
+			timeoutSec = v
 		case args[i] == "--running":
 			// handled by the caller via hasFlag
 		default:
 			remaining = append(remaining, args[i])
 		}
 	}
-	return
+	return timeoutSec, force, remaining, nil
 }
 
 func hasFlag(args []string, flag string) bool {
@@ -178,16 +178,45 @@ func userHeldText(err error, force string) string {
 	if errors.As(err, &rpcErr) {
 		switch rpcErr.Reason() {
 		case "user-declined":
-			return fmt.Sprintf("%v. The user said no in the window; do not ask again unless they tell you to.", err)
+			return errText(err) + ". The user said no in the window; do not ask again unless they tell you to."
 		case "user-no-answer":
-			return fmt.Sprintf("%v. Nobody answered in the window; ask the user before trying again.", err)
+			return errText(err) + ". Nobody answered in the window; ask the user before trying again."
 		}
 	}
 	if force != "" {
-		return err.Error()
+		return errText(err)
 	}
-	return fmt.Sprintf("%v. The user's window holds this terminal. Ask the user first; if they agree, "+
-		"repeating it with force \"user\" shows them an Allow/Deny question in the window.", err)
+	return errText(err) + ". The user's window holds this terminal. Ask the user first; if they agree, " +
+		"repeating it with force \"user\" shows them an Allow/Deny question in the window."
+}
+
+// refusalText words a daemon error for the caller and picks the exit status: the one formatter behind
+// the CLI (refusedOrFatal: term, op) and the MCP tools (describeErr). overrideHint renders the
+// override in the caller's own terms (a command line, or an MCP argument); it is offered only for an
+// agent's hold and only when no force was given - a refusal that names a holder after a force means
+// the hold changed hands, and repeating the hint would invite forcing past someone new unread.
+func refusalText(err error, force string, overrideHint func(holder string) string) (string, int) {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
+		return rpcErr.Message, exitNotFound
+	}
+	if heldByUser(err) {
+		return userHeldText(err, force), 1
+	}
+	if holder := holderOf(err); holder != "" && force == "" {
+		return fmt.Sprintf("%s. Held by client %s, another agent's work: tell the user before overriding; to do it anyway: %s",
+			errText(err), holder, overrideHint(holder)), 1
+	}
+	return errText(err), 1
+}
+
+// errText is a daemon error's own message, without the transport's "rpc error N:" prefix.
+func errText(err error) string {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Message
+	}
+	return err.Error()
 }
 
 // holderOf returns data.holderClientId from a refusal, or "".

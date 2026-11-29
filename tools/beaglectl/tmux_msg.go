@@ -158,10 +158,8 @@ func (r *tmuxRun) sendMessage(o tmuxOpts) int {
 	if len(o.rest) == 0 {
 		return r.fail("usage: send-message [-t target] [-T] [-I] [-n] [-r message-id] text")
 	}
+	// The sender is this pane's terminal, which the daemon knows from its token.
 	params := map[string]any{"text": strings.Join(o.rest, " ")}
-	if from := msgIdentity(r.env); from != "" {
-		params["from"] = from
-	}
 	if reply := o.vals['r']; reply != "" {
 		params["replyTo"] = reply
 	}
@@ -201,11 +199,8 @@ func (r *tmuxRun) sendMessage(o tmuxOpts) int {
 }
 
 func (r *tmuxRun) readMessages(o tmuxOpts) int {
-	self := msgIdentity(r.env)
-	if self == "" {
-		return r.fail("read-messages: no current pane (TMUX_PANE is not set)")
-	}
-	params := map[string]any{"as": self, "peek": o.flags['p']}
+	// The mailbox is this pane's terminal's, which the daemon knows from its token; outside one it refuses.
+	params := map[string]any{"peek": o.flags['p']}
 	if w := o.vals['w']; w != "" {
 		secs, err := strconv.ParseFloat(w, 64)
 		if err != nil || secs < 0 {

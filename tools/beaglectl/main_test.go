@@ -93,7 +93,9 @@ func TestCallExec(t *testing.T) {
 				"result":  map[string]any{"authenticated": true},
 			}
 		case "exec":
-			params := req["params"].(map[string]any)
+			if _, ok := req["params"].(map[string]any); !ok {
+				t.Errorf("exec without params: %v", req)
+			}
 			return map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req["id"],
@@ -104,7 +106,6 @@ func TestCallExec(t *testing.T) {
 					},
 				},
 			}
-			_ = params
 		}
 		return map[string]any{
 			"jsonrpc": "2.0",

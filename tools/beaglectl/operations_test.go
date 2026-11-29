@@ -317,6 +317,9 @@ func TestNormalizeInstanceMatchesTheServer(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "default", "  ": "default", "Dev": "dev", "my box!": "my-box", "..x..": "x",
 		"a_b.c-d": "a_b.c-d", strings.Repeat("a", 40): strings.Repeat("a", 24), "---": "default",
+		// C# counts UTF-16 units: a BMP letter is one dash, an astral one two.
+		"aéb": "a-b", "a😀b": "a--b", strings.Repeat("😀", 3) + "x": "x",
+		strings.Repeat("a", 23) + "😀b": strings.Repeat("a", 23) + "-",
 	} {
 		if got := normalizeInstance(in); got != want {
 			t.Errorf("normalizeInstance(%q) = %q, want %q", in, got, want)
@@ -372,5 +375,39 @@ func TestFlagValueReadsBothSpellings(t *testing.T) {
 	}
 	if got := flagValue([]string{"--state"}, "--state"); got != "" {
 		t.Fatalf("flag with no value must read as absent, got %q", got)
+	}
+}
+
+// One formatter for every refusal, CLI and MCP alike: the override is offered only for an agent's hold
+// and only before a force was given; a user-held refusal never carries a ready-made override; an
+// unknown target exits 125.
+func TestRefusalTextIsOneRuleForEverySurface(t *testing.T) {
+	hint := func(h string) string { return "OVERRIDE(" + h + ")" }
+	agent := &RPCError{Code: -32001, Message: "Refused", Data: json.RawMessage(`{"holderClientId":"c-9"}`)}
+	if text, code := refusalText(agent, "", hint); code != 1 || !strings.Contains(text, "OVERRIDE(c-9)") || strings.Contains(text, "rpc error") {
+		t.Fatalf("agent hold: %d %q", code, text)
+	}
+	// Forced, and still held (by someone new): the hint is not repeated.
+	if text, _ := refusalText(agent, "c-1", hint); strings.Contains(text, "OVERRIDE") {
+		t.Fatalf("a forced call must not be offered another override: %q", text)
+	}
+	user := &RPCError{Message: "The user's window holds this terminal", Data: json.RawMessage(`{"heldBy":"user"}`)}
+	if text, code := refusalText(user, "", hint); code != 1 || strings.Contains(text, "OVERRIDE") || !strings.Contains(text, "Ask the user") {
+		t.Fatalf("user hold: %d %q", code, text)
+	}
+	gone := &RPCError{Message: "No such operation", Data: json.RawMessage(`{"reason":"not-found"}`)}
+	if text, code := refusalText(gone, "", hint); code != exitNotFound || text != "No such operation" {
+		t.Fatalf("not found: %d %q", code, text)
+	}
+}
+
+func TestOpFlagsWithoutAValueAreAnErrorNotAnOperationID(t *testing.T) {
+	for _, args := range [][]string{{"--timeout"}, {"op-1", "--force"}, {"op-1", "--timeout", "soon"}} {
+		if _, _, rest, err := parseOpFlags(args); err == nil {
+			t.Errorf("%v: accepted, rest %v", args, rest)
+		}
+	}
+	if _, force, rest, err := parseOpFlags([]string{"op-1", "--force=x"}); err != nil || force != "" || len(rest) != 2 {
+		t.Fatalf("unknown spellings stay positional: %q %v %v", force, rest, err)
 	}
 }

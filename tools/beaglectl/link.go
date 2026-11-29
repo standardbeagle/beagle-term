@@ -75,17 +75,11 @@ func truncateRunes(s string, n int) string {
 }
 
 // tellParent types line plus Enter into the parent. The daemon lets a proven report-to child type into
-// its parent even while the user's window holds it (the parent's token made the link). An agent's
-// client holding the parent may still refuse; the child is linked on purpose, so it names that holder
-// and retries once. This is the only override path: nothing else in beaglectl forces past the guard
-// unasked, and it never forces past the user's window (no holder id is ever given for one).
+// its parent whoever holds it (the parent's token made the link: process.input's IsRelated), so there
+// is nothing to override here; a child the daemon cannot place is refused, and that refusal stands.
+// It used to retry with the holder id the refusal printed - the one path in beaglectl that forced past
+// an agent's hold unasked.
 func tellParent(c *Client, parent, line string) error {
 	_, err := sendInput(c, parent, line+"\r", "")
-	if err == nil {
-		return nil
-	}
-	if holder := holderOf(err); holder != "" {
-		_, err = sendInput(c, parent, line+"\r", holder)
-	}
 	return err
 }

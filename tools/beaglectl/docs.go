@@ -30,7 +30,7 @@ const docsUsage = `beaglectl docs — browse and review plans and dev docs besid
                                              Writes the Status line (and a Review notes entry) unless --no-write.
 
 In a doc, a fenced block tagged chart holds chart data as JSON ({type, series:[{name, points}]});
-one tagged html is shown as a sandboxed page. Every command takes --as and --host.`
+one tagged html is shown as a sandboxed page. Every command takes --host.`
 
 const (
 	exitChangesRequested = 3
@@ -224,7 +224,7 @@ func cmdDocs(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	d := &docsApp{c: c, getenv: os.Getenv, remote: host != "", out: os.Stdout, errOut: os.Stderr, now: time.Now,
+	d := &docsApp{c: c, out: os.Stdout, errOut: os.Stderr, now: time.Now,
 		readFile: os.ReadFile, writeFile: func(p string, b []byte) error { return os.WriteFile(p, b, 0o644) }}
 	os.Exit(d.run(sub, rest))
 }
@@ -248,8 +248,6 @@ func docsList(dirs []string, asJSON bool, out, errOut io.Writer) int {
 
 type docsApp struct {
 	c         caller
-	getenv    func(string) string
-	remote    bool
 	out       io.Writer
 	errOut    io.Writer
 	now       func() time.Time
@@ -288,15 +286,10 @@ func (d *docsApp) closeAll() {
 }
 
 func (d *docsApp) run(sub string, args []string) int {
-	as, args := takeStringFlag(args, "--as")
-	self, err := resolveSelf(d.getenv, as, d.remote)
-	if err != nil {
-		return d.fail("%v", err)
-	}
-	if self == "" {
-		return d.fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
-	}
-	d.self = self
+	// The surfaces are the calling terminal's, which the daemon knows from its token; --as is only a
+	// claim it checks, and a caller outside every terminal is refused by the daemon on the first post.
+	d.self, args = takeStringFlag(args, "--as")
+	var err error
 	switch sub {
 	case "view":
 		if len(args) != 1 {

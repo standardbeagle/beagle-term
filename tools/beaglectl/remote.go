@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 )
 
 // A remote host's session-server daemon is reached the way the GUI reaches it: by running the
@@ -28,6 +29,10 @@ func normalizeInstance(name string) string {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 			b.WriteRune(r)
+		case r > 0xFFFF:
+			// C# walks UTF-16 code units, so a character outside the BMP is two chars there and becomes
+			// two dashes; one dash here named a different instance directory than the GUI's.
+			b.WriteString("--")
 		default:
 			b.WriteByte('-')
 		}
@@ -172,19 +177,40 @@ func ConnectHost(raw string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	// The relay's stderr is written by exec's copy goroutine while a failed read builds its hint from it,
+	// so it is a locked buffer (a bare bytes.Buffer was a data race).
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", argv[0], err)
 	}
 
 	c := &Client{
-		reader: bufio.NewReader(stdout),
-		writer: bufio.NewWriter(stdin),
-		closer: relayCloser{cmd: cmd, stdin: stdin},
+		reader:  bufio.NewReader(stdout),
+		writer:  bufio.NewWriter(stdin),
+		closer:  relayCloser{cmd: cmd, stdin: stdin},
+		silence: silenceFromEnv(os.Getenv),
 	}
 	c.hint = func() string { return strings.TrimSpace(stderr.String()) }
 	return c, nil
+}
+
+// lockedBuffer is a bytes.Buffer safe for one writer and concurrent readers.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // relayCloser ends the relay: closing stdin lets it exit; the kill is for one that does not.

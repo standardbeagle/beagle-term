@@ -451,11 +451,13 @@ func TestTmuxKey(t *testing.T) {
 	}
 }
 
-func TestSendKeysRetriesNamingTheHolder(t *testing.T) {
+// The daemon decides who may type into a pane (its own session's panes pass whoever holds them); a
+// refusal is the shim's answer, never retried with the holder id the refusal printed.
+func TestSendKeysNeverForcesPastAHolder(t *testing.T) {
 	d := newFakeDaemon()
-	d.holder = "gui-client"
+	d.holder = "agent-client"
 	code, _, _, errOut := runTmux(t, d, "send-keys", "-t", "%1", "ls", "Enter")
-	if code != 0 {
+	if code == 0 || !strings.Contains(errOut, "Refused") {
 		t.Fatalf("code=%d err=%q", code, errOut)
 	}
 	var inputs []map[string]any
@@ -464,10 +466,10 @@ func TestSendKeysRetriesNamingTheHolder(t *testing.T) {
 			inputs = append(inputs, c.Params)
 		}
 	}
-	if len(inputs) != 2 || inputs[0]["force"] != nil || inputs[1]["force"] != "gui-client" {
+	if len(inputs) != 1 || inputs[0]["force"] != nil {
 		t.Fatalf("input calls %v", inputs)
 	}
-	// A refusal without a holder is reported, not retried.
+	// Any other refusal is reported the same way.
 	d = newFakeDaemon()
 	d.fail["process.input"] = errors.New("boom")
 	code, _, _, errOut = runTmux(t, d, "send-keys", "x")

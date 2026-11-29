@@ -3,23 +3,24 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"os"
 )
 
-// The process-messaging MCP tools (docs/features/process-messaging.md). The server's own environment
-// says who the agent is (BEAGLE_PROCESS_ID / TMUX_PANE of the terminal the agent runs in), exactly as
-// for `beaglectl msg`; `as` is accepted only when it runs outside any BeagleTerm terminal or names a
-// remote host.
+// The process-messaging MCP tools (docs/features/process-messaging.md). Who the agent is, is the
+// daemon's answer: the server inherits its terminal's BEAGLE_PROCESS_TOKEN and every msg.* call carries
+// it (client.go). An `as` the agent names is passed through as a claim the daemon checks against it.
 
-// msgEnv is the environment the messaging tools read their identity from; a test replaces it.
-var msgEnv = os.Getenv
-
-func (s *mcpServer) msgSelf(a map[string]any) (string, error) {
-	return resolveSelf(msgEnv, strArg(a, "as"), strArg(a, "host") != "")
+// withClaim adds the identity a caller named under key, only when it named one. Shared by the msg and
+// surface tools and their CLI twins, so none of them works out an identity of its own.
+func withClaim(params map[string]any, key, claimed string) map[string]any {
+	if claimed != "" {
+		params[key] = claimed
+	}
+	return params
 }
 
 func messagingMCPTools() []mcpTool {
-	asProp := str("Your own address (%N or processId). Only when not running inside a BeagleTerm terminal; inside one you are always that terminal.")
+	asProp := str("Rarely needed: you are the terminal this server runs in, which the daemon knows from its token. " +
+		"A value naming another terminal is refused; outside a BeagleTerm terminal you have no mailbox or surfaces.")
 	return []mcpTool{
 		{
 			Name: "process_list",
@@ -44,7 +45,9 @@ func messagingMCPTools() []mcpTool {
 				"`[from %3 you | m12] text` into the recipient's terminal and presses Enter: use it only for a program " +
 				"that reads nothing but its own screen (another agent's prompt), or to tell an agent to check its " +
 				"mailbox. Typed is refused unless the target is idle or needs-input (interrupt=true overrides) and " +
-				"for pipes processes; a terminal another window holds is retried once naming that holder. " +
+				"for pipes processes. A terminal of your own team (same tmux session, report-to link) takes it whoever holds it; " +
+				"one another agent holds is refused naming that holder (force: its id, only after telling the user), and one " +
+				"the user's window holds needs the user's Allow (force \"user\"). " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +
 				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
 				"Each recipient's result says delivered or why not.",
@@ -55,6 +58,7 @@ func messagingMCPTools() []mcpTool {
 				"reply_to":  str("The messageId you are answering; joins its thread."),
 				"thread":    str("An explicit thread id."),
 				"interrupt": flag("typed only: type even while the target is working."),
+				"force":     str("typed only: the holder id a refusal named, to type into a terminal another agent holds; or \"user\" to ask the user in the window."),
 				"submit":    flag("typed only: press Enter after the text (default true)."),
 				"as":        asProp,
 			}, "text"),
@@ -63,20 +67,13 @@ func messagingMCPTools() []mcpTool {
 				if err != nil {
 					return "", err
 				}
-				self, err := s.msgSelf(a)
-				if err != nil {
-					return "", err
-				}
-				params := map[string]any{"text": text}
+				params := withClaim(map[string]any{"text": text}, "from", strArg(a, "as"))
 				if to := strArg(a, "to"); to != "" {
 					params["to"] = to
 				} else if strArg(a, "reply_to") == "" {
 					return "", errors.New("to is required unless reply_to names the message you are answering")
 				}
-				if self != "" {
-					params["from"] = self
-				}
-				for k, wire := range map[string]string{"reply_to": "replyTo", "thread": "thread", "mode": "mode"} {
+				for k, wire := range map[string]string{"reply_to": "replyTo", "thread": "thread", "mode": "mode", "force": "force"} {
 					if v := strArg(a, k); v != "" {
 						params[wire] = v
 					}
@@ -109,14 +106,7 @@ func messagingMCPTools() []mcpTool {
 				"as":           asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.msgSelf(a)
-				if err != nil {
-					return "", err
-				}
-				if self == "" {
-					return "", errors.New("not running inside a BeagleTerm terminal: pass as")
-				}
-				params := map[string]any{"as": self, "peek": boolArg(a, "peek")}
+				params := withClaim(map[string]any{"peek": boolArg(a, "peek")}, "as", strArg(a, "as"))
 				if w := numArg(a, "wait_seconds", 0); w > 0 {
 					params["waitMs"] = int(w * 1000)
 				}
@@ -141,14 +131,7 @@ func messagingMCPTools() []mcpTool {
 				"as":  asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.msgSelf(a)
-				if err != nil {
-					return "", err
-				}
-				if self == "" {
-					return "", errors.New("not running inside a BeagleTerm terminal: pass as")
-				}
-				params := map[string]any{"as": self}
+				params := withClaim(map[string]any{}, "as", strArg(a, "as"))
 				if ids := strListArg(a, "ids"); len(ids) > 0 {
 					params["ids"] = ids
 				} else if boolArg(a, "all") {

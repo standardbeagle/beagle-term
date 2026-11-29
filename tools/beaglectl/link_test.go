@@ -42,7 +42,9 @@ func TestLinkLineOnlySpeaksForInterruptingStatesAndIsSanitized(t *testing.T) {
 	}
 }
 
-func TestTellParentRetriesWithForceOnlyAfterARefusal(t *testing.T) {
+// A refusal stands: the daemon already lets a proven report-to child in, so tellParent never retries
+// with the holder id a refusal names.
+func TestTellParentNeverForcesPastARefusal(t *testing.T) {
 	var mu sync.Mutex
 	var forces []string
 	sock := serve(t, func(req map[string]any) []string {
@@ -51,22 +53,19 @@ func TestTellParentRetriesWithForceOnlyAfterARefusal(t *testing.T) {
 		mu.Lock()
 		forces = append(forces, f)
 		mu.Unlock()
-		if f == "" {
-			b, _ := json.Marshal(req["id"])
-			return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32001,"message":"Refused: another client holds this session","data":{"holderClientId":"c-9"}}}`}
-		}
 		raw, _ := base64.StdEncoding.DecodeString(p["data"].(string))
 		if string(raw) != "hi\r" {
 			t.Errorf("data %q", raw)
 		}
-		return reply(req, `{}`)
+		b, _ := json.Marshal(req["id"])
+		return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32001,"message":"Refused: another client holds this session","data":{"holderClientId":"c-9"}}}`}
 	})
 	c, _ := Connect(sock)
 	defer c.Close()
-	if err := tellParent(c, "parent", "hi"); err != nil {
-		t.Fatal(err)
+	if err := tellParent(c, "parent", "hi"); err == nil || holderOf(err) != "c-9" {
+		t.Fatalf("the refusal must reach the caller: %v", err)
 	}
-	if len(forces) != 2 || forces[0] != "" || forces[1] != "c-9" {
+	if len(forces) != 1 || forces[0] != "" {
 		t.Fatalf("forces %v", forces)
 	}
 }

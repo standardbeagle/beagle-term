@@ -67,7 +67,7 @@ func TestSendMessageToAWindowIsTheTeam(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out)
 	}
 	p := f.sends[0]
-	if p["to"] != "@1" || p["from"] != "%1" || p["text"] != "build is green" || p["mode"] != nil {
+	if p["to"] != "@1" || p["from"] != nil || p["text"] != "build is green" || p["mode"] != nil {
 		t.Fatalf("params %v", p)
 	}
 }
@@ -101,7 +101,7 @@ func TestReadMessagesFormatsEachMessage(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out)
 	}
 	p := f.last("msg.recv")
-	if p["as"] != "%1" || p["peek"] != true || p["waitMs"] != float64(2000) || p["max"] != float64(5) {
+	if p["as"] != nil || p["peek"] != true || p["waitMs"] != float64(2000) || p["max"] != float64(5) {
 		t.Fatalf("params %v", p)
 	}
 }

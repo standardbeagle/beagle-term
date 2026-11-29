@@ -25,7 +25,8 @@ const surfaceUsage = `beaglectl surface — show things beside this terminal and
   beaglectl surface list                                            Every surface on this host (JSON)
 
 Kinds: markdown table chart form list progress frame. "-" reads the text or JSON from stdin.
-Every command takes --as <%N|processId> outside a BeagleTerm terminal, --host, and --json.`
+Your surfaces are your terminal's: the daemon knows it from BEAGLE_PROCESS_TOKEN (outside a BeagleTerm
+terminal you have none). Every command takes --host and --json.`
 
 const exitDismissed = 2
 
@@ -45,7 +46,7 @@ func cmdSurface(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runSurface(c, args[0], rest, asJSON, host != "", os.Getenv, readStdin, os.Stdout, os.Stderr))
+	os.Exit(runSurface(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 // takeAllFlag removes every "--name value" and returns the values in order.
@@ -66,18 +67,13 @@ func takeAllFlag(args []string, name string) ([]string, []string) {
 	return values, rest
 }
 
-func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv func(string) string,
-	stdin func() (string, error), out, errOut io.Writer) int {
+func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "beaglectl: "+format+"\n", a...)
 		return 1
 	}
-	as, args := takeStringFlag(args, "--as")
-	self, err := resolveSelf(getenv, as, remote)
-	if err != nil {
-		return fail("%v", err)
-	}
-	needSelf := func() bool { return self != "" }
+	// --as is a claim the daemon checks against the terminal's token; it is not needed and decides nothing.
+	self, args := takeStringFlag(args, "--as")
 	text := func(v string) (string, error) {
 		if v == "-" {
 			return stdin()
@@ -118,9 +114,6 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 		if len(rest) != 1 {
 			return fail("usage: beaglectl surface pin <markdown|-> [--id note] [--title t]")
 		}
-		if !needSelf() {
-			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
-		}
 		md, err := text(rest[0])
 		if err != nil {
 			return fail("%v", err)
@@ -147,9 +140,6 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 		actionsArg, rest := takeStringFlag(rest, "--actions")
 		if len(rest) != 1 || kind == "" || dataArg == "" {
 			return fail("usage: beaglectl surface post <id> --kind <kind> --data <json|->")
-		}
-		if !needSelf() {
-			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
 		}
 		dataText, err := text(dataArg)
 		if err != nil {
@@ -190,9 +180,6 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 		}
 		if len(rest) != 2 {
 			return fail("usage: beaglectl surface ask <id> <markdown|-> [--choice id=Label]... [--comment]")
-		}
-		if !needSelf() {
-			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
 		}
 		md, err := text(rest[1])
 		if err != nil {
@@ -265,9 +252,6 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 		if len(rest) > 1 {
 			return fail("usage: beaglectl surface wait [<id>] [--wait s]")
 		}
-		if !needSelf() {
-			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
-		}
 		params := map[string]any{"as": self, "waitMs": int(wait * 1000)}
 		if len(rest) == 1 {
 			params["surfaceId"] = rest[0]
@@ -295,9 +279,6 @@ func runSurface(c caller, sub string, args []string, asJSON, remote bool, getenv
 			// while the owner still runs; then only that terminal (or the user in the window) may.
 			_, code := call("surface.close", map[string]any{"ownerProcessId": owner, "id": args[0]})
 			return code
-		}
-		if !needSelf() {
-			return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>")
 		}
 		_, code := call("surface.close", map[string]any{"as": self, "id": args[0]})
 		return code

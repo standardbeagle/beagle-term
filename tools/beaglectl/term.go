@@ -161,19 +161,9 @@ func sendInput(c *Client, id, data, force string) (json.RawMessage, error) {
 // refusedOrFatal reports a refusal by the daemon's ownership guard with the way past it, or any other
 // error plainly. The override is a decision, so the message names who holds the terminal.
 func refusedOrFatal(err error, what, force string) {
-	if heldByUser(err) {
-		fatal(userHeldText(err, force))
-	}
-	if holder := holderOf(err); holder != "" && force == "" {
-		fmt.Fprintf(os.Stderr, "beaglectl: %v\nbeaglectl: held by client %s; to do it anyway: beaglectl %s --force %s\n", err, holder, what, holder)
-		os.Exit(1)
-	}
-	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
-		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", rpcErr.Message)
-		os.Exit(exitNotFound)
-	}
-	fatal(err.Error())
+	text, code := refusalText(err, force, func(holder string) string { return "beaglectl " + what + " --force " + holder })
+	fmt.Fprintf(os.Stderr, "beaglectl: %s\n", text)
+	os.Exit(code)
 }
 
 // screenText extracts one terminal's visible screen from a process.preview reply, trailing blank rows
