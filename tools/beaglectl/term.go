@@ -16,7 +16,8 @@ import (
 //
 //	list [--needs-input]                       every live terminal and what it is doing
 //	read <id>                                  the visible screen, as plain text (--json for the daemon's reply)
-//	send <id> <text…> [--enter]                type text (no trailing newline unless --enter)
+//	send <id> <text…> [--enter]                type text (no trailing newline unless --enter);
+//	                                           after `--` every word is text, flags included
 //	key  <id> <key…>                           press keys: enter esc tab up down ctrl-c …
 //	wait <id> --until <state> [--timeout S]    block until needs-input | working | idle | exited
 //	kill <id> [--force <clientId>]             end it
@@ -34,8 +35,7 @@ func cmdTerm(args []string) {
 		cmdTermWindow(sub, rest)
 		return
 	}
-	host, rest := takeHostFlag(rest)
-	remaining, pretty, _ := parseFlagsAndArgs(rest)
+	host, remaining, literal, pretty := termArgs(rest)
 	asJSON := hasFlag(remaining, "--json")
 	remaining = dropFlag(remaining, "--json")
 
@@ -72,12 +72,7 @@ func cmdTerm(args []string) {
 
 	case "send":
 		id := needID(sub, remaining)
-		force, remaining := takeStringFlag(remaining[1:], "--force")
-		enter := hasFlag(remaining, "--enter")
-		text := strings.Join(dropFlag(remaining, "--enter"), " ")
-		if enter {
-			text += "\r"
-		}
+		force, text := termSendText(remaining[1:], literal)
 		if text == "" {
 			fatal("term send needs text to type (and/or --enter)")
 		}
@@ -131,6 +126,35 @@ func cmdTerm(args []string) {
 	default:
 		fatal(fmt.Sprintf("unknown term subcommand %q", sub))
 	}
+}
+
+// termArgs splits a term command's arguments at the first `--`: flags (--host, --pretty, --session,
+// --json, --enter, --force …) are read only before it, and what follows is returned untouched as
+// literal text for `send`. takeHostFlag and parseFlagsAndArgs used to run over the whole line, so
+// `term send p1 -- echo --host x --pretty` typed "echo" and connected to host x.
+func termArgs(args []string) (host string, flags, literal []string, pretty bool) {
+	for i, a := range args {
+		if a == "--" {
+			literal = append([]string{}, args[i+1:]...)
+			args = args[:i]
+			break
+		}
+	}
+	host, rest := takeHostFlag(args)
+	flags, pretty, _ = parseFlagsAndArgs(rest)
+	return host, flags, literal, pretty
+}
+
+// termSendText is the text `term send` types: the words before `--` (less --force and --enter) and
+// every word after it verbatim, then Enter when --enter was given.
+func termSendText(words, literal []string) (force, text string) {
+	force, words = takeStringFlag(words, "--force")
+	enter := hasFlag(words, "--enter")
+	text = strings.Join(append(dropFlag(words, "--enter"), literal...), " ")
+	if enter {
+		text += "\r"
+	}
+	return force, text
 }
 
 func needID(sub string, remaining []string) string {

@@ -23,6 +23,7 @@ State is one of `needs-input`, `working`, `idle`, `exited`. The id every other v
     beaglectl term read <id>                     # the visible screen as plain text (full-screen programs too)
     beaglectl term read <id> --json              # the daemon's full preview reply
     beaglectl term send <id> "text" --enter      # type text, then press Enter
+    beaglectl term send <id> --enter -- ls --host  # after --, every word is text (flags too)
     beaglectl term key <id> esc                  # enter esc tab space backspace up down left right
                                                  # home end pgup pgdn ctrl-<letter> (ctrl-c interrupts)
     beaglectl term wait <id> --until idle --timeout 120

@@ -171,3 +171,26 @@ func TestWindowCommandPayload(t *testing.T) {
 		t.Fatal("split with no id and no --off must fail")
 	}
 }
+
+// After `--` every word is text: --host and --pretty there are typed, not obeyed, and flags before
+// it still work. They used to be stripped from the whole line, so the text lost them and the call
+// went to whatever host the typed words named.
+func TestTermSendTypesFlagsAfterTheSeparatorVerbatim(t *testing.T) {
+	t.Setenv("BEAGLE_HOST", "")
+	host, flags, literal, pretty := termArgs([]string{"p1", "--enter", "--force", "c-1", "--", "echo", "--host", "ssh://x", "--pretty", "--session", "s", "--"})
+	if host != "" || pretty {
+		t.Fatalf("flags after -- were obeyed: host %q pretty %v", host, pretty)
+	}
+	force, text := termSendText(flags[1:], literal)
+	if force != "c-1" || text != "echo --host ssh://x --pretty --session s --\r" {
+		t.Fatalf("force %q text %q", force, text)
+	}
+	// Before the separator they are still flags.
+	host, flags, literal, pretty = termArgs([]string{"p1", "--host", "wsl://d", "--pretty", "ls", "--enter"})
+	if host != "wsl://d" || !pretty || literal != nil {
+		t.Fatalf("host %q pretty %v literal %v", host, pretty, literal)
+	}
+	if _, text := termSendText(flags[1:], literal); text != "ls\r" {
+		t.Fatalf("text %q", text)
+	}
+}
