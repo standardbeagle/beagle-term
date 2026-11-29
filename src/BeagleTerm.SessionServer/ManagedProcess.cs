@@ -497,6 +497,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock) return _userVars.Snapshot;
     }
 
+    /// <summary>How many notifications are waiting to be taken (tests).</summary>
+    internal int PendingNotificationCount { get { lock (_activityLock) return _notifications.Count; } }
+
     /// <summary>Notifications raised since the last call, oldest first. Each is returned exactly once.</summary>
     internal IReadOnlyList<(string Title, string Body)> TakeNotifications()
     {

@@ -56,6 +56,27 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     }
 
     /// <summary>Test seam: name the client that owns an indexed process.</summary>
+    /// <summary>
+    /// Sends <paramref name="process"/>'s pending OSC notifications to <paramref name="owner"/> as
+    /// <c>process.notify</c>, or forgets them when nobody owns it — a notification is news once.
+    /// The one place they are sent: the activity tick and the exit path both call it.
+    /// </summary>
+    internal static void DeliverNotifications(ManagedProcess process, ServerClient? owner)
+    {
+        var notes = process.TakeNotifications();
+        if (owner is null) return;
+        foreach (var (title, body) in notes)
+        {
+            _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.notify", new
+            {
+                processId = process.Model.Id,
+                sessionManagerId = process.Model.SessionManagerId,
+                title,
+                body,
+            }), CancellationToken.None);
+        }
+    }
+
     internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
 
     /// <summary>
@@ -1368,6 +1389,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     private void RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
     {
+        // A program's last words: an OSC 9/777 "build finished" written just before it exits is
+        // queued for the activity tick, which only visits live processes — after this it is never
+        // visited again. Deliver what is pending now, ahead of process.exited.
+        if (exiting is not null && TryGetOwnerClient(processId, out var owner))
+            DeliverNotifications(exiting, owner);
+
         var linked = _reportTo.TryRemove(processId, out var link);
         if (_operations is not null || linked)
         {
@@ -1396,7 +1423,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         lock (_suspensionSent) _suspensionSent.Remove(processId);
     }
 
-    private void OnProcessExited(string sessionManagerId, string processId, int exitCode)
+    internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
 
