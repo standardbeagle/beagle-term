@@ -10,6 +10,10 @@
   } from './viewer-routing';
   import TextViewer from './TextViewer.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import FileListing from '$lib/components/file-listing/FileListing.svelte';
+  import { fileTreeStore } from '$lib/stores/filetree.svelte';
+  import { directoryObjects } from './directory-listing';
+  import type { ObjectData } from '$lib/types';
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -93,6 +97,9 @@
   let fileSize = $state<number | null>(mountedCache?.totalSize ?? null);
   /** An HTML page shown as its source, or a binary file the user asked to read as text anyway. */
   let asText = $state(false);
+  /** The path is a folder: its entries, drawn as the listing `ls` shows. Never cached — a folder changes. */
+  let folderRows = $state<ObjectData[] | null>(null);
+  let folderTruncated = $state(false);
   /** What "Open in default app" answered, when it failed. */
   let externalError = $state<string | null>(null);
   let externalPending = $state(false);
@@ -120,6 +127,20 @@
     mimeType?: string;
     size?: number;
     error?: string;
+  }
+
+  /** Shows `path` as a folder listing when the host says it is one. False when it is not, or the listing failed. */
+  async function openFolder(owner: string, path: string, signal: AbortSignal): Promise<boolean> {
+    const stat = await fileTreeStore.stat(owner, path).catch(() => null);
+    if (signal.aborted || !stat?.found || stat.entry?.kind !== 'dir') return false;
+    const dir = stat.entry.path || path;
+    const listing = await fileTreeStore.list(owner, dir).catch(() => null);
+    if (signal.aborted || !listing || listing.error) return false;
+    resolvedPath = dir;
+    folderRows = directoryObjects(listing.entries);
+    folderTruncated = listing.truncated;
+    flushSync();
+    return true;
   }
 
   onMount(() => {
@@ -151,6 +172,10 @@
 
         const payload = outcome.value;
         if (!payload.exists) {
+          // Not a file — perhaps a folder. The host's own listing answers that (filetree:stat /
+          // filetree:list, on the owner's session), and a folder is shown as its `ls` listing.
+          if (owner && await openFolder(owner, path, lifetime.signal)) return;
+          if (lifetime.signal.aborted) return;
           error = payload.error || 'File not found';
           flushSync();
           return;
@@ -273,6 +298,21 @@
       <div class="loading-state">
         <span class="loading-spinner"></span>
         <span>Opening {fileName}...</span>
+      </div>
+    {:else if folderRows}
+      <div class="folder-view" data-testid="viewer-folder">
+        <div class="folder-header">
+          <span class="folder-path" title={resolvedPath}>{resolvedPath}</span>
+          <span class="folder-count">{folderRows.length}{folderTruncated ? '+' : ''} entries</span>
+          <button type="button" class="close-btn" onclick={handleClose} aria-label="Close">Close</button>
+        </div>
+        {#if folderRows.length === 0}
+          <div class="folder-empty">This folder is empty.</div>
+        {:else}
+          <div class="folder-body">
+            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" />
+          </div>
+        {/if}
       </div>
     {:else if error}
       <div class="error-state">
@@ -413,6 +453,41 @@
   }
 
   .loading-state,
+  .folder-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  .folder-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .folder-path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+  }
+  .folder-count {
+    color: var(--fg-muted);
+    font-size: 0.9em;
+  }
+  .folder-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 8px 12px;
+  }
+  .folder-empty {
+    padding: 24px;
+    color: var(--fg-muted);
+  }
   .error-state {
     flex: 1;
     display: flex;
