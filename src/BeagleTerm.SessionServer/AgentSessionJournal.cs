@@ -38,6 +38,10 @@ internal static class AgentTranscriptLimits
 /// <param name="Recovered">True when the transcript was read back from a PREVIOUS daemon's
 /// store: the agent is gone with that daemon, but the conversation is not.</param>
 /// <param name="RecoveredFromDaemonInstanceId">The daemon that wrote it, when it said.</param>
+/// <param name="TranscriptKept">The journal's verdict on an ended chat: true when the agent is gone
+/// and its conversation is kept on disk (recovered, or exited with a persisting store). Such a chat
+/// reopens read-only; an exit never forgets it — only the user's Close (<c>acp.close</c>,
+/// <c>copilot.kill</c>) does. The GUI restores on this rather than deciding per surface.</param>
 internal readonly record struct AgentSessionSummary(
     string SessionId,
     string? Command,
@@ -50,7 +54,8 @@ internal readonly record struct AgentSessionSummary(
     long DroppedNotifications,
     bool Recovered = false,
     string? RecoveredFromDaemonInstanceId = null,
-    string? AgentSessionId = null);
+    string? AgentSessionId = null,
+    bool TranscriptKept = false);
 
 /// <summary>
 /// Detach/attach bookkeeping and transcript buffering for agent chat sessions — ACP, Claude
@@ -1025,7 +1030,8 @@ internal sealed class AgentSessionEntry
                 Created, LastActivity,
                 BufferedNotifications: _transcript.Count,
                 DroppedNotifications: _dropped,
-                Recovered, RecoveredFromDaemonInstanceId, AgentSessionId);
+                Recovered, RecoveredFromDaemonInstanceId, AgentSessionId,
+                TranscriptKept: Recovered || (ExitedAt is not null && Persist is not null));
         }
     }
 }

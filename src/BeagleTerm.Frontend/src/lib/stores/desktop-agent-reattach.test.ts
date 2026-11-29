@@ -522,6 +522,44 @@ describe('agent chat reattach on restore', () => {
       ]);
     });
 
+    it('reopens all three chats read-only when the daemon says an EXIT kept the transcript', async () => {
+      // Same daemon, no restart: the agents exited. The daemon's verdict decides — the journals'
+      // `transcriptKept`, the process list's `keptTranscripts` — and only one with nothing kept is
+      // forgotten. No chat decides on its own exit any more.
+      mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithAgents([
+        { sessionId: 'a-done', kind: 'acp', command: 'opencode', daemonInstanceId: 'daemon-B' },
+        { sessionId: 'c-done', kind: 'copilot', command: 'gpt-4.1', daemonInstanceId: 'daemon-B' },
+        { sessionId: 'p-done', kind: 'claude', command: 'claude', daemonInstanceId: 'daemon-B' },
+        { sessionId: 'p-nothing', kind: 'claude', daemonInstanceId: 'daemon-B' }
+      ]);
+      await settle();
+
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
+        sessions: [{ sessionId: 'a-done', exited: true, transcriptKept: true }],
+        verdicts: { 'a-done': { verdict: 'exited' } }
+      });
+      emit('copilot:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
+        sessions: [{ sessionId: 'c-done', exited: true, transcriptKept: true }],
+        verdicts: { 'c-done': { verdict: 'exited' } }
+      });
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
+        keptTranscripts: ['p-done'],
+        verdicts: { 'p-done': { verdict: 'exited' }, 'p-nothing': { verdict: 'exited' } }
+      });
+
+      expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'p-nothing' }]);
+      expect(interruptions.interruptions).toHaveLength(0);
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual(expect.arrayContaining([
+        { sessionId: 'a-done', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
+        { sessionId: 'c-done', kind: 'copilot', command: 'gpt-4.1', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
+        { sessionId: 'p-done', kind: 'claude', command: 'claude', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
+      ]));
+    });
+
     it('reopens an ACP or Copilot chat the host recovered from a previous daemon, read-only', async () => {
       // The list marks a session `recovered`: exited (its agent died with the old daemon) but
       // attachable, because the journal read its transcript back from the store. That is a

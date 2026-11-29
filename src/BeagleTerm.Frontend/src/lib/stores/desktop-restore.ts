@@ -1486,6 +1486,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     listRequest<{
       processes: Array<{ id: string; state: string }> | null;
       verdicts?: RestoreVerdicts;
+      /** Recorded pipes chats whose transcript the daemon kept past an exit (sm.listProcesses transcriptsFor). */
+      keptTranscripts?: string[];
     }>('sm:list-processes', 'sm:processes', ['sm:error'],
       { sessionManagerId, verify: verifyRecords(records.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
       sessionManagerId,
@@ -1520,9 +1522,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionManagerId, 'claude', records.filter((r) => !alive.has(r.sessionId)),
         outcome.value.verdicts,
         (r) => {
-          // Unlike journal lists, the process list does not verify a saved transcript: only a
-          // proven restart reopens the chat over the one the daemon persisted.
-          if (verdictFor(outcome.value.verdicts, r.sessionId).verdict !== 'daemon-restarted') return false;
+          // Reopened read-only over the daemon's persisted stream when the restart took it, or when
+          // the CLI exited and the daemon says it kept the transcript (an exit keeps it; only Close
+          // forgets) — the daemon's verdict, the same one the journals give as `transcriptKept`.
+          const kept = Array.isArray(outcome.value.keptTranscripts) && outcome.value.keptTranscripts.includes(r.sessionId);
+          if (!kept && verdictFor(outcome.value.verdicts, r.sessionId).verdict !== 'daemon-restarted') return false;
           recovered.push(r);
           return true;
         },
@@ -1542,7 +1546,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     if (records.length === 0) return;
 
     listRequest<{
-      sessions: Array<{ sessionId: string; exited?: boolean; recovered?: boolean }> | null;
+      sessions: Array<{ sessionId: string; exited?: boolean; recovered?: boolean; transcriptKept?: boolean }> | null;
       verdicts?: RestoreVerdicts;
     }>(`${kind}:list`, `${kind}:sessions`, [`${kind}:error`],
       { sessionManagerId, verify: verifyRecords(records.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
@@ -1566,9 +1570,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       const sessions = outcome.value.sessions ?? [];
       const alive = new Set(sessions.filter((x) => !x.exited).map((x) => x.sessionId));
-      // Sessions this daemon read back from a previous daemon's transcript store. Exited (the
-      // agent died with that daemon) but attachable: the replay hands back the conversation.
-      const recoverable = new Set(sessions.filter((x) => x.recovered).map((x) => x.sessionId));
+      // Sessions whose agent is gone but whose conversation the journal kept: read back from a
+      // previous daemon's transcript store (`recovered`), or exited on this one with the transcript
+      // persisted (`transcriptKept`, the journal's verdict). Attachable: the replay hands it back.
+      const recoverable = new Set(sessions.filter((x) => x.recovered || x.transcriptKept).map((x) => x.sessionId));
 
       // Records whose agent is gone are dropped now rather than reopened as a chat that can
       // never connect — otherwise a dead record reattaches, fails, and comes back every reload.

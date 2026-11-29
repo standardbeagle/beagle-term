@@ -6,7 +6,6 @@ import type { SerializeAddon } from '@xterm/addon-serialize';
 import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
 import { REPORT_ONLY_WINDOW_OPTIONS } from '$lib/terminal/window-options';
 import { registerColorSchemeReporting } from '$lib/terminal/color-scheme-report';
-import { createUserVars, parseSetUserVar } from '$lib/terminal/user-vars';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -73,8 +72,6 @@ export interface PtyInstance {
   remeasure: () => void;
   /** Whether the terminal holds a picture a program drew (sixel, iTerm2): those exist only on its canvas. */
   hasImages: () => boolean;
-  /** The user variables the program set (OSC 1337 SetUserVar), sanitized and bounded. */
-  userVars: () => Record<string, string>;
   dispose: () => void;
 }
 
@@ -116,12 +113,6 @@ export interface PtyContextListener {
    * what it always did: xterm pastes the clipboard's text, of which there is none.
    */
   onImagePaste?: (image: File) => void;
-  /**
-   * The program set or unset a user variable (OSC 1337 SetUserVar; an unset arrives as ''). The
-   * value is untrusted program output, already stripped of control characters and clamped: show
-   * it as text, never act on it.
-   */
-  onUserVar?: (name: string, value: string) => void;
 }
 
 function isWebUri(uri: string): boolean {
@@ -215,19 +206,10 @@ export function createPtyInstance(
     onChange: (fn) => themeStore.onChange(() => fn())
   });
 
-  // OSC 1337 SetUserVar. Registered after the image addon so it runs first; anything that is not a
-  // SetUserVar (an iTerm2 inline image) falls through to the addon. See user-vars.ts.
-  const userVars = createUserVars();
-  terminal.parser.registerOscHandler(1337, (data) => {
-    const v = parseSetUserVar(data);
-    if (!v) return false;
-    if (userVars.apply(v)) context?.onUserVar?.(v.name, v.value);
-    return true;
-  });
-  terminal.parser.registerEscHandler({ final: 'c' }, () => {
-    userVars.clear(); // RIS forgets what the program said about itself
-    return false;
-  });
+  // OSC 1337 SetUserVar is the daemon's (OscSignals.cs keeps a bounded per-process map and sends it
+  // with process:activity; see user-vars.ts). Here it is only swallowed, so it is not handed to the
+  // image addon. Registered after the addon so it runs first; anything else (an inline image) falls through.
+  terminal.parser.registerOscHandler(1337, (data) => data.startsWith('SetUserVar='));
 
   // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
   // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.
@@ -435,7 +417,6 @@ export function createPtyInstance(
       (terminal as any)._core?._renderService?.handleCharSizeChanged?.();
     },
     hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
-    userVars: () => userVars.snapshot(),
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);

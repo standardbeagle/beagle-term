@@ -460,9 +460,9 @@
       if (lifecycle.replaying) return;
       // During the handshake: the create is over, with nothing to close later.
       lifecycle.startFailed();
-      // The agent is gone, so there is nothing left to restore. Drop the desktop linkage now
-      // rather than leaving a record a future reload would try (and fail) to reattach.
-      send('desktop:forgetAttachment', { id: payload.sessionId });
+      // The agent is gone; its conversation is not. The record is KEPT: the journal reports an
+      // exited chat whose transcript it kept (`transcriptKept`) and restore reopens it read-only,
+      // or reports it exited and restore forgets it. Only the user's Close forgets here.
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         markExited(sess, helpers, !sess.sessionId);

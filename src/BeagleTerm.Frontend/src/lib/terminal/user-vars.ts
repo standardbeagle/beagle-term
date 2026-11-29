@@ -1,30 +1,25 @@
 /**
- * iTerm2/WezTerm user variables: `OSC 1337 ; SetUserVar=<name>=<base64 value> ST`. Shell
- * integrations (wezterm's, starship's, many dotfiles) publish the current program, git branch or
- * hostname this way for the terminal to show.
+ * iTerm2/WezTerm user variables (`OSC 1337 ; SetUserVar=<name>=<base64 value> ST`) — DISPLAY ONLY.
  *
- * Kept per terminal, bounded, and treated as untrusted program output: the name must look like an
- * identifier, the value is decoded, stripped of control and bidi-override characters and clamped,
- * and nothing here ever runs, opens or links anything — it is data for whoever displays it. Only
- * `SetUserVar` is claimed; every other 1337 sub-command (an inline image's `File=`, which the image
- * addon draws) is left to the next handler.
+ * The daemon parses them from the terminal stream (OscSignals.cs), keeps a bounded per-process map
+ * (UserVarMap: 32 names, 64-char names, 256-char values, control and bidi characters stripped) and
+ * sends it with the process's activity (`process:activity` → `userVars`). It outlives the window, so a
+ * reload or a second window sees what the shell integration said without the program saying it again;
+ * a parser here could only ever see what this page happened to receive. This module just renders what
+ * the daemon sent, re-sanitized defensively: nothing here runs, opens or links anything.
  *
- * Program notifications and progress (OSC 9, 9;4, 777, 99) are NOT handled in the frontend: the
- * daemon reads them from the same stream (OscSignals.cs → `process:activity` / `process:notify`)
- * and that one path drives the dock card's progress bar and attention. A second reader here would
- * raise every notification twice and lose the daemon's bounds and its survival across reloads.
+ * Program notifications and progress (OSC 9, 9;4, 777, 99) are likewise the daemon's
+ * (`process:activity` / `process:notify`).
  */
 
 export const MAX_USER_VARS = 32;
 export const MAX_USER_VAR_NAME = 64;
-export const MAX_USER_VAR_VALUE = 1024;
-/** Longest payload looked at; base64 of the value cap with room for the name. */
-export const MAX_USER_VAR_PAYLOAD = 4096;
+export const MAX_USER_VAR_VALUE = 256;
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
-// C0, DEL, C1, and the bidi embedding/override/isolate controls that can make text read backwards.
+// C0, DEL, C1, and the bidi marks and embedding/override/isolate controls that can make text read backwards.
 // eslint-disable-next-line no-control-regex
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f‎‏؜‪-‮⁦-⁩]/g;
 
 /** Strips characters that could forge or hide text, and clamps the length. */
 export function sanitizeTerminalText(text: string, max: number): string {
@@ -32,50 +27,39 @@ export function sanitizeTerminalText(text: string, max: number): string {
   return clean.length > max ? clean.slice(0, max) : clean;
 }
 
-export interface UserVar {
-  name: string;
-  value: string;
-}
-
 /**
- * The user variable an OSC 1337 payload (after `1337;`) sets, or null when it is not a
- * well-formed SetUserVar. An empty value is a valid unset.
+ * The user variables a wire payload carries, checked and bounded, or undefined when there are none.
+ * The daemon already did this; a page must not trust that a payload came from a current daemon.
  */
-export function parseSetUserVar(data: string): UserVar | null {
-  if (data.length > MAX_USER_VAR_PAYLOAD || !data.startsWith('SetUserVar=')) return null;
-  const rest = data.slice('SetUserVar='.length);
-  const eq = rest.indexOf('=');
-  if (eq <= 0) return null;
-  const name = rest.slice(0, eq);
-  if (name.length > MAX_USER_VAR_NAME || !NAME.test(name)) return null;
-  const encoded = rest.slice(eq + 1);
-  let value: string;
-  try {
-    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-    value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return null; // not base64, or not UTF-8
+export function readUserVars(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let n = 0;
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (n >= MAX_USER_VARS) break;
+    if (typeof value !== 'string' || name.length > MAX_USER_VAR_NAME || !NAME.test(name)) continue;
+    const clean = sanitizeTerminalText(value, MAX_USER_VAR_VALUE);
+    if (!clean) continue;
+    out[name] = clean;
+    n++;
   }
-  return { name, value: sanitizeTerminalText(value, MAX_USER_VAR_VALUE) };
+  return n > 0 ? out : undefined;
 }
 
-/**
- * One terminal's variables. A new name past the cap is refused rather than evicting an older one:
- * a program cannot push out what the shell integration set by spraying names.
- */
-export function createUserVars() {
-  const vars = new Map<string, string>();
-  return {
-    /** Applies a set (or an unset, for an empty value). True if anything changed. */
-    apply(v: UserVar): boolean {
-      if (v.value === '') return vars.delete(v.name);
-      if (!vars.has(v.name) && vars.size >= MAX_USER_VARS) return false;
-      if (vars.get(v.name) === v.value) return false;
-      vars.set(v.name, v.value);
-      return true;
-    },
-    get: (name: string) => vars.get(name),
-    snapshot: (): Record<string, string> => Object.fromEntries(vars),
-    clear: () => vars.clear()
-  };
+/** Two variable sets say the same thing. */
+export function sameUserVars(a?: Record<string, string>, b?: Record<string, string>): boolean {
+  if (a === b) return true;
+  const ak = a ? Object.keys(a) : [];
+  const bk = b ? Object.keys(b) : [];
+  if (ak.length !== bk.length) return false;
+  return ak.every((k) => b![k] === a![k]);
+}
+
+/** `name: value` lines for a tooltip, sorted by name, at most `max` of them. */
+export function formatUserVars(vars: Record<string, string> | undefined, max = 12): string[] {
+  if (!vars) return [];
+  const names = Object.keys(vars).sort();
+  const lines = names.slice(0, max).map((k) => `${k}: ${vars[k]}`);
+  if (names.length > max) lines.push(`… ${names.length - max} more`);
+  return lines;
 }

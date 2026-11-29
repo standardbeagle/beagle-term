@@ -525,6 +525,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             bufferedNotifications = s.BufferedNotifications,
             droppedNotifications = s.DroppedNotifications,
             recovered = s.Recovered,
+            transcriptKept = s.TranscriptKept,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.

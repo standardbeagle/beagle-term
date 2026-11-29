@@ -103,6 +103,35 @@ public class ProcessMailboxesTests
         Assert.Equal(4, box.TotalChars);
     }
 
+    /// <summary>
+    /// A live process is never pruned for having moved: a message sent to its process id before it
+    /// became a pane (whose pane id is now its address) MOVES to the address it goes by now, ahead of
+    /// what arrived there since. Only a process that answers to nothing (exited) loses its mailbox.
+    /// </summary>
+    [Fact]
+    public async Task Prune_MovesTheMailOfAProcessWhoseAddressChanged_AndDropsOnlyTheExited()
+    {
+        var box = new ProcessMailboxes();
+        box.Enqueue(Msg(box, "p-abc", "first"));
+        box.Enqueue(Msg(box, "%9", "second"));
+        box.Enqueue(Msg(box, "p-dead", "lost"));
+        box.Enqueue(Msg(box, "%2", "detached-but-alive"));
+
+        var (dropped, moved) = box.Prune(address => address switch
+        {
+            "p-abc" => "%9",       // same process, now a pane
+            "p-dead" => null,      // exited
+            _ => address,          // live under the same address (attached or not)
+        });
+
+        Assert.Equal((1, 1), (dropped, moved));
+        var got = await box.ReceiveAsync("%9", 10, peek: false, TimeSpan.Zero, CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal(["first", "second"], got.Select(m => m.Text).ToArray());
+        Assert.Equal(1, box.Count("%2"));
+        Assert.Equal(0, box.Count("p-dead"));
+        Assert.Equal("detached-but-alive".Length, box.TotalChars);
+    }
+
     [Fact]
     public void Recall_FindsRecentMessages_AndForgetsTheOldestPastItsBound()
     {

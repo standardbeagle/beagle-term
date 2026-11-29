@@ -10,9 +10,11 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Standard sequences first, so programs that already speak them work unmodified:
 /// <c>OSC 9;text</c> (notification), <c>OSC 9;4;st;pct</c> (progress), <c>OSC 777;notify;title;body</c>.
-/// <c>OSC 99</c> is the kitty desktop-notification protocol (one complete sequence per notification, or
-/// a title and a body sent as two), and <c>OSC 7501;state=blocked:app=claude</c> is herdr's agent
-/// self-report, so an agent already written for kitty, cmux or herdr lights up here unmodified.
+/// <c>OSC 99</c> is the kitty desktop-notification protocol (a notification may arrive in pieces, joined
+/// per <c>i=</c> id by <see cref="Osc99Assembler"/>), and <c>OSC 7501;state=blocked:app=claude</c> is herdr's
+/// agent self-report, so an agent already written for kitty, cmux or herdr lights up here unmodified.
+/// <c>OSC 1337;SetUserVar=name=base64</c> is iTerm2/WezTerm's user variable (shell integrations publish the
+/// current program, branch or host with it; kept per process by <see cref="UserVarMap"/>).
 /// Only <c>OSC 1337;BeagleState=…</c> and <c>BeagleStatus=…</c> are ours. Everything is length-bounded
 /// and control-stripped here, because the payload is whatever a program (or the file it is
 /// <c>cat</c>-ing) chose to print — see docs/guides/ai-cli-hooks.md.
@@ -30,6 +32,18 @@ internal static class OscSignals
     internal sealed record Progress(string State, int? Percent) : Signal;
     internal sealed record State(string Value, string? Evidence) : Signal;
     internal sealed record Status(string Text) : Signal;
+    /// <summary>
+    /// One piece of a kitty notification (<c>OSC 99</c>). <paramref name="Text"/> is decoded but NOT yet
+    /// cleaned — pieces are joined first and cleaned once, so a space at a chunk boundary survives; it is
+    /// bounded by the payload cap. <paramref name="Done"/> is false for <c>d=0</c> (more follows).
+    /// </summary>
+    internal sealed record NotifyPart(string Id, string Part, string Text, bool Done) : Signal;
+    /// <summary>A user variable set (an empty <paramref name="Value"/> unsets it): name checked, value sanitized.</summary>
+    internal sealed record UserVar(string Name, string Value) : Signal;
+
+    internal const int MaxUserVarName = 64;
+    internal const int MaxUserVarValue = 256;
+    internal const int MaxNotifyIdChars = 64;
 
     /// <summary>The signal an OSC payload (<c>"777;notify;t;b"</c>, no ESC] / terminator) carries, or null.</summary>
     internal static Signal? Parse(string? payload)
@@ -68,6 +82,7 @@ internal static class OscSignals
                 if (eq <= 0) return null;
                 var key = rest[..eq];
                 var value = rest[(eq + 1)..];
+                if (key == "SetUserVar") return ParseSetUserVar(value);
                 if (key == "BeagleStatus") return new Status(Clean(value, MaxTextChars));
                 if (key != "BeagleState") return null;
 
@@ -105,8 +120,8 @@ internal static class OscSignals
 
     /// <summary>
     /// <c>99;key=val:key=val;payload</c>. Handled: <c>p=title|body</c> (default title), <c>e=1</c> (base64
-    /// payload). A chunk with <c>d=0</c> says more follows; there is no per-terminal state here to join
-    /// them, so each chunk is delivered as it is and the owner sees a title and then a body.
+    /// payload), <c>i=id</c>, and <c>d=0</c> (not done: more pieces follow under the same id). A piece is
+    /// returned as it is; joining them is <see cref="Osc99Assembler"/>'s, which holds the per-terminal state.
     /// </summary>
     private static Signal? ParseOsc99(string rest)
     {
@@ -115,6 +130,8 @@ internal static class OscSignals
         var payload = semi < 0 ? "" : rest[(semi + 1)..];
         string kind = "title";
         var base64 = false;
+        var done = true;
+        var id = "";
         foreach (var kv in meta.Split(':', StringSplitOptions.RemoveEmptyEntries))
         {
             var eq = kv.IndexOf('=');
@@ -123,16 +140,48 @@ internal static class OscSignals
             var v = kv[(eq + 1)..];
             if (k == "p") kind = v;
             else if (k == "e") base64 = v == "1";
+            else if (k == "d") done = v != "0";
+            else if (k == "i") id = v;
         }
         if (kind is not ("title" or "body")) return null; // icons, buttons, queries and the rest are not shown
+        // The id keys per-terminal state: a short clean token, or the piece is refused.
+        if (id.Length > MaxNotifyIdChars || id.Any(c => char.IsControl(c) || IsBidiControl(c))) return null;
         if (base64)
         {
             try { payload = Encoding.UTF8.GetString(Convert.FromBase64String(payload)); }
             catch (FormatException) { return null; }
         }
-        var text = Clean(payload, kind == "title" ? MaxTitleChars : MaxTextChars);
-        if (text.Length == 0) return null;
-        return kind == "title" ? new Notify(text, "") : new Notify("", text);
+        return new NotifyPart(id, kind, payload, done);
+    }
+
+    /// <summary>
+    /// <c>SetUserVar=name=base64</c>. The name must look like an identifier; the value must be base64 of
+    /// valid UTF-8, and is stripped of control and bidi characters and cut to <see cref="MaxUserVarValue"/>.
+    /// Program-controlled text: shown, never acted on.
+    /// </summary>
+    private static Signal? ParseSetUserVar(string value)
+    {
+        var eq = value.IndexOf('=');
+        if (eq <= 0) return null;
+        var name = value[..eq];
+        if (!IsUserVarName(name)) return null;
+        string decoded;
+        try
+        {
+            decoded = new UTF8Encoding(false, throwOnInvalidBytes: true)
+                .GetString(Convert.FromBase64String(value[(eq + 1)..]));
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException) { return null; }
+        return new UserVar(name, Clean(decoded, MaxUserVarValue));
+    }
+
+    internal static bool IsUserVarName(string name)
+    {
+        if (name.Length is 0 or > MaxUserVarName) return false;
+        if (!(char.IsAsciiLetter(name[0]) || name[0] == '_')) return false;
+        foreach (var c in name)
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')) return false;
+        return true;
     }
 
     /// <summary>
@@ -209,7 +258,11 @@ internal static class OscSignals
         return text.Length == 0 ? null : new Notify("", text);
     }
 
-    /// <summary>Control characters removed (they would reach a toast / OS notification), then cut to length.</summary>
+    /// <summary>
+    /// Control characters removed (they would reach a toast / OS notification), and the bidi marks,
+    /// embeddings, overrides and isolates with them (they make text read backwards, which can forge what
+    /// a line appears to say), then cut to length.
+    /// </summary>
     internal static string Clean(string? text, int max)
     {
         if (string.IsNullOrEmpty(text)) return "";
@@ -218,8 +271,13 @@ internal static class OscSignals
         {
             if (sb.Length >= max) break;
             if (char.IsControl(ch)) { if (ch is '\t' or '\n' or '\r') sb.Append(' '); continue; }
+            if (IsBidiControl(ch)) continue;
             sb.Append(ch);
         }
         return sb.ToString().Trim();
     }
+
+    /// <summary>LRM, RLM, ALM, and the embedding/override (U+202A-202E) and isolate (U+2066-2069) controls.</summary>
+    internal static bool IsBidiControl(char ch) =>
+        ch is '\u200E' or '\u200F' or '\u061C' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 }

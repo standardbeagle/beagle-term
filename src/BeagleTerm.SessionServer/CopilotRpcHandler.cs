@@ -1065,6 +1065,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             bufferedNotifications = s.BufferedNotifications,
             droppedNotifications = s.DroppedNotifications,
             recovered = s.Recovered,
+            transcriptKept = s.TranscriptKept,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
             // B11. Null when no live session backs the entry (exited, recovered).

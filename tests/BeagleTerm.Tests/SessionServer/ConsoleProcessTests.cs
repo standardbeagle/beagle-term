@@ -491,7 +491,8 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         var result = await SmExecAndWait("'clear-me'");
         var sessionId = result.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
 
-        var clear = await _bridge.SendRequestAsync("sm.clearHistory", new { sessionId });
+        // Named: this caller's shell (a keyless manager is named by its id).
+        var clear = await _bridge.SendRequestAsync("sm.clearHistory", new { sessionId, processIds = new[] { sessionId } });
         Assert.False(clear.IsError, $"sm.clearHistory failed: {clear.Error?.Message}");
         Assert.True(clear.Result!.Value.GetProperty("throughSeq").GetInt64() > 0);
         Assert.True(clear.Result!.Value.GetProperty("cleared").GetInt32() > 0);
@@ -505,6 +506,33 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         var entries = history.Result!.Value.GetProperty("entries");
         Assert.Contains(entries.EnumerateArray(), e => e.GetRawText().Contains("after-clear"));
         Assert.DoesNotContain(entries.EnumerateArray(), e => e.GetRawText().Contains("clear-me"));
+    }
+
+    /// <summary>
+    /// A shared manager's timeline belongs to its shell. A tmux pane rides its leader's manager, so a
+    /// caller that shows only processes in it (and names only those) must not wipe the leader tab's
+    /// history: refused, with a reason, and nothing cleared.
+    /// </summary>
+    [Fact]
+    public async Task SmClearHistory_ThatDoesNotNameTheShell_IsRefusedAndClearsNothing()
+    {
+        var result = await SmExecAndWait("'keep-me-shared'");
+        var sessionId = result.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+
+        foreach (var request in new object[]
+                 {
+                     new { sessionId },                                         // names nothing
+                     new { sessionId, processIds = new[] { "some-pane-process" } }, // names only a pane
+                 })
+        {
+            var clear = await _bridge.SendRequestAsync("sm.clearHistory", request);
+            Assert.True(clear.IsError, "a clear that did not name the shell was applied");
+            Assert.Equal("shell-not-named", clear.Error!.Data!.Value.GetProperty("reason").GetString());
+        }
+
+        var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId });
+        Assert.Contains(history.Result!.Value.GetProperty("entries").EnumerateArray(),
+            e => e.GetRawText().Contains("keep-me-shared"));
     }
 
     [Fact]
