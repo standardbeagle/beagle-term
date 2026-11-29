@@ -193,7 +193,7 @@ internal sealed partial class ProcessRpcHandler
         windowId = PaneRegistry.WindowId(pane.Window),
         sessionManagerId = managed.Model.SessionManagerId,
         command = managed.Model.Command,
-        args = Array.Empty<string>(),
+        args = managed.Model.Args,
         cwd,
         title = pane.Title,
     };

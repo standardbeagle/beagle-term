@@ -72,10 +72,10 @@ public class PaneRpcTests
         return new Peer(client, sink);
     }
 
-    private static ManagedProcess NewProcess(string id, string command, KillablePty pty) =>
+    private static ManagedProcess NewProcess(string id, string command, KillablePty pty, string[]? args = null) =>
         new(new ProcessModel
         {
-            Id = id, SessionManagerId = "sm-7", Kind = ProcessKind.Pty, Command = command, Name = command,
+            Id = id, SessionManagerId = "sm-7", Kind = ProcessKind.Pty, Command = command, Args = args ?? [], Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         }, pty, onExited: null);
 
@@ -105,7 +105,7 @@ public class PaneRpcTests
             var id = $"t{++next}";
             var p = new KillablePty();
             rig.Ptys[id] = p;
-            return Task.FromResult(NewProcess(id, spawn.Command, p));
+            return Task.FromResult(NewProcess(id, spawn.Command, p, spawn.Args));
         };
         return rig;
     }
@@ -174,6 +174,9 @@ public class PaneRpcTests
         Assert.Equal(paneId, pane.GetProperty("paneId").GetString());
         Assert.Equal(PaneRegistry.WindowId(rig.Leader), pane.GetProperty("windowId").GetString());
         Assert.Equal("sm-7", pane.GetProperty("sessionManagerId").GetString());
+        // The window records the command line it is told, and a restart after the daemon's runs it:
+        // an empty list here came back as a bare `ssh` printing its usage.
+        Assert.Equal(["-c", "cat"], pane.GetProperty("args").EnumerateArray().Select(a => a.GetString()!).ToArray());
         Assert.Equal("p1", opened.GetProperty("sourceProcessId").GetString());
         Assert.Equal("p1", opened.GetProperty("rootProcessId").GetString());
         Assert.DoesNotContain(Frames(rig.Cli), f => f.TryGetProperty("method", out _));

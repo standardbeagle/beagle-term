@@ -132,6 +132,13 @@ public sealed class ProcessModel
     public int? Pid { get; set; }
     public required ProcessKind Kind { get; init; }
     public required string Command { get; init; }
+
+    /// <summary>
+    /// The arguments it was started with, as given (before any env prefix is applied). A window
+    /// told of a process it did not spawn — a tmux pane — records them, so a restart after the
+    /// daemon's runs the command that was running, not its bare program name.
+    /// </summary>
+    public IReadOnlyList<string> Args { get; init; } = [];
     public required string Name { get; set; }
     public ProcessModelState State { get; set; } = ProcessModelState.Running;
     public int? ExitCode { get; set; }

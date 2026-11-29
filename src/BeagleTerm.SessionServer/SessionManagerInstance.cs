@@ -1098,6 +1098,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 Pid = ptyConnection.Pid,
                 Kind = ProcessKind.Pty,
                 Command = command,
+                Args = args?.ToArray() ?? [],
                 Name = Path.GetFileName(program),
                 Cols = cols,
                 Rows = rows,
