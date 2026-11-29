@@ -71,11 +71,8 @@ internal static class SessionEnvironmentTickets
             : Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),
                 ".cache", "beagle-term", "env-tickets");
         }
-        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        System.IO.Directory.CreateDirectory(dir, ownerOnly);
-        // CreateDirectory leaves an existing directory's mode alone; this one must not be readable
-        // by anyone else whatever made it first.
-        File.SetUnixFileMode(dir, ownerOnly);
+        // Whatever made it first, it must be a real directory only this user can enter.
+        BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
         return dir;
     }
 

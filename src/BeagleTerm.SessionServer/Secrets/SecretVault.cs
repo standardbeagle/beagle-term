@@ -54,17 +54,7 @@ internal sealed class SecretVault
     /// <summary>Opens (or creates) the vault in <paramref name="directory"/>, owner-only.</summary>
     public static SecretVault Open(string directory, ISecretKeyProtector protector, TimeProvider? time = null)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(directory);
-        }
-        else
-        {
-            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-            Directory.CreateDirectory(directory, ownerOnly);
-            // CreateDirectory leaves an existing directory's mode alone.
-            File.SetUnixFileMode(directory, ownerOnly);
-        }
+        BeagleTerm.Utilities.PrivateDirectory.Ensure(directory);
         var vault = new SecretVault(directory, protector, protector.LoadOrCreateKey(directory), time ?? TimeProvider.System);
         vault.Load();
         return vault;

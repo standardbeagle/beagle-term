@@ -17,6 +17,20 @@ public static class PrivateDirectory
     /// directory this user cannot narrow (<c>chmod</c> succeeds only for the owner, so that is the
     /// ownership check). On Windows the directory is simply created: per-user temp is per user.
     /// </summary>
+    /// <summary>
+    /// <see cref="TryEnsure"/>, or an <see cref="UnauthorizedAccessException"/> that names the path
+    /// and what is wrong with it. For a directory that holds a socket, a pid file or a key: an
+    /// adopted directory another user owns lets that user swap the socket for their own and read
+    /// whatever the next client sends, so refusing to start is the only safe answer.
+    /// </summary>
+    public static void Ensure(string path)
+    {
+        if (!TryEnsure(path))
+            throw new UnauthorizedAccessException(
+                $"{path} must be a directory only this user can enter (mode 0700, owned by this user, " +
+                "not a symbolic link); it is not, and cannot be made one. Remove it, or set another runtime directory.");
+    }
+
     public static bool TryEnsure(string path)
     {
         if (OperatingSystem.IsWindows())

@@ -82,15 +82,7 @@ public sealed class ControlSocket : IAsyncDisposable
         {
             step = "create-directory";
             var dir = Path.GetDirectoryName(SocketPath)!;
-            if (!Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-                if (!OperatingSystem.IsWindows())
-                {
-                    File.SetUnixFileMode(dir,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                }
-            }
+            BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
 
             step = "remove-stale-socket";
             if (File.Exists(SocketPath))

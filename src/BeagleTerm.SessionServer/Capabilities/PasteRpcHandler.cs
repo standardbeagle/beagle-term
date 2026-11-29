@@ -105,13 +105,7 @@ internal sealed class PasteRpcHandler : CapabilityHandler
         return Path.GetFullPath(path);
     }
 
-    private void EnsureDirectory()
-    {
-        if (OperatingSystem.IsWindows())
-            Directory.CreateDirectory(_directory);
-        else
-            Directory.CreateDirectory(_directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    }
+    private void EnsureDirectory() => BeagleTerm.Utilities.PrivateDirectory.Ensure(_directory);
 
     /// <summary>Removes pasted images older than <see cref="Retention"/>. Best effort: a file in use stays.</summary>
     internal void Prune()
