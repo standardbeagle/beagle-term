@@ -173,6 +173,38 @@ public sealed class SmConnectProfileTests : IDisposable
         Assert.False(_registry.TryGet("sm-1", out _));
     }
 
+    // The page keys a process that has not connected — or failed to — by the URI it asked with,
+    // and cannot resolve that URI the way the backend does (default user, default port, alias).
+    // Every progress report and failure therefore carries the config's own key with that URI.
+    [Fact]
+    public async Task ConnectProgress_CarriesTheConfigsConnectionKey_AndTheUriItAnswers()
+    {
+        _workspaceManager.Stage = "bootstrap:probe";
+        _workspaceManager.NextResult = """{ "sessionManagerId": "sm-4" }""";
+
+        await Connect("""{ "connectionKind": "ssh", "connectionUri": "workspace://u@h", "correlationId": "c1" }""");
+
+        var progress = Single("sm:connecting");
+        Assert.Equal("c1", progress.GetProperty("correlationId").GetString());
+        Assert.Equal("bootstrap:probe", progress.GetProperty("stage").GetString());
+        // The URI named no port; the key the connection's state is reported under does.
+        Assert.Equal("u@h:22", progress.GetProperty("connectionKey").GetString());
+        Assert.Equal("workspace://u@h", progress.GetProperty("connectionUri").GetString());
+    }
+
+    [Fact]
+    public async Task AFailedConnect_CarriesTheConfigsConnectionKey_SoTheFailedTileCanBeFound()
+    {
+        _workspaceManager.Fail = new IOException("refused");
+
+        await Connect("""{ "connectionKind": "ssh", "connectionUri": "workspace://u@h", "correlationId": "c1" }""");
+
+        var error = Single("sm:error");
+        Assert.Equal("c1", error.GetProperty("correlationId").GetString());
+        Assert.Equal("u@h:22", error.GetProperty("connectionKey").GetString());
+        Assert.Equal("workspace://u@h", error.GetProperty("connectionUri").GetString());
+    }
+
     [Fact]
     public async Task AConnectWithoutAProfile_IsStillServedByItsUri()
     {
@@ -210,10 +242,12 @@ public sealed class SmConnectProfileTests : IDisposable
         public ConcurrentQueue<TransportConfig> Configs { get; } = new();
         public string NextResult { get; set; } = """{ "sessionManagerId": "sm-x" }""";
         public Exception? Fail { get; set; }
+        public string? Stage { get; set; }
 
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
             CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
         {
+            if (Stage is { } stage) progress?.Report(new ConnectionProgress(stage, "Working..."));
             if (Fail is { } fail) return Task.FromException<ISessionBridge>(fail);
             Configs.Enqueue(config);
             return Task.FromResult<ISessionBridge>(new Bridge(NextResult));

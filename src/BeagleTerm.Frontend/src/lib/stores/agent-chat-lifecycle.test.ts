@@ -23,7 +23,7 @@ vi.mock('$lib/stores/messages', () => ({
 vi.mock('./agent-close', () => ({ reportUnconfirmedStartClose: (...a: unknown[]) => mockReport(...a) }));
 
 import {
-  createAgentChatLifecycle, heldSessionCounts, HELD_SESSION_FULL_MS, MAX_AGED_HELD_EVENTS,
+  createAgentChatLifecycle, heldSessionCounts, HELD_SESSION_FULL_MS, MAX_AGED_HELD_EVENTS, watchCreateOn,
   type AgentChatAdapter, type PendingStart
 } from './agent-chat-lifecycle';
 import { interruptions } from './interruptions.svelte';
@@ -492,5 +492,49 @@ describe('session events while no chat is mounted', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// The three chats hand-wrote this with `payload.correlationId === correlationId`; the shared one
+// applies the correlation rule (either id spelling, blank never matches) and never reports a
+// created answer that names no session.
+describe('watchCreateOn', () => {
+  function fire(type: string, payload: unknown) {
+    for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+  }
+
+  it('binds the created session, refuses on any listed refusal, and only for its own id', () => {
+    const created: string[] = [];
+    let refused = 0;
+    const watch = watchCreateOn({ created: 'x:created', idField: 'sessionId', refusedOn: ['x:error', 'x:exited'] });
+    const off = watch('c-1', { created: (id) => created.push(id), refused: () => { refused++; } });
+
+    fire('x:created', { correlationId: 'c-2', sessionId: 'other' });
+    fire('x:created', { sessionId: 'no-id' });
+    fire('x:created', { correlationId: 'c-1' });                 // names no session: not a bind
+    fire('x:created', { correlationId: 'c-1', sessionId: '' });
+    fire('x:created', { requestId: 'c-1', sessionId: 's-1' });   // the other id spelling
+    fire('x:error', { correlationId: '' });
+    fire('x:error', { correlationId: 'c-2' });
+    fire('x:exited', { correlationId: 'c-1' });
+
+    expect(created).toEqual(['s-1']);
+    expect(refused).toBe(1);
+
+    off();
+    fire('x:created', { correlationId: 'c-1', sessionId: 's-2' });
+    fire('x:error', { correlationId: 'c-1' });
+    expect(created).toEqual(['s-1']);
+    expect(refused).toBe(1);
+    expect(handlers.get('x:created')?.size ?? 0).toBe(0);
+  });
+
+  it('reads the id field it is told to (a /claude spawn names a process)', () => {
+    const created: string[] = [];
+    const off = watchCreateOn({ created: 'process:spawned', idField: 'processId', refusedOn: ['process:error'] })(
+      'c-9', { created: (id) => created.push(id), refused: () => {} });
+    fire('process:spawned', { correlationId: 'c-9', sessionId: 'wrong', processId: 'p-1' });
+    off();
+    expect(created).toEqual(['p-1']);
   });
 });

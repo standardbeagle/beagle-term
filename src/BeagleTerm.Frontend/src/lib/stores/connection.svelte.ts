@@ -15,7 +15,7 @@ import {
   closeStages,
   type ConnectionStageEntry
 } from '$lib/utils/connection-stages';
-import { connectionKeyFromUri } from '$lib/utils/connection';
+import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 import {
   isInFlight, onOlderServerAgain, onReplaceReply, onReplaceState, onReplaceTimeout, startReplace,
   REPLACE_ANSWER_CAP_MS, type ReplaceItem
@@ -167,7 +167,7 @@ export function remoteConnectionKey(sessionManagerId?: string | null): string | 
   if (!sessionManagerId) return undefined;
   const sm = sessionManagerStore.getSessionManager(sessionManagerId);
   if (!sm || sm.connectionKind === 'local') return undefined;
-  return sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
+  return managerConnectionKey(sm);
 }
 
 /**

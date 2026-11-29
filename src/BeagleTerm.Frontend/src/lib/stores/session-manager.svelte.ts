@@ -1,11 +1,12 @@
 import { flushSync } from 'svelte';
 import { request, tryRequest, RpcError } from '$lib/stores/rpc';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
-import { connectionKeyFromUri } from '$lib/utils/connection';
+import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 
 /**
@@ -224,6 +225,7 @@ function createSessionManagerStore() {
 
       // The connection kind and URI are known only here — the reply does not echo them — which is
       // why registration lives at the call site rather than in a broadcast subscription.
+      learnConnectionKey(uri, payload.connectionKey);
       const model: SessionManagerModel = {
         id: payload.sessionManagerId,
         connectionKind: kind,
@@ -352,9 +354,12 @@ function createSessionManagerStore() {
     // an unrouted `sm:error` no longer needs a special case here because the RPC layer already
     // refuses to match a reply that carries no correlation id.
     unsubscribes.push(
-      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string }>(
+      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string; connectionKey?: string; connectionUri?: string }>(
         'sm:connecting',
         (payload) => {
+          // The backend's key for the URI being connected: a tile that has no session manager yet
+          // is keyed by that URI, and only the backend can say what it resolves to.
+          learnConnectionKey(payload.connectionUri, payload.connectionKey);
           flushSync(() => {
             if (payload.sessionManagerId) {
               const next = new Map(connectingByManager);
@@ -369,6 +374,14 @@ function createSessionManagerStore() {
           });
         }
       )
+    );
+
+    // A connect that FAILED names its key too — the failed tile is the one that most needs to be
+    // found by the connection state reported under it.
+    unsubscribes.push(
+      on<{ connectionKey?: string; connectionUri?: string }>('sm:error', (payload) => {
+        learnConnectionKey(payload?.connectionUri, payload?.connectionKey);
+      })
     );
 
     unsubscribes.push(
@@ -402,10 +415,8 @@ function createSessionManagerStore() {
     // the model listed (as `connected`, no less) is what let other stores go on treating it as
     // live — the port-forward watch re-armed itself for a session that no longer existed.
     unsubscribes.push(
-      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
-        const id = payload.sessionManagerId;
-        // Retained: the daemon kept the manager for what the disconnect did not name — still live.
-        if (!id || payload.retained || !managers.has(id)) return;
+      onSessionManagerGone((id) => {
+        if (!managers.has(id)) return;
 
         const next = new Map(managers);
         next.delete(id);
@@ -552,10 +563,7 @@ function createSessionManagerStore() {
   function managersOn(connectionKey: string): SessionManagerModel[] {
     const out: SessionManagerModel[] = [];
     for (const sm of managers.values()) {
-      const key = sm.connectionKind === 'local'
-        ? 'local'
-        : sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
-      if (key === connectionKey) out.push(sm);
+      if (managerConnectionKey(sm) === connectionKey) out.push(sm);
     }
     return out;
   }

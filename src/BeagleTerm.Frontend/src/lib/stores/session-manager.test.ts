@@ -31,6 +31,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
+import { connectionKeyFromUri, resetLearnedConnectionKeys } from '$lib/utils/connection';
 
 describe('sessionManagerStore', () => {
   beforeEach(() => {
@@ -38,6 +39,31 @@ describe('sessionManagerStore', () => {
     mockSend.mockClear();
     sessionManagerStore.cleanup();
     sessionManagerStore.initialize();
+  });
+
+  describe("the backend's connection key for a URI", () => {
+    beforeEach(() => resetLearnedConnectionKeys());
+
+    it('is learned from connect progress, so a tile still connecting is keyed as its state is', () => {
+      emit('sm:connecting', { correlationId: 'c1', stage: 'bridge:connect', message: '…',
+        connectionKey: 'u@h:22', connectionUri: 'workspace://u@h' });
+      expect(connectionKeyFromUri('workspace://u@h')).toBe('u@h:22');
+    });
+
+    it('is learned from a failed connect, so the failed tile can be found', () => {
+      emit('sm:error', { correlationId: 'c2', error: 'refused',
+        connectionKey: 'me@box:22', connectionUri: 'workspace://box' });
+      expect(connectionKeyFromUri('workspace://box')).toBe('me@box:22');
+    });
+
+    it('is learned from the connect reply', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'workspace://z@q', undefined, EPHEMERAL_SESSION);
+      const [, payload] = mockSend.mock.calls[0];
+      emit('sm:connected', { correlationId: payload.correlationId, sessionManagerId: 'sm-k',
+        connectionKey: 'z@q:22', cwd: '/', env: {}, shell: 'pwsh' });
+      await promise;
+      expect(connectionKeyFromUri('workspace://z@q')).toBe('z@q:22');
+    });
   });
 
   describe('createSessionManager', () => {

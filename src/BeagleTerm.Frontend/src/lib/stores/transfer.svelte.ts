@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { on, send, onConnectionChange } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { formatBytes } from '$lib/utils/format-bytes';
@@ -125,6 +126,7 @@ class TransferStore {
         const next = new Map(this.transfers);
         next.set(payload.transferId, entry);
         this.transfers = next;
+        flushSync();
       }),
 
       on<TransferProgressPayload>('transfer:progress', (payload) => {
@@ -146,6 +148,7 @@ class TransferStore {
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
         this.transfers = next;
+        flushSync();
       }),
 
       on<TransferCompletePayload>('transfer:complete', (payload) => {
@@ -163,6 +166,7 @@ class TransferStore {
         next.set(payload.transferId, updated);
         retireFinished(next);
         this.transfers = next;
+        flushSync();
       }),
 
       on<TransferErrorPayload>('transfer:error', (payload) => {
@@ -193,6 +197,7 @@ class TransferStore {
         next.set(transferId, updated);
         retireFinished(next);
         this.transfers = next;
+        flushSync();
       }),
 
       // The progress and completion of a transfer arrive only over the link. When it drops, an
@@ -209,6 +214,7 @@ class TransferStore {
         if (next) {
           retireFinished(next);
           this.transfers = next;
+          flushSync();
         }
       })
     );

@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
+import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 
 export type ForwardPolicy = 'ask' | 'always' | 'never';
@@ -221,9 +222,7 @@ function createPortForwardStore() {
 
     // ...and a closed one stops. Its ports are on a host this session no longer reaches.
     unsubscribes.push(
-      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (p) => {
-        if (p.sessionManagerId && !p.retained) stopWatching(p.sessionManagerId);
-      })
+      onSessionManagerGone(stopWatching)
     );
   }
 

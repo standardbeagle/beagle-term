@@ -127,6 +127,26 @@ internal sealed class SmConnectHandler : IMessageHandler
             return;
         }
 
+        // The config's own connection key rides on every progress report and every failure from
+        // here on, beside the URI the page asked with. The page keys a process that has not
+        // connected yet — or whose connect failed — by its URI, and only the backend knows what
+        // that URI resolves to (the default user, the default port, an alias): `workspace://u@h`
+        // is `u@h:22` here. Re-deriving it from the URI meant a tile's connecting and failed
+        // states were reported under a key nothing on the page matched, so the tile said nothing.
+        var connectingKey = transportConfig?.ConnectionKey;
+        if (connectingKey is not null)
+            scope = scope.WithErrorContext("connectionKey", connectingKey)
+                .WithErrorContext("connectionUri", connectionUri);
+        void SendConnecting(string stage, string? message) => _sender.Send("sm:connecting",
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["correlationId"] = correlationId,
+                ["stage"] = stage,
+                ["message"] = message,
+                ["connectionKey"] = connectingKey,
+                ["connectionUri"] = connectionUri,
+            });
+
         // Get the appropriate bridge for the connection.
         // Note: do NOT wire here — we wire after the sm.connect response so we can pass the
         // sessionManagerId for DESIGN-1a correlation tuple injection.
@@ -155,8 +175,7 @@ internal sealed class SmConnectHandler : IMessageHandler
             try
             {
                 var progress = correlationId is not null
-                    ? new SyncProgress<ConnectionProgress>(p =>
-                        _sender.Send("sm:connecting", new { correlationId, stage = p.Stage, message = p.Message }))
+                    ? new SyncProgress<ConnectionProgress>(p => SendConnecting(p.Stage, p.Message))
                     : (IProgress<ConnectionProgress>?)null;
                 managerUsed = manager;
                 return await manager.GetOrCreateBridgeAsync(transportConfig!, progress: progress);
@@ -232,7 +251,7 @@ internal sealed class SmConnectHandler : IMessageHandler
             // answered on the connect's own error channel either way; never left to the
             // dispatcher's catch-all, which the frontend cannot match to this request.
             DiagnosticLog.Log($"[SmHandler] sm.connect hit a dead bridge; riding the reconnect: {ex.Message}");
-            _sender.Send("sm:connecting", new { correlationId, stage = "bridge:reacquire", message = "The session server went away; reconnecting" });
+            SendConnecting("bridge:reacquire", "The session server went away; reconnecting");
             bridge = await WaitForReplacementBridgeAsync(managerUsed, transportConfig!, bridge) ?? await AcquireBridgeAsync();
             if (bridge is null) return;
             try

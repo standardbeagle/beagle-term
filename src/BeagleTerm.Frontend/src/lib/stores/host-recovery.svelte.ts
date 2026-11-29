@@ -23,7 +23,7 @@
  */
 import { hostLabelOf } from '$lib/utils/host-name';
 import { on, onConnectionChange } from '$lib/stores/messages';
-import { connectionKeyFromUri } from '$lib/utils/connection';
+import { managerConnectionKey } from '$lib/utils/connection';
 
 /** What this store needs to know about a session manager. */
 export interface ManagerFacts {
@@ -87,8 +87,7 @@ export function hostKeyOfSessionManager(sessionManagerId: string | undefined | n
   if (!sessionManagerId) return undefined;
   const sm = lookupManager(sessionManagerId);
   if (!sm) return undefined;
-  if (sm.connectionKind === 'local') return 'local';
-  return sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
+  return managerConnectionKey(sm);
 }
 
 /** A human name for the host a session manager lives on, when this page knows one. */

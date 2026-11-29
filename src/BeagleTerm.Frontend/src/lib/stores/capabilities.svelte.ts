@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
+import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 
 /**
  * One advertised capability for a session. Mirrors the server-side
@@ -45,14 +46,11 @@ function createCapabilityRegistry() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
-        // Retained: the daemon kept the manager (SessionManagerStopRule) — it is not gone.
-        if (!payload.sessionManagerId || payload.retained) return;
-        flushSync(() => {
-          const next = new Map(bySession);
-          next.delete(payload.sessionManagerId!);
-          bySession = next;
-        });
+      onSessionManagerGone((sessionManagerId) => {
+        const next = new Map(bySession);
+        next.delete(sessionManagerId);
+        bySession = next;
+        flushSync();
       })
     );
   }

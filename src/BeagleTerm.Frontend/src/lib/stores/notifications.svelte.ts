@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import type {
   FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand,
@@ -90,10 +91,14 @@ class NotificationStore {
 
         // Add toast
         this.addToast(notification);
+        // A WebSocket handler is outside every Svelte event: without this the toast and the
+        // drawer waited for the next unrelated event to paint (flush-sync rule).
+        flushSync();
       }),
 
       on<NotificationListPayload>('notification:list', (payload) => {
         this.notifications = payload.notifications.map((n) => ({ ...n, read: true }));
+        flushSync();
       })
     );
 

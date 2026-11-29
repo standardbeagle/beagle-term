@@ -78,6 +78,7 @@ import {
   formatFailureReason,
   describeOlderServer
 } from './connection.svelte';
+import { learnConnectionKey, resetLearnedConnectionKeys, managerConnectionKey } from '$lib/utils/connection';
 
 describe('connectionKeyFromUri', () => {
   it('extracts key from workspace URI', () => {
@@ -120,6 +121,35 @@ describe('processConnectionKey', () => {
   it('keys a local or sourceless process as local', () => {
     expect(processConnectionKey({})).toBe('local');
     expect(processConnectionKey({ source: { kind: 'local', uri: 'local' } })).toBe('local');
+  });
+
+  // A profile URI omits a defaulted port (and may omit the user); the backend's key does not. A
+  // tile that has not connected — or failed to — used to be keyed `alice@box`, so the
+  // `connection:stateChanged` for `alice@box:22` (connecting, failed) matched no tile at all.
+  it("keys an unconnected process by the backend's key for its URI once a connect reported one", () => {
+    resetLearnedConnectionKeys();
+    const proc = { source: { kind: 'workspace', uri: 'workspace://alice@box' } };
+    expect(processConnectionKey(proc)).toBe('alice@box');
+    learnConnectionKey('workspace://alice@box', 'alice@box:22');
+    expect(processConnectionKey(proc)).toBe('alice@box:22');
+    resetLearnedConnectionKeys();
+  });
+
+  it('ignores an empty learned key or URI', () => {
+    resetLearnedConnectionKeys();
+    learnConnectionKey('workspace://alice@box', '');
+    learnConnectionKey('', 'x@y:22');
+    learnConnectionKey(undefined, 'x@y:22');
+    expect(connectionKeyFromUri('workspace://alice@box')).toBe('alice@box');
+  });
+});
+
+describe('managerConnectionKey', () => {
+  it('is local for a local manager, the backend key when sent, else the URI parse', () => {
+    expect(managerConnectionKey({ connectionKind: 'local', connectionKey: 'x' })).toBe('local');
+    expect(managerConnectionKey({ connectionKind: 'ssh', connectionKey: 'a@b:22', connectionUri: 'workspace://a@b' })).toBe('a@b:22');
+    expect(managerConnectionKey({ connectionKind: 'ssh', connectionUri: 'workspace://a@b:2200' })).toBe('a@b:2200');
+    expect(managerConnectionKey({ connectionKind: 'wsl', connectionUri: 'wsl://' })).toBe('default');
   });
 });
 

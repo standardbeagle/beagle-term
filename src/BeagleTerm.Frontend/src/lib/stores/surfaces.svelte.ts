@@ -10,6 +10,7 @@
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
+import { onSessionManagerGone } from './session-manager-gone';
 import { tryRequest } from './rpc';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame';
@@ -238,9 +239,7 @@ function createSurfacesStore() {
         on<{ sessionManagerId?: string }>('sm:connected', (p) => {
           if (p.sessionManagerId) void refresh(p.sessionManagerId);
         }),
-        on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (p) => {
-          if (p.sessionManagerId && !p.retained) forgetHost(p.sessionManagerId);
-        })
+        onSessionManagerGone(forgetHost)
       ];
     },
     stop() {
