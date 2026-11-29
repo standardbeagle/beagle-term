@@ -1028,19 +1028,28 @@ function createDesktopStore() {
   }
 
   /**
+   * Gives up on a pending spawn: forgets it, and remembers its correlation id (bounded) so a reply
+   * that still lands is killed instead of bound. False when nothing was pending for the block.
+   */
+  function abandonInlineSpawn(executionId: string): boolean {
+    const correlationId = pendingInlineSpawns.get(executionId);
+    if (correlationId === undefined) return false;
+    clearInlineSpawn(executionId);
+    abandonedInlineSpawns.set(correlationId, executionId);
+    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
+      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
+    }
+    return true;
+  }
+
+  /**
    * Ends a pending inline spawn that will never be answered — the link dropped, or the backend
    * went silent. The block ends with the error ON it (so a remount shows the failure instead of
    * reusing a dead request or spawning again), its Stop goes straight to Dismiss, and a mounted
    * terminal is told so it stops waiting.
    */
   function failInlineSpawn(executionId: string, message: string) {
-    const correlationId = pendingInlineSpawns.get(executionId);
-    if (correlationId === undefined) return;
-    clearInlineSpawn(executionId);
-    abandonedInlineSpawns.set(correlationId, executionId);
-    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
-      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
-    }
+    if (!abandonInlineSpawn(executionId)) return;
 
     const processId = ctx.getExecutionProcess(executionId);
     if (processId) {
@@ -1142,13 +1151,7 @@ function createDesktopStore() {
    * being bound to a block that no longer exists and left running unseen.
    */
   runtime.onRetireExecution((executionId) => {
-    const correlationId = pendingInlineSpawns.get(executionId);
-    if (correlationId === undefined) return;
-    clearInlineSpawn(executionId);
-    abandonedInlineSpawns.set(correlationId, executionId);
-    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
-      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
-    }
+    abandonInlineSpawn(executionId);
   });
 
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
