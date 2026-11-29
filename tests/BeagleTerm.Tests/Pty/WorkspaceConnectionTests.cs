@@ -195,6 +195,26 @@ public class WorkspaceConnectionManagerEventArgsTests
 
 public class SshProbeParsingTests
 {
+    /// <summary>
+    /// A probe that read no HOME reports "", and the payload path was <c>/&lt;file&gt;</c> — the
+    /// filesystem root. It is refused with a message naming the real problem.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("~")]
+    [InlineData("relative/dir")]
+    public void RemoteUploadPath_RefusesAHomeThatIsNotAbsolute(string home)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => WorkspaceConnection.RemoteUploadPath(home, "up.tar.gz"));
+        Assert.Contains("home directory", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("/home/me", "/home/me/up.tar.gz")]
+    [InlineData("/home/me/", "/home/me/up.tar.gz")]
+    public void RemoteUploadPath_PlacesTheFileUnderAnAbsoluteHome(string home, string expected)
+        => Assert.Equal(expected, WorkspaceConnection.RemoteUploadPath(home, "up.tar.gz"));
+
     [Fact]
     public void ParseSshProbeResult_FullOutput_ParsesAllFields()
     {

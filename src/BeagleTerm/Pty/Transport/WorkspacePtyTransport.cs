@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
@@ -173,17 +174,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// Observes a fire-and-forget send so a faulted task (the bridge guards return one when
     /// disconnected) never surfaces as an unobserved-task exception.
     /// </summary>
-    private static void FireAndForget(Task task)
-    {
-        if (task.IsCompleted)
-        {
-            _ = task.Exception;
-            return;
-        }
-
-        task.ContinueWith(static t => { _ = t.Exception; },
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-    }
+    private static void FireAndForget(Task task) => task.ObserveFault();
 
     private async Task ResizeAsync(ISessionBridge connection, string sessionId, int cols, int rows)
     {
@@ -436,7 +427,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
             writer.Advance(bytes.Length);
             var flushTask = writer.FlushAsync();
             if (!flushTask.IsCompleted)
-                flushTask.AsTask().ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                flushTask.AsTask().ObserveFault();
         }
     }
 
@@ -946,11 +937,7 @@ internal sealed class DeferredSessionClose
         try
         {
             var send = e.NewBridge.SendRequestAsync("session.close", new { sessionId = _sessionId });
-            if (!send.IsCompleted)
-                send.ContinueWith(static t => { _ = t.Exception; },
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-            else
-                _ = send.Exception;
+            send.ObserveFault();
 
             DiagnosticLog.Log(
                 $"[DeferredSessionClose] session.close for {_sessionId} delivered on reconnect");

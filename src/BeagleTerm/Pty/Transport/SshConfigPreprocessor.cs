@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -442,23 +443,36 @@ internal static class SshConfigPreprocessor
     // A directory of this process's own: the copies are the user's config, so never in a
     // world-readable place where /tmp is shared. A directory left by a process that has exited is
     // swept the next time one is made.
-    private static readonly Lazy<string> PrivateOutputDir = new(() =>
+    //
+    // The root is per USER and must be ours: it used to be one shared /tmp/beagle-term-ssh-config,
+    // created 0700 only if absent — so whoever made it first owned it, and another user who had
+    // planted it (or a symlink by that name) could read and replace the copies of this user's
+    // config, ProxyCommand lines included. PrivateDirectory adopts it only as a real directory this
+    // user owns, narrowed to 0700; otherwise a fresh private temp directory is used.
+    private static readonly Lazy<string> PrivateOutputDir = new(() => CreatePrivateOutputDir(Path.GetTempPath()));
+
+    internal static string CreatePrivateOutputDir(string tempRoot)
     {
-        var root = Path.Combine(Path.GetTempPath(), "beagle-term-ssh-config");
-        var dir = Path.Combine(root, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        if (OperatingSystem.IsWindows())
+        var root = Path.Combine(tempRoot, "beagle-term-ssh-config-" + SafeUserName());
+        var pid = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var dir = Path.Combine(root, pid);
+        if (PrivateDirectory.TryEnsure(root) && PrivateDirectory.TryEnsure(dir))
         {
-            Directory.CreateDirectory(dir);
+            SweepExitedProcesses(root);
+            return dir;
         }
-        else
-        {
-            Directory.CreateDirectory(root, Private);
-            Directory.CreateDirectory(dir, Private);
-        }
-        SweepExitedProcesses(root);
-        return dir;
-    });
+
+        Console.Error.WriteLine($"[SshConfig] {root} is not a private directory of this user; using a fresh one");
+        return Directory.CreateTempSubdirectory("beagle-term-ssh-config-").FullName; // 0700 on Unix
+    }
+
+    private static string SafeUserName()
+    {
+        var name = Environment.UserName;
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name) sb.Append(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_');
+        return sb.Length == 0 || sb.ToString() is "." or ".." ? "user" : sb.ToString();
+    }
 
     private static void SweepExitedProcesses(string root)
     {

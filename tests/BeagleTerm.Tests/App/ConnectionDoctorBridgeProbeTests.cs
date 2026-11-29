@@ -45,6 +45,22 @@ public sealed class ConnectionDoctorBridgeProbeTests
         Assert.Equal(DiagnosticStatus.Ok, result.Status);
     }
 
+    /// <summary>
+    /// The ping carries no duration cap of the doctor's own: the bridge already bounds a request
+    /// on SILENCE (restarted by the daemon's heartbeat). A 15s total cap reported a busy daemon,
+    /// answering slowly and heartbeating, as a failed bridge.
+    /// </summary>
+    [Fact]
+    public async Task Ping_AddsNoDurationDeadline_OverTheBridgesSilenceDeadline()
+    {
+        var bridge = new PingBridge();
+        var doctor = new ConnectionDoctor(_ => new ProbeManager(canReport: true, live: bridge));
+
+        await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(bridge.TokenCancellable);
+    }
+
     [Fact]
     public async Task ManagerThatCannotReport_IsNotAskedByConnecting()
     {
@@ -78,6 +94,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
     private sealed class PingBridge : ISessionBridge
     {
         public List<string> Methods { get; } = [];
+        public bool? TokenCancellable { get; private set; }
         public string Host => "probe";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -85,6 +102,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             Methods.Add(method);
+            TokenCancellable = ct.CanBeCanceled;
             return Task.FromResult(new JsonRpcResponse(1L,
                 JsonDocument.Parse("""{ "sessions": [] }""").RootElement.Clone(), null));
         }

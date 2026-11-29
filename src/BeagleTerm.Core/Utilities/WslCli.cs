@@ -83,16 +83,34 @@ public static class WslCli
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .ToList();
 
+    /// <summary>What one run of a command produced, both streams decoded through <see cref="DecodeOutput"/>.</summary>
+    public sealed record Captured(int ExitCode, string Stdout, string Stderr);
+
     /// <summary>
-    /// Runs <c>wsl.exe</c> with the given arguments and returns its correctly decoded stdout.
-    /// Returns null when wsl.exe is unavailable or exits non-zero.
+    /// Runs <c>wsl.exe</c> and captures both streams, decoded. The one runner every caller of
+    /// <c>wsl.exe</c> output goes through: the doctor's copy read stderr and stdout as UTF-8 (so a
+    /// wsl.exe error reached the user as "T h e r e   i s   n o ..."), and <see cref="RunAsync"/>
+    /// never read stderr at all and did not kill on its timeout.
     /// </summary>
-    public static async Task<string?> RunAsync(string[] arguments, int timeoutMs = 10_000,
+    /// <exception cref="OperationCanceledException">
+    /// The timeout elapsed or <paramref name="ct"/> was cancelled. The process TREE has been killed
+    /// first either way: an abandoned <c>wsl.exe</c> keeps a WSL instance up.
+    /// </exception>
+    /// <exception cref="System.ComponentModel.Win32Exception">wsl.exe is not installed.</exception>
+    public static Task<Captured> RunCapturedAsync(IEnumerable<string> arguments, TimeSpan timeout,
         CancellationToken ct = default)
+        => RunCapturedAsync("wsl.exe", arguments, timeout, ct);
+
+    /// <summary>
+    /// <see cref="RunCapturedAsync(IEnumerable{string}, TimeSpan, CancellationToken)"/> for any
+    /// executable; the seam the tests run with <c>sh</c>, since wsl.exe exists only on Windows.
+    /// </summary>
+    internal static async Task<Captured> RunCapturedAsync(string fileName, IEnumerable<string> arguments,
+        TimeSpan timeout, CancellationToken ct)
     {
         var psi = new ProcessStartInfo
         {
-            FileName = "wsl.exe",
+            FileName = fileName,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -100,21 +118,49 @@ public static class WslCli
         };
         foreach (var argument in arguments) psi.ArgumentList.Add(argument);
 
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException($"Failed to start {fileName}");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+
+        // Raw bytes, both streams at once: the encoding is not known until it is inspected, and a
+        // stream nobody reads fills its pipe and stops the process (and so the other stream) dead.
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream();
         try
         {
-            using var process = Process.Start(psi);
-            if (process is null) return null;
+            await Task.WhenAll(
+                process.StandardOutput.BaseStream.CopyToAsync(stdout, deadline.Token),
+                process.StandardError.BaseStream.CopyToAsync(stderr, deadline.Token)).ConfigureAwait(false);
+            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { /* exited in the meantime */ }
+            catch (System.ComponentModel.Win32Exception) { /* not ours to kill any more */ }
+            throw;
+        }
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(timeoutMs);
+        return new Captured(process.ExitCode, DecodeOutput(stdout.ToArray()), DecodeOutput(stderr.ToArray()));
+    }
 
-            // Raw bytes: the whole point is that the encoding is not known until it is inspected.
-            using var buffer = new MemoryStream();
-            await process.StandardOutput.BaseStream.CopyToAsync(buffer, timeout.Token)
+    /// <summary>
+    /// Runs <c>wsl.exe</c> with the given arguments and returns its correctly decoded stdout.
+    /// Returns null when wsl.exe is unavailable, exits non-zero, or outlives the timeout (killed).
+    /// </summary>
+    public static async Task<string?> RunAsync(string[] arguments, int timeoutMs = 10_000,
+        CancellationToken ct = default)
+        => await RunStdoutOrNullAsync("wsl.exe", arguments, timeoutMs, ct).ConfigureAwait(false);
+
+    internal static async Task<string?> RunStdoutOrNullAsync(string fileName, string[] arguments, int timeoutMs,
+        CancellationToken ct)
+    {
+        try
+        {
+            var run = await RunCapturedAsync(fileName, arguments, TimeSpan.FromMilliseconds(timeoutMs), ct)
                 .ConfigureAwait(false);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-
-            return process.ExitCode == 0 ? DecodeOutput(buffer.ToArray()) : null;
+            return run.ExitCode == 0 ? run.Stdout : null;
         }
         catch (System.ComponentModel.Win32Exception)
         {

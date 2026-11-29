@@ -159,6 +159,18 @@ public class RemoteConnectionManagerLifetimeTests
         /// <summary>Test seam: "Reconnect now" — a loop that replaces the running one.</summary>
         public bool Restart(string key) => StartReconnect(key, new FakeConfig(key), supersede: true);
 
+        /// <summary>Test seam: a drop's reconnect — starts a loop unless a live one owns the key.</summary>
+        public bool Start(string key) => StartReconnect(key, new FakeConfig(key));
+
+        /// <summary>Signalled each time a reconnect loop has fully ended (its finally ran).</summary>
+        public readonly SemaphoreSlim LoopsEnded = new(0);
+
+        protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
+        {
+            base.OnReconnectLoopEnded(key, cts);
+            LoopsEnded.Release();
+        }
+
         /// <summary>Test seam: the reconnect loop currently published for the key, if any.</summary>
         public Task? LoopFor(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : null;
 
@@ -846,5 +858,68 @@ public class RemoteConnectionManagerLifetimeTests
         await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(1, boots);
+    }
+
+    /// <summary>
+    /// Loop A succeeds and, while it raises its success events, a drop starts loop B; B succeeds
+    /// in turn and is raising ITS success events when A's exit runs. A used to remove the
+    /// finishing mark by key — B's — so a drop during B's handlers found B "live" and started
+    /// nothing: the lost wakeup the mark exists to prevent.
+    /// </summary>
+    [Fact]
+    public async Task AFinishingLoopsExit_LeavesItsSuccessorsFinishingMark()
+    {
+        using var manager = new FakeManager { ReconnectAttempt = _ => new FakeConnection("host") };
+        using var bFinishing = new ManualResetEventSlim();
+        using var releaseB = new ManualResetEventSlim();
+        var calls = 0;
+        var startedDuringA = false;
+        manager.BridgeReconnected += (_, _) =>
+        {
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: // loop A's success handlers: the new bridge drops
+                    startedDuringA = manager.Start("host");
+                    bFinishing.Wait(TimeSpan.FromSeconds(10));
+                    break;
+                case 2: // loop B's success handlers, held open until the test has looked
+                    bFinishing.Set();
+                    releaseB.Wait(TimeSpan.FromSeconds(10));
+                    break;
+            }
+        };
+
+        try
+        {
+            Assert.True(manager.Start("host"));
+            Assert.True(bFinishing.Wait(TimeSpan.FromSeconds(10)), "loop B never reached its success handlers");
+            Assert.True(startedDuringA);
+            // Loop A has now exited (its finally ran) while B is still in its handlers.
+            Assert.True(await manager.LoopsEnded.WaitAsync(TimeSpan.FromSeconds(10)), "loop A never ended");
+
+            // A drop now must start a new loop, not defer to the finishing B.
+            Assert.True(manager.Start("host"));
+        }
+        finally
+        {
+            releaseB.Set();
+        }
+    }
+
+    /// <summary>
+    /// Disposing the manager while an attempt still holds a connect lock: the holder's release in
+    /// its own cleanup must not throw. The locks used to be disposed under their holders.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_UnderAHeldConnectLock_LetsTheHolderReleaseIt()
+    {
+        var manager = new FakeManager();
+        var connectLock = manager.GetConnectLockForTest("host");
+        await connectLock.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        manager.Dispose();
+
+        var released = Record.Exception(() => connectLock.Release());
+        Assert.Null(released);
     }
 }

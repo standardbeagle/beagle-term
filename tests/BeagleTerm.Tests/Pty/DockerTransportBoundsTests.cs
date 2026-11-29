@@ -90,4 +90,52 @@ public sealed class DockerTransportBoundsTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(Bound));
     }
+
+    /// <summary>
+    /// A read abandoned by the CALLER's cancel, whose call faults afterwards: that fault is
+    /// observed. Only the timeout path observed it, so this one surfaced later as an unobserved
+    /// task exception, attributed to whatever was running when the finalizer got to it.
+    /// </summary>
+    [Fact]
+    public async Task AReadAbandonedByTheCallersCancel_HasItsLateFaultObserved()
+    {
+        var marker = $"late-fault-{Guid.NewGuid():N}";
+        var seen = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker))
+                Interlocked.Increment(ref seen);
+        };
+        TaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            await AbandonAndFaultAsync(marker);
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Assert.Equal(0, Volatile.Read(ref seen));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static async Task AbandonAndFaultAsync(string marker)
+    {
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adapter = new MultiplexedStreamAdapter(
+            (_, _, _, _) => pending.Task, (_, _, _, _) => Task.CompletedTask, new Inner());
+        using var cts = new CancellationTokenSource();
+
+        var read = adapter.ReadAsync(new byte[16], 0, 16, cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(Bound));
+
+        pending.SetException(new IOException(marker));
+        adapter.Dispose();
+    }
 }

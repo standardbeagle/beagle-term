@@ -1092,37 +1092,49 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         _bridgeProcess.Start();
 
-        // Collect stderr asynchronously for diagnostics.
-        var stderrTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var bridgeProcess = _bridgeProcess;
-        _ = Task.Run(async () =>
+        // From here the relay is running, and nothing after this point may leave it so: a cancel
+        // during the readiness pause (or any other throw before the bridge is wired) used to
+        // propagate past a caller — TryReattachBridgeAsync rethrows a cancel without cleanup — and
+        // leave wsl.exe --attach running, holding a daemon client and a WSL instance up.
+        try
         {
-            try
+            // Collect stderr asynchronously for diagnostics.
+            var stderrTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridgeProcess = _bridgeProcess;
+            _ = Task.Run(async () =>
             {
-                var stderr = await bridgeProcess.StandardError.ReadToEndAsync();
-                stderrTcs.TrySetResult(stderr);
-                if (!string.IsNullOrWhiteSpace(stderr))
-                    DiagnosticLog.Log($"Bridge [{Host}] --attach stderr: {stderr.Trim()}");
-                await bridgeProcess.WaitForExitAsync();
-                DiagnosticLog.Log($"Bridge [{Host}] --attach exited (code {bridgeProcess.ExitCode})");
-            }
-            catch (Exception ex)
-            {
-                stderrTcs.TrySetResult(ex.Message);
-            }
-        });
+                try
+                {
+                    var stderr = await bridgeProcess.StandardError.ReadToEndAsync();
+                    stderrTcs.TrySetResult(stderr);
+                    if (!string.IsNullOrWhiteSpace(stderr))
+                        DiagnosticLog.Log($"Bridge [{Host}] --attach stderr: {stderr.Trim()}");
+                    await bridgeProcess.WaitForExitAsync();
+                    DiagnosticLog.Log($"Bridge [{Host}] --attach exited (code {bridgeProcess.ExitCode})");
+                }
+                catch (Exception ex)
+                {
+                    stderrTcs.TrySetResult(ex.Message);
+                }
+            });
 
-        // Brief pause to give the process time to open the socket before the health RPC.
-        // The health RPC (VerifyBridgeAliveAsync) provides the real readiness signal.
-        await Task.Delay(100, ct);
+            // Brief pause to give the process time to open the socket before the health RPC.
+            // The health RPC (VerifyBridgeAliveAsync) provides the real readiness signal.
+            await Task.Delay(100, ct);
 
-        var reader = new StreamReader(_bridgeProcess.StandardOutput.BaseStream, bufferSize: 65536);
-        var writer = new StreamWriter(_bridgeProcess.StandardInput.BaseStream) { AutoFlush = true };
+            var reader = new StreamReader(_bridgeProcess.StandardOutput.BaseStream, bufferSize: 65536);
+            var writer = new StreamWriter(_bridgeProcess.StandardInput.BaseStream) { AutoFlush = true };
 
-        _bridgeStderr = stderrTcs;
+            _bridgeStderr = stderrTcs;
 
-        // WireBridge arms the per-bridge disconnect latch and starts the read loop.
-        WireBridge(new SessionBridge(reader, writer, Host));
+            // WireBridge arms the per-bridge disconnect latch and starts the read loop.
+            WireBridge(new SessionBridge(reader, writer, Host));
+        }
+        catch
+        {
+            CloseRelay();
+            throw;
+        }
     }
 
     /// <summary>

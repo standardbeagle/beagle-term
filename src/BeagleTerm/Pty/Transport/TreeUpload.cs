@@ -301,45 +301,57 @@ public static class TarTreeStreamer
         await using (var gzip = new GZipStream(counting, CompressionLevel.Fastest, leaveOpen: true))
         await using (var tar = new TarWriter(gzip, TarEntryFormat.Pax, leaveOpen: true))
         {
-            foreach (var source in localPaths)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
-                if (LocalTreeWalker.IsLink(source))
+                foreach (var source in localPaths)
                 {
-                    skippedLinks.Add(source);
-                    continue;
-                }
-                if (Directory.Exists(source))
-                {
-                    await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, name + "/"), ct);
-                    // LocalTreeWalker: never descend into a symlinked subdirectory (see its
-                    // remarks) rather than Directory.Enumerate*(AllDirectories), which already
-                    // recurses into one before this loop can decide to skip it.
-                    foreach (var node in LocalTreeWalker.Walk(source, skippedLinks, ct))
+                    ct.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+                    if (LocalTreeWalker.IsLink(source))
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var rel = ToTarPath(name, Path.GetRelativePath(source, node.FullPath));
-                        if (node.IsDirectory)
+                        skippedLinks.Add(source);
+                        continue;
+                    }
+                    if (Directory.Exists(source))
+                    {
+                        await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, name + "/"), ct);
+                        // LocalTreeWalker: never descend into a symlinked subdirectory (see its
+                        // remarks) rather than Directory.Enumerate*(AllDirectories), which already
+                        // recurses into one before this loop can decide to skip it.
+                        foreach (var node in LocalTreeWalker.Walk(source, skippedLinks, ct))
                         {
-                            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, rel + "/"), ct);
-                            continue;
+                            ct.ThrowIfCancellationRequested();
+                            var rel = ToTarPath(name, Path.GetRelativePath(source, node.FullPath));
+                            if (node.IsDirectory)
+                            {
+                                await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, rel + "/"), ct);
+                                continue;
+                            }
+                            counting.CurrentItem = rel;
+                            await tar.WriteEntryAsync(node.FullPath, rel, ct);
+                            files++;
                         }
-                        counting.CurrentItem = rel;
-                        await tar.WriteEntryAsync(node.FullPath, rel, ct);
+                    }
+                    else if (File.Exists(source))
+                    {
+                        counting.CurrentItem = name;
+                        await tar.WriteEntryAsync(source, name, ct);
                         files++;
                     }
+                    else
+                    {
+                        throw new FileNotFoundException("Dropped item no longer exists", source);
+                    }
                 }
-                else if (File.Exists(source))
-                {
-                    counting.CurrentItem = name;
-                    await tar.WriteEntryAsync(source, name, ct);
-                    files++;
-                }
-                else
-                {
-                    throw new FileNotFoundException("Dropped item no longer exists", source);
-                }
+            }
+            catch
+            {
+                // A failure mid-tree must not reach the host as a valid archive: disposing the
+                // tar and gzip writers below would append the end-of-archive blocks and the gzip
+                // trailer, the host's tar would exit 0 on the PARTIAL tree, and the placement
+                // would commit it. Cut the stream instead, so the host sees a truncated archive.
+                counting.Abort();
+                throw;
             }
         }
 
@@ -372,20 +384,27 @@ public static class TarTreeStreamer
         public override bool CanWrite => true;
         public override long Length => throw new NotSupportedException();
         public override long Position { get => _written; set => throw new NotSupportedException(); }
-        public override void Flush() => _inner.Flush();
-        public override Task FlushAsync(CancellationToken ct) => _inner.FlushAsync(ct);
+        public override void Flush() { if (!_aborted) _inner.Flush(); }
+        public override Task FlushAsync(CancellationToken ct) => _aborted ? Task.CompletedTask : _inner.FlushAsync(ct);
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
 
+        private bool _aborted;
+
+        /// <summary>Drops every later write and flush: what the writers emit while unwinding never reaches the host.</summary>
+        public void Abort() => _aborted = true;
+
         public override void Write(byte[] buffer, int offset, int count)
         {
+            if (_aborted) return;
             _inner.Write(buffer, offset, count);
             Count(count);
         }
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
         {
+            if (_aborted) return;
             await _inner.WriteAsync(buffer, ct);
             Count(buffer.Length);
         }
@@ -506,6 +525,10 @@ public static class WslTreeUploadScript
         foreach (var path in windowsPaths)
         {
             sb.Append("SRC=$(wslpath -u ").Append(PosixShell.Quote(path)).Append("); ");
+            // rsync reads a trailing slash as "the directory's CONTENTS": a folder dropped as
+            // `C:\proj\` scattered its files into the destination instead of landing as proj/.
+            // cp -a means the directory either way, so only the rsync arm ever differed.
+            sb.Append("while [ \"${SRC%/}\" != \"$SRC\" ] && [ -n \"${SRC%/}\" ]; do SRC=${SRC%/}; done; ");
             sb.Append("if [ \"$M\" = rsync ]; then rsync -a \"$SRC\" \"$DST/\"; else cp -a \"$SRC\" \"$STG/\"; fi; ");
         }
         sb.Append("if [ \"$M\" = cp ]; then ").Append(StagedPlacementScript.Commit).Append("; fi; ");

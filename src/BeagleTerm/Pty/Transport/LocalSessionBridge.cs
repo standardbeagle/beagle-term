@@ -729,6 +729,25 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         return null;
     }
 
+    /// <summary>
+    /// Throws a typed <see cref="DaemonHealthRefusedException"/> for any reply other than ready —
+    /// a not-ready status and an unknown health shape alike — never a JSON parse exception.
+    /// </summary>
+    internal static void ThrowUnlessReady(DaemonHealthReply health)
+    {
+        switch (health.Verdict)
+        {
+            case DaemonHealthVerdict.Ready:
+                return;
+            case DaemonHealthVerdict.NotReady:
+                throw new DaemonHealthRefusedException(health,
+                    $"SessionServer is not ready (status: {health.Status}, reason: {health.Reason})");
+            default:
+                throw new DaemonHealthRefusedException(health,
+                    "SessionServer answered health with an unrecognised reply");
+        }
+    }
+
     private async Task VerifyHealthAsync(CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -740,21 +759,10 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             throw new InvalidOperationException(
                 $"SessionServer health check failed: {response.Error}");
 
-        var status = response.Result?.GetProperty("status").GetString();
-        if (status != "ok")
-        {
-            var reason = response.Result?.TryGetProperty("reason", out var r) == true
-                ? r.GetString()
-                : "unknown";
-            throw new InvalidOperationException(
-                $"SessionServer is not ready (status: {status}, reason: {reason})");
-        }
-
-        if (response.Result?.TryGetProperty("instanceId", out var instanceEl) == true
-            && instanceEl.ValueKind == JsonValueKind.String)
-        {
-            DaemonInstanceId = instanceEl.GetString();
-        }
+        var health = DaemonHealthReply.Read(response.Result);
+        ThrowUnlessReady(health);
+        if (health.InstanceId is not null)
+            DaemonInstanceId = health.InstanceId;
 
         DiagnosticLog.Log(
             $"[LocalSessionBridge] Health check passed (status: ok, instance: {DaemonInstanceId ?? "unknown"})");

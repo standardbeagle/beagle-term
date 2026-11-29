@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using BeagleTerm.App;
 using BeagleTerm.Utilities;
@@ -251,8 +250,8 @@ internal sealed class ConnectionDoctor
         // 1. WSL installed
         try
         {
-            var (exitCode, _, _) = await RunProcessAsync("wsl.exe", ["--status"], ct);
-            if (exitCode == 0)
+            var status = await WslCli.RunCapturedAsync(["--status"], CommandTimeout, ct);
+            if (status.ExitCode == 0)
             {
                 Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Ok,
                     "WSL is installed"));
@@ -455,9 +454,10 @@ internal sealed class ConnectionDoctor
                     "Connect now (deploys and starts the daemon if needed)", "restart-daemon");
             }
 
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
+            // No duration cap of its own: the bridge's per-request deadline is on SILENCE, restarted
+            // by the daemon's $/progress heartbeat. A fixed 15s cap here reported a busy daemon
+            // (answering slowly, heartbeating all the while) as a failed bridge.
+            var ping = await bridge.SendRequestAsync("session.list", ct: ct);
             return ping.IsError
                 ? new DiagnosticResult("bridge", DiagnosticStatus.Error,
                     $"Bridge responded with error: {ping.Error?.Message ?? "unknown"}")
@@ -619,7 +619,9 @@ internal sealed class ConnectionDoctor
         args.Add("-c");
         args.Add(commandText);
 
-        var (exitCode, stdout, stderr) = await RunProcessAsync("wsl.exe", args, ct);
+        // WslCli decodes both streams: a wsl.exe failure (bad distro, WSL not running) is its OWN
+        // output and therefore UTF-16LE, which read as UTF-8 reached the user spaced out.
+        var (exitCode, stdout, stderr) = await WslCli.RunCapturedAsync(args, CommandTimeout, ct);
 
         if (exitCode != 0)
         {
@@ -631,49 +633,5 @@ internal sealed class ConnectionDoctor
         }
 
         return stdout;
-    }
-
-    /// <summary>Run a process and capture stdout/stderr.</summary>
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcessAsync(
-        string fileName, IEnumerable<string> arguments, CancellationToken ct)
-    {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(CommandTimeout);
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = fileName,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        foreach (var arg in arguments)
-            psi.ArgumentList.Add(arg);
-
-        using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Failed to start {fileName}");
-
-        try
-        {
-            // Read both streams concurrently — sequential reads deadlock when the process fills
-            // the unread pipe's OS buffer (chatty stderr blocks the process before stdout drains).
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
-            var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
-            await Task.WhenAll(stdoutTask, stderrTask);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            await process.WaitForExitAsync(cts.Token);
-
-            return (process.ExitCode, stdout, stderr);
-        }
-        catch (OperationCanceledException)
-        {
-            // Timed out (CommandTimeout) or the caller cancelled: kill the process so we don't
-            // leak an abandoned wsl.exe that keeps running (and holding a WSL instance up).
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            throw;
-        }
     }
 }
