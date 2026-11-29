@@ -24,7 +24,13 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     internal const int MaxIncomingMessageBytes = 72 * 1024 * 1024;
     internal static readonly TimeSpan IncomingSilenceTimeout = TimeSpan.FromSeconds(30);
     private readonly int _port;
-    private readonly HttpListener _listener;
+    // Created by StartAsync, never by the constructor: on Linux the managed HttpListener's
+    // Close() walks its prefixes through HttpEndPointManager, which BINDS each endpoint in order
+    // to remove the prefix from it — even for a listener that was never started. A transport
+    // that was only constructed and disposed (the receive-loop tests, a DevServer that failed
+    // before Start) therefore bound 127.0.0.1:5280 for a moment and threw "Address already in
+    // use" from Dispose whenever anything else held that port.
+    private HttpListener? _listener;
     private readonly ConcurrentDictionary<string, ClientState> _clients = new();
     private CancellationTokenSource? _cts;
     private bool _disposed;
@@ -41,19 +47,36 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     public WebSocketTransport(int port = 5280)
     {
         _port = port;
-        _listener = new HttpListener();
-        _listener.Prefixes.Add($"http://localhost:{_port}/");
+    }
+
+    private HttpListener CreateListener()
+    {
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://localhost:{_port}/");
         // Also bind to the explicit IPv4 loopback so that Node.js WebSocket clients
         // (which resolve "localhost" to ::1 on systems where IPv6 is preferred) can
         // connect via ws://127.0.0.1:{port}.  HttpListener only accepts requests
         // whose Host header matches a registered prefix, so both are needed.
-        _listener.Prefixes.Add($"http://127.0.0.1:{_port}/");
+        listener.Prefixes.Add($"http://127.0.0.1:{_port}/");
+        return listener;
     }
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _listener.Start();
+        _listener ??= CreateListener();
+        try
+        {
+            _listener.Start();
+        }
+        catch
+        {
+            // A Start that lost its port has unregistered its prefixes; closing that listener
+            // would bind them again (see _listener) and throw the same error from Dispose.
+            _listener = null;
+            throw;
+        }
         _started = true;
 
         Console.WriteLine($"WebSocket dev server listening on ws://localhost:{_port}");
@@ -65,11 +88,12 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
     private async Task AcceptClientsAsync(CancellationToken cancellationToken)
     {
+        var listener = _listener!;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                var context = await _listener.GetContextAsync();
+                var context = await listener.GetContextAsync();
 
                 if (context.Request.IsWebSocketRequest)
                 {
@@ -368,7 +392,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             state.Dispose();
         _clients.Clear();
 
-        try { _listener.Stop(); } catch (ObjectDisposedException) { }
+        try { _listener?.Stop(); } catch (ObjectDisposedException) { }
     }
 
     internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
@@ -406,7 +430,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
         StopAsync().GetAwaiter().GetResult();
         _cts?.Dispose();
-        try { _listener.Close(); } catch (ObjectDisposedException) { }
+        try { _listener?.Close(); } catch (ObjectDisposedException) { }
     }
 
     /// <summary>

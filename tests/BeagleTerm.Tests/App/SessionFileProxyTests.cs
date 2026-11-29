@@ -17,22 +17,17 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public class SessionFileProxyTests : IAsyncLifetime, IDisposable
 {
-    private readonly HttpListener _listener;
-    private readonly HttpClient _client;
+    private HttpListener _listener = null!;
+    private HttpClient _client = null!;
     private readonly ViewFileServer _fileServer;
     private readonly SessionManager _sessionManager;
     private readonly FakeBridgeManager _bridgeManager;
     private readonly SessionContextManager _contextManager;
-    private readonly int _port;
     private CancellationTokenSource _cts = new();
     private Task? _listenerTask;
 
     public SessionFileProxyTests()
     {
-        _port = FindFreePort();
-        _listener = new HttpListener();
-        _listener.Prefixes.Add($"http://localhost:{_port}/");
-        _client = new HttpClient { BaseAddress = new Uri($"http://localhost:{_port}") };
         _fileServer = new ViewFileServer();
         _sessionManager = new SessionManager();
         _bridgeManager = new FakeBridgeManager();
@@ -41,7 +36,26 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
 
     public Task InitializeAsync()
     {
-        _listener.Start();
+        // HttpListener cannot bind port 0, so a port is probed and then bound, and another
+        // process on the machine (parallel gates share build hosts) can take it in between.
+        // Losing that race is not what these tests are about: take a fresh port and try again.
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = FindFreePort();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://localhost:{port}/");
+            try
+            {
+                listener.Start();
+            }
+            catch (HttpListenerException) when (attempt < 10)
+            {
+                continue; // a listener whose Start failed holds nothing; closing it would bind again
+            }
+            _listener = listener;
+            _client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+            break;
+        }
         _listenerTask = Task.Run(async () =>
         {
             while (!_cts.IsCancellationRequested)
@@ -73,7 +87,7 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
     public async Task DisposeAsync()
     {
         await _cts.CancelAsync();
-        _listener.Stop();
+        _listener?.Stop();
         if (_listenerTask != null)
         {
             try { await _listenerTask; } catch { /* expected */ }
@@ -82,7 +96,7 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
 
     public void Dispose()
     {
-        _client.Dispose();
+        _client?.Dispose();
         _sessionManager.Dispose();
         _contextManager.Dispose();
         _cts.Dispose();

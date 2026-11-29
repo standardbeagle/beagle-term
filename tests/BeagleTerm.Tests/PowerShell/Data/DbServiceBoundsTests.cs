@@ -14,6 +14,16 @@ public class DbServiceBoundsTests
     private const string EndlessRows =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c";
 
+    // A write that never ends AND never grows: the CTE runs forever but the filter (not a
+    // constant, so the planner cannot drop the loop) passes no row, so nothing is inserted.
+    // `INSERT INTO n {EndlessRows}` used to stand here and filled an in-memory table instead —
+    // which counts against SQLite's heap, and that heap is process-wide: every DbRpcHandler
+    // connect in the same test host sets sqlite3_hard_heap_limit64 to 128 MB (and never lifts
+    // it). Under the full gate the insert reached that limit in under a second and failed with
+    // "out of memory" before its 1s deadline could fire; alone, nothing had set the limit.
+    private const string EndlessWriteOfNothing =
+        "INSERT INTO n WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c WHERE x < 0";
+
     private static async Task<DbService> OpenAsync(DbService sut)
     {
         await sut.CreateConnectionAsync("t", new DbConnectionConfig
@@ -125,11 +135,13 @@ public class DbServiceBoundsTests
         await OpenAsync(sut);
         await sut.ExecuteNonQueryAsync("t", "CREATE TABLE n (x INTEGER)").WaitAsync(TestBound);
 
-        var result = await sut.ExecuteNonQueryAsync("t", $"INSERT INTO n {EndlessRows}", null, default, timeoutSeconds: 1)
+        var result = await sut.ExecuteNonQueryAsync("t", EndlessWriteOfNothing, null, default, timeoutSeconds: 1)
             .WaitAsync(TestBound);
 
         Assert.True(result.IsNonQuery);
         Assert.Contains("timed out", result.Error);
+        // Nothing but the deadline can end that statement, and the deadline cannot fire early.
+        Assert.True(result.ExecutionTime >= TimeSpan.FromMilliseconds(950), $"ended after {result.ExecutionTime}");
         // The connection is usable afterwards: the interrupt ended one statement, not the session.
         var after = await sut.ExecuteQueryAsync("t", "SELECT 1 AS a").WaitAsync(TestBound);
         Assert.Null(after.Error);
@@ -144,7 +156,7 @@ public class DbServiceBoundsTests
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => sut.ExecuteNonQueryAsync("t", $"INSERT INTO n {EndlessRows}", null, cts.Token, timeoutSeconds: 0)
+            () => sut.ExecuteNonQueryAsync("t", EndlessWriteOfNothing, null, cts.Token, timeoutSeconds: 0)
                 .WaitAsync(TestBound));
     }
 
