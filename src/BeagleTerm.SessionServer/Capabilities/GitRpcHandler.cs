@@ -839,9 +839,22 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private async Task<object> RebaseState(JsonElement? x,CancellationToken ct){var p=P<GitCwdRequest>(x);var s=await _git.GetRebaseState(p.Cwd,ct);return s is null?new{active=false}: (object)new{active=true,s.IsInteractive,s.CurrentStep,s.TotalSteps,s.CurrentCommit,s.OntoCommit,s.HeadName,done=s.Done.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray(),todo=s.Todo.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray()};}
 
-    internal static async Task<(bool Success, string? Error)> WriteContainedFile(string path, string cwd,
+    internal static Task<(bool Success, string? Error)> WriteContainedFile(string path, string cwd,
         string content, CancellationToken ct)
+        => WriteContainedFile(path, cwd, content, FileRpcHandler.MaxFileBytes, ct);
+
+    /// <summary>
+    /// Writes <paramref name="content"/> over an existing contained file. Bounded like every
+    /// <c>file.*</c> write (<see cref="FileRpcHandler.MaxFileBytes"/>), measured in the bytes that
+    /// would land: <c>git.resolveFile</c> was the one write path without the cap, and a UTF-8
+    /// encoding of a frame's worth of text is up to three times its length.
+    /// </summary>
+    internal static async Task<(bool Success, string? Error)> WriteContainedFile(string path, string cwd,
+        string content, long maxBytes, CancellationToken ct)
     {
+        // Every UTF-16 unit is at least one byte; anything shorter is measured exactly.
+        if (content.Length > maxBytes || Encoding.UTF8.GetByteCount(content) > maxBytes)
+            return (false, PublicWriteError);
         try
         {
             var fullPath = ResolveContainedChild(cwd, path);
