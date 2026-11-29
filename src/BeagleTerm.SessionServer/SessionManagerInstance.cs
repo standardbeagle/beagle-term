@@ -1738,14 +1738,21 @@ internal sealed class ConsoleProcess
 
         lock (_lock)
         {
+            IReadOnlyList<string> notSeeded = [];
             if (recovered is not null && _history.Count == 0)
-                Seed(recovered);
+                notSeeded = Seed(recovered);
 
             // Publish persistence only after its reset is accepted, before any live append.
-            var snapshot = _history.Select(s => Serialize(s.Entry)).ToList();
+            // What the seed could not hold in memory goes to the archive ahead of the snapshot:
+            // the reset used to write the snapshot alone, so every recovered entry older than the
+            // newest ~10k (or past the memory budget) was deleted from disk on the first connect
+            // after a restart — a transcript removed by size, which nothing may do.
+            var snapshot = new List<string>(notSeeded.Count + _history.Count);
+            snapshot.AddRange(notSeeded);
+            snapshot.AddRange(_history.Select(s => Serialize(s.Entry)));
             try
             {
-                store.Reset(TranscriptKind, key, header, snapshot);
+                store.Reset(TranscriptKind, key, header, snapshot, archiveHead: notSeeded.Count);
             }
             catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
             {
@@ -1769,15 +1776,24 @@ internal sealed class ConsoleProcess
         }
     }
 
-    private void Seed(RecoveredTranscript recovered)
+    /// <returns>
+    /// The recovered lines NOT seeded — older than the window that fit, or unreadable — in the
+    /// order they are kept, for the caller to archive rather than lose.
+    /// </returns>
+    private IReadOnlyList<string> Seed(RecoveredTranscript recovered)
     {
-        var entries = new List<(HistoryEntryModel Entry, long Bytes)>(recovered.Lines.Count);
+        var entries = new List<(HistoryEntryModel Entry, long Bytes, string Line)>(recovered.Lines.Count);
+        var unreadable = new List<string>();
         foreach (var line in recovered.Lines)
         {
             try
             {
                 var p = JsonSerializer.Deserialize<PersistedEntry>(line, PersistJson);
-                if (p is null || !Enum.TryParse<HistoryEntryKind>(p.Kind, ignoreCase: true, out var kind)) continue;
+                if (p is null || !Enum.TryParse<HistoryEntryKind>(p.Kind, ignoreCase: true, out var kind))
+                {
+                    unreadable.Add(line);
+                    continue;
+                }
                 entries.Add((new HistoryEntryModel
                 {
                     Id = p.Id,
@@ -1786,11 +1802,11 @@ internal sealed class ConsoleProcess
                     Kind = kind,
                     Data = p.Data,
                     ExecutionId = p.ExecutionId
-                }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId)));
+                }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId), line));
             }
-            catch (JsonException) { /* one bad line does not cost the transcript */ }
+            catch (JsonException) { unreadable.Add(line); /* one bad line does not cost the transcript */ }
         }
-        if (entries.Count == 0) return;
+        if (entries.Count == 0) return unreadable;
 
         // In the order the previous daemon numbered them, not the order their lines landed: a
         // file written before appends were enqueued atomically with their seq can hold N+1 ahead
@@ -1812,7 +1828,7 @@ internal sealed class ConsoleProcess
         var open = new HashSet<string>(StringComparer.Ordinal);
         for (var i = start; i < entries.Count; i++)
         {
-            var (e, bytes) = entries[i];
+            var (e, bytes, _) = entries[i];
             if (e.ExecutionId is { } xid)
             {
                 if (e.Kind == HistoryEntryKind.Command) open.Add(xid);
@@ -1843,6 +1859,11 @@ internal sealed class ConsoleProcess
         Recovery = new ConsoleRecovery(previous, recovered.LastWriteUtc, at, throughSeq, _history.Count);
         ServerLog.Log($"Console transcript recovered for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: " +
                       $"{_history.Count} entries, {open.Count} interrupted, previous daemon {previous ?? "unknown"}");
+
+        var notSeeded = new List<string>(unreadable.Count + start);
+        notSeeded.AddRange(unreadable);
+        for (var i = 0; i < start; i++) notSeeded.Add(entries[i].Line);
+        return notSeeded;
     }
 
     private static string Serialize(HistoryEntryModel e) => Serialize(e, SerializePayload(e.Data));

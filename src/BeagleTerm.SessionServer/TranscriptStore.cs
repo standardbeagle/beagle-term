@@ -156,7 +156,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
     private sealed record AppendOp(string Path, byte[] Bytes) : Op;
-    private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines) : Op;
+    private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0) : Op;
     private sealed record DeleteOp(string Path) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
     private sealed record FlushOp(TaskCompletionSource Done) : Op;
@@ -219,9 +219,16 @@ internal sealed class TranscriptStore : IAsyncDisposable
     public void Begin(string kind, string key, TranscriptHeader header)
         => Reset(kind, key, header, []);
 
-    /// <summary>Rewrites a transcript wholesale: header plus <paramref name="lines"/>.</summary>
-    public void Reset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines)
-        => Enqueue(BuildReset(kind, key, header, lines));
+    /// <summary>
+    /// Rewrites a transcript wholesale: header plus <paramref name="lines"/>. The first
+    /// <paramref name="archiveHead"/> lines are history the caller is not keeping live: they are
+    /// MOVED to the archive (never dropped), and kept in the live file only if the archive cannot
+    /// be written. Nothing deletes a transcript by size — a rewrite that keeps only a recent window
+    /// must hand the rest to the archive.
+    /// </summary>
+    public void Reset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines,
+        int archiveHead = 0)
+        => Enqueue(BuildReset(kind, key, header, lines) with { ArchiveHead = archiveHead });
 
     /// <summary>
     /// <see cref="Reset"/> whose task completes when the rewrite is on disk and faults with the
@@ -701,7 +708,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 break;
 
             case ResetOp reset:
-                WriteWhole(reset.Path, reset.Header, reset.Lines);
+                WriteWhole(reset.Path, reset.Header, reset.Lines, minKeepFrom: reset.ArchiveHead);
                 break;
 
             case UpdateHeaderOp update:
