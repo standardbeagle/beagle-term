@@ -210,8 +210,112 @@ public static class TerminalSerializer
             current = AttributeData.Default;
         }
 
+        // Inline images go on top of the text they sit over, so after it (local, not in the fork).
+        SerializeImages(terminal, sb, ref current);
+
         // CUP is 1-based. Y is relative to the visible screen, which is what we just painted.
         sb.Append(Csi).Append(buffer.Y + 1).Append(';').Append(buffer.X + 1).Append('H');
+    }
+
+    /// <summary>
+    /// Re-emits the inline images visible on the active screen, each at the cell its tiles say it
+    /// is anchored to, then repaints the cells inside an image that no longer carry its tile (text
+    /// written over part of a picture), because drawing the image again put the tile back there.
+    /// </summary>
+    /// <remarks>
+    /// An image is re-emitted only when the receiver will place it exactly where it is: its
+    /// sequence was kept (<see cref="Images.TerminalImages.MaxCaptureBytes"/>), the cell size is
+    /// the one it was placed with, and its whole top-left is on screen with every row below
+    /// fitting (a scrolling image), or it is still at the top-left (a non-scrolling one, sent
+    /// inside <c>CSI ?80h</c> … <c>CSI ?80l</c>). An image whose top has scrolled off is not
+    /// redrawn — see EMULATOR-GAPS.md.
+    /// </remarks>
+    private static void SerializeImages(Terminal terminal, StringBuilder sb, ref AttributeData current)
+    {
+        var images = terminal.Images;
+        if (images.All.Count == 0 || !images.HasCellSize)
+            return;
+
+        var buffer = terminal.Buffer;
+        var lines = buffer.Lines;
+        var top = buffer.YBase;
+        var rows = terminal.Rows;
+        var cols = terminal.Cols;
+        var alternate = terminal.IsAlternateBufferActive;
+
+        // Where each image's tiles are first seen on screen (scanned once for all of them).
+        var first = new Dictionary<int, (int Row, int Col, int Tile)>();
+        for (var r = 0; r < rows && top + r < lines.Length; r++)
+        {
+            var line = lines[top + r];
+            if (line is null || !line.HasImageTiles) continue;
+            for (var c = 0; c < cols && c < line.Length; c++)
+            {
+                var tile = line.GetImageTile(c);
+                if (tile == 0) continue;
+                var id = Images.ImageTile.ImageId(tile);
+                if (!first.ContainsKey(id))
+                    first[id] = (r, c, Images.ImageTile.TileIndex(tile));
+            }
+        }
+        if (first.Count == 0)
+            return;
+
+        // Receiver-side tile per cell after the re-emission: the last emitted image wins.
+        Dictionary<(int, int), long>? expected = null;
+        foreach (var image in images.All)
+        {
+            if (image.Sequence is null || image.Alternate != alternate) continue;
+            if (image.CellWidth != images.CellWidth || image.CellHeight != images.CellHeight) continue;
+            if (!first.TryGetValue(image.Id, out var seen)) continue;
+
+            var row0 = seen.Row - seen.Tile / image.Cols;
+            var col0 = seen.Col - seen.Tile % image.Cols;
+            if (image.Scrolling)
+            {
+                if (row0 < 0 || row0 + image.Rows - 1 > rows - 1 || col0 < 0 || col0 >= cols) continue;
+            }
+            else if (row0 != 0 || col0 != 0)
+            {
+                continue;
+            }
+
+            sb.Append(Csi).Append(row0 + 1).Append(';').Append(col0 + 1).Append('H');
+            if (!image.Scrolling) sb.Append(Csi).Append("?80h");
+            foreach (var b in image.Sequence) sb.Append((char)b);
+            if (!image.Scrolling) sb.Append(Csi).Append("?80l");
+
+            expected ??= new Dictionary<(int, int), long>();
+            for (var i = 0; i < image.Rows && row0 + i < rows; i++)
+                for (var j = 0; j < image.Cols && col0 + j < cols; j++)
+                    expected[(row0 + i, col0 + j)] = Images.ImageTile.Pack(image.Id, i * image.Cols + j);
+        }
+        if (expected is null)
+            return;
+
+        foreach (var ((r, c), tile) in expected)
+        {
+            var line = top + r < lines.Length ? lines[top + r] : null;
+            if (line is null || line.GetImageTile(c) == tile) continue;
+            var col = c;
+            if (line[col].Width == 0 && col > 0) col--; // a wide character's second half: repaint its head
+            var cell = line[col];
+            sb.Append(Csi).Append(r + 1).Append(';').Append(col + 1).Append('H');
+            if (!cell.Attributes.Equals(current))
+            {
+                AppendSgr(sb, cell.Attributes);
+                current = cell.Attributes;
+            }
+            var link = line.GetHyperlink(col);
+            if (link is not null) AppendHyperlink(sb, link);
+            sb.Append(cell.Content.Length > 0 ? cell.Content : " ");
+            if (link is not null) AppendHyperlink(sb, null);
+        }
+        if (!current.Equals(AttributeData.Default))
+        {
+            sb.Append(Csi).Append("0m");
+            current = AttributeData.Default;
+        }
     }
 
     /// <param name="fullWidth">
@@ -408,6 +512,10 @@ public static class TerminalSerializer
                 case Input.MouseEncoding.SGRPixels: sb.Append(Csi).Append("?1016h"); break;
             }
         }
+
+        // DECSET 80 — the image addon's sixel scrolling off. Emitted after the images, which set
+        // their own mode around each one.
+        if (!terminal.Images.SixelScrolling) sb.Append(Csi).Append("?80h");
 
         // Kitty keyboard protocol flags, as a push: the receiver's stack then holds one entry, so
         // the program's own pop on exit returns it to none. Emitted after ?1049h (at the top of the

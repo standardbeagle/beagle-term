@@ -56,6 +56,7 @@ import {
   PENDING_SPAWN_SILENCE_MS, MAX_PENDING_SPAWNS, MAX_RETAINED_EXITED_PROCESSES, WHEN_RENDERED_BOUND_MS
 } from './process.svelte';
 import { interruptions } from './interruptions.svelte';
+import { noteCellSize, resetCellSizeForTests } from '$lib/terminal/cell-pixels';
 
 describe('processStore', () => {
   beforeEach(() => {
@@ -786,6 +787,27 @@ describe('processStore', () => {
       processStore.resizeProcess('proc-1', 120, 40);
 
       expect(mockSend).toHaveBeenCalledWith('process:resize', { processId: 'proc-1', cols: 120, rows: 40, sessionManagerId: 'sm-1' });
+    });
+
+    it('carries the measured cell size on resize, attach and spawn once one is known', () => {
+      noteCellSize(8.5, 17);
+      try {
+        processStore.spawnProcess('sm-1', 'bash', 80, 24);
+        expect(mockSend.mock.calls[0][1]).toMatchObject({ cellWidth: 8.5, cellHeight: 17 });
+        const correlationId = mockSend.mock.calls[0][1].correlationId;
+        emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+        mockSend.mockClear();
+
+        processStore.resizeProcess('proc-1', 120, 40);
+        expect(mockSend).toHaveBeenCalledWith('process:resize',
+          { processId: 'proc-1', cols: 120, rows: 40, sessionManagerId: 'sm-1', cellWidth: 8.5, cellHeight: 17 });
+
+        mockSend.mockClear();
+        processStore.resyncProcess('proc-1', 120, 40);
+        expect(mockSend.mock.calls[0][1]).toMatchObject({ cellWidth: 8.5, cellHeight: 17 });
+      } finally {
+        resetCellSizeForTests();
+      }
     });
   });
 

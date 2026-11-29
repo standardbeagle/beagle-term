@@ -20,6 +20,16 @@ public class BufferLine : IEnumerable<BufferCell>
     /// </summary>
     private string?[]? _links;
 
+    /// <summary>
+    /// Inline-image tile per column (<see cref="Images.ImageTile"/> packed: image id in the high
+    /// 32 bits, tile index in the low; 0 for none), or null for the whole line when no image has
+    /// touched it since it was last blanked. Local, not in the fork. Kept exactly like
+    /// <see cref="_links"/> — any write of a cell clears its tile, which is what @xterm/addon-image
+    /// does when text is printed or erased over a picture (the tile lives in the cell's extended
+    /// attributes there).
+    /// </summary>
+    private long[]? _tiles;
+
     private int _length;
     private bool _isWrapped;
     private LineAttribute _lineAttribute;
@@ -126,6 +136,8 @@ public class BufferLine : IEnumerable<BufferCell>
                 _cells[index] = value;
                 if (_links is not null)
                     _links[index] = null;
+                if (_tiles is not null)
+                    _tiles[index] = 0;
                 Cache = null;
             }
         }
@@ -141,6 +153,8 @@ public class BufferLine : IEnumerable<BufferCell>
             _cells[index] = cell;
             if (_links is not null)
                 _links[index] = null;
+            if (_tiles is not null)
+                _tiles[index] = 0;
             Cache = null;
         }
     }
@@ -154,6 +168,8 @@ public class BufferLine : IEnumerable<BufferCell>
         {
             _cells[index] = cell;
             SetLinkUnchecked(index, hyperlink);
+            if (_tiles is not null)
+                _tiles[index] = 0;
             Cache = null;
         }
     }
@@ -189,6 +205,35 @@ public class BufferLine : IEnumerable<BufferCell>
     /// was last blanked. False means <see cref="GetHyperlink"/> is null for every column.
     /// </summary>
     public bool HasHyperlinks => _links is not null;
+
+    /// <summary>
+    /// The inline-image tile on the cell at <paramref name="index"/> (packed, see
+    /// <see cref="Images.ImageTile"/>), or 0.
+    /// </summary>
+    public long GetImageTile(int index)
+    {
+        var tiles = _tiles;
+        return tiles is not null && (uint)index < (uint)_length ? tiles[index] : 0;
+    }
+
+    /// <summary>Puts an inline-image tile on a cell (0 removes it). The cell's content is untouched.</summary>
+    internal void SetImageTile(int index, long tile)
+    {
+        if ((uint)index >= (uint)_length) return;
+        if (tile == 0)
+        {
+            if (_tiles is not null) _tiles[index] = 0;
+            return;
+        }
+        (_tiles ??= new long[_cells.Length])[index] = tile;
+        Cache = null;
+    }
+
+    /// <summary>True when some cell on the line has carried an image tile since it was last blanked.</summary>
+    public bool HasImageTiles => _tiles is not null;
+
+    /// <summary>Removes every image tile from the line.</summary>
+    internal void ClearImageTiles() => _tiles = null;
 
     private void SetLinkUnchecked(int index, string? hyperlink)
     {
@@ -243,6 +288,12 @@ public class BufferLine : IEnumerable<BufferCell>
             Array.Copy(_links, newLinks, Math.Min(cols, _length));
             _links = newLinks;
         }
+        if (_tiles is not null)
+        {
+            var newTiles = new long[cols];
+            Array.Copy(_tiles, newTiles, Math.Min(cols, _length));
+            _tiles = newTiles;
+        }
         Cache = null;
         _length = cols;
     }
@@ -255,6 +306,7 @@ public class BufferLine : IEnumerable<BufferCell>
     {
         Array.Fill(_cells, fillCell, 0, _length);
         _links = null;
+        _tiles = null;
         _isWrapped = isWrapped;
         _lineAttribute = LineAttribute.Normal;
         ClearPromptMarks();
@@ -286,6 +338,18 @@ public class BufferLine : IEnumerable<BufferCell>
                     _links[i] = null;
             }
         }
+        if (_tiles is not null)
+        {
+            if (startCol <= 0 && endCol >= _length)
+            {
+                _tiles = null;
+            }
+            else
+            {
+                for (int i = Math.Max(startCol, 0); i < endCol && i < _length; i++)
+                    _tiles[i] = 0;
+            }
+        }
         Cache = null;
     }
 
@@ -301,6 +365,10 @@ public class BufferLine : IEnumerable<BufferCell>
             _links ??= new string?[_cells.Length];
         var srcLinks = src._links;
         var links = _links;
+        if (src._tiles is not null)
+            _tiles ??= new long[_cells.Length];
+        var srcTiles = src._tiles;
+        var tiles = _tiles;
 
         if (applyInReverse)
         {
@@ -311,6 +379,8 @@ public class BufferLine : IEnumerable<BufferCell>
                     _cells[destCol + i] = src._cells[srcCol + i];
                     if (links is not null)
                         links[destCol + i] = srcLinks?[srcCol + i];
+                    if (tiles is not null)
+                        tiles[destCol + i] = srcTiles is null ? 0 : srcTiles[srcCol + i];
                 }
             }
         }
@@ -323,6 +393,8 @@ public class BufferLine : IEnumerable<BufferCell>
                     _cells[destCol + i] = src._cells[srcCol + i];
                     if (links is not null)
                         links[destCol + i] = srcLinks?[srcCol + i];
+                    if (tiles is not null)
+                        tiles[destCol + i] = srcTiles is null ? 0 : srcTiles[srcCol + i];
                 }
             }
         }
@@ -378,6 +450,7 @@ public class BufferLine : IEnumerable<BufferCell>
             newLine._cells[i] = _cells[i];
         }
         newLine._links = (string?[]?)_links?.Clone();
+        newLine._tiles = (long[]?)_tiles?.Clone();
         newLine.Cache = this.Cache;
         return newLine;
     }
@@ -398,6 +471,7 @@ public class BufferLine : IEnumerable<BufferCell>
             _cells[i] = line._cells[i];
         }
         _links = (string?[]?)line._links?.Clone();
+        _tiles = (long[]?)line._tiles?.Clone();
         _isWrapped = line._isWrapped;
         _lineAttribute = line._lineAttribute;
         this.Cache = line.Cache;

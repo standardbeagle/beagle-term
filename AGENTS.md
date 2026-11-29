@@ -540,6 +540,17 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
+**Inline images survive a reattach while they are on screen.** A sixel (`DCS q`) or iTerm2 image
+(`OSC 1337;File=…;inline=1`) moves the window's cursor (@xterm/addon-image) by its height in rows,
+so a screen that ignored it painted everything after the image that many rows too high on
+reattach, and never the image. The window now sends its cell size in CSS pixels (`cellWidth` /
+`cellHeight`, unrounded — the addon divides by exactly this) on `process:spawn` / `attach` /
+`resize`; the daemon (`CellPixelSize`) gives it to the PTY as its pixel size on Unix and to the
+screen, which sizes the image without decoding it, advances the cursor exactly as the addon does,
+records tiles on the cells, and re-emits the raw sequence in a snapshot (`XTerm.Images`). No cell
+size → an image moves nothing, as before. Bounds, and what is not restored (scrolled-off,
+reflowed, other cell size), are in `EMULATOR-GAPS.md`.
+
 **A terminal that missed bytes is repainted from the daemon's screen, never left to the next redraw.**
 Most TUIs redraw constantly, so a block that lost the start of its stream healed a moment later and
 the loss went unseen; a program that draws ONCE and waits — Antigravity's `agy` sign-in menu, a

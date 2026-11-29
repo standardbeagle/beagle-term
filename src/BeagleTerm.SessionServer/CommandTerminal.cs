@@ -152,6 +152,14 @@ internal sealed class CommandTerminal : IPtyConnection
         ioctl(_master, TIOCSWINSZ, ref size);
     }
 
+    /// <summary>Resize with the window's pixel size (<see cref="PtyWinsize"/>). False when nothing was set.</summary>
+    internal bool Resize(int cols, int rows, ushort xPixels, ushort yPixels)
+    {
+        if (Volatile.Read(ref _state) == 2 || cols <= 0 || rows <= 0) return false;
+        var size = new WinSize { Rows = (ushort)rows, Cols = (ushort)cols, XPixel = xPixels, YPixel = yPixels };
+        return ioctl(_master, TIOCSWINSZ, ref size) == 0;
+    }
+
     public void Kill()
     {
         if (_pid is var pid and > 0) Signal(pid, SIGKILL);

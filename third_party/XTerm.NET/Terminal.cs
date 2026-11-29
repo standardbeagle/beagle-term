@@ -227,6 +227,14 @@ public class Terminal
     /// </summary>
     public event EventHandler<TerminalEvents.BufferChangedEventArgs>? BufferChanged;
 
+    /// <summary>
+    /// Inline images (sixel, iTerm2 OSC 1337 File) drawn on this terminal: where they sit and,
+    /// within a byte bound, their payloads for <see cref="TerminalSerializer"/> to re-emit. Local,
+    /// not in the fork. Inert until a cell pixel size is set (<see cref="XTerm.Images.TerminalImages.SetCellSize"/>):
+    /// an image's extent in cells depends on it, so without one an image moves nothing.
+    /// </summary>
+    public XTerm.Images.TerminalImages Images { get; }
+
     public Terminal(TerminalOptions? options = null)
     {
         Options = options ?? new TerminalOptions();
@@ -261,6 +269,10 @@ public class Terminal
         _parser.CsiSequence += _inputHandler.HandleCsi;
         _parser.EscSequence += _inputHandler.HandleEsc;
         _parser.Osc += OnParserOsc;
+
+        Images = new XTerm.Images.TerminalImages(this);
+        _parser.DcsHandler = Images.SixelHandler;
+        _parser.InlineImageHandler = Images.InlineImageHandler;
 
         InsertMode = false;
         ApplicationCursorKeys = false;
@@ -356,6 +368,11 @@ public class Terminal
         _normalBuffer?.Resize(cols, rows, reflow: true);
         _altBuffer?.Resize(cols, rows, reflow: false);
 
+        // A column change reflows the normal buffer, splitting and joining the rows an image's
+        // tiles sit on; the picture that would describe is not one anyone drew. Drop them.
+        if (cols != oldCols)
+            Images.Clear();
+
         Resized?.Invoke(this, new TerminalEvents.ResizeEventArgs(cols, rows));
     }
 
@@ -375,6 +392,7 @@ public class Terminal
 
         // Reset parser
         _parser.Reset();
+        Images.Reset();
 
         // Reset modes
         InsertMode = false;
@@ -626,6 +644,7 @@ public class Terminal
         _buffer = _altBuffer;
         _usingAltBuffer = true;
         _inputHandler.SetBuffer(_buffer);
+        Images.OnBufferChanged();
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Alternate));
     }
 
@@ -640,6 +659,7 @@ public class Terminal
         _buffer = _normalBuffer!;
         _usingAltBuffer = false;
         _inputHandler.SetBuffer(_buffer);
+        Images.OnBufferChanged();
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Normal));
     }
 
@@ -662,6 +682,10 @@ public class Terminal
 
     /// <summary>True while an alternate buffer exists (it is created lazily and released). For tests.</summary>
     internal bool HasAltBuffer => _altBuffer is not null;
+
+    /// <summary>The two screens, for the image registry's sweep of tiles on both.</summary>
+    internal Buffer.TerminalBuffer? NormalBufferForImages => _normalBuffer;
+    internal Buffer.TerminalBuffer? AltBufferForImages => _altBuffer;
 
     /// <summary>
     /// Handles C0 control characters.
@@ -707,6 +731,9 @@ public class Terminal
                 break;
         }
     }
+
+    /// <summary>A line feed exactly as LF performs it, for image placement (the addon calls xterm's own lineFeed).</summary>
+    internal void ImageLineFeed() => LineFeed();
 
     /// <summary>
     /// Performs a line feed operation.

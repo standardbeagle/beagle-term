@@ -124,6 +124,23 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         => payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetInt32() : null;
 
     /// <summary>
+    /// Carries the window's cell size (<c>cellWidth</c> / <c>cellHeight</c>, CSS pixels) to the
+    /// daemon when the page sent both as numbers. Only relayed: the daemon validates it and decides
+    /// what it means (<c>CellPixelSize</c> — the PTY's pixel size and the screen's image measure).
+    /// </summary>
+    internal static void AddCellSize(JsonElement payload, Dictionary<string, object?> rpcParams)
+    {
+        if (payload.TryGetProperty("cellWidth", out var w) && w.ValueKind == JsonValueKind.Number
+            && payload.TryGetProperty("cellHeight", out var h) && h.ValueKind == JsonValueKind.Number
+            && w.TryGetDouble(out var width) && h.TryGetDouble(out var height)
+            && double.IsFinite(width) && double.IsFinite(height))
+        {
+            rpcParams["cellWidth"] = width;
+            rpcParams["cellHeight"] = height;
+        }
+    }
+
+    /// <summary>
     /// The bridge for a keystroke or resize: the CONNECTED one, never a new connect. While a host
     /// is down, a get-or-create made every queued keystroke run a full bootstrap (up to the
     /// transport's connect deadline, 180s on WSL) one after another — the reconnect loop owns
@@ -204,6 +221,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["rows"] = rows
         };
         if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
+        AddCellSize(payload, rpcParams);
 
         // usePty must survive this hop. The frontend sends it and the daemon reads it, but this
         // proxy silently dropped it, so the daemon's default (true) always won and /claude —
@@ -352,7 +370,14 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var reply = await _pipeline.CallAsync(bridge, "process.resize", new { processId, cols, rows }, scope);
+        var resizeParams = new Dictionary<string, object?>
+        {
+            ["processId"] = processId,
+            ["cols"] = cols,
+            ["rows"] = rows,
+        };
+        AddCellSize(payload, resizeParams);
+        var reply = await _pipeline.CallAsync(bridge, "process.resize", resizeParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -477,6 +502,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?> { ["processId"] = processId };
         if (IntOf(payload, "cols") is { } cols) rpcParams["cols"] = cols;
         if (IntOf(payload, "rows") is { } rows) rpcParams["rows"] = rows;
+        AddCellSize(payload, rpcParams);
         // Forwarded only as a STRING naming the holder to displace (see the daemon's
         // AttachTakeover): the daemon ignores a bare `true`, and the frontend no longer sends one —
         // a reload re-attaches through this same bridge client, so no takeover is needed, and a

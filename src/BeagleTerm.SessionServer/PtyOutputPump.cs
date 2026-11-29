@@ -600,9 +600,13 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
-    public void ResizeScreen(int cols, int rows)
+    public void ResizeScreen(int cols, int rows, CellPixelSize? cell = null)
     {
-        lock (_lock) _screen.Resize(cols, rows);
+        lock (_lock)
+        {
+            if (cell is { } size) _screen.SetCellSize(size);
+            _screen.Resize(cols, rows);
+        }
     }
 
     /// <summary>
