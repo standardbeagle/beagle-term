@@ -32,7 +32,7 @@ import { isOwnEdit } from './layout-commands';
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
-import { applyWindowCommand, locateProcess } from './window-commands';
+import { applyWindowCommand } from './window-commands';
 import type { Desktop } from '$lib/types/desktop';
 
 interface Row {
@@ -56,13 +56,29 @@ export interface DesktopChanged {
   removed?: string[];
 }
 
-export interface FocusRequested {
+/**
+ * What the GUI backend resolved a request's references to (DaemonDesktopBackend.RelayResolvedAsync,
+ * the one rule — BeagleTerm.Layout.DesktopReference — over every host the window reaches). The page
+ * never resolves a typed reference itself: it used to, over its own tabs only, with a third copy of
+ * the rule.
+ */
+interface Resolved {
+  /** The one desktop `desktop` names; absent when it names none or several. */
+  desktopId?: string;
+  /** The one process `process` names, and the desktop it is on. */
+  processId?: string;
+  processDesktopId?: string;
+  /** Which references matched more than one. */
+  ambiguous?: ('desktop' | 'process')[];
+}
+
+export interface FocusRequested extends Resolved {
   host?: string | null;
   desktop?: string;
   process?: string;
 }
 
-export interface SplitRequested {
+export interface SplitRequested extends Resolved {
   host?: string | null;
   process?: string;
   beside?: string;
@@ -208,36 +224,25 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     flushSync();
   }
 
-  /** Resolves a desktop reference the way beaglectl does: id, unique name, unique 4+ prefix. */
-  function resolveDesktop(ref: string): Desktop | undefined {
-    const all = deps.desktops();
-    const exact = all.filter((d) => d.id === ref);
-    if (exact.length) return exact.length === 1 ? exact[0] : undefined;
-    const named = all.filter((d) => d.name.toLowerCase() === ref.toLowerCase());
-    if (named.length) return named.length === 1 ? named[0] : undefined;
-    if (ref.length < 4) return undefined;
-    const prefixed = all.filter((d) => d.id.startsWith(ref));
-    return prefixed.length === 1 ? prefixed[0] : undefined;
-  }
-
   function onFocusRequested(r: FocusRequested): void {
     let desktopId: string | undefined;
     let processId: string | undefined;
     if (r.process) {
-      const at = locateProcess(deps.desktops(), r.process);
-      desktopId = at?.desktopId;
-      processId = at?.processId;
+      desktopId = r.processDesktopId;
+      processId = r.processId;
     } else if (r.desktop) {
-      desktopId = resolveDesktop(r.desktop)?.id;
-      if (!desktopId) {
-        // Maybe it names a process after all (the CLI could not tell on its own host).
-        const at = locateProcess(deps.desktops(), r.desktop);
-        desktopId = at?.desktopId;
-        processId = at?.processId;
+      desktopId = r.desktopId;
+      if (!desktopId && r.processId) {
+        // The reference names a process after all (the CLI could not tell on its own host).
+        desktopId = r.processDesktopId;
+        processId = r.processId;
       }
     }
-    if (!desktopId) {
-      console.warn('[desktop:focusRequested] nothing here matches', r.desktop ?? r.process);
+    if (!desktopId || !deps.desktops().some((d) => d.id === desktopId)) {
+      console.warn(
+        `[desktop:focusRequested] ${r.ambiguous?.length ? 'more than one match for' : 'nothing here matches'}`,
+        r.desktop ?? r.process
+      );
       return;
     }
     if (deps.windowHasFocus()) {
@@ -250,7 +255,10 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   }
 
   function onSplitRequested(r: SplitRequested): void {
-    const why = deps.split(r);
+    // A desktop the reference did not resolve to exactly one must not become "the active one".
+    const why = r.desktop && !r.desktopId
+      ? `${r.ambiguous?.includes('desktop') ? 'more than one desktop matches' : 'no desktop matches'} ${r.desktop}`
+      : deps.split(r);
     if (why) console.warn('[desktop:splitRequested]', why);
     flushSync();
   }
@@ -266,7 +274,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (prev && (prev.instance !== instance || prev.rev !== rev)) void relist(s.host ?? null);
   }
 
-  return { onChanged, onFocusRequested, onSplitRequested, onSubscribed, relist, resolveDesktop };
+  return { onChanged, onFocusRequested, onSplitRequested, onSubscribed, relist };
 }
 
 /** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
@@ -287,7 +295,7 @@ export function startDesktopSync(): () => void {
     },
     split: (r) =>
       applyWindowCommand(
-        { cmd: 'split', process: r.process, desktop: r.desktop ? sync.resolveDesktop(r.desktop)?.id : undefined, off: r.off },
+        { cmd: 'split', process: r.processId ?? r.process, desktop: r.desktop ? r.desktopId : undefined, off: r.off },
         {
           desktops: () => desktopStore.desktops,
           activeDesktopId: () => desktopStore.activeDesktopId,

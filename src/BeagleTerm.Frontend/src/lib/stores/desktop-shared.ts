@@ -174,30 +174,43 @@ export function processPresence(
 }
 
 /**
- * What ending `proc` NAMES to its session manager's daemon (`sm:disconnect { processIds }`) — facts
- * about what this process shows, never a verdict about the manager.
+ * The process an `sm:disconnect` is ending — FACTS about it, never a verdict about the manager.
  *
- * A manager can hold terminals other desktops and windows show (a tmux pane runs in its leader's
- * session, a docked terminal in its PowerShell tab's), and only the daemon sees all of them, so
- * the daemon decides what a stop ends (SessionManagerStopRule): it ends what is named and keeps
- * the rest. Named here: the daemon processes this process shows (`shownDaemonIds` — its own
- * terminal and any live inline ones), and the manager's own shell when it is this process's — a
- * PowerShell tab is the view of the shell it connected under, and a PTY tile owns the session
- * keyed on its own id. A pane riding another tile's session names only its terminal.
+ * Which ids that names (its daemon terminal, the inline terminals recorded as its own, its shell when
+ * it owns it) is decided by the GUI backend from the desktop's layout record, by the one rule the
+ * daemon's own shutdown uses (`DesktopStopNames`), and the daemon then decides what that ends for
+ * the manager (SessionManagerStopRule) — keeping whatever else lives in it and answering `retained`.
+ * The page used to keep its own copy of the naming rule (`namedForEnd`); it cannot see detached
+ * desktops or other windows, and its copy drifted from the daemon's.
  *
- * This replaced a "last user" rule that scanned this window's tabs: it could not see detached
- * desktops or other windows, and disposed managers they still used.
+ * `type` / `sessionKey` / `daemonProcessId` are what this page knows of the process, used only when
+ * the backend finds no record of it (a stub whose connect landed after it was removed).
  */
-export function namedForEnd(
+export interface EndingProcess {
+  desktopId?: string | null;
+  processId: string;
+  type?: string;
+  sessionKey?: string | null;
+  daemonProcessId?: string | null;
+  /** The daemon terminals this process's blocks hold live — a fact the record may not have caught up with. */
+  shownDaemonProcessIds?: string[];
+}
+
+/** The facts an `sm:disconnect` for `proc` on `desktopId` carries. */
+export function endingOf(
+  desktopId: string | null | undefined,
   proc: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId'>,
-  shownDaemonIds: readonly (string | null | undefined)[] = []
-): string[] {
-  const named = new Set<string>();
-  if (proc.daemonProcessId) named.add(proc.daemonProcessId);
-  for (const id of shownDaemonIds) if (id) named.add(id);
-  const key = proc.sessionKey ?? proc.id;
-  if (proc.type === 'powershell' || (proc.type === 'pty' && key === proc.id)) named.add(key);
-  return [...named];
+  shownDaemonProcessIds: readonly (string | null | undefined)[] = []
+): EndingProcess {
+  const shown = shownDaemonProcessIds.filter((id): id is string => !!id);
+  return {
+    desktopId: desktopId ?? null,
+    processId: proc.id,
+    type: proc.type,
+    sessionKey: proc.sessionKey ?? null,
+    daemonProcessId: proc.daemonProcessId ?? null,
+    ...(shown.length > 0 ? { shownDaemonProcessIds: shown } : {})
+  };
 }
 
 /**

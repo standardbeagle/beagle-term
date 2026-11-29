@@ -159,14 +159,43 @@ describe('desktop-sync', () => {
 
   it('focus switches tab only when the window has focus; otherwise it lights the tab', () => {
     const focused = make([desktop('main'), desktop('fleet', 'Fleet')], { focused: true });
-    focused.sync.onFocusRequested({ desktop: 'fleet' });
+    focused.sync.onFocusRequested({ desktop: 'fleet', desktopId: 'fleet' });
     expect(focused.calls.focus).toEqual(['fleet']);
     expect(focused.calls.light).toEqual([]);
 
     const away = make([desktop('main'), desktop('fleet', 'Fleet')], { focused: false });
-    away.sync.onFocusRequested({ desktop: 'FLEET' });
+    away.sync.onFocusRequested({ desktop: 'FLEET', desktopId: 'fleet' });
     expect(away.calls.focus).toEqual([]);
     expect(away.calls.light).toEqual(['fleet']);
+  });
+
+  it('focus acts only on what the backend resolved; the page never resolves a typed name itself', () => {
+    // Two tabs are named "buildhost2"; the backend found the reference ambiguous and resolved nothing.
+    const { sync, calls } = make([desktop('a', 'buildhost2'), desktop('b', 'buildhost2')], { focused: true });
+    sync.onFocusRequested({ desktop: 'buildhost2', ambiguous: ['desktop'] });
+    // A name that matches exactly one tab here is still not resolved by the page.
+    sync.onFocusRequested({ desktop: 'a' });
+    expect(calls.focus).toEqual([]);
+    expect(calls.light).toEqual([]);
+  });
+
+  it('focus on a process goes to the desktop the backend found it on', () => {
+    const { sync, calls } = make([desktop('main'), desktop('fleet', 'Fleet', ['p1'])], { focused: true });
+    sync.onFocusRequested({ process: 'agent', processId: 'p1', processDesktopId: 'fleet' });
+    expect(calls.focus).toEqual(['fleet']);
+  });
+
+  it('a split naming a desktop that did not resolve to one is refused, never applied to the active tab', () => {
+    const split = vi.fn(() => undefined);
+    const tabs = [desktop('a', 'buildhost2')];
+    const spied = createDesktopSync({
+      desktops: () => tabs, activeDesktopId: () => 'a', windowHasFocus: () => true, remote: {} as any,
+      applyPlacement: () => {}, light: () => {}, list: async () => [], split
+    });
+    spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', ambiguous: ['desktop'] });
+    expect(split).not.toHaveBeenCalled();
+    spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', desktopId: 'a' });
+    expect(split).toHaveBeenCalledTimes(1);
   });
 
   it('a resubscription after missed changes re-lists; the first one does not', () => {

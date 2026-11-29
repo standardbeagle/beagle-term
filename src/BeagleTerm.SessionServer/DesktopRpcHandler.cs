@@ -53,6 +53,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         _layout = layout;
         _forwarding = new DesktopForwarding(_feed);
         Register("desktop.list", HandleList);
+        Register("desktop.resolve", HandleResolve);
         Register("desktop.create", Mutate("create", HandleCreate));
         Register("desktop.detach", Mutate("detach", HandleDetach));
         Register("desktop.reattach", HandleReattach);
@@ -249,8 +250,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 desktops,
                 // Desktops other hosts own, as a window last told this daemon (desktop.directory):
                 // what `beaglectl desktop list --all-hosts` shows, and whom to name when an edit
-                // cannot be forwarded. Empty when no window ever said.
-                elsewhere = _forwarding.Directory,
+                // cannot be forwarded. Empty when no window ever said. Never one of this daemon's
+                // own: a window that reaches this host under two names (a default distro and its
+                // name, an IP and a host name) reports its desktops back to it as another host's.
+                elsewhere = _forwarding.Directory.Where(e => desktops.All(d => d.Id != e.Id)).ToList(),
             }, ct);
     }
 
@@ -347,12 +350,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         string id;
         DesktopSnapshot? expected;
-        HashSet<string> stoppedElsewhere;
+        HashSet<string> stoppedElsewhere, onOwnerHost;
         try
         {
             id = Id(request, "id");
             expected = ParseExpected(request);
-            stoppedElsewhere = ParseStopped(request);
+            stoppedElsewhere = ParseIds(request, "stopped");
+            onOwnerHost = ParseIds(request, "onOwnerHost");
         }
         catch (Invalid bad)
         {
@@ -389,7 +393,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                             new { reason = "work-running", kept = true }, ct);
                         return;
                     }
-                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct);
+                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct, onOwnerHost);
                     if (!verdict.Complete)
                     {
                         await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownIncompleteMessage,
@@ -457,11 +461,15 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return snapshot;
     }
 
-    private static HashSet<string> ParseStopped(JsonRpcRequest r)
+    /// <summary>
+    /// A bounded id list the caller sends with a shutdown: <c>stopped</c> (records it ended) or
+    /// <c>onOwnerHost</c> (records it routed to this daemon's own host and left to it).
+    /// </summary>
+    private static HashSet<string> ParseIds(JsonRpcRequest r, string name)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        if (r.GetParam("stopped") is not { ValueKind: not JsonValueKind.Null } el) return ids;
-        if (el.ValueKind != JsonValueKind.Array) throw new Invalid("Invalid 'stopped'");
+        if (r.GetParam(name) is not { ValueKind: not JsonValueKind.Null } el) return ids;
+        if (el.ValueKind != JsonValueKind.Array) throw new Invalid($"Invalid '{name}'");
         foreach (var item in el.EnumerateArray())
         {
             if (ids.Count >= MaxStoppedElsewhere) break;

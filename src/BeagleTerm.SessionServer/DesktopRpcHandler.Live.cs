@@ -1,3 +1,4 @@
+using BeagleTerm.Layout;
 using BeagleTerm.Terminal;
 using System.Text.Json;
 
@@ -45,6 +46,90 @@ internal sealed partial class DesktopRpcHandler
     private Task NoWindowAsync(ServerClient client, JsonRpcRequest request, string? owner, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, DesktopForwarding.Reasons["no-window"],
             new { reason = "no-window", owner }, ct);
+
+    /// <summary>Most candidates an ambiguous answer lists.</summary>
+    internal const int MaxResolveCandidates = 32;
+
+    private sealed record DesktopCandidate(string Id, string Name, string? Owner, bool Local, bool Detached);
+
+    private sealed record ProcessCandidate(string Id, string? DaemonProcessId, string Name, string DesktopId,
+        string DesktopName, string? Owner, bool Local);
+
+    /// <summary>
+    /// <c>desktop.resolve {desktop?, process?}</c> → <c>{desktop?: answer, process?: answer}</c>, each
+    /// <c>{match: one|none|ambiguous, id?, name?, owner?, local?, desktopId?, candidates: [...]}</c>.
+    ///
+    /// <para>
+    /// The one place a typed reference is turned into an id (<see cref="DesktopReference"/>), over
+    /// everything this daemon knows: its own desktops AND the ones windows told it other hosts own
+    /// (<c>desktop.directory</c>), together — so a name on two hosts is <c>ambiguous</c> with both
+    /// candidates and their owners, never "this host's first". <c>local</c> says whether the match
+    /// is this daemon's (edit it here) or another host's (forward it, naming the id). An own
+    /// desktop wins over a directory entry with the same id: the store is the truth, the directory
+    /// a window's last report. A reference nothing matches is <c>none</c>; a window may still know
+    /// a host this daemon was never told about, so callers forward it unresolved.
+    /// </para>
+    /// </summary>
+    private async Task HandleResolve(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        string? desktopRef, processRef;
+        try { desktopRef = Ref(request, "desktop"); processRef = Ref(request, "process"); }
+        catch (Invalid bad) { await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct); return; }
+        if (desktopRef is null && processRef is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Name a desktop or a process", ct);
+            return;
+        }
+        if (request.IsNotification) return;
+
+        var own = _layout.ListDesktops().Desktops;
+        var ownIds = own.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        var elsewhere = _forwarding.Directory.Where(e => !ownIds.Contains(e.Id)).ToList();
+        var reply = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        if (desktopRef is not null)
+        {
+            var desktops = own.Select(d => new DesktopCandidate(d.Id, d.Name, null, true, d.DetachedAt is not null))
+                .Concat(elsewhere.Select(e => new DesktopCandidate(e.Id, e.Name, e.Owner, false, e.Detached)))
+                .ToList();
+            var (m, hits) = DesktopReference.Resolve(desktops, desktopRef, d => d.Id, d => d.Name);
+            var answer = new Dictionary<string, object?>(StringComparer.Ordinal) { ["match"] = DesktopReference.Word(m) };
+            if (m == DesktopReferenceMatch.One)
+            {
+                answer["id"] = hits[0].Id; answer["name"] = hits[0].Name;
+                answer["owner"] = hits[0].Owner; answer["local"] = hits[0].Local;
+            }
+            answer["candidates"] = m == DesktopReferenceMatch.Many
+                ? hits.Take(MaxResolveCandidates).Select(d => (object)new { id = d.Id, name = d.Name, owner = d.Owner, local = d.Local, detached = d.Detached }).ToList()
+                : new List<object>();
+            reply["desktop"] = answer;
+        }
+
+        if (processRef is not null)
+        {
+            var processes = own.SelectMany(d => d.Processes.Select(p =>
+                    new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true)))
+                .Concat(elsewhere.SelectMany(e => e.Processes.Select(p =>
+                    new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, e.Id, e.Name, e.Owner, false))))
+                .ToList();
+            var (m, hits) = DesktopReference.Resolve(processes, processRef, p => p.Id, p => p.Name, p => p.DaemonProcessId);
+            var answer = new Dictionary<string, object?>(StringComparer.Ordinal) { ["match"] = DesktopReference.Word(m) };
+            if (m == DesktopReferenceMatch.One)
+            {
+                answer["id"] = hits[0].Id; answer["name"] = hits[0].Name; answer["desktopId"] = hits[0].DesktopId;
+                answer["owner"] = hits[0].Owner; answer["local"] = hits[0].Local;
+            }
+            answer["candidates"] = m == DesktopReferenceMatch.Many
+                ? hits.Take(MaxResolveCandidates).Select(p => (object)new
+                {
+                    id = p.Id, name = p.Name, desktopId = p.DesktopId, desktopName = p.DesktopName, owner = p.Owner, local = p.Local,
+                }).ToList()
+                : new List<object>();
+            reply["process"] = answer;
+        }
+
+        await client.WriteResponseAsync(request.Id, reply, ct);
+    }
 
     /// <summary>
     /// <c>desktop.focus {desktop?, process?}</c>: ask the windows to show it. Writes nothing — the
@@ -119,7 +204,7 @@ internal sealed partial class DesktopRpcHandler
         List<DesktopForwarding.DirectoryEntry> entries;
         try { entries = ParseDirectory(arr); }
         catch (Invalid bad) { await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct); return; }
-        _forwarding.SetDirectory(entries);
+        _forwarding.SetDirectory(client.Id, entries);
         if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { ok = true, count = entries.Count }, ct);
     }
 

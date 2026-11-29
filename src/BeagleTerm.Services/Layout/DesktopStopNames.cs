@@ -16,15 +16,29 @@ namespace BeagleTerm.Layout;
 /// <c>/claude</c> chat's attachment id) and the shells this desktop owns, by the key the daemon
 /// knows them under — a PowerShell tab is the view of the shell it connected under (its persisted
 /// key), and a PTY tile owns the session keyed on its own id. A pane riding another tile's session
-/// names only its process, so the leader's shell (and whatever else it runs) is kept. The same
-/// rule as the frontend's <c>namedForEnd</c>.
+/// names only its process, so the leader's shell (and whatever else it runs) is kept.
+/// </para>
+///
+/// <para>
+/// Ending ONE process (the frontend's kill, dismiss, detach or restore release, through
+/// <c>sm:disconnect</c>) is the same rule scoped to that process (<see cref="NamedForProcess"/>):
+/// the page says which process it is ending and the GUI backend reads the names from the layout
+/// record. The page used to keep its own copy (<c>namedForEnd</c>) and decide which shell and
+/// which inline terminals it named.
 /// </para>
 /// </summary>
 public static class DesktopStopNames
 {
     /// <summary>Whether this process is the view of its own session manager's shell.</summary>
-    public static bool OwnsItsShell(ProcessSnapshot p)
-        => p.Type == "powershell" || (p.Type == "pty" && ShellKey(p) == p.Id);
+    public static bool OwnsItsShell(ProcessSnapshot p) => OwnsItsShell(p.Id, p.Type, p.SessionKey);
+
+    /// <summary>
+    /// The same rule over bare facts, for a process no record holds yet (a stub whose connect
+    /// landed after it was removed): a PowerShell tab owns its shell, a PTY tile owns the session
+    /// keyed on its own id.
+    /// </summary>
+    public static bool OwnsItsShell(string id, string type, string? sessionKey)
+        => type == "powershell" || (type == "pty" && (sessionKey ?? id) == id);
 
     /// <summary>The session key the process's manager was connected under (restore reconnects with it).</summary>
     public static string ShellKey(ProcessSnapshot p) => p.SessionKey ?? p.Id;
@@ -43,6 +57,20 @@ public static class DesktopStopNames
             .Concat((desktop.Attachments ?? []).Where(IsProcessAttachment).Select(a => a.Id))
             .Concat(desktop.Processes.Where(OwnsItsShell).Select(ShellKey))
             .OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// Every id ending ONE process names: its daemon process, the inline terminals and
+    /// <c>/claude</c> chats recorded as its own (process attachments whose owner it is — kept by
+    /// <c>RemoveProcess</c>, so they are found after its row is gone), and its shell when it owns it.
+    /// </summary>
+    public static string[] NamedForProcess(string id, string type, string? sessionKey, string? daemonProcessId,
+        IEnumerable<AttachmentSnapshot>? attachments)
+    {
+        var named = new List<string?> { daemonProcessId };
+        named.AddRange((attachments ?? []).Where(a => IsProcessAttachment(a) && a.OwnerProcessId == id).Select(a => a.Id));
+        if (OwnsItsShell(id, type, sessionKey)) named.Add(sessionKey ?? id);
+        return named.OfType<string>().Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+    }
 
     /// <summary>
     /// Work in <paramref name="current"/> that <paramref name="expected"/> did not have: a process

@@ -8,9 +8,23 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// Stops recorded work through its owning host, without needing a mounted desktop.
-/// Bridge acquisition keeps the transport's daemon bootstrap policy; shutdown never calls
-/// sm.connect to create a new session.
+/// Stops the part of a desktop's recorded work that its owning daemon cannot reach, without needing
+/// a mounted desktop. Bridge acquisition keeps the transport's daemon bootstrap policy; shutdown
+/// never calls sm.connect to create a new session.
+///
+/// <para>
+/// <b>The owner's daemon ends its own host's work</b> (<c>DesktopWorkStop</c>, behind
+/// <c>desktop.shutdown</c>). This window ends only what that daemon cannot: records on OTHER hosts,
+/// which only this window holds bridges to; a live binding that resolves a legacy URI-keyed manager
+/// (an id only this window knows); and its own raw PTYs. A record on the owner's host is reported in
+/// <see cref="DesktopStopOutcome.OnOwnerHost"/> instead — the routing fact the owner cannot work out
+/// for itself (a remote daemon cannot tell its own URI from another host's) — and left to it. It used
+/// to stop everything itself, then had the daemon repeat its own host's part.
+/// </para>
+/// <para>
+/// With no <see cref="DesktopWorkOwner"/> (the GUI's own layout, where no daemon owns the desktop)
+/// every record is this window's to end, as before.
+/// </para>
 /// </summary>
 internal sealed class DesktopShutdown(
     ISessionBridgeManager localBridgeManager,
@@ -27,9 +41,12 @@ internal sealed class DesktopShutdown(
     /// </summary>
     public TimeSpan Budget { get; init; } = TimeSpan.FromMinutes(5);
 
-    public async Task StopAsync(DesktopSnapshot desktop, IReadOnlyList<DesktopProcessBinding>? bindings = null)
+    public async Task<DesktopStopOutcome> StopAsync(DesktopSnapshot desktop,
+        IReadOnlyList<DesktopProcessBinding>? bindings = null, DesktopWorkOwner? owner = null)
     {
         bindings ??= [];
+        var ended = new List<string>();
+        var onOwnerHost = new List<string>();
         using var budget = new CancellationTokenSource(Budget);
         var ct = budget.Token;
         var bridges = new Dictionary<string, ISessionBridge>();
@@ -42,14 +59,16 @@ internal sealed class DesktopShutdown(
 
         // A RECORDED host (a persisted kind + uri) becomes a config; from there it is the same
         // config → manager → bridge path a live one takes.
-        Task<ISessionBridge> Bridge(string? kind, string? uri)
+        TransportConfig ConfigOf(string? kind, string? uri)
         {
             if ((kind is null or "local") && string.IsNullOrEmpty(uri))
-                return BridgeFor(new LocalTransportConfig());
+                return new LocalTransportConfig();
             if (string.IsNullOrEmpty(uri) || !transportResolver.TryParse(uri, out var parsed) || parsed is null)
                 throw new InvalidOperationException("Cannot resolve the recorded host");
-            return BridgeFor(parsed);
+            return parsed;
         }
+
+        Task<ISessionBridge> Bridge(string? kind, string? uri) => BridgeFor(ConfigOf(kind, uri));
 
         async Task<ISessionBridge> BridgeFor(TransportConfig config)
         {
@@ -70,18 +89,40 @@ internal sealed class DesktopShutdown(
             }
         }
 
-        async Task<ISessionBridge> ProcessBridge(ProcessSnapshot process)
+        TransportConfig ProcessConfig(ProcessSnapshot process)
         {
             if (process.Type == "powershell" && (process.SourceKind is not null || process.SourceUri is not null))
-                return await Bridge(process.SourceKind, process.SourceUri);
+                return ConfigOf(process.SourceKind, process.SourceUri);
             var live = bindings.FirstOrDefault(b => b.Id == process.Id);
             if (live?.SessionManagerId is { } smId)
             {
                 if (registry is null || !registry.TryGet(smId, out var config))
                     throw new InvalidOperationException("Cannot resolve the live session host");
-                return await BridgeFor(config);
+                return config;
             }
-            return await Bridge(process.SourceKind, process.SourceUri);
+            return ConfigOf(process.SourceKind, process.SourceUri);
+        }
+
+        Task<ISessionBridge> ProcessBridge(ProcessSnapshot process) => BridgeFor(ProcessConfig(process));
+
+        // Which host a record runs on, compared by the transport's own identity (kind + connection
+        // key), never by URI spelling: the owner's host string and a record's source URI can name one
+        // host differently. A record whose host cannot be resolved is not the owner's — this window
+        // tries it and reports the failure, which keeps the desktop.
+        var ownerKey = OwnerHostKey(owner);
+        bool OnOwner(Func<TransportConfig> config)
+        {
+            if (ownerKey is null) return false;
+            try { return HostKey(config()) == ownerKey; }
+            catch (InvalidOperationException) { return false; }
+        }
+        bool AttachmentOnOwner(AttachmentSnapshot attachment)
+        {
+            if (attachment.SourceKind is not null || attachment.SourceUri is not null)
+                return OnOwner(() => ConfigOf(attachment.SourceKind, attachment.SourceUri));
+            // No source and no owner process: only the instance-id search below can place it.
+            return desktop.Processes.FirstOrDefault(p => p.Id == attachment.OwnerProcessId) is { } holder
+                && OnOwner(() => ProcessConfig(holder));
         }
 
         // A row that cannot be verified must not abort the whole desktop. Stop everything that
@@ -178,7 +219,16 @@ internal sealed class DesktopShutdown(
         foreach (var attachment in desktop.Attachments ?? [])
         {
             if (attachment.Kind is "widget" or "editor" or "viewer") continue;
-            try { await StopAttachmentAsync(attachment); }
+            if (AttachmentOnOwner(attachment))
+            {
+                onOwnerHost.Add(attachment.Id);
+                continue;
+            }
+            try
+            {
+                await StopAttachmentAsync(attachment);
+                ended.Add(attachment.Id);
+            }
             catch (Exception ex) { failures.Add(ex); }
         }
 
@@ -199,12 +249,25 @@ internal sealed class DesktopShutdown(
             return selector;
         }
 
+        // A live binding on the owner's host that resolves a legacy URI-keyed manager: the daemon
+        // cannot attribute such a manager to the record's key, and only this window knows the id.
+        // legacyOnly makes the daemon refuse (an error reply) unless the id IS a current legacy
+        // session, so a normal manager is never stopped here — the daemon ends it by its key.
+        async Task<bool> StopLegacyBindingAsync(ProcessSnapshot process, string sessionManagerId)
+        {
+            var bridge = await ProcessBridge(process);
+            var response = await bridge.SendRequestAsync("sm.stop",
+                ManagerSelector("sessionManagerId", sessionManagerId, process, legacyOnly: true), ct);
+            if (response.IsError) return false;
+            if (response.Result is not { ValueKind: JsonValueKind.Object } result
+                || !result.TryGetProperty("stopped", out var ok) || !ok.GetBoolean())
+                throw new InvalidOperationException("Session did not confirm shutdown");
+            return result.TryGetProperty("found", out var found) && found.GetBoolean();
+        }
+
         async Task StopProcessAsync(ProcessSnapshot process)
         {
             var live = bindings.FirstOrDefault(b => b.Id == process.Id);
-            if (process.Type == "pty" && live?.SessionId is { } rawId
-                && stopRawPty is not null && await stopRawPty(rawId))
-                return;
             if (process.Type is not ("powershell" or "pty"))
             {
                 if (process.State == "exited") return;
@@ -256,29 +319,74 @@ internal sealed class DesktopShutdown(
 
         foreach (var process in desktop.Processes)
         {
-            try { await StopProcessAsync(process); }
-            catch (Exception ex) { failures.Add(ex); }
-        }
-
-        // Retire the live session-manager ids this desktop's processes were bound to, once the
-        // daemon proves it no longer holds them. sm.stop does not say which manager it stopped,
-        // and nothing else retires these: the frontend forgets the desktop, and the ids stayed in
-        // the registry — with a BridgeSessionContext each — for the life of the window. A manager
-        // another desktop still uses is still held, answers known:true, and is left alone. Only a
-        // bridge this shutdown already holds is asked: retiring must never connect anywhere.
-        if (registry is not null)
-        {
-            foreach (var smId in bindings.Select(b => b.SessionManagerId).OfType<string>().Distinct())
+            try
             {
-                if (!registry.TryGet(smId, out var config)
-                    || !bridges.TryGetValue(config.Uri ?? config.Kind, out var held)) continue;
-                await SessionManagerRetirement.RetireIfGoneAsync(registry, held, smId, ct);
+                var live = bindings.FirstOrDefault(b => b.Id == process.Id);
+                // This window's own raw PTY: no daemon holds it, wherever the desktop lives.
+                if (process.Type == "pty" && live?.SessionId is { } rawId
+                    && stopRawPty is not null && await stopRawPty(rawId))
+                {
+                    ended.Add(process.Id);
+                    continue;
+                }
+                if (OnOwner(() => ProcessConfig(process)))
+                {
+                    onOwnerHost.Add(process.Id);
+                    if (process.Type is "powershell" or "pty" && live?.SessionManagerId is { } smId
+                        && await StopLegacyBindingAsync(process, smId))
+                        ended.Add(process.Id);
+                    continue;
+                }
+                await StopProcessAsync(process);
+                ended.Add(process.Id);
             }
+            catch (Exception ex) { failures.Add(ex); }
         }
 
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1)
             throw new AggregateException("Could not stop all desktop work", failures);
+
+        // Retire the live session-manager ids this desktop's processes were bound to, once the
+        // daemon proves it no longer holds them — run by the caller AFTER the owner's daemon has
+        // ended its host's part, since that is when the owner-host managers go. sm.stop does not say
+        // which manager it stopped, and nothing else retires these: the frontend forgets the
+        // desktop, and the ids stayed in the registry — with a BridgeSessionContext each — for the
+        // life of the window. A manager another desktop still uses is still held, answers
+        // known:true, and is left alone. Only a bridge this shutdown already holds, or the owner's
+        // (which the shutdown request itself just used), is asked: retiring never connects anywhere new.
+        async Task RetireAsync()
+        {
+            if (registry is null) return;
+            using var retireBudget = new CancellationTokenSource(SessionManagerRetirement.ProbeBudget * 3);
+            foreach (var smId in bindings.Select(b => b.SessionManagerId).OfType<string>().Distinct())
+            {
+                if (!registry.TryGet(smId, out var config)) continue;
+                ISessionBridge? held = bridges.GetValueOrDefault(config.Uri ?? config.Kind);
+                if (held is null && OnOwner(() => config) && routes.ManagerFor(config) is { } manager)
+                {
+                    // The shutdown's own budget is gone with it; the owner's bridge is already up.
+                    try { held = await manager.GetOrCreateBridgeAsync(config, retireBudget.Token); }
+                    catch (Exception) { continue; }
+                }
+                if (held is not null)
+                    await SessionManagerRetirement.RetireIfGoneAsync(registry, held, smId, retireBudget.Token);
+            }
+        }
+
+        return new DesktopStopOutcome(ended, onOwnerHost, RetireAsync);
+    }
+
+    /// <summary>A host's identity for "is this the owner's host": kind and connection key.</summary>
+    private static string HostKey(TransportConfig config) =>
+        $"{config.Kind}:{config.ConnectionKey ?? config.Uri ?? config.Kind}";
+
+    private string? OwnerHostKey(DesktopWorkOwner? owner)
+    {
+        if (owner is null) return null;
+        if (owner.Host is null) return HostKey(new LocalTransportConfig());
+        // An owner this window cannot parse leaves nothing to the owner: every record is ended here.
+        return transportResolver.TryParse(owner.Host, out var parsed) && parsed is not null ? HostKey(parsed) : null;
     }
 
     internal static async Task<bool> StopRawPtyAsync(PtySessionManager manager, string id)
@@ -316,3 +424,21 @@ internal sealed class DesktopShutdown(
 }
 
 internal sealed record DesktopProcessBinding(string Id, string? SessionId, string? SessionManagerId);
+
+/// <summary>
+/// The daemon that owns a desktop: <see cref="Host"/> null for this computer's, otherwise the host
+/// string the desktop backend reaches it by. Its host's work is that daemon's to end.
+/// </summary>
+internal sealed record DesktopWorkOwner(string? Host);
+
+/// <summary>
+/// What a GUI-side shutdown did: <see cref="Stopped"/> — the records this window ended or proved gone
+/// (the daemon's <c>stopped</c>); <see cref="OnOwnerHost"/> — the records it routed to the owner's own
+/// host and left to it (the daemon's <c>onOwnerHost</c>); and <see cref="RetireAsync"/>, run after
+/// the owner's daemon has ended its part, to retire the session-manager ids that went with it.
+/// </summary>
+internal sealed record DesktopStopOutcome(IReadOnlyList<string> Stopped, IReadOnlyList<string> OnOwnerHost,
+    Func<Task> RetireAsync)
+{
+    public static readonly DesktopStopOutcome None = new([], [], () => Task.CompletedTask);
+}

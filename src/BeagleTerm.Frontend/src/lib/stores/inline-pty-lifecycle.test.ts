@@ -838,12 +838,12 @@ describe('docking an inline terminal', () => {
 
     desktopStore.killProcess('d1', outcome.processId);
 
-    // Ended by name in the tab's manager: its own terminal, never the tab's shell or its other one.
+    // Ended in the tab's manager as the docked tile: its own terminal, riding the TAB's session
+    // key — so the backend's naming (DesktopStopNames) names that terminal and never the tab's
+    // shell or its other one.
     expect(mockDisconnect).toHaveBeenCalledOnce();
-    const [, named] = mockDisconnect.mock.calls[0] as [string, string[]];
-    expect(named).toContain('process:htop');
-    expect(named).not.toContain('process:other');
-    expect(named).not.toContain('d1-p0');
+    const [, ending] = mockDisconnect.mock.calls[0] as [string, Record<string, unknown>];
+    expect(ending).toMatchObject({ processId: outcome.processId, type: 'pty', daemonProcessId: 'process:htop', sessionKey: 'd1-p0' });
   });
 
   // Docking moves the terminal from the tab's transcript to the tile. The tab's reconnect re-verify

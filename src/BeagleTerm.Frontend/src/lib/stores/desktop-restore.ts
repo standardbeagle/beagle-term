@@ -45,7 +45,7 @@ import type {
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
-import { fallbackForegroundProcessId, namedForEnd, processPresence, endExecution, type EndReason } from './desktop-shared';
+import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { mergeRules, planTileRestart, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
@@ -736,7 +736,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.
       if (processPresence(ctx.getDesktops(), desktopId, p.id) === 'killed') {
-        releaseFor(result.sessionManagerId, p);
+        releaseFor(result.sessionManagerId, desktopId, p);
         return null;
       }
       flushSync(() => {
@@ -2014,12 +2014,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   /**
-   * Ends what `p` named in the session manager a restore connected for it — its terminal, and its
-   * shell when the session is its own (desktop-shared `namedForEnd`). The daemon keeps whatever
-   * else lives there (SessionManagerStopRule); this never judges who else uses the manager.
+   * Ends `p` in the session manager a restore connected for it (desktop-shared `endingOf`): the
+   * backend reads what that names from the layout record, and the daemon keeps whatever else lives
+   * there (SessionManagerStopRule); this never judges who else uses the manager.
    */
-  function releaseFor(sessionManagerId: string, p: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId'>) {
-    void sessionManagerStore.disconnect(sessionManagerId, namedForEnd(p));
+  function releaseFor(sessionManagerId: string, desktopId: string,
+    p: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId'>) {
+    void sessionManagerStore.disconnect(sessionManagerId, endingOf(desktopId, p));
   }
 
   /** The session a desktop-level PTY tile lives on: its recorded host, else local. */
@@ -2078,7 +2079,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       if (!current) {
         // Closed (or its tab detached) while the connect was out. Nothing was spawned yet, so
         // nothing runs in this session; a reattach spawns the tile again (rebindWarm).
-        releaseFor(sessionManagerId, p);
+        releaseFor(sessionManagerId, desktopId, p);
         return;
       }
       if (current.daemonProcessId || hasTileTerminal(processId)) return;
@@ -2146,7 +2147,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // again (rebindWarm), so nothing is decided or ended here.
       const presence = processPresence(ctx.getDesktops(), desktopId, processId);
       if (presence !== 'present') {
-        if (presence === 'killed') releaseFor(sessionManagerId, p);
+        if (presence === 'killed') releaseFor(sessionManagerId, desktopId, p);
         return;
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
@@ -2183,7 +2184,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ?.processes.find((x) => x.id === processId);
         if (!current) {
           if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') {
-            releaseFor(sessionManagerId, p);
+            releaseFor(sessionManagerId, desktopId, p);
           }
           return;
         }
@@ -2231,7 +2232,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // so it is released with it.
           restoreResults.settle(processId, { kind: 'live-verified', alive: [], exited: [ptyWorkKey(daemonProcessId)] });
           ctx.removeProcess(desktopId, processId);
-          releaseFor(sessionManagerId, p);
+          releaseFor(sessionManagerId, desktopId, p);
           flushSync();
           return;
         }
@@ -2256,7 +2257,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 ?.processes.find((x) => x.id === processId);
               if (!still || still.daemonProcessId !== sessionId) return;
               ctx.removeProcess(desktopId, processId);
-              releaseFor(sessionManagerId, p);
+              releaseFor(sessionManagerId, desktopId, p);
               flushSync();
             }
           });
@@ -2288,7 +2289,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               ?.processes.find((x) => x.id === processId);
             if (!still || still.daemonProcessId !== sessionId) return;
             ctx.removeProcess(desktopId, processId);
-            releaseFor(sessionManagerId, p);
+            releaseFor(sessionManagerId, desktopId, p);
             flushSync();
           },
           // A fresh PTY in the same tile, same session, from the recorded command and args —

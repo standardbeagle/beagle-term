@@ -6,6 +6,7 @@ import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
 import { connectionKeyFromUri } from '$lib/utils/connection';
+import type { EndingProcess } from '$lib/stores/desktop-shared';
 
 /**
  * Severity ranking for session manager states (higher = worse).
@@ -329,16 +330,17 @@ function createSessionManagerStore() {
   }
 
   /**
-   * Ends what the caller names in a session manager: `processIds` are the daemon process ids it
-   * shows and, for a shell that is its own, the shell's session key (desktop-shared `namedForEnd`).
-   * The daemon decides what that means for the manager (SessionManagerStopRule): it keeps whatever
-   * else lives in it — terminals other desktops or windows show, a shell nobody named — and then
-   * answers `retained: true`. Resolves `retained` false only when the daemon confirmed the manager
-   * is gone; an error or a lost reply is not proof, so it counts as retained.
+   * The user's end of `ending` (a process or tile) in a session manager. The page says only WHICH
+   * process it is ending (desktop-shared `endingOf`); the GUI backend reads what that names from the
+   * layout record (`DesktopStopNames`), and the daemon decides what it means for the manager
+   * (SessionManagerStopRule): it keeps whatever else lives in it — terminals other desktops or
+   * windows show, a shell nobody named — and then answers `retained: true`. With no `ending` nothing
+   * is named. Resolves `retained` false only when the daemon confirmed the manager is gone; an error
+   * or a lost reply is not proof, so it counts as retained.
    */
-  async function disconnect(sessionManagerId: string, processIds: readonly string[] = []): Promise<{ retained: boolean }> {
+  async function disconnect(sessionManagerId: string, ending?: EndingProcess): Promise<{ retained: boolean }> {
     const outcome = await tryRequest<{ retained?: boolean }>('sm:disconnect',
-      { sessionManagerId, processIds: [...processIds] },
+      ending ? { sessionManagerId, ending } : { sessionManagerId },
       { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
     return { retained: !outcome.ok || outcome.value?.retained === true };
   }

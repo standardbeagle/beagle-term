@@ -13,17 +13,64 @@ const listing = `{"daemonInstanceId":"d","rev":3,"desktops":[
  {"id":"bbbb2222","name":"Fleet","processes":[{"id":"t-3","name":"claude","daemonProcessId":"proc-3"}]}
 ],"elsewhere":[{"id":"cccc3333","name":"win","owner":"WINBOX","detached":false,"processes":[]}]}`
 
-// fakeDesktopDaemon answers desktop.list with the listing and records every other call.
+// The daemon's answers to desktop.resolve for the references these tests type, as the daemon would
+// give them over the listing above (its own desktops and the "elsewhere" ones together). The rule
+// itself is the daemon's (DesktopReference, tested in C#); the CLI only acts on the verdict.
+var desktopAnswers = map[string]string{
+	"fleet":  `{"match":"one","id":"bbbb2222","name":"Fleet","local":true}`,
+	"Fleet":  `{"match":"one","id":"bbbb2222","name":"Fleet","local":true}`,
+	"aaaa":   `{"match":"one","id":"aaaa1111","name":"main","local":true}`,
+	"main":   `{"match":"one","id":"aaaa1111","name":"main","local":true}`,
+	"win":    `{"match":"one","id":"cccc3333","name":"win","owner":"WINBOX","local":false}`,
+	"buildhost2": `{"match":"ambiguous","candidates":[{"id":"dddd4444","name":"buildhost2","local":true},{"id":"eeee5555","name":"buildhost2","owner":"WINBOX","local":false}]}`,
+}
+
+var processAnswers = map[string]string{
+	"proc-1":  `{"match":"one","id":"t-1","name":"shell","desktopId":"aaaa1111","local":true}`,
+	"shell":   `{"match":"one","id":"t-1","name":"shell","desktopId":"aaaa1111","local":true}`,
+	"t-1":     `{"match":"one","id":"t-1","name":"shell","desktopId":"aaaa1111","local":true}`,
+	"proc-3":  `{"match":"one","id":"t-3","name":"claude","desktopId":"bbbb2222","local":true}`,
+	"claude":  `{"match":"ambiguous","candidates":[{"id":"t-2","name":"claude","desktopName":"main","local":true},{"id":"t-3","name":"claude","desktopName":"Fleet","local":true}]}`,
+	"winterm": `{"match":"one","id":"w-1","name":"winterm","desktopId":"cccc3333","owner":"WINBOX","local":false}`,
+}
+
+func answerFor(table map[string]string, ref any) string {
+	r, ok := ref.(string)
+	if !ok {
+		return ""
+	}
+	if a, ok := table[r]; ok {
+		return a
+	}
+	return `{"match":"none","candidates":[]}`
+}
+
+// fakeDesktopDaemon answers desktop.list and desktop.resolve and records every other call.
 type fakeDesktopDaemon struct {
-	mu    sync.Mutex
-	calls []map[string]any
-	err   string // a JSON-RPC error object returned for every non-list call, when set
+	mu       sync.Mutex
+	calls    []map[string]any
+	resolves int
+	err      string // a JSON-RPC error object returned for every other call, when set
 }
 
 func (f *fakeDesktopDaemon) handle(req map[string]any) []string {
 	if req["method"] == "desktop.list" {
 		// One frame per line: the readable constant above is multi-line.
 		return reply(req, strings.ReplaceAll(listing, "\n", ""))
+	}
+	if req["method"] == "desktop.resolve" {
+		f.mu.Lock()
+		f.resolves++
+		f.mu.Unlock()
+		p, _ := req["params"].(map[string]any)
+		parts := []string{}
+		if d := answerFor(desktopAnswers, p["desktop"]); d != "" {
+			parts = append(parts, `"desktop":`+d)
+		}
+		if pr := answerFor(processAnswers, p["process"]); pr != "" {
+			parts = append(parts, `"process":`+pr)
+		}
+		return reply(req, "{"+strings.Join(parts, ",")+"}")
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, req)
@@ -107,14 +154,50 @@ func TestDesktopMove_ByDaemonProcessIdAndDesktopName(t *testing.T) {
 	}
 }
 
-func TestDesktopMove_ToAnotherHostsDesktop_IsForwardedThroughTheWindow(t *testing.T) {
+func TestDesktopMove_ToAnotherHostsDesktop_IsForwardedThroughTheWindow_ByTheResolvedIds(t *testing.T) {
 	f := &fakeDesktopDaemon{}
 	if _, err := runDesktop(t, f, "move", "proc-1", "win"); err != nil {
 		t.Fatal(err)
 	}
 	m, p := f.last(t)
-	if m != "desktop.forward" || p["method"] != "desktop.moveProcess" || p["desktop"] != "win" || p["process"] != "proc-1" {
+	if m != "desktop.forward" || p["method"] != "desktop.moveProcess" || p["desktop"] != "cccc3333" || p["process"] != "t-1" {
 		t.Fatalf("%s %v", m, p)
+	}
+}
+
+// A reference the daemon knows nothing of is forwarded as typed: the window may reach a host this
+// daemon was never told about, and resolves it by the same rule.
+func TestDesktopRename_AnUnknownReference_IsForwardedAsTyped(t *testing.T) {
+	f := &fakeDesktopDaemon{}
+	if _, err := runDesktop(t, f, "rename", "somewhere", "x"); err != nil {
+		t.Fatal(err)
+	}
+	m, p := f.last(t)
+	if m != "desktop.forward" || p["desktop"] != "somewhere" {
+		t.Fatalf("%s %v", m, p)
+	}
+}
+
+// "buildhost2" is a desktop on this host AND on another. The CLI used to resolve this host's desktops
+// first and silently act on the local one; the daemon now calls it ambiguous over both, and every
+// verb refuses, naming each candidate and its host.
+func TestDesktop_ANameOnTwoHosts_IsAmbiguousForEveryVerb_AndNamesTheHosts(t *testing.T) {
+	for _, argv := range [][]string{
+		{"close", "buildhost2"}, {"rename", "buildhost2", "x"}, {"shutdown", "buildhost2"}, {"attach", "buildhost2"},
+		{"move", "proc-1", "buildhost2"}, {"focus", "buildhost2"},
+	} {
+		f := &fakeDesktopDaemon{}
+		_, err := runDesktop(t, f, argv[0], argv[1:]...)
+		var usage *desktopUsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.msg, "more than one desktop") {
+			t.Fatalf("%v: want an ambiguity error, got %v", argv, err)
+		}
+		if !strings.Contains(usage.msg, "dddd4444  buildhost2  (this host)") || !strings.Contains(usage.msg, "eeee5555  buildhost2  (WINBOX)") {
+			t.Fatalf("%v: want both candidates with their hosts, got %q", argv, usage.msg)
+		}
+		if len(f.calls) != 0 {
+			t.Fatalf("%v: nothing may be sent for an ambiguous reference: %v", argv, f.calls)
+		}
 	}
 }
 
@@ -141,6 +224,16 @@ func TestDesktopDockUndockPin_SetPlacement(t *testing.T) {
 	}
 }
 
+func TestDesktopDock_AnotherHostsProcess_IsForwardedByItsId(t *testing.T) {
+	f := &fakeDesktopDaemon{}
+	if _, err := runDesktop(t, f, "dock", "winterm"); err != nil {
+		t.Fatal(err)
+	}
+	if m, p := f.last(t); m != "desktop.forward" || p["process"] != "w-1" {
+		t.Fatalf("%s %v", m, p)
+	}
+}
+
 func TestDesktopDock_AProcessThisHostDoesNotHave_IsForwarded(t *testing.T) {
 	f := &fakeDesktopDaemon{}
 	if _, err := runDesktop(t, f, "dock", "proc-77"); err != nil {
@@ -163,6 +256,9 @@ func TestDesktop_AnAmbiguousName_IsAnError_NotAGuess(t *testing.T) {
 	if !errors.As(err, &usage) || !strings.Contains(usage.msg, "more than one") {
 		t.Fatalf("want an ambiguity error, got %v", err)
 	}
+	if !strings.Contains(usage.msg, "t-2  claude  (main on this host)") || !strings.Contains(usage.msg, "t-3  claude  (Fleet on this host)") {
+		t.Fatalf("want each candidate named, got %q", usage.msg)
+	}
 	if len(f.calls) != 0 {
 		t.Fatal("nothing may be sent for an ambiguous reference")
 	}
@@ -170,11 +266,16 @@ func TestDesktop_AnAmbiguousName_IsAnError_NotAGuess(t *testing.T) {
 
 func TestDesktopShutdown_IsNotForwarded(t *testing.T) {
 	f := &fakeDesktopDaemon{}
-	if _, err := runDesktop(t, f, "shutdown", "win"); err == nil {
-		t.Fatal("shutting down another host's desktop from here must be refused")
+	_, err := runDesktop(t, f, "shutdown", "win")
+	if err == nil || !strings.Contains(err.Error(), "WINBOX") {
+		t.Fatalf("shutting down another host's desktop from here must be refused, naming its host: %v", err)
 	}
 	if len(f.calls) != 0 {
 		t.Fatal("nothing may be sent")
+	}
+	var nf *desktopNotFound
+	if _, err := runDesktop(t, f, "shutdown", "nowhere"); !errors.As(err, &nf) {
+		t.Fatalf("an unknown desktop is not found: %v", err)
 	}
 }
 
@@ -215,8 +316,14 @@ func TestDesktopFocus_SaysWhetherItIsAProcess(t *testing.T) {
 	if _, err := runDesktop(t, f, "focus", "Fleet"); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := f.last(t); p["desktop"] != "Fleet" {
+	if _, p := f.last(t); p["desktop"] != "bbbb2222" {
 		t.Fatalf("%v", p)
+	}
+	if _, err := runDesktop(t, f, "focus", "unknown"); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := f.last(t); p["desktop"] != "unknown" {
+		t.Fatalf("an unresolved reference goes to the window as typed: %v", p)
 	}
 }
 
@@ -239,14 +346,19 @@ func TestDesktop_ARefusalNamesTheOwner(t *testing.T) {
 	}
 }
 
-func TestResolveRef_PrefixNeedsFourCharacters(t *testing.T) {
-	items := []string{"abcd1234", "abce9999"}
-	id := func(s string) string { return s }
-	if m, _ := resolveRef(items, "abc", id, id, nil); m != matchNone {
-		t.Fatal("a 3-character prefix must not match")
+func TestDesktop_AnOlderDaemonWithoutResolve_SaysSo(t *testing.T) {
+	sock := serveMany(t, func(req map[string]any) []string {
+		b, _ := json.Marshal(req["id"])
+		return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32601,"message":"Method not found"}}`}
+	})
+	c, err := Connect(sock)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if m, i := resolveRef(items, "abcd", id, id, nil); m != matchOne || i != 0 {
-		t.Fatal("a unique 4-character prefix must match")
+	defer c.Close()
+	_, err = desktopRun(c, "close", []string{"main"})
+	if err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("want a clear refusal, got %v", err)
 	}
 }
 
