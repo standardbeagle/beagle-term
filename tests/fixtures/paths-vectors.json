@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and beaglectl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation.",
+  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and beaglectl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation. 'instances': an instance name as BEAGLETERM_INSTANCE gives it -> its normalised name (BeagleTermPaths.Normalize: ASCII letters, digits, '.', '_', '-' kept, every other UTF-16 code unit a '-', trimmed of '-'/'.', lowercased, at most 24), the server directory every host uses (ServerDirNameFor; RemoteHostLayout publishes it, beaglectl's relay reads it) and InstanceDirectory under 'instanceRoot' (data, state).",
   "home": "/home/u",
   "maxSocketPathBytes": 100,
   "settings": [
@@ -259,6 +259,128 @@
         "xdgRuntimeDir": null
       },
       "expected": null
+    }
+  ],
+  "instanceRoot": "/r",
+  "instances": [
+    {
+      "name": "empty",
+      "input": "",
+      "normalized": "default",
+      "serverDirName": ".beagle-term",
+      "instanceDirectory": "/r"
+    },
+    {
+      "name": "blank",
+      "input": "   ",
+      "normalized": "default",
+      "serverDirName": ".beagle-term",
+      "instanceDirectory": "/r"
+    },
+    {
+      "name": "default spelled out, any case",
+      "input": "DEFAULT",
+      "normalized": "default",
+      "serverDirName": ".beagle-term",
+      "instanceDirectory": "/r"
+    },
+    {
+      "name": "dev",
+      "input": "dev",
+      "normalized": "dev",
+      "serverDirName": ".beagle-term-dev",
+      "instanceDirectory": "/r/instances/dev"
+    },
+    {
+      "name": "e2e, surrounding space",
+      "input": "  e2e  ",
+      "normalized": "e2e",
+      "serverDirName": ".beagle-term-e2e",
+      "instanceDirectory": "/r/instances/e2e"
+    },
+    {
+      "name": "upper case",
+      "input": "Dev",
+      "normalized": "dev",
+      "serverDirName": ".beagle-term-dev",
+      "instanceDirectory": "/r/instances/dev"
+    },
+    {
+      "name": "space and punctuation",
+      "input": "my box!",
+      "normalized": "my-box",
+      "serverDirName": ".beagle-term-my-box",
+      "instanceDirectory": "/r/instances/my-box"
+    },
+    {
+      "name": "tab inside",
+      "input": "x\ty",
+      "normalized": "x-y",
+      "serverDirName": ".beagle-term-x-y",
+      "instanceDirectory": "/r/instances/x-y"
+    },
+    {
+      "name": "dots trimmed",
+      "input": "..x..",
+      "normalized": "x",
+      "serverDirName": ".beagle-term-x",
+      "instanceDirectory": "/r/instances/x"
+    },
+    {
+      "name": "allowed characters kept",
+      "input": "a_b.c-d",
+      "normalized": "a_b.c-d",
+      "serverDirName": ".beagle-term-a_b.c-d",
+      "instanceDirectory": "/r/instances/a_b.c-d"
+    },
+    {
+      "name": "only dashes",
+      "input": "---",
+      "normalized": "default",
+      "serverDirName": ".beagle-term",
+      "instanceDirectory": "/r"
+    },
+    {
+      "name": "capped at 24",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaa",
+      "serverDirName": ".beagle-term-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "instanceDirectory": "/r/instances/aaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "BMP letter is one dash",
+      "input": "aéb",
+      "normalized": "a-b",
+      "serverDirName": ".beagle-term-a-b",
+      "instanceDirectory": "/r/instances/a-b"
+    },
+    {
+      "name": "astral character is two dashes",
+      "input": "a😀b",
+      "normalized": "a--b",
+      "serverDirName": ".beagle-term-a--b",
+      "instanceDirectory": "/r/instances/a--b"
+    },
+    {
+      "name": "leading non-ASCII trimmed",
+      "input": "Ünïcode",
+      "normalized": "n-code",
+      "serverDirName": ".beagle-term-n-code",
+      "instanceDirectory": "/r/instances/n-code"
+    },
+    {
+      "name": "astral run trimmed",
+      "input": "😀😀😀x",
+      "normalized": "x",
+      "serverDirName": ".beagle-term-x",
+      "instanceDirectory": "/r/instances/x"
+    },
+    {
+      "name": "a cap that lands on a dash trims it, so the name normalizes to itself",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaa😀b",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaa",
+      "serverDirName": ".beagle-term-aaaaaaaaaaaaaaaaaaaaaaa",
+      "instanceDirectory": "/r/instances/aaaaaaaaaaaaaaaaaaaaaaa"
     }
   ]
 }

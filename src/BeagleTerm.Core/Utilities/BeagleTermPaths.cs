@@ -60,7 +60,11 @@ public static class BeagleTermPaths
             .ToLowerInvariant();
 
         if (cleaned.Length == 0) return DefaultInstance;
-        return cleaned.Length <= 24 ? cleaned : cleaned[..24];
+        // Trim again after the cap: a cut that lands on a '-' or '.' left a name that normalizes to
+        // something else, and the name is normalized again on the far side (the daemon reads
+        // BEAGLETERM_INSTANCE, which RemoteHostLayout sets to this result), so the GUI and its
+        // daemon named different socket directories.
+        return cleaned.Length <= 24 ? cleaned : cleaned[..24].TrimEnd('-', '.');
     }
 
     /// <summary>The shared root: <c>~/.config/beagleterm</c>.</summary>
@@ -113,15 +117,28 @@ public static class BeagleTermPaths
     public static string? RuntimeRoot(PathSettings settings) => settings.Get(PathSetting.Runtime)?.Value;
 
     /// <summary>
-    /// Where the control socket's discovery file (<c>control.json</c>) lives: the <c>state</c>
-    /// setting, else <c>$XDG_STATE_HOME/beagle-term</c>, else <c>~/.local/state/beagle-term</c>.
+    /// Where this instance's control socket discovery file (<c>control.json</c>) lives:
+    /// <see cref="InstanceDirectory"/> under the <c>state</c> setting, else under
+    /// <c>$XDG_STATE_HOME/beagle-term</c>, else <c>~/.local/state/beagle-term</c>.
+    /// <para>
+    /// It used to be one directory for every instance, so the last window to start - the installed
+    /// app, a dev build, an E2E backend - overwrote the others' <c>control.json</c>, and
+    /// <c>beaglectl</c> under one instance drove another's window. The default instance keeps the
+    /// historical path. beaglectl mirrors this (<c>stateDir</c>, paths.go).
+    /// </para>
     /// </summary>
-    public static string StateDirectory(PathSettings settings)
+    public static string StateDirectoryFor(string? instance, PathSettings settings)
+        => InstanceDirectory(StateRoot(settings, Environment.GetEnvironmentVariable("XDG_STATE_HOME"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), instance);
+
+    /// <summary>This instance's <see cref="StateDirectoryFor"/>.</summary>
+    public static string StateDirectory(PathSettings settings) => StateDirectoryFor(InstanceName, settings);
+
+    /// <summary>The state root before the instance is applied. Pure: the environment is passed in.</summary>
+    public static string StateRoot(PathSettings settings, string? xdgStateHome, string homeDirectory)
     {
         if (settings.Get(PathSetting.State) is { } configured) return configured.Value;
-        var stateDir = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        if (string.IsNullOrEmpty(stateDir))
-            stateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
+        var stateDir = string.IsNullOrEmpty(xdgStateHome) ? Path.Combine(homeDirectory, ".local", "state") : xdgStateHome;
         return Path.Combine(stateDir, "beagle-term");
     }
 
@@ -205,7 +222,7 @@ public static class BeagleTermPaths
             ("instance", instance, Environment.GetEnvironmentVariable(InstanceVariable) is { Length: > 0 } ? InstanceVariable : "default"),
             ("runtime", Path.GetDirectoryName(SocketPathBuilder.Build("session-server")), Src(PathSetting.Runtime)),
             ("data", DataDirectoryFor(instance, settings), Src(PathSetting.Data)),
-            ("state", StateDirectory(settings), Src(PathSetting.State)),
+            ("state", StateDirectoryFor(instance, settings), Src(PathSetting.State)),
             ("logs", LogDirectoryFor(instance, settings), Src(PathSetting.Logs)),
             ("server log", ServerLogPathFor(Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG"), instance, home, settings),
                 Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG") is { Length: > 0 } ? "BEAGLE_SERVER_LOG" : Src(PathSetting.Logs)),

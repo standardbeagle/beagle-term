@@ -80,6 +80,40 @@ public sealed class RemoteHostLayoutShellTests
             Assert.Equal(c.GetProperty("expected").GetString(), sock);
     }
 
+    public static TheoryData<string> InstanceCases()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Vectors().GetProperty("instances").EnumerateArray()) data.Add(c.GetProperty("name").GetString()!);
+        return data;
+    }
+
+    /// <summary>
+    /// The layout a host script is built from names the server directory the shared vectors give
+    /// (beaglectl's relay is held to the same vectors), and a script that spells it - the deploy lock -
+    /// expands to it in a real sh.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(InstanceCases))]
+    public void Layout_NamesTheVectorsServerDirectory(string name)
+    {
+        var c = Vectors().GetProperty("instances").EnumerateArray().Single(v => v.GetProperty("name").GetString() == name);
+        var layout = RemoteHostLayout.For(c.GetProperty("input").GetString());
+        var dir = c.GetProperty("serverDirName").GetString()!;
+        Assert.Equal(c.GetProperty("normalized").GetString(), layout.Instance);
+        Assert.Equal(dir, layout.ServerDirName);
+
+        Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh");
+        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add($"{layout.DeployLockPathScript}; printf '%s' \"$_LOCK\"");
+        psi.Environment.Clear();
+        psi.Environment["HOME"] = "/home/vec";
+        using var p = Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        Assert.True(p.WaitForExit(10_000), "script did not finish");
+        Assert.Equal($"/home/vec/{dir}.deploy.lock", stdout.Result);
+    }
+
     /// <summary>The host reads its own paths.conf: last runtime line, quotes stripped, ~ expanded.</summary>
     [SkippableFact]
     public void Prologue_ReadsTheRuntimeKeyFromTheHostsSettingsFile()

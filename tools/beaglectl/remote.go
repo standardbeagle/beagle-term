@@ -42,7 +42,8 @@ func normalizeInstance(name string) string {
 		return "default"
 	}
 	if len(cleaned) > 24 {
-		cleaned = cleaned[:24]
+		// Trimmed again after the cap, as BeagleTermPaths.Normalize: the result must normalize to itself.
+		cleaned = strings.TrimRight(cleaned[:24], "-.")
 	}
 	return cleaned
 }
@@ -114,10 +115,7 @@ func parseHost(raw string) (hostSpec, error) {
 // one under dotnet. The instance is pinned with env so a stray BEAGLETERM_INSTANCE in the host's login
 // profile cannot send the relay to a different daemon.
 func relayScript(instance string) string {
-	dir := ".beagle-term"
-	if instance != "default" {
-		dir += "-" + instance
-	}
+	dir := serverDirNameFor(instance)
 	// Two constraints from wsl.exe, which hands the command to an outer shell before sh sees it: no
 	// double quotes (stripped), and no variables of our own (expanded to empty by that outer shell,
 	// which left a `d=...` assignment useless). $HOME is the same either way, so the path is spelled

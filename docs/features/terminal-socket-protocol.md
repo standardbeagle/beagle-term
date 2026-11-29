@@ -45,7 +45,8 @@ PTYs (`MessageRouter.cs`, `PtySession.cs`):
 | `BEAGLE_CONTROL_KEY` | Authentication key |
 
 If the variables are absent, the control socket's address and key are also written to
-`~/.local/state/beagle-term/control.json` (under `$XDG_STATE_HOME` when set).
+`~/.local/state/beagle-term/control.json` (under `$XDG_STATE_HOME` when set; a named instance
+writes `.../beagle-term/instances/<name>/control.json`, so instances never overwrite each other's).
 
 ### Session-server daemon (beaglectl only)
 

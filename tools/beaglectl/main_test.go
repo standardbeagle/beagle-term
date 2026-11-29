@@ -196,7 +196,8 @@ func TestDiscover_InfoFile(t *testing.T) {
 	data, _ := json.Marshal(info)
 	os.WriteFile(filepath.Join(infoDir, "control.json"), data, 0600)
 
-	// Clear env vars and point XDG_STATE_HOME to our temp dir
+	// Clear env vars and point XDG_STATE_HOME to our temp dir (default instance: control.json at the root)
+	t.Setenv("BEAGLETERM_INSTANCE", "")
 	t.Setenv("BEAGLE_CONTROL_SOCKET", "")
 	t.Setenv("BEAGLE_CONTROL_KEY", "")
 	t.Setenv("XDG_STATE_HOME", dir)
