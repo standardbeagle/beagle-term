@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using BeagleTerm.App;
@@ -100,6 +102,31 @@ public class WebSocketTransportReceiveTests
         await transport.ReceiveMessagesAsync(socket, CancellationToken.None, maxMessageBytes: 2);
 
         Assert.Equal(new[] { "AB", "CD" }, messages);
+    }
+
+    // Every test in this class constructs a transport on the default port (5280) and never
+    // starts it. Disposing one used to bind that port on Linux (HttpListener.Close walks its
+    // prefixes through HttpEndPointManager, which binds each endpoint to remove it), so these
+    // tests threw "Address already in use" from Dispose whenever another process held 5280 —
+    // a dev backend, or another checkout's gate. An unstarted transport must touch no port.
+    [Fact]
+    public void Dispose_NeverStarted_BindsNothing_EvenWhenThePortIsTaken()
+    {
+        var occupant = new TcpListener(IPAddress.Loopback, 0);
+        occupant.Start();
+        try
+        {
+            var port = ((IPEndPoint)occupant.LocalEndpoint).Port;
+            var transport = new WebSocketTransport(port);
+
+            var thrown = Record.Exception(transport.Dispose);
+
+            Assert.Null(thrown);
+        }
+        finally
+        {
+            occupant.Stop();
+        }
     }
 
     private static IEnumerable<(byte[] Bytes, bool End)> Frames(int length, bool finalFrame)

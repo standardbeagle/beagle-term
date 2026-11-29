@@ -22,10 +22,8 @@ public class WebSocketTransportShutdownTests
     [Fact]
     public async Task SlowHttpRequest_DoesNotBlockLaterRequests()
     {
-        var port = FreePort();
-        using var transport = new WebSocketTransport(port);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        transport.HttpRequestHandler = async (ctx, ct) =>
+        Func<HttpListenerContext, CancellationToken, Task<bool>> handler = async (ctx, ct) =>
         {
             if (ctx.Request.Url!.AbsolutePath != "/slow") return false;
             await release.Task.WaitAsync(ct);
@@ -33,7 +31,8 @@ public class WebSocketTransportShutdownTests
             ctx.Response.Close();
             return true;
         };
-        await transport.StartAsync();
+        var (transport, port) = await StartOnFreePortAsync(handler);
+        using var started = transport;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         var slow = http.GetAsync($"http://127.0.0.1:{port}/slow");
@@ -127,6 +126,30 @@ public class WebSocketTransportShutdownTests
         var port = ((IPEndPoint)l.LocalEndpoint).Port;
         l.Stop();
         return port;
+    }
+
+    /// <summary>
+    /// HttpListener cannot bind port 0, so a free port is probed and then bound — and anything
+    /// else in the machine can take it in between (parallel gates share build hosts). Retry on
+    /// a fresh port when the bind loses that race instead of failing the test on it.
+    /// </summary>
+    private static async Task<(WebSocketTransport Transport, int Port)> StartOnFreePortAsync(
+        Func<HttpListenerContext, CancellationToken, Task<bool>> handler)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = FreePort();
+            var transport = new WebSocketTransport(port) { HttpRequestHandler = handler };
+            try
+            {
+                await transport.StartAsync();
+                return (transport, port);
+            }
+            catch (HttpListenerException) when (attempt < 10)
+            {
+                transport.Dispose();
+            }
+        }
     }
 
     private sealed class HangingCloseWebSocket : WebSocket
