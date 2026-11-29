@@ -86,6 +86,19 @@ export function rebuildExecutionsFromHistory(
       case 'error':
         exec.outputs.push({ type: 'error', message: String(entry.data ?? '') });
         break;
+      case 'terminal': {
+        // A program of this command ran on a terminal of its own (`sm:terminal`), and everything it
+        // printed went there. While the command runs, the block shows that terminal, attached, as it
+        // did live; once it ended the terminal is gone, and the daemon appended its last screen as
+        // an output entry, which is what the block shows instead (dropped below).
+        const processId = (entry.data as { processId?: unknown } | null)?.processId;
+        if (typeof processId !== 'string' || !processId) break;
+        if (exec.outputs.some((o) => o.type === 'pty' && o.attachSessionId === processId)) break;
+        exec.outputs.push({
+          type: 'pty', command: exec.command, args: [], attachSessionId: processId, sessionManagerId
+        } as TerminalOutput);
+        break;
+      }
       case 'complete':
         // A replay, not a transition: the block takes its recorded end, the turn index is untouched.
         endExecution(exec, {
@@ -116,9 +129,10 @@ export function rebuildExecutionsFromHistory(
     // The same bound live output is held to (execution-output-cap.ts): the daemon's timeline is
     // capped by entries, not by what one entry holds.
     exec.outputs = appendCappedOutputs([], exec.outputs);
-    if (exec.endTime !== undefined) continue;
-    if (exec === newest && !exec.recovered) continue;
-    exec.cancelled = true;
+    if (exec.endTime === undefined && !(exec === newest && !exec.recovered)) exec.cancelled = true;
+    // A command's terminal closes with the command: an ended one has no terminal to attach to, and
+    // its last screen (when the daemon kept one) is already among the outputs as text.
+    if (!isStillRunning(exec)) exec.outputs = exec.outputs.filter((o) => o.type !== 'pty');
   }
 
   return executions;

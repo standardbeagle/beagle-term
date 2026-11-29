@@ -119,6 +119,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
+        _lastScreenSinks.TryRemove(processId, out _);
         _provenParent.TryRemove(processId, out _);
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
@@ -153,15 +154,42 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// the session's client - <c>process.attach</c>, input, resize and <c>process.exited</c> then treat it as any spawned
     /// PTY. Returns its process id, or null when the session will not take it.
     /// </summary>
-    internal string? AdoptCommandTerminal(SessionManagerInstance sm, CommandTerminal terminal, string command)
+    internal string? AdoptCommandTerminal(SessionManagerInstance sm, CommandTerminal terminal, string command,
+        Action<string?>? onLastScreen = null)
     {
         var managed = sm.AdoptCommandTerminal(terminal, command, OnProcessExited);
         if (managed is null) return null;
+        if (onLastScreen is not null) WhenExitedReadLastScreen(managed.Id, onLastScreen);
         _processIndex.TryAdd(managed.Id, managed);
         if (sm.ClientId is { Length: > 0 } owner) _processOwners[managed.Id] = owner;
         WireIndexed(managed);
         ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
         return managed.Id;
+    }
+
+    /// <summary>
+    /// processId -> what to do with its last screen. A command's terminal closes with its command, and its process with it;
+    /// what the terminal showed is all the record of what the command's programs printed (none of it reached the console
+    /// timeline), so its last screen is handed over at exit, while the screen can still be read.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, Action<string?>> _lastScreenSinks = new(StringComparer.Ordinal);
+
+    /// <summary>The most of a terminal's last screen (scrollback included) handed to a last-screen sink.</summary>
+    internal const int MaxLastScreenLines = 1000;
+    internal const int MaxLastScreenChars = 128 * 1024;
+
+    /// <summary>
+    /// Calls <paramref name="sink"/> with <paramref name="processId"/>'s last screen as plain text (null when it has no
+    /// screen or it cannot be read) when the process exits. Once: a pruned process never calls it.
+    /// </summary>
+    internal void WhenExitedReadLastScreen(string processId, Action<string?> sink) => _lastScreenSinks[processId] = sink;
+
+    private void DeliverLastScreen(string processId, ManagedProcess? exiting)
+    {
+        if (!_lastScreenSinks.TryRemove(processId, out var sink)) return;
+        var screen = exiting?.Pump.TryScreenTail(MaxLastScreenLines, MaxLastScreenChars);
+        try { sink(screen); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: {processId} last screen not recorded: {ex.GetType().Name}"); }
     }
 
     /// <summary>Test seam: index a process without spawning one.</summary>
@@ -1508,6 +1536,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // screen, so its tail is null (its stream is the transcript, served by process.transcript).
         _processIndex.TryGetValue(processId, out var exiting);
         RetireExited(processId, exiting, exitCode, readTail: true);
+        DeliverLastScreen(processId, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);

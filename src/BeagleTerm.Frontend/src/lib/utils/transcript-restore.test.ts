@@ -157,3 +157,60 @@ describe('rebuildExecutionsFromHistory', () => {
     expect(rebuilt[0].outputs).toEqual([{ type: 'error', message: err.data }]);
   });
 });
+
+/**
+ * A command whose program ran on a terminal of its own (`sm:terminal` — `./build.sh`, a bash-mode
+ * line, htop). None of what it printed reached the timeline; the daemon records the terminal
+ * (`terminal`) and, when it exits, its last screen as an output. Without either a reload showed
+ * `$ ./build.sh` over an empty body, and a running one as a second block beside the terminal's.
+ */
+describe('rebuildExecutionsFromHistory — a command terminal', () => {
+  it('shows a running command with its terminal inside it, attached, as it was live', () => {
+    const [exec] = rebuildExecutionsFromHistory([
+      entry('command', './build.sh', 'x1'),
+      entry('terminal', { processId: 'term-1' }, 'x1')
+    ], 'sm-1', 'sm-1');
+
+    expect(isStillRunning(exec)).toBe(true);
+    expect(exec.outputs).toEqual([{
+      type: 'pty', command: './build.sh', args: [], attachSessionId: 'term-1', sessionManagerId: 'sm-1'
+    }]);
+  });
+
+  it('shows an ended command with the screen its terminal ended on, not an empty body', () => {
+    const [exec] = rebuildExecutionsFromHistory([
+      entry('command', './build.sh', 'x1'),
+      entry('terminal', { processId: 'term-1' }, 'x1'),
+      entry('complete', 0, 'x1'),
+      entry('output', { content: '[600/600] linking\nbuild ok', stream: 'stdout' }, 'x1')
+    ], 'sm-1', 'sm-1');
+
+    expect(exec.exitCode).toBe(0);
+    // The terminal is gone with its command: nothing left to attach to.
+    expect(exec.outputs).toEqual([
+      { type: 'text', block: { content: '[600/600] linking\nbuild ok', stream: 'stdout' } }
+    ]);
+  });
+
+  it('offers no terminal for a command superseded by a newer one', () => {
+    const rebuilt = rebuildExecutionsFromHistory([
+      entry('command', 'htop', 'x1'),
+      entry('terminal', { processId: 'term-1' }, 'x1'),
+      entry('command', 'ls', 'x2'),
+      entry('complete', 0, 'x2')
+    ], 'sm-1', 'sm-1');
+
+    expect(rebuilt[0].cancelled).toBe(true);
+    expect(rebuilt[0].outputs).toEqual([]);
+  });
+
+  it('ignores a terminal entry that names no process', () => {
+    const [exec] = rebuildExecutionsFromHistory([
+      entry('command', 'vim', 'x1'),
+      entry('terminal', {}, 'x1'),
+      entry('terminal', null, 'x1')
+    ], 'sm-1', 'sm-1');
+
+    expect(exec.outputs).toEqual([]);
+  });
+});

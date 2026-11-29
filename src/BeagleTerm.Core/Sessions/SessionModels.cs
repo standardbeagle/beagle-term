@@ -56,7 +56,14 @@ public enum HistoryEntryKind
     /// <summary>An execution started: <c>Data</c> is the command line as the user typed it.</summary>
     Command,
     /// <summary>An execution finished: <c>Data</c> is its exit code.</summary>
-    Complete
+    Complete,
+    /// <summary>
+    /// A program of an execution was given a terminal (<c>sm.terminal</c>): <c>Data</c> is <c>{ processId }</c>, the
+    /// terminal's process. Its output goes to that terminal, never to the timeline, so this entry is what lets a rebuilt
+    /// transcript show the terminal inside the command's block while it runs; its last screen is appended as an Output
+    /// entry when the terminal's process exits.
+    /// </summary>
+    Terminal
 }
 
 /// <summary>

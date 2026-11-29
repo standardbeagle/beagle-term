@@ -1923,6 +1923,12 @@ internal sealed class ConsoleProcess
         return Append(HistoryEntryKind.Complete, exitCode, executionId);
     }
 
+    /// <summary>Marks that <paramref name="executionId"/>'s programs run on the terminal process <paramref name="processId"/>.</summary>
+    public HistoryEntryModel AppendTerminal(string processId, string executionId)
+    {
+        return Append(HistoryEntryKind.Terminal, new Dictionary<string, object?> { ["processId"] = processId }, executionId);
+    }
+
     /// <summary>
     /// The exit code this timeline recorded for <paramref name="executionId"/>'s completion, or null
     /// if it holds none (never ran here, still running, or cleared). Lets <c>sm.cancel</c> answer a

@@ -972,7 +972,28 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// Registers a command's terminal as a process (<see cref="ProcessRpcHandler.AdoptCommandTerminal"/>); set by the
     /// server. Null: no terminal is ever offered and programs run on pipes.
     /// </summary>
-    internal Func<SessionManagerInstance, CommandTerminal, string, string?>? AdoptCommandTerminal { get; set; }
+    internal Func<SessionManagerInstance, CommandTerminal, string, Action<string?>?, string?>? AdoptCommandTerminal { get; set; }
+
+    /// <summary>
+    /// Writes a command's terminal into the console timeline: a <see cref="HistoryEntryKind.Terminal"/> entry naming its
+    /// process now, and — from the returned sink, called with the terminal's last screen when its process exits — that
+    /// screen as the command's output. A program on the terminal writes to it and nothing else, so without these the
+    /// transcript a reload rebuilds held the command line alone: no terminal while it ran (restore drew a second block
+    /// for it from the terminal's own record), and no output after it had finished.
+    /// </summary>
+    internal static Action<string?> RecordCommandTerminal(ConsoleProcess console, string executionId, string processId)
+    {
+        console.AppendTerminal(processId, executionId);
+        return screen =>
+        {
+            if (string.IsNullOrWhiteSpace(screen)) return;
+            var block = new BeagleTerm.PowerShell.Types.OutputBlock
+            {
+                Content = screen, Stream = BeagleTerm.PowerShell.Types.OutputStream.Stdout
+            };
+            console.AppendOutput(Secrets.SecretText.Redact(block), executionId);
+        };
+    }
 
     private void Forget(string executionId, SmExecutionRecord record)
     {
@@ -1028,7 +1049,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // (sm.terminal); the command's end closes it.
                     using var terminalScope = sm.HostTerminal.Begin(executionId, terminal =>
                     {
-                        if (AdoptCommandTerminal?.Invoke(sm, terminal, command) is not { } processId) return null;
+                        // Recorded before the announcement, so a reload that rebuilds the transcript from here finds
+                        // the terminal in the command's block. The exit that reads the last screen cannot come before
+                        // the adoption returns: the terminal outlives its programs until the command ends.
+                        Action<string?>? lastScreen = null;
+                        if (AdoptCommandTerminal?.Invoke(sm, terminal, command, screen => lastScreen?.Invoke(screen))
+                            is not { } processId) return null;
+                        lastScreen = RecordCommandTerminal(console, executionId, processId);
                         _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.terminal", new
                         {
                             sessionId,
