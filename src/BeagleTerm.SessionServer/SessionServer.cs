@@ -92,7 +92,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _desktopHandler, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _processHandler, _operationHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel,
         ];
@@ -230,6 +230,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
@@ -305,6 +306,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
@@ -1357,6 +1359,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("desktop."):
                     await _desktopHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("window."):
+                    await _desktopHandler.Window.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("msg."):
                     await _messageHandler.HandleAsync(m, client, request, cancellationToken);

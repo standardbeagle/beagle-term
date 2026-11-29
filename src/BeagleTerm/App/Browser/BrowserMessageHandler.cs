@@ -5,7 +5,8 @@ namespace BeagleTerm.App.Browser;
 
 /// <summary>
 /// Window-side messages for browser panels. <c>browser:proxy</c> asks for the loopback proxy URL of an
-/// address; <c>browser:result</c> is the window's answer to a <c>browser:command</c> the hub sent.
+/// address; <c>browser:result</c> is the window's answer to a <c>browser:command</c> the hub sent, and
+/// <c>window:callResult</c> its answer to a <c>window:call</c> (<see cref="WindowHub"/>).
 /// </summary>
 internal sealed class BrowserMessageHandler : IMessageHandler
 {
@@ -25,6 +26,8 @@ internal sealed class BrowserMessageHandler : IMessageHandler
     {
         register("browser:proxy", p => { HandleProxy(p); return Task.CompletedTask; });
         register("browser:result", p => { _hub.Complete(p); return Task.CompletedTask; });
+        // The page's answer to a window.call (WindowHub.CallAsync); same round trip, its own message pair.
+        register("window:callResult", p => { _hub.Windows.Complete(p); return Task.CompletedTask; });
         register("browser:openExternal", p => { HandleOpenExternal(p); return Task.CompletedTask; });
     }
 

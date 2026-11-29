@@ -199,7 +199,10 @@ public sealed class MessageRouter : IDisposable
         },
         // desktop.changed and the window requests, relayed to this page; its bridge subscriptions
         // are dropped on Dispose (the bridges outlive this router).
-        notify: (type, payload) => _dispatcher.Sender.Send(type, payload));
+        notify: (type, payload) => _dispatcher.Sender.Send(type, payload),
+        // A daemon's window.call is performed in this page through the same round trip the
+        // control socket's browser / window methods use.
+        windows: _browserHub.Windows);
         _desktopBackend = desktopBackend;
         // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
         _smHandler.FindDesktop = desktopBackend.FindDesktopAsync;

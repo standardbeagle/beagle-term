@@ -118,7 +118,7 @@ public class DesktopChangeFeedTests
         await got.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var forwardId = JsonDocument.Parse(sent!).RootElement.GetProperty("params").GetProperty("forwardId").GetString()!;
 
-        Assert.False(fwd.Complete("someone-else", forwardId, new DesktopForwarding.Answer(true, null, null, null)));
+        Assert.False(fwd.Complete("someone-else", forwardId, new WindowRequests.Answer(true, null, null, null)));
         fwd.ForgetWindow("gui");
         var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.NotNull(answer);
