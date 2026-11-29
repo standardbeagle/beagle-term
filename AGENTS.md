@@ -763,13 +763,20 @@ again by the snapshot that was stopped. `force: true` forgets rows without stopp
 confirmed force, and the test reset's `ClearAsync`). The per-client `OwnershipGuard` is not asked:
 the daemon's own record names the work, and the windows showing it are told by `desktop.changed`.
 
-**What remains in the GUI, and why.** `desktop:shutdown` still runs `DesktopShutdown` first: only
-the GUI holds bridges to every host a desktop's rows can point at, the live bindings that resolve a
-legacy URI-keyed manager, and its own raw PTYs. It then calls the owner's `desktop.shutdown` with
-`expected` and `stopped` (everything it ended); the daemon repeats its own host's part, which is
-idempotent (gone answers `found:false`), and is the one that decides to forget. Moving the local
-host's part out of the GUI entirely (stopping only records whose route is not the owner) is the
-next step; PowerShell managers are still addressed by the persisted process key through `sm.stop`,
+**What remains in the GUI, and why — only what the owner cannot reach.** `desktop:shutdown` runs
+`DesktopShutdown` first, given the desktop's owner (`IDesktopBackend.WorkOwnerOf`: the daemon it
+lives on, or null for the GUI's own layout, where the GUI still ends everything). Each record is
+routed by its config's host identity (`DesktopShutdown.HostKey`, the same `ConnectionKey` the
+transports use): a record on the owner's host is LEFT to the owner's `DesktopWorkStop`; the GUI
+stops records on other hosts, its own raw PTYs, and a live binding to a legacy URI-keyed manager
+on the owner's host — the one thing the daemon cannot attribute to a record — through `sm.stop
+{legacyOnly: true}`, which refuses (and so stops nothing) for any manager that is not one. It then
+calls `desktop.shutdown` with `expected`, `stopped` (ONLY what it actually ended — no longer every
+id) and `onOwnerHost` (what it routed to the owner): a remote daemon cannot tell its own URI from
+another host's of the same kind, so a record the GUI says is its own and that is not live there is
+gone, not unplaceable. A failure throws before the daemon is asked, so the desktop is kept, and
+`force` still forgets without stopping. Bound session-manager ids are retired only after the owner
+has answered (`DesktopStopOutcome.RetireAsync`). PowerShell managers are still addressed by the persisted process key through `sm.stop`,
 never created through `sm.connect`, and a stopped manager remains indexed if transcript deletion is
 rejected, so the caller can retry. Bridge acquisition can still start a missing daemon under the
 transport's existing bootstrap policy.
@@ -779,8 +786,13 @@ one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold t
 desktops and windows show (a tmux pane runs in its leader's session, a docked or moved terminal in
 the one it was born in), and only the daemon sees them all. Callers send facts in `processIds`: the
 daemon process ids they show, plus the manager's session key or id when its shell is theirs (a
-PowerShell tab's own id; a PTY tile's id when the session is keyed on it — `namedForEnd`,
-`DesktopStopNames.OwnsItsShell`). The shell is kept unless named, so are live processes and in-flight
+PowerShell tab's own id; a PTY tile's id when the session is keyed on it —
+`DesktopStopNames.OwnsItsShell`). The page sends `sm:disconnect` only the FACTS of what it is
+ending (`ending: {desktopId, processId, type, sessionKey, daemonProcessId, shownDaemonProcessIds}`, `endingOf` in
+`desktop-shared.ts`); `SmHandler.NamedForEnding` reads the desktop's layout record (its row wins
+over the page's facts, its attachment rows name the inline terminals) and asks
+`DesktopStopNames.NamedForProcess` — the same rule the daemon's shutdown uses — adding the terminals the page holds live (a row lags its spawn). The page's own copy
+(`namedForEnd`) is gone. The shell is kept unless named, so are live processes and in-flight
 spawns not named; the reply then says `retained` (with `shellKept` / `keptProcessIds`), and a store
 reading `sm:disconnected` as "gone" must skip `retained`. A named shell with unnamed live processes
 left is marked `ReleaseWhenIdle` for the sweep; a reattach or adoption clears the mark. Transcripts
@@ -800,7 +812,22 @@ each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision mint
 `sendLayoutCommand` mints), and re-lists a host on a revision gap or a new daemon instance. This is
 what makes `beaglectl desktop` (any host, `tools/beaglectl/desktop.go`) show up in the window. An
 edit of another host's desktop is forwarded through ONE window (`desktop.forward`), never daemon to
-daemon; with no window it fails naming the owner. Dock placement is the daemon's too
+daemon; with no window it fails naming the owner.
+
+**A typed desktop or terminal reference is resolved in ONE place: the daemon's `desktop.resolve`**
+(`DesktopReference` in `BeagleTerm.Services/Layout`: exact id, then a process's daemon id, then a
+case-insensitive name, then an id prefix of 4+). It looks at the daemon's own desktops AND the
+directory windows report for other hosts together, so a name on two hosts answers `ambiguous` with
+every candidate and its owner, never "this host's first". `beaglectl desktop` and the MCP tools
+pass the raw ref, act on the resolved id (here, or forwarded naming it) and print the daemon's
+answer; the window's relayed requests go through the same resolver. The directory
+(`desktop.directory`) is PER WINDOW, merged by id and dropped when its window leaves (the last
+window's list stays, to name an owner), the daemon filters its own ids out of it, and
+`DaemonDesktopBackend` forgets rows a full listing no longer has (`ForgetUnlisted`). Each of those
+was half of a duplicate desktop in `beaglectl desktop list`: a desktop shut down while a backend
+was not subscribed stayed in its rows, and so in the directory it republished, forever.
+
+Dock placement is the daemon's too
 (`desktop.setPlacement`, `placement_json`); `dock.docked` is migrated once and kept.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an

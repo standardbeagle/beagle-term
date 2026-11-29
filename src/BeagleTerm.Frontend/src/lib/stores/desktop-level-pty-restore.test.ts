@@ -199,7 +199,7 @@ describe('desktop-level PTY restore', () => {
 
     expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', ['p-htop', 'tile']);
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ desktopId: 'd1', processId: 'tile', type: 'pty', daemonProcessId: 'p-htop', sessionKey: 'tile' }));
     expect(mockAdoptProcess).not.toHaveBeenCalled();
     expect(interruptions.interruptions).toHaveLength(0);
   });
@@ -735,7 +735,7 @@ describe('recording a desktop-level PTY', () => {
     resolve({ sessionManagerId: 'sm-orphan' });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-orphan', [id]);
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-orphan', expect.objectContaining({ desktopId: 'd1', processId: id, type: 'pty', sessionKey: id }));
     expect(sent('desktop:addProcess')).toHaveLength(0);
     expect(desktopStore.desktops.flatMap((d) => d.processes).some((p) => p.id === id)).toBe(false);
   });
@@ -775,7 +775,7 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     resolve({ sessionManagerId: 'sm-tile' });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', ['p-htop']);
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ processId: 'tile', daemonProcessId: 'p-htop', sessionKey: 'key-1' }));
     expect(sent('sm:list-processes')).toHaveLength(0);
   });
 
@@ -792,7 +792,7 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', ['p-htop']);
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ processId: 'tile', daemonProcessId: 'p-htop', sessionKey: 'key-1' }));
   });
 
   it('a tile whose tab closed mid-verify is brought back by a same-page reattach, not left blank', async () => {

@@ -30,7 +30,8 @@ import (
 //
 // A <desktop> is an id, a name (case-insensitive) or an id prefix of at least four characters; a
 // <process> is a desktop process id, the daemon process id `term list` prints, a name, or a prefix.
-// Two matches are an error, never a guess.
+// The daemon resolves every reference (desktop.resolve) over its own desktops and the ones other
+// hosts own, together; two matches are an error naming each candidate and its host, never a guess.
 func cmdDesktop(args []string) {
 	if len(args) == 0 {
 		fatal("desktop requires a subcommand\nUsage: beaglectl desktop list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split [--host URI]")
@@ -140,82 +141,91 @@ type elsewhereEntry struct {
 	Processes []listedProcess `json:"processes"`
 }
 
-type match int
-
-const (
-	matchNone match = iota
-	matchOne
-	matchMany
-)
-
-// resolveRef finds the one item a reference names: exact id (or alternate id), then a unique
-// case-insensitive name, then a unique id prefix of at least four characters. It mirrors the
-// window's resolver (DaemonDesktopBackend.Resolve), so a forwarded reference means the same thing.
-func resolveRef[T any](items []T, ref string, id func(T) string, name func(T) string, alt func(T) string) (match, int) {
-	pick := func(hits []int) (match, int) {
-		switch len(hits) {
-		case 0:
-			return matchNone, -1
-		case 1:
-			return matchOne, hits[0]
-		default:
-			return matchMany, -1
-		}
-	}
-	var exact, named, prefixed []int
-	for i, it := range items {
-		if id(it) == ref || (alt != nil && alt(it) != "" && alt(it) == ref) {
-			exact = append(exact, i)
-		}
-	}
-	if len(exact) > 0 {
-		return pick(exact)
-	}
-	for i, it := range items {
-		if strings.EqualFold(name(it), ref) {
-			named = append(named, i)
-		}
-	}
-	if len(named) > 0 {
-		return pick(named)
-	}
-	if len(ref) < 4 {
-		return matchNone, -1
-	}
-	for i, it := range items {
-		if strings.HasPrefix(id(it), ref) {
-			prefixed = append(prefixed, i)
-		}
-	}
-	return pick(prefixed)
+// refAnswer is the daemon's verdict on one reference (desktop.resolve). The daemon owns the rule
+// (BeagleTerm.Layout.DesktopReference) and the scope — its own desktops and those the window told it
+// other hosts own, together — so a name on two hosts is "ambiguous" with both candidates, never this
+// host's first. The CLI used to resolve its own host's desktops first and fall back to the window,
+// which silently picked the local one of two desktops the window called ambiguous.
+type refAnswer struct {
+	Match      string         `json:"match"` // one | none | ambiguous
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	DesktopID  string         `json:"desktopId"`
+	Owner      string         `json:"owner"`
+	Local      bool           `json:"local"`
+	Candidates []refCandidate `json:"candidates"`
 }
 
-type localProcess struct {
-	Desktop string
-	listedProcess
+type refCandidate struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DesktopName string `json:"desktopName"`
+	Owner       string `json:"owner"`
+	Local       bool   `json:"local"`
 }
 
-func (l *desktopListing) desktop(ref string) (match, *listedDesktop) {
-	m, i := resolveRef(l.Desktops, ref, func(d listedDesktop) string { return d.ID }, func(d listedDesktop) string { return d.Name }, nil)
-	if m != matchOne {
-		return m, nil
+func (a *refAnswer) one() bool       { return a != nil && a.Match == "one" }
+func (a *refAnswer) ambiguous() bool { return a != nil && a.Match == "ambiguous" }
+func (a *refAnswer) localOne() bool  { return a.one() && a.Local }
+
+// idOr is the resolved id when the reference named exactly one, else the reference as typed (the
+// window may know a host this daemon was never told about, and resolves it by the same rule).
+func (a *refAnswer) idOr(ref string) string {
+	if a.one() {
+		return a.ID
 	}
-	return m, &l.Desktops[i]
+	return ref
 }
 
-func (l *desktopListing) process(ref string) (match, *localProcess) {
-	var all []localProcess
-	for _, d := range l.Desktops {
-		for _, p := range d.Processes {
-			all = append(all, localProcess{d.ID, p})
+// ownerLabel is how a candidate's host is printed: the daemon's label, or "this host".
+func ownerLabel(owner string, local bool) string {
+	if local || owner == "" {
+		return "this host"
+	}
+	return owner
+}
+
+type resolveReply struct {
+	Desktop *refAnswer `json:"desktop"`
+	Process *refAnswer `json:"process"`
+}
+
+// resolveRefs asks the daemon what the references name. An empty reference is not sent.
+func resolveRefs(c *Client, desktopRef, processRef string) (*resolveReply, error) {
+	p := map[string]any{}
+	if desktopRef != "" {
+		p["desktop"] = desktopRef
+	}
+	if processRef != "" {
+		p["process"] = processRef
+	}
+	raw, err := c.Call("desktop.resolve", p)
+	if err != nil {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+			return nil, usagef("this host's session server is too old to resolve desktop references; reconnect from the window to update it")
 		}
+		return nil, err
 	}
-	m, i := resolveRef(all, ref, func(p localProcess) string { return p.ID }, func(p localProcess) string { return p.Name },
-		func(p localProcess) string { return p.DaemonProcessID })
-	if m != matchOne {
-		return m, nil
+	var r resolveReply
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("unexpected desktop.resolve reply: %w", err)
 	}
-	return m, &all[i]
+	return &r, nil
+}
+
+// ambiguousRef names every candidate the daemon found, with its host, so the user can pick an id.
+func ambiguousRef(what, ref string, a *refAnswer) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "more than one %s matches %q; use its id:", what, ref)
+	for _, c := range a.Candidates {
+		where := ownerLabel(c.Owner, c.Local)
+		if c.DesktopName != "" {
+			where = c.DesktopName + " on " + where
+		}
+		fmt.Fprintf(&b, "\n  %s  %s  (%s)", c.ID, c.Name, where)
+	}
+	return usagef("%s", b.String())
 }
 
 func listDesktops(c *Client) (*desktopListing, json.RawMessage, error) {
@@ -240,10 +250,6 @@ func forward(c *Client, method string, params map[string]any, desktopRef, proces
 		p["process"] = processRef
 	}
 	return c.Call("desktop.forward", p)
-}
-
-func ambiguous(what, ref string) error {
-	return usagef("more than one %s matches %q; use its id (see: beaglectl desktop list)", what, ref)
 }
 
 func takeIntFlag(args []string, name string) (*int, []string, error) {
@@ -302,44 +308,46 @@ func desktopRun(c *Client, sub string, args []string) (json.RawMessage, error) {
 		if sub == "rename" {
 			params["name"] = strings.Join(pos[1:], " ")
 		}
-		l, _, err := listDesktops(c)
+		r, err := resolveRefs(c, pos[0], "")
 		if err != nil {
 			return nil, err
 		}
-		switch m, d := l.desktop(pos[0]); m {
-		case matchOne:
+		d := r.Desktop
+		switch {
+		case d.ambiguous():
+			return nil, ambiguousRef("desktop", pos[0], d)
+		case d.localOne():
 			params["id"] = d.ID
 			return c.Call(method, params)
-		case matchMany:
-			return nil, ambiguous("desktop", pos[0])
 		}
 		if sub == "shutdown" {
 			// Ending another host's work from here is not forwarded: it must stop that work first.
-			return nil, usagef("%q is not a desktop on this host; shut it down from its own host or the window", pos[0])
+			if d.one() {
+				return nil, usagef("%q is a desktop on %s; shut it down from its own host or the window", pos[0], ownerLabel(d.Owner, false))
+			}
+			return nil, &desktopNotFound{"desktop", pos[0]}
 		}
-		return forward(c, method, params, pos[0], "")
+		return forward(c, method, params, d.idOr(pos[0]), "")
 
 	case "move":
 		pos, err := positional(2, "move <process> <desktop>")
 		if err != nil {
 			return nil, err
 		}
-		l, _, err := listDesktops(c)
+		r, err := resolveRefs(c, pos[1], pos[0])
 		if err != nil {
 			return nil, err
 		}
-		pm, p := l.process(pos[0])
-		dm, d := l.desktop(pos[1])
-		if pm == matchMany {
-			return nil, ambiguous("process", pos[0])
+		if r.Process.ambiguous() {
+			return nil, ambiguousRef("process", pos[0], r.Process)
 		}
-		if dm == matchMany {
-			return nil, ambiguous("desktop", pos[1])
+		if r.Desktop.ambiguous() {
+			return nil, ambiguousRef("desktop", pos[1], r.Desktop)
 		}
-		if pm == matchOne && dm == matchOne {
-			return c.Call("desktop.moveProcess", map[string]any{"processId": p.ID, "toDesktopId": d.ID})
+		if r.Process.localOne() && r.Desktop.localOne() {
+			return c.Call("desktop.moveProcess", map[string]any{"processId": r.Process.ID, "toDesktopId": r.Desktop.ID})
 		}
-		return forward(c, "desktop.moveProcess", map[string]any{}, pos[1], pos[0])
+		return forward(c, "desktop.moveProcess", map[string]any{}, r.Desktop.idOr(pos[1]), r.Process.idOr(pos[0]))
 
 	case "dock", "undock", "pin":
 		pos, err := positional(1, sub+" <process>")
@@ -362,37 +370,51 @@ func desktopRun(c *Client, sub string, args []string) (json.RawMessage, error) {
 		if size != nil {
 			params["size"] = *size
 		}
-		l, _, err := listDesktops(c)
+		r, err := resolveRefs(c, "", pos[0])
 		if err != nil {
 			return nil, err
 		}
-		switch m, p := l.process(pos[0]); m {
-		case matchOne:
+		switch p := r.Process; {
+		case p.ambiguous():
+			return nil, ambiguousRef("process", pos[0], p)
+		case p.localOne():
 			params["processId"] = p.ID
 			return c.Call("desktop.setPlacement", params)
-		case matchMany:
-			return nil, ambiguous("process", pos[0])
 		}
-		return forward(c, "desktop.setPlacement", params, "", pos[0])
+		return forward(c, "desktop.setPlacement", params, "", r.Process.idOr(pos[0]))
 
 	case "focus":
 		pos, err := positional(1, "focus <desktop|process>")
 		if err != nil {
 			return nil, err
 		}
-		// The window resolves the reference; say which kind it is when this host can tell.
-		params := map[string]any{"desktop": pos[0]}
-		if l, _, err := listDesktops(c); err == nil {
-			if m, _ := l.desktop(pos[0]); m != matchOne {
-				if pm, p := l.process(pos[0]); pm == matchOne {
-					params = map[string]any{"process": p.ID}
-				}
-			}
-		}
+		// The daemon says what the reference names (a desktop first, then a process); the window
+		// resolves an id, or a reference no host told this daemon about, by the same rule.
 		if hasFlag(args, "--process") {
-			params = map[string]any{"process": pos[0]}
+			r, err := resolveRefs(c, "", pos[0])
+			if err != nil {
+				return nil, err
+			}
+			if r.Process.ambiguous() {
+				return nil, ambiguousRef("process", pos[0], r.Process)
+			}
+			return c.Call("desktop.focus", map[string]any{"process": r.Process.idOr(pos[0])})
 		}
-		return c.Call("desktop.focus", params)
+		r, err := resolveRefs(c, pos[0], pos[0])
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case r.Desktop.one():
+			return c.Call("desktop.focus", map[string]any{"desktop": r.Desktop.ID})
+		case r.Desktop.ambiguous():
+			return nil, ambiguousRef("desktop", pos[0], r.Desktop)
+		case r.Process.one():
+			return c.Call("desktop.focus", map[string]any{"process": r.Process.ID})
+		case r.Process.ambiguous():
+			return nil, ambiguousRef("process", pos[0], r.Process)
+		}
+		return c.Call("desktop.focus", map[string]any{"desktop": pos[0]})
 
 	case "split":
 		beside, rest := takeStringFlag(args, "--beside")

@@ -669,24 +669,34 @@ describe('sessionManagerStore', () => {
   });
 
   describe('disconnect', () => {
-    it('sends sm:disconnect naming what the caller ends', () => {
-      void sessionManagerStore.disconnect('sm-1', ['tab-1', 'dp-1']);
-      expect(mockSend).toHaveBeenCalledWith('sm:disconnect',
-        expect.objectContaining({ sessionManagerId: 'sm-1', processIds: ['tab-1', 'dp-1'] }));
+    it('sends sm:disconnect with the facts of what is ending, never a list of names', () => {
+      const ending = { desktopId: 'd1', processId: 'tab-1', type: 'powershell', sessionKey: null, daemonProcessId: 'dp-1' };
+      void sessionManagerStore.disconnect('sm-1', ending);
+      const payload = mockSend.mock.calls.at(-1)![1];
+      expect(mockSend.mock.calls.at(-1)![0]).toBe('sm:disconnect');
+      expect(payload).toMatchObject({ sessionManagerId: 'sm-1', ending });
+      expect(payload).not.toHaveProperty('processIds');
+    });
+
+    it('with nothing ending, names nothing', () => {
+      void sessionManagerStore.disconnect('sm-1');
+      const payload = mockSend.mock.calls.at(-1)![1];
+      expect(payload).not.toHaveProperty('ending');
+      expect(payload).not.toHaveProperty('processIds');
     });
 
     it('resolves retained from the daemon reply, and counts an error as retained', async () => {
-      const kept = sessionManagerStore.disconnect('sm-1', ['pane']);
+      const kept = sessionManagerStore.disconnect('sm-1', { processId: 'pane' });
       const keptCorr = mockSend.mock.calls.at(-1)![1].correlationId;
       emit('sm:disconnected', { sessionManagerId: 'sm-1', retained: true, correlationId: keptCorr });
       await expect(kept).resolves.toEqual({ retained: true });
 
-      const gone = sessionManagerStore.disconnect('sm-1', ['tab-1']);
+      const gone = sessionManagerStore.disconnect('sm-1', { processId: 'tab-1' });
       const goneCorr = mockSend.mock.calls.at(-1)![1].correlationId;
       emit('sm:disconnected', { sessionManagerId: 'sm-1', correlationId: goneCorr });
       await expect(gone).resolves.toEqual({ retained: false });
 
-      const failed = sessionManagerStore.disconnect('sm-1', ['tab-1']);
+      const failed = sessionManagerStore.disconnect('sm-1', { processId: 'tab-1' });
       const failedCorr = mockSend.mock.calls.at(-1)![1].correlationId;
       emit('sm:error', { sessionManagerId: 'sm-1', error: 'nope', correlationId: failedCorr });
       await expect(failed).resolves.toEqual({ retained: true });

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.PowerShell;
+using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Store;
@@ -433,12 +434,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        // What the caller ends, as the frontend named it: the daemon process ids it shows and, for a
-        // PowerShell tab, its own layout id (the shell). Forwarded as facts, bounded and validated;
-        // the daemon decides what that means for the manager (SessionManagerStopRule). The
-        // frontend never sends allProcesses — a page cannot see what other windows show.
+        // What the caller ends: the page says only WHICH process (`ending`); what that names is read
+        // here from the desktop's layout record by the rule the daemon's own shutdown uses
+        // (DesktopStopNames.NamedForProcess) — its daemon terminal, the inline terminals and chats
+        // recorded as its own, its shell when it owns it. The daemon then decides what that means
+        // for the manager (SessionManagerStopRule). Nothing here sends allProcesses — a window
+        // cannot see what other windows show.
         var rpcParams = new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId };
-        if (NamedProcessIds(payload) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        if (ReadEnding(payload) is { } ending)
+        {
+            var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
+            if (NamedForEnding(ending, desktop) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        }
         var reply = await _pipeline.SendAsync(sessionManagerId, "sm.disconnect", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
@@ -480,25 +487,87 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// <summary>Most ids one disconnect forwards; matches the daemon's own bound (StopRequest.MaxNamed).</summary>
     internal const int MaxNamedProcessIds = 1024;
 
+    /// <summary>How long a disconnect waits for the desktop's layout record before naming from the facts alone.</summary>
+    internal static readonly TimeSpan EndingDesktopBudget = TimeSpan.FromSeconds(5);
+
     /// <summary>
-    /// The frontend's <c>processIds</c>: strings of 1-512 characters, de-duplicated, at most
-    /// <see cref="MaxNamedProcessIds"/>. Anything else is dropped — an id not forwarded is an id
-    /// not named, which the daemon keeps (the safe side).
+    /// Finds a desktop wherever its owner keeps it (the composition root wires the desktop backend).
+    /// Null leaves a disconnect naming from the page's facts alone.
     /// </summary>
-    internal static List<string> NamedProcessIds(JsonElement payload)
+    internal Func<string, Task<DesktopSnapshot?>>? FindDesktop { get; set; }
+
+    /// <summary>The process an <c>sm:disconnect</c> ends, as the page described it.</summary>
+    /// <param name="ShownDaemonProcessIds">
+    /// The daemon terminals the page's blocks for this process hold LIVE right now. A fact, not a
+    /// decision: an inline terminal's attachment row (and a tile's daemon id on its row) is recorded
+    /// after its spawn answers, so a close right after a spawn would otherwise find nothing to name and
+    /// leave the terminal running behind a removed process.
+    /// </param>
+    internal sealed record EndingProcess(string ProcessId, string? DesktopId, string? Type, string? SessionKey,
+        string? DaemonProcessId, IReadOnlyList<string>? ShownDaemonProcessIds = null)
     {
-        var named = new List<string>();
+        public bool Equals(EndingProcess? other) =>
+            other is not null && ProcessId == other.ProcessId && DesktopId == other.DesktopId && Type == other.Type
+            && SessionKey == other.SessionKey && DaemonProcessId == other.DaemonProcessId
+            && (ShownDaemonProcessIds ?? []).SequenceEqual(other.ShownDaemonProcessIds ?? []);
+
+        public override int GetHashCode() => HashCode.Combine(ProcessId, DesktopId, Type, SessionKey, DaemonProcessId);
+    }
+
+    /// <summary>
+    /// The page's <c>ending</c>: string fields of 1-512 characters, a process id required. Anything
+    /// else reads as absent — a disconnect that names nothing, which the daemon answers by keeping
+    /// what it holds (the safe side).
+    /// </summary>
+    internal static EndingProcess? ReadEnding(JsonElement payload)
+    {
         if (payload.ValueKind is not JsonValueKind.Object
-            || !payload.TryGetProperty("processIds", out var ids) || ids.ValueKind is not JsonValueKind.Array)
-            return named;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var id in ids.EnumerateArray())
+            || !payload.TryGetProperty("ending", out var e) || e.ValueKind is not JsonValueKind.Object)
+            return null;
+        static string? Str(JsonElement o, string name) =>
+            o.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.String
+            && v.GetString() is { Length: > 0 and <= 512 } s ? s : null;
+        if (Str(e, "processId") is not { } id) return null;
+        List<string>? shown = null;
+        if (e.TryGetProperty("shownDaemonProcessIds", out var arr) && arr.ValueKind is JsonValueKind.Array)
+            shown = arr.EnumerateArray()
+                .Where(v => v.ValueKind is JsonValueKind.String && v.GetString() is { Length: > 0 and <= 512 })
+                .Select(v => v.GetString()!).Distinct(StringComparer.Ordinal).Take(MaxNamedProcessIds).ToList();
+        return new EndingProcess(id, Str(e, "desktopId"), Str(e, "type"), Str(e, "sessionKey"), Str(e, "daemonProcessId"),
+            shown is { Count: > 0 } ? shown : null);
+    }
+
+    /// <summary>
+    /// What ending <paramref name="e"/> names (DesktopStopNames.NamedForProcess), read from its
+    /// desktop's record: the record's process row wins over the page's facts, which stand in only for
+    /// a process the record does not hold (a stub removed before its connect landed). The process's
+    /// attachments — the inline terminals it shows — come from the record alone; they are kept after
+    /// the process row is removed, so they are found either way. The terminals the page holds live
+    /// for this process are added: they are its own whatever the record has caught up with.
+    /// </summary>
+    internal static List<string> NamedForEnding(EndingProcess e, DesktopSnapshot? desktop)
+    {
+        var row = desktop?.Processes.FirstOrDefault(p => p.Id == e.ProcessId);
+        return (e.ShownDaemonProcessIds ?? [])
+            .Concat(DesktopStopNames.NamedForProcess(e.ProcessId, row?.Type ?? e.Type ?? "",
+                row?.SessionKey ?? e.SessionKey, row?.DaemonProcessId ?? e.DaemonProcessId, desktop?.Attachments))
+            .Distinct(StringComparer.Ordinal)
+            .Take(MaxNamedProcessIds).ToList();
+    }
+
+    private async Task<DesktopSnapshot?> FindEndingDesktopAsync(string? desktopId)
+    {
+        if (desktopId is null || FindDesktop is not { } find) return null;
+        try
         {
-            if (named.Count >= MaxNamedProcessIds) break;
-            if (id.ValueKind is JsonValueKind.String && id.GetString() is { Length: > 0 and <= 512 } s && seen.Add(s))
-                named.Add(s);
+            return await find(desktopId).WaitAsync(EndingDesktopBudget).ConfigureAwait(false);
         }
-        return named;
+        catch (Exception ex)
+        {
+            // Not finding the record narrows the naming to the page's facts; it never widens it.
+            DiagnosticLog.Log($"[SmHandler] sm:disconnect could not read desktop {desktopId}: {ex.GetType().Name}");
+            return null;
+        }
     }
 
     /// <summary>

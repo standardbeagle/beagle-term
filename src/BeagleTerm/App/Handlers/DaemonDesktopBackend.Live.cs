@@ -119,10 +119,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     OnChanged(host, bridge, p);
                     break;
                 case "desktop.focusRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
-                    _notify?.Invoke("desktop:focusRequested", Relay(p, host));
+                    _ = RelayResolvedAsync("desktop:focusRequested", p.Clone(), host);
                     break;
                 case "desktop.splitRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
-                    _notify?.Invoke("desktop:splitRequested", Relay(p, host));
+                    _ = RelayResolvedAsync("desktop:splitRequested", p.Clone(), host);
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformForwardAsync(bridge, p.Clone());
@@ -133,6 +133,53 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] {e.Method} from {host ?? LocalKey} not handled: {ex}");
         }
+    }
+
+    /// <summary>
+    /// A window request with its references resolved HERE, by the one rule (<see cref="DesktopReference"/>)
+    /// over every host this window reaches, before the page sees it: <c>desktopId</c> /
+    /// <c>processId</c> are added when the reference names exactly one, and <c>ambiguous</c> names
+    /// which reference matched more than one. The page used to resolve the desktop itself, over its
+    /// own tabs only, with a third copy of the rule.
+    /// </summary>
+    private async Task RelayResolvedAsync(string type, JsonElement p, string? host)
+    {
+        var relay = Relay(p, host);
+        try
+        {
+            var desktopRef = p.TryGetProperty("desktop", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+            var processRef = p.TryGetProperty("process", out var pr) && pr.ValueKind == JsonValueKind.String ? pr.GetString() : null;
+            if (desktopRef is not null || processRef is not null)
+            {
+                var all = await ReachableDesktopsAsync().ConfigureAwait(false);
+                var ambiguous = new List<string>();
+                if (desktopRef is not null)
+                {
+                    var (m, hits) = DesktopReference.Resolve(all, desktopRef, x => x.Row.Id, x => x.Row.Name);
+                    if (m == DesktopReferenceMatch.One) relay["desktopId"] = hits[0].Row.Id;
+                    else if (m == DesktopReferenceMatch.Many) ambiguous.Add("desktop");
+                }
+                if (processRef is not null)
+                {
+                    var procs = all.SelectMany(x => x.Row.Processes.Select(pp => new ProcessAt(x.Host, x.Row, pp))).ToList();
+                    var (m, hits) = DesktopReference.Resolve(procs, processRef, x => x.Process.Id, x => x.Process.Name,
+                        x => x.Process.DaemonProcessId);
+                    if (m == DesktopReferenceMatch.One)
+                    {
+                        relay["processId"] = hits[0].Process.Id;
+                        relay["processDesktopId"] = hits[0].Desktop.Id;
+                    }
+                    else if (m == DesktopReferenceMatch.Many) ambiguous.Add("process");
+                }
+                if (ambiguous.Count > 0) relay["ambiguous"] = ambiguous;
+            }
+        }
+        catch (Exception ex)
+        {
+            // Relayed unresolved: the page then finds nothing to show and says so.
+            DiagnosticLog.Log($"[DaemonDesktopBackend] {type}: resolving failed: {ex.GetType().Name}");
+        }
+        _notify?.Invoke(type, relay);
     }
 
     /// <summary>The daemon's params, as an object the frontend gets, with the host that sent them.</summary>
@@ -271,25 +318,6 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         return all;
     }
 
-    internal enum Match { None, One, Many }
-
-    /// <summary>
-    /// Resolves a reference the way <c>beaglectl desktop</c> does on one host: exact id (and, for a
-    /// process, its daemon id), then a unique name (case-insensitive), then a unique id prefix of at
-    /// least four characters. Two matches at one step are ambiguous — never "pick the first".
-    /// </summary>
-    internal static (Match Match, T? Hit) Resolve<T>(IReadOnlyList<T> items, string reference,
-        Func<T, string> id, Func<T, string?> name, Func<T, string?>? altId = null) where T : class
-    {
-        static (Match, T?) One(List<T> hits) => hits.Count switch { 0 => (Match.None, null), 1 => (Match.One, hits[0]), _ => (Match.Many, null) };
-        var exact = items.Where(x => id(x) == reference || (altId?.Invoke(x) is { } a && a == reference)).ToList();
-        if (exact.Count > 0) return One(exact);
-        var named = items.Where(x => string.Equals(name(x), reference, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (named.Count > 0) return One(named);
-        if (reference.Length < 4) return (Match.None, null);
-        return One(items.Where(x => id(x).StartsWith(reference, StringComparison.Ordinal)).ToList());
-    }
-
     private sealed record ProcessAt(string? Host, DesktopSnapshot Desktop, ProcessSnapshot Process);
 
     private async Task<object> ForwardAsync(JsonElement p)
@@ -306,10 +334,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         (string? Host, DesktopSnapshot Row)? desktop = null;
         if (desktopRef is not null)
         {
-            var rows = all.Select(x => x.Row).ToList();
-            var (match, hit) = Resolve(rows, desktopRef, d => d.Id, d => d.Name);
-            if (match == Match.Many) return new { ok = false, reason = "ambiguous" };
-            if (hit is not null) desktop = all.First(x => ReferenceEquals(x.Row, hit));
+            var (match, hits) = DesktopReference.Resolve(all, desktopRef, x => x.Row.Id, x => x.Row.Name);
+            if (match == DesktopReferenceMatch.Many) return new { ok = false, reason = "ambiguous" };
+            if (match == DesktopReferenceMatch.One) desktop = hits[0];
             else if (processRef is null || method == "desktop.moveProcess") return new { ok = false, reason = "not-found" };
         }
 
@@ -317,10 +344,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         if (processRef is not null)
         {
             var procs = all.SelectMany(x => x.Row.Processes.Select(pp => new ProcessAt(x.Host, x.Row, pp))).ToList();
-            var (match, hit) = Resolve(procs, processRef, x => x.Process.Id, x => x.Process.Name, x => x.Process.DaemonProcessId);
-            if (match == Match.Many) return new { ok = false, reason = "ambiguous" };
-            if (hit is null) return new { ok = false, reason = "not-found" };
-            process = hit;
+            var (match, hits) = DesktopReference.Resolve(procs, processRef, x => x.Process.Id, x => x.Process.Name, x => x.Process.DaemonProcessId);
+            if (match == DesktopReferenceMatch.Many) return new { ok = false, reason = "ambiguous" };
+            if (match == DesktopReferenceMatch.None) return new { ok = false, reason = "not-found" };
+            process = hits[0];
         }
 
         switch (method)

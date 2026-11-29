@@ -321,9 +321,13 @@ public class DesktopShutdownTests
         registry.Register("sm-live", new LocalTransportConfig());
         Reply(manager, """{"stopped":true,"found":false}""");
         Reply(manager, """{"stopped":true,"found":true}""");
-        await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry).StopAsync(
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry).StopAsync(
             Desktop(Process("raw") with { Type = "pty" }), [new("raw", null, "sm-live")]);
-        // Then the retirement probe for the bound id; an unrecognised answer keeps it registered.
+        Assert.Equal(2, manager.Bridge.SentRequests.Count);
+        Assert.Equal(new[] { "raw" }, outcome.Stopped);
+        // Then, once the owner has ended its part, the retirement probe for the bound id; an
+        // unrecognised answer keeps it registered.
+        await outcome.RetireAsync();
         Assert.Equal(3, manager.Bridge.SentRequests.Count);
         Assert.Equal("sm.reconcile", manager.Bridge.SentRequests[2].Method);
         Assert.True(registry.TryGet("sm-live", out _));
@@ -563,5 +567,110 @@ public class DesktopShutdownTests
         var payload = JsonSerializer.SerializeToElement(manager.Bridge.SentRequests[1].Params);
         Assert.Equal("legacy-live", payload.GetProperty("sessionManagerId").GetString());
         Assert.True(payload.GetProperty("legacyOnly").GetBoolean());
+    }
+
+    // ── The owner's daemon ends its own host's work ────────────────────────────────────────────
+    // DesktopShutdown with an owner ends only what that daemon cannot reach, and says so: the ids it
+    // ended go to the daemon as `stopped`, the ones on the owner's host as `onOwnerHost`.
+
+    private static JsonRpcResponse ErrorReply(string message) =>
+        new(1L, null, new JsonRpcError(-32602, message));
+
+    [Fact]
+    public async Task WithAnOwner_ItsOwnHostsRecordsAreLeftToIt_AndOtherHostsAreStoppedHere()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        Reply(remote, """{"stopped":true,"found":true}""");
+        var desktop = Desktop(Process("tab-local"), Process("tab-wsl", "wsl", "wsl://Ubuntu")) with
+        {
+            Attachments =
+            [
+                new AttachmentSnapshot("inline-local", "pty", "tab-local", "htop", null, null, null),
+                new AttachmentSnapshot("inline-wsl", "pty", "tab-wsl", "htop", null, null, null),
+            ],
+        };
+        Reply(remote, """{"stopped":true,"found":true}""");
+
+        var outcome = await new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(desktop, [], new DesktopWorkOwner(null));
+
+        Assert.Empty(local.Bridge.SentRequests);
+        Assert.Equal(0, local.GetOrCreateCalls);
+        Assert.Equal(2, remote.Bridge.SentRequests.Count);
+        Assert.Equal(new[] { "inline-wsl", "tab-wsl" }, outcome.Stopped);
+        Assert.Equal(new[] { "inline-local", "tab-local" }, outcome.OnOwnerHost);
+    }
+
+    [Fact]
+    public async Task WithARemoteOwner_TheLocalRecordsAreStoppedHere_AndTheOwnersAreLeft()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        Reply(local, """{"stopped":true,"found":true}""");
+
+        var outcome = await new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(Desktop(Process("tab-local"), Process("tab-wsl", "wsl", "wsl://Ubuntu")), [],
+                new DesktopWorkOwner("wsl://Ubuntu"));
+
+        Assert.Empty(remote.Bridge.SentRequests);
+        Assert.Equal("sm.stop", Assert.Single(local.Bridge.SentRequests).Method);
+        Assert.Equal(new[] { "tab-local" }, outcome.Stopped);
+        Assert.Equal(new[] { "tab-wsl" }, outcome.OnOwnerHost);
+    }
+
+    [Fact]
+    public async Task WithAnOwner_ThisWindowsRawPty_IsStillStoppedHere()
+    {
+        var manager = new FakeBridgeManager();
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager),
+                stopRawPty: _ => Task.FromResult(true))
+            .StopAsync(Desktop(Process("raw") with { Type = "pty" }), [new("raw", "raw-session", null)],
+                new DesktopWorkOwner(null));
+
+        Assert.Empty(manager.Bridge.SentRequests);
+        Assert.Equal(new[] { "raw" }, outcome.Stopped);
+        Assert.Empty(outcome.OnOwnerHost);
+    }
+
+    /// <summary>
+    /// A live binding on the owner's host is asked about ONLY as a legacy URI-keyed manager
+    /// (legacyOnly): the daemon cannot attribute one to the record's key and only this window knows
+    /// the id. A normal manager answers with a refusal — nothing stopped here, left to the daemon.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithAnOwner_ALiveBindingOnItsHost_IsStoppedHereOnlyAsALegacySession(bool legacy)
+    {
+        var manager = new FakeBridgeManager();
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-live", new LocalTransportConfig());
+        if (legacy) Reply(manager, """{"stopped":true,"found":true}""");
+        else manager.Bridge.ResponseQueue.Enqueue(ErrorReply("The live binding is not a current legacy session"));
+
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry)
+            .StopAsync(Desktop(Process("tab")), [new("tab", null, "sm-live")], new DesktopWorkOwner(null));
+
+        var request = Assert.Single(manager.Bridge.SentRequests);
+        Assert.Equal("sm.stop", request.Method);
+        var p = JsonSerializer.SerializeToElement(request.Params);
+        Assert.Equal("sm-live", p.GetProperty("sessionManagerId").GetString());
+        Assert.True(p.GetProperty("legacyOnly").GetBoolean());
+        Assert.Equal(new[] { "tab" }, outcome.OnOwnerHost);
+        Assert.Equal(legacy ? new[] { "tab" } : Array.Empty<string>(), outcome.Stopped);
+    }
+
+    [Fact]
+    public async Task WithAnOwner_AFailureOnAnotherHost_StillThrows_SoTheDesktopIsKept()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        remote.GetOrCreateFailures.Enqueue(new IOException("unreachable"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(Desktop(Process("tab-local"), Process("tab-wsl", "wsl", "wsl://Ubuntu")), [],
+                new DesktopWorkOwner(null)));
+        Assert.Empty(local.Bridge.SentRequests);
     }
 }

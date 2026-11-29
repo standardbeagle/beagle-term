@@ -229,7 +229,7 @@ internal static class DispatchOrdering
             "process.ackOutput");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
         // The chain is also what orders desktop.changed: a revision is minted inside the write.
-        Add(Unordered, "desktop.list");
+        Add(Unordered, "desktop.list", "desktop.resolve");
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",

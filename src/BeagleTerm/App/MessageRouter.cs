@@ -201,6 +201,8 @@ public sealed class MessageRouter : IDisposable
         // are dropped on Dispose (the bridges outlive this router).
         notify: (type, payload) => _dispatcher.Sender.Send(type, payload));
         _desktopBackend = desktopBackend;
+        // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
+        _smHandler.FindDesktop = desktopBackend.FindDesktopAsync;
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,

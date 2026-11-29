@@ -56,9 +56,16 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
 {
     private static readonly Func<string?, bool> AnyHolder = _ => true;
 
+    /// <param name="onOwnerHost">
+    /// Records the caller routed to THIS daemon's host (the GUI, which owns the transport decision:
+    /// a remote daemon cannot tell its own URI from another host's of the same kind). A record so
+    /// placed whose work is not live here is gone — this daemon holds all of its host's work — so it
+    /// is stopped by its key here (which answers found:false) instead of counted as unplaceable.
+    /// </param>
     public async Task<DesktopStopVerdict> StopAsync(DesktopSnapshot desktop, IReadOnlySet<string> stoppedElsewhere,
-        CancellationToken ct)
+        CancellationToken ct, IReadOnlySet<string>? onOwnerHost = null)
     {
+        onOwnerHost ??= new HashSet<string>();
         var stopped = new List<string>();
         var kept = new List<string>();
         var elsewhere = new List<string>();
@@ -79,7 +86,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 var live = DesktopStopNames.IsProcessAttachment(a) ? sm.Holds(SmStopSelector.Process(a.Id))
                     : a.Kind == DesktopAttachmentKinds.Acp ? acp?.Holds(a.Id) == true
                     : copilot?.Holds(a.Id) == true;
-                if (!live && !IsThisHost(kind, uri, a.DaemonInstanceId))
+                if (!live && !onOwnerHost.Contains(a.Id) && !IsThisHost(kind, uri, a.DaemonInstanceId))
                 {
                     Place(a.Id, a.Kind, stoppedElsewhere, elsewhere, failures);
                     continue;
@@ -119,7 +126,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 var hasDaemonProcess = p.Type == "pty" && !string.IsNullOrEmpty(p.DaemonProcessId);
                 var live = sm.Holds(SmStopSelector.Key(key))
                     || (hasDaemonProcess && sm.Holds(SmStopSelector.Process(p.DaemonProcessId!)));
-                if (!live && !IsThisHost(p.SourceKind, p.SourceUri, p.DaemonInstanceId))
+                if (!live && !onOwnerHost.Contains(p.Id) && !IsThisHost(p.SourceKind, p.SourceUri, p.DaemonInstanceId))
                 {
                     Place(p.Id, p.Type, stoppedElsewhere, elsewhere, failures);
                     continue;

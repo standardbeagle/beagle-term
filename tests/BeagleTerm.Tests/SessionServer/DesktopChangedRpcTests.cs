@@ -322,4 +322,70 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         var tooMany = Enumerable.Range(0, 1025).Select(i => new { id = $"d{i}", name = "n", owner = "o" }).ToArray();
         Assert.True((await _window.SendAsync("desktop.directory", new { entries = tooMany })).TryGetProperty("error", out _));
     }
+
+    private Task<JsonElement> Directory(Client window, params (string Id, string Name, string Owner)[] entries) =>
+        window.SendAsync("desktop.directory", new
+        {
+            entries = entries.Select(e => new { id = e.Id, name = e.Name, owner = e.Owner, detached = false,
+                processes = new[] { new { id = $"p-{e.Id}", daemonProcessId = (string?)null, name = "claude" } } }).ToArray(),
+        });
+
+    /// <summary>
+    /// The duplicate "buildhost2": a name on this daemon and on a host a window reported is AMBIGUOUS,
+    /// with both candidates and who owns each — never "this host's first". An exact id is one.
+    /// </summary>
+    [Fact]
+    public async Task Resolve_ANameOnTwoHosts_IsAmbiguous_AndAnIdIsOne()
+    {
+        Result(await SubscribeWindow());
+        Result(await _cli.SendAsync("desktop.create", new { id = "here-1", name = "buildhost2" }));
+        Result(await Directory(_window, ("far-1", "buildhost2", "WINBOX (BeagleTerm window)")));
+
+        var r = Result(await _cli.SendAsync("desktop.resolve", new { desktop = "buildhost2" })).GetProperty("desktop");
+        Assert.Equal("ambiguous", r.GetProperty("match").GetString());
+        var owners = r.GetProperty("candidates").EnumerateArray()
+            .Select(c => (c.GetProperty("id").GetString(), c.GetProperty("local").GetBoolean())).OrderBy(c => c.Item1).ToArray();
+        Assert.Equal(new[] { ("far-1", false), ("here-1", true) }, owners);
+
+        var byId = Result(await _cli.SendAsync("desktop.resolve", new { desktop = "far-1", process = "p-far-1" }));
+        Assert.Equal("one", byId.GetProperty("desktop").GetProperty("match").GetString());
+        Assert.False(byId.GetProperty("desktop").GetProperty("local").GetBoolean());
+        Assert.Equal("WINBOX (BeagleTerm window)", byId.GetProperty("desktop").GetProperty("owner").GetString());
+        Assert.Equal("far-1", byId.GetProperty("process").GetProperty("desktopId").GetString());
+
+        Assert.Equal("none", Result(await _cli.SendAsync("desktop.resolve", new { desktop = "nothing-like-it" }))
+            .GetProperty("desktop").GetProperty("match").GetString());
+        Assert.True((await _cli.SendAsync("desktop.resolve", new { })).TryGetProperty("error", out _));
+    }
+
+    /// <summary>
+    /// The directory is per window: a second window's report adds to it rather than replacing the
+    /// first's, a window's own desktops never come back as "elsewhere", and a window that leaves takes
+    /// its entries with it — the daemon's half of the duplicate-"buildhost2" cause.
+    /// </summary>
+    [Fact]
+    public async Task Directory_MergesPerWindow_AndAWindowThatLeavesTakesItsEntries()
+    {
+        Result(await SubscribeWindow());
+        await using var second = new Client(await UdsTestClient.ConnectAsync(_server.LocalSocketPath));
+        Result(await second.SendAsync("desktop.subscribe", new { window = true }));
+        Result(await _cli.SendAsync("desktop.create", new { id = "own-1", name = "mine" }));
+
+        Result(await Directory(_window, ("far-a", "alpha", "HOST-A"), ("own-1", "mine", "stale")));
+        Result(await Directory(second, ("far-b", "beta", "HOST-B")));
+
+        async Task<string> Match(string reference) =>
+            Result(await _cli.SendAsync("desktop.resolve", new { desktop = reference }))
+                .GetProperty("desktop").GetProperty("match").GetString()!;
+        Assert.Equal("one", await Match("alpha"));
+        Assert.Equal("one", await Match("beta"));
+        var mine = Result(await _cli.SendAsync("desktop.resolve", new { desktop = "mine" })).GetProperty("desktop");
+        Assert.True(mine.GetProperty("local").GetBoolean());
+
+        await second.DisposeAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await Match("beta") != "none" && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.Equal("none", await Match("beta"));
+        Assert.Equal("one", await Match("alpha"));
+    }
 }

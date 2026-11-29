@@ -196,6 +196,48 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.DoesNotContain("d1", await DesktopIds());
     }
 
+    /// <summary>
+    /// A REMOTE daemon cannot tell its own URI from another host's, so a record of its own host left
+    /// from before a restart (another daemon's instance id, nothing live) is unplaceable — unless the
+    /// GUI, which owns the routing decision, says it routed that record here (<c>onOwnerHost</c>).
+    /// Then not live here means gone: it is stopped by its key (found:false) and the rows go. The GUI
+    /// no longer stops this host's work itself and reports it as <c>stopped</c>.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OnARemoteDaemon_ARecordTheCallerRoutedHere_IsThisHostsToEnd()
+    {
+        var remote = new DesktopRpcHandler(new LayoutService(_store))
+        {
+            WorkStop = new DesktopWorkStop(_sm, acp: null, copilot: null, localHost: false),
+        };
+        await Call(remote, "desktop.create", new { id = "r1" });
+        var added = await Call(remote, "desktop.addProcess", new
+        {
+            desktopId = "r1",
+            process = new { id = "old-tab", name = "pwsh", type = "powershell", sourceKind = "wsl", sourceUri = "wsl://Ubuntu",
+                daemonInstanceId = "a-daemon-that-restarted" },
+        });
+        Assert.False(added.TryGetProperty("error", out _), added.ToString());
+
+        var refused = await Call(remote, "desktop.shutdown", new { id = "r1" });
+        Assert.Equal("old-tab", Assert.Single(refused.GetProperty("error").GetProperty("data").GetProperty("failures")
+            .EnumerateArray()).GetProperty("id").GetString());
+
+        var done = await Call(remote, "desktop.shutdown", new { id = "r1", onOwnerHost = new[] { "old-tab" } });
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        Assert.Equal(new[] { "old-tab" }, Strings(done.GetProperty("result").GetProperty("stopped")));
+        Assert.Empty(Strings(done.GetProperty("result").GetProperty("stoppedElsewhere")));
+    }
+
+    [Fact]
+    public async Task Shutdown_RejectsAMalformedOnOwnerHost()
+    {
+        await Desktop("desktop.create", new { id = "d1" });
+        var bad = await Desktop("desktop.shutdown", new { id = "d1", onOwnerHost = "tab" });
+        Assert.Contains("onOwnerHost", bad.GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains("d1", await DesktopIds());
+    }
+
     [Fact]
     public async Task Shutdown_RefusesADesktopThatGainedWorkSinceTheCallerSawIt_AndStopsNothing()
     {

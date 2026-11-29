@@ -542,13 +542,14 @@ public class LayoutHandlerTests : IDisposable
         var reloaded = new LayoutService(_store);
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), reloaded,
-            stopDesktop: (desktop, bindings) =>
+            stopDesktop: async (desktop, bindings, _) =>
             {
                 Assert.Equal(id, desktop.Id);
                 Assert.Equal("owner", Assert.Single(desktop.Processes).Id);
                 Assert.NotNull(desktop.DetachedAt);
                 Assert.Empty(bindings);
-                return stopped.Task;
+                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return DesktopStopOutcome.None;
             });
         handler.Register((type, h) => _handlers[type] = h);
         var shutdown = Invoke("desktop:shutdown", $$"""{"id":"{{id}}","correlationId":"stop-1"}""");
@@ -574,7 +575,7 @@ public class LayoutHandlerTests : IDisposable
         var id = _layout.CreateDesktop("Unreachable");
         _layout.AddProcess(id, new DesktopProcess { Id = "owner", DesktopId = id, Name = "PS", Type = "powershell" });
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
-            stopDesktop: (_, _) => throw new IOException("host unreachable"));
+            stopDesktop: (_, _, _) => throw new IOException("host unreachable"));
         handler.Register((type, h) => _handlers[type] = h);
 
         await Invoke("desktop:shutdown", $$"""{"id":"{{id}}","correlationId":"stop-1"}""");
@@ -592,10 +593,10 @@ public class LayoutHandlerTests : IDisposable
     {
         var id = _layout.CreateDesktop("Changing");
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
-            stopDesktop: (_, _) =>
+            stopDesktop: (_, _, _) =>
             {
                 _layout.AddProcess(id, new DesktopProcess { Id = "new-work", DesktopId = id, Name = "PS", Type = "powershell" });
-                return Task.CompletedTask;
+                return Task.FromResult(DesktopStopOutcome.None);
             });
         handler.Register((type, h) => _handlers[type] = h);
         await Invoke("desktop:shutdown", $$"""{"id":"{{id}}"}""");
@@ -610,11 +611,11 @@ public class LayoutHandlerTests : IDisposable
         _layout.AddProcess(id, new DesktopProcess { Id = "raw", DesktopId = id, Name = "PTY", Type = "pty" });
         var called = false;
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
-            stopDesktop: (_, bindings) =>
+            stopDesktop: (_, bindings, _) =>
             {
                 Assert.Equal(new DesktopProcessBinding("raw", "live-session", null), Assert.Single(bindings));
                 called = true;
-                return Task.CompletedTask;
+                return Task.FromResult(DesktopStopOutcome.None);
             });
         handler.Register((type, h) => _handlers[type] = h);
         await Invoke("desktop:shutdown", $$"""{"id":"{{id}}","bindings":[{"id":"raw","sessionId":"live-session"}]}""");
@@ -635,10 +636,10 @@ public class LayoutHandlerTests : IDisposable
         _layout.AddProcess(id, new DesktopProcess { Id = "raw", DesktopId = id, Name = "PTY", Type = "pty" });
         List<DesktopProcessBinding>? seen = null;
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
-            stopDesktop: (_, bindings) =>
+            stopDesktop: (_, bindings, _) =>
             {
                 seen = bindings.ToList();
-                return Task.CompletedTask;
+                return Task.FromResult(DesktopStopOutcome.None);
             });
         handler.Register((type, h) => _handlers[type] = h);
 
@@ -659,10 +660,10 @@ public class LayoutHandlerTests : IDisposable
         var id = _layout.CreateDesktop("Exiting");
         _layout.AddProcess(id, new DesktopProcess { Id = "exiting", DesktopId = id, Name = "PTY", Type = "pty" });
         var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
-            stopDesktop: (_, _) =>
+            stopDesktop: (_, _, _) =>
             {
                 _layout.RemoveProcess("exiting");
-                return Task.CompletedTask;
+                return Task.FromResult(DesktopStopOutcome.None);
             });
         handler.Register((type, h) => _handlers[type] = h);
         await Invoke("desktop:shutdown", $$"""{"id":"{{id}}"}""");

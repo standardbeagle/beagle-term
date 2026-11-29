@@ -139,9 +139,11 @@ public sealed class GuiBackendGrowthTests
         manager.Bridge.ResponseQueue.Enqueue(Ok("""{"stopped":true,"found":true}"""));
         manager.Bridge.ResponseQueue.Enqueue(Ok(stillKnown ? """{"known":true}""" : """{"known":false}"""));
 
-        await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry)
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry)
             .StopAsync(DetachedDesktop("durable-owner"), [new("durable-owner", null, "stale-manager")])
             .WaitAsync(TimeSpan.FromSeconds(30));
+        // Retirement waits for the owner's daemon to have answered the shutdown (LayoutHandler).
+        await outcome.RetireAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal("sm.reconcile", manager.Bridge.SentRequests[^1].Method);
         Assert.Equal(expectRegistered, registry.TryGet("stale-manager", out _));
@@ -229,6 +231,28 @@ public sealed class GuiBackendGrowthTests
         await backend.ShutdownAsync("far", null);
 
         Assert.Equal((0, 0, 0), backend.RoutingCounts);
+    }
+
+    /// <summary>
+    /// A full listing is the host's truth. A desktop shut down while this backend was not listening
+    /// used to stay in its rows — and so in the directory it publishes to every daemon — forever:
+    /// half of the duplicate "buildhost2" in <c>beaglectl desktop list</c>.
+    /// </summary>
+    [Fact]
+    public async Task DaemonDesktopBackend_AListing_ForgetsADesktopTheHostNoLongerHas()
+    {
+        const string Row = """{"id":"ID","name":"buildhost2","sortOrder":0,"isActive":false,"createdAt":"2026-10-23T00:00:00Z","processes":[],"attachments":[]}""";
+        var remote = new ListingDaemon { DesktopsJson = "[" + Row.Replace("ID", "old") + "," + Row.Replace("ID", "new") + "]" };
+        var backend = new DaemonDesktopBackend((_, _) => Task.FromResult<ISessionBridge>(remote));
+
+        await backend.GetLayoutAsync("workspace://me@host:22");
+        Assert.Equal(2, backend.DirectoryFor(null).Count);
+
+        remote.DesktopsJson = "[" + Row.Replace("ID", "new") + "]";
+        await backend.GetLayoutAsync("workspace://me@host:22");
+
+        var entry = Assert.Single(backend.DirectoryFor(null));
+        Assert.Equal("new", JsonSerializer.SerializeToElement(entry).GetProperty("id").GetString());
     }
 
     // ── PTY markers go with a closed session ────────────────────────────────────

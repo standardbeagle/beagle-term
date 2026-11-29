@@ -696,7 +696,7 @@ describe('a restored process killed while its connect is out', () => {
     land({ sessionManagerId: 'sm-wsl' });
     await settle();
 
-    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl', ['proc-2']);
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl', expect.objectContaining({ desktopId: 'd1', processId: 'proc-2' }));
     expect(sent('workspace:openTab')).toEqual([]);
   });
 

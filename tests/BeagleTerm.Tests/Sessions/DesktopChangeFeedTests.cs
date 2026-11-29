@@ -137,7 +137,7 @@ public class DesktopChangeFeedTests
     public void TheDirectory_NamesAnOwner_OnlyWhenTheReferenceIsUnique()
     {
         var fwd = new DesktopForwarding(new DesktopChangeFeed());
-        fwd.SetDirectory([
+        fwd.SetDirectory("window-1", [
             new("aaaa1111", "fleet", "WINBOX", false, [new("p1", "proc-1", "claude")]),
             new("bbbb2222", "work", "buildhost3", false, [new("p2", "proc-2", "claude")]),
         ]);
@@ -147,5 +147,21 @@ public class DesktopChangeFeedTests
         Assert.Equal("buildhost3", fwd.OwnerOf(null, "proc-2"));
         Assert.Null(fwd.OwnerOf(null, "claude")); // two processes are named claude
         Assert.Null(fwd.OwnerOf("nope", null));
+    }
+
+    [Fact]
+    public void TheDirectory_IsEveryWindowsReport_AndALeavingWindowTakesItsOwn_ButTheLastStays()
+    {
+        var fwd = new DesktopForwarding(new DesktopChangeFeed());
+        fwd.SetDirectory("w1", [new("aaaa1111", "fleet", "WINBOX", false, [])]);
+        fwd.SetDirectory("w2", [new("bbbb2222", "work", "buildhost3", false, [])]);
+        // A later report from the same window replaces only that window's list.
+        fwd.SetDirectory("w2", [new("cccc3333", "buildhost2", "buildhost3", false, [])]);
+        Assert.Equal(new[] { "aaaa1111", "cccc3333" }, fwd.Directory.Select(e => e.Id).Order());
+
+        fwd.ForgetWindow("w2");
+        Assert.Equal(new[] { "aaaa1111" }, fwd.Directory.Select(e => e.Id));
+        fwd.ForgetWindow("w1");
+        Assert.Equal("WINBOX", fwd.OwnerOf("fleet", null));
     }
 }

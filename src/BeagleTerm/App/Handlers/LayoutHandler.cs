@@ -19,7 +19,7 @@ internal sealed class LayoutHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly IDesktopBackend _layout;
     private readonly bool _failRestore;
-    private readonly Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? _stopDesktop;
+    private readonly Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? _stopDesktop;
     private readonly HashSet<string> _shuttingDown = new();
 
     /// <summary>
@@ -50,13 +50,13 @@ internal sealed class LayoutHandler : IMessageHandler
     /// captured into a static.
     /// </param>
     public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null,
-        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? stopDesktop = null)
+        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? stopDesktop = null)
         : this(sender, new LocalDesktopBackend(layout), failRestore, stopDesktop)
     {
     }
 
     public LayoutHandler(MessageSender sender, IDesktopBackend layout, bool? failRestore = null,
-        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? stopDesktop = null)
+        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? stopDesktop = null)
     {
         _sender = sender;
         _layout = layout;
@@ -394,19 +394,23 @@ internal sealed class LayoutHandler : IMessageHandler
                 }
                 else
                 {
-                    // This window ends what it can route — every host's work, through its bridges,
-                    // and the PTYs it owns itself — and then tells the owner's daemon what it ended.
-                    // The daemon ends its own host's part again (idempotent: what is already gone
-                    // answers found:false) and is the one that decides to forget: it refuses while
-                    // anything it can see, or cannot place, is still running.
-                    if (_stopDesktop is not null) await _stopDesktop(desktop, bindings);
-                    else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
-                        a.Kind is not ("widget" or "editor" or "viewer")) == true)
+                    // The owner's daemon ends its own host's work (DesktopWorkStop). This window ends
+                    // only what that daemon cannot reach — records on other hosts, a live binding to
+                    // a legacy URI-keyed manager, its own raw PTYs — and tells the daemon exactly
+                    // that (`stopped`), plus which records it routed to the daemon's own host
+                    // (`onOwnerHost`). The daemon is the one that decides to forget: it refuses while
+                    // anything it can see, or cannot place, is still running. A failure here throws
+                    // before the daemon is asked, so the desktop is kept.
+                    var owner = _layout.WorkOwnerOf(id);
+                    var outcome = DesktopStopOutcome.None;
+                    if (_stopDesktop is not null)
+                        outcome = await _stopDesktop(desktop, bindings, owner);
+                    else if (owner is null && (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
+                        a.Kind is not ("widget" or "editor" or "viewer")) == true))
                         throw new InvalidOperationException("Desktop shutdown service is unavailable");
-                    var ended = desktop.Processes.Select(process => process.Id)
-                        .Concat((desktop.Attachments ?? []).Where(a => DesktopAttachmentKinds.IsSession(a.Kind)).Select(a => a.Id))
-                        .ToArray();
-                    await _layout.ShutdownAsync(id, desktop, ended).ConfigureAwait(false);
+                    await _layout.ShutdownAsync(id, desktop, outcome.Stopped, onOwnerHost: outcome.OnOwnerHost)
+                        .ConfigureAwait(false);
+                    await outcome.RetireAsync().ConfigureAwait(false);
                 }
             }
             _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });

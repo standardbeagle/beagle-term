@@ -28,11 +28,18 @@ internal interface IDesktopBackend
     /// <summary>
     /// Shuts the desktop down on its owner. On a daemon that ends the work its rows record on that
     /// host and then forgets them (<c>desktop.shutdown</c>); <paramref name="stoppedElsewhere"/> names
-    /// the records the caller already ended on other hosts, and <paramref name="force"/> forgets the
-    /// rows without stopping anything (the user confirmed abandoning unverifiable work).
+    /// the records the caller already ended (on other hosts, or that only it could reach),
+    /// <paramref name="onOwnerHost"/> the records the caller routed to the owner's own host and left
+    /// to it, and <paramref name="force"/> forgets the rows without stopping anything (the user
+    /// confirmed abandoning unverifiable work).
     /// </summary>
     Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false);
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null);
+    /// <summary>
+    /// The daemon that ends <paramref name="desktopId"/>'s own host's work on shutdown, or null when
+    /// no daemon does (the GUI's own layout) and the caller must end every record itself.
+    /// </summary>
+    DesktopWorkOwner? WorkOwnerOf(string desktopId);
     Task RenameAsync(string id, string name);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
@@ -76,6 +83,8 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task<LayoutSnapshot> GetLayoutAsync(string? host) => Task.FromResult(layout.GetLayout());
     public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
+    /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>
+    public DesktopWorkOwner? WorkOwnerOf(string desktopId) => null;
     public Task CreateAsync(string? host, string? name, string? id) { layout.CreateDesktop(name, id); return Task.CompletedTask; }
     public Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null)
     { layout.DetachDesktop(id, replacementId, replacementName, closeSummary); return Task.CompletedTask; }
@@ -87,7 +96,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     }
 
     public Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
     { layout.ShutdownDesktop(id, force ? null : expected); return Task.CompletedTask; }
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
@@ -249,7 +258,25 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             ? arr.Deserialize<DesktopSnapshot[]>(Json) ?? []
             : [];
         Learn(host, desktops);
+        ForgetUnlisted(host, desktops);
         return desktops;
+    }
+
+    /// <summary>
+    /// A full listing is the host's truth: a row this backend remembers for that host that the
+    /// listing no longer has is gone. Without this the directory (<see cref="DirectoryFor"/>) kept
+    /// every desktop it had ever seen on a host until the window closed — one shut down by another
+    /// window or a CLI while this bridge was not subscribed (a reconnect, a daemon restart, an
+    /// announcement it missed) was published to every daemon forever, and <c>beaglectl desktop
+    /// list</c> showed it beside the real one of the same name.
+    /// </summary>
+    private void ForgetUnlisted(string? host, IReadOnlyCollection<DesktopSnapshot> listed)
+    {
+        var ids = listed.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        var forgot = false;
+        foreach (var (id, row) in _rows)
+            if (row.Host == host && !ids.Contains(id) && _rows.TryRemove(id, out _)) forgot = true;
+        if (forgot) ScheduleDirectory();
     }
 
     public async Task<LayoutSnapshot> GetLayoutAsync(string? host)
@@ -314,13 +341,18 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return new ReattachResult(true, true, new LayoutSnapshot([desktop with { IsActive = true }], id));
     }
 
+    /// <summary>The daemon a desktop lives on ends its own host's work: this computer's unless it is learned elsewhere.</summary>
+    public DesktopWorkOwner? WorkOwnerOf(string desktopId) => new(OwnerOfDesktop(desktopId));
+
     public async Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
     {
         // The owner's daemon ends the work its rows record on its own host and refuses to forget
         // anything it could not end; `expected` (what the user saw) makes it refuse a desktop that
-        // gained work since, and `stopped` names what this window ended on other hosts. The
-        // layout and attachment payloads are left out: the daemon compares identities only.
+        // gained work since, `stopped` names what this window ended (other hosts, legacy bindings,
+        // its raw PTYs), and `onOwnerHost` the records this window routed to the daemon's own host
+        // — a fact a remote daemon cannot work out from a URI. The layout and attachment payloads
+        // are left out: the daemon compares identities only.
         var host = OwnerOfDesktop(id);
         var seen = expected is null ? null : expected with
         {
@@ -328,7 +360,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             Attachments = expected.Attachments?.Select(a => a with { Payload = null }).ToList(),
         };
         await CallAsync(host, "desktop.shutdown",
-            new { id, expected = seen, stopped = stoppedElsewhere, force }).ConfigureAwait(false);
+            new { id, expected = seen, stopped = stoppedElsewhere, onOwnerHost, force }).ConfigureAwait(false);
         ForgetDesktop(id, expected);
         if (_activeId == id) _activeId = null;
     }
@@ -463,7 +495,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
             await CallAsync(null, "desktop.shutdown", new { id = d.Id, force = true }).ConfigureAwait(false);
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
-        _processDesktop.Clear(); _attachmentDesktop.Clear();
+        _processDesktop.Clear(); _attachmentDesktop.Clear(); _rows.Clear();
         _activeId = null;
     }
 }
