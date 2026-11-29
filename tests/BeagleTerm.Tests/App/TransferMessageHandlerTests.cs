@@ -771,13 +771,13 @@ public class TransferMessageHandlerTests
             IProgress<BeagleTerm.Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
             => BeagleTerm.Pty.Transport.LocalTreeCopy.CopyAsync(localPaths, remoteDir, progress, ct);
 
-        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
+        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath, bool IsDirectory)> ProbeFileAsync(
             string path, CancellationToken ct = default)
         {
             if (!File.Exists(path))
-                return Task.FromResult((false, 0L, (string?)"File not found", (string?)null));
+                return Task.FromResult((false, 0L, (string?)"File not found", (string?)null, false));
             var info = new FileInfo(path);
-            return Task.FromResult((true, info.Length, (string?)null, (string?)info.FullName));
+            return Task.FromResult((true, info.Length, (string?)null, (string?)info.FullName, false));
         }
 
         public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(

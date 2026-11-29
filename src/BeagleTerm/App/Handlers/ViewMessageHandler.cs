@@ -73,12 +73,23 @@ internal sealed class ViewMessageHandler : IMessageHandler
             // the session the user typed it into, on whatever host that is. It used to resolve
             // against $HOME, so `/view README.md` beside the user said "File not found".
             var context = _contextResolver(sessionId);
-            var (exists, size, error, resolvedPath) = await context.Files.ProbeFileAsync(path);
+            var (exists, size, error, resolvedPath, isDirectory) = await context.Files.ProbeFileAsync(path);
 
             if (!exists)
             {
                 _sender.ReplyAs("view:info", ids,
                     Fields(("path", path), ("exists", false), ("error", error ?? "File not found")));
+                return;
+            }
+
+            // A folder is the host's to say (file.stat isDirectory), and the page shows it as its
+            // listing. Answered as a zero-byte file it opened as "No preview for scripts".
+            if (isDirectory)
+            {
+                _sender.ReplyAs("view:info", ids, Fields(
+                    ("path", string.IsNullOrEmpty(resolvedPath) ? path : resolvedPath),
+                    ("exists", true),
+                    ("isDirectory", true)));
                 return;
             }
 

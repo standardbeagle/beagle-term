@@ -24,7 +24,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = false, isDirectory = false, size = 0 });
 
-        var (exists, size, error, _) = await context.Files.ProbeFileAsync("/no/such/file");
+        var (exists, size, error, _, _) = await context.Files.ProbeFileAsync("/no/such/file");
 
         Assert.False(exists);
         Assert.Equal(0, size);
@@ -37,11 +37,24 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = true, isDirectory = false, size = 4096 });
 
-        var (exists, size, _, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
+        var (exists, size, _, _, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
 
         Assert.True(exists);
         Assert.Equal(4096, size);
         Assert.Equal("file.stat", Assert.Single(bridge.SentRequests).Method);
+    }
+
+    [Fact]
+    public async Task Probe_CarriesTheHostsWordThatItIsAFolder()
+    {
+        var (context, bridge) = Build();
+        Enqueue(bridge, new { exists = true, isDirectory = true, size = 0L, path = "/srv/app/scripts" });
+
+        var (exists, _, _, resolved, isDirectory) = await context.Files.ProbeFileAsync("scripts");
+
+        Assert.True(exists);
+        Assert.True(isDirectory);
+        Assert.Equal("/srv/app/scripts", resolved);
     }
 
     [Fact]
@@ -51,7 +64,7 @@ public sealed class BridgeFileContextProbeTests
         bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
             new JsonRpcError(JsonRpcProtocol.InternalError, "Internal error")));
 
-        var (exists, _, error, _) = await context.Files.ProbeFileAsync("/tmp/x");
+        var (exists, _, error, _, _) = await context.Files.ProbeFileAsync("/tmp/x");
 
         Assert.False(exists);
         Assert.Equal("Internal error", error);
@@ -100,7 +113,7 @@ public sealed class BridgeFileContextProbeTests
         Enqueue(bridge, new { content = "abc", isNew = false });
         Enqueue(bridge, new { success = true, path = "/home/u/docs/README.md" });
 
-        var (exists, _, _, resolved) = await files.ProbeFileAsync("README.md");
+        var (exists, _, _, resolved, _) = await files.ProbeFileAsync("README.md");
         await files.ReadFileContentAsync("README.md", 10);
         await files.ServeFileAsync("README.md");
         await files.ReadFileAsync("README.md", null);
@@ -186,7 +199,7 @@ public sealed class BridgeFileContextProbeTests
         var deadline = new TaskCompletionSource();
         deadline.SetCanceled();
         bridge.RequestGate = deadline;
-        var (_, _, error, _) = await context.Files.ProbeFileAsync("f");
+        var (_, _, error, _, _) = await context.Files.ProbeFileAsync("f");
         Assert.False(string.IsNullOrEmpty(error));
 
         using var cts = new CancellationTokenSource();

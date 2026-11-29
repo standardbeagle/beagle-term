@@ -126,6 +126,8 @@
     fileUrl?: string | null;
     mimeType?: string;
     size?: number;
+    /** The host's word that the path is a folder (file.stat isDirectory). */
+    isDirectory?: boolean;
     error?: string;
   }
 
@@ -171,6 +173,15 @@
         }
 
         const payload = outcome.value;
+        if (payload.exists && payload.isDirectory) {
+          // A folder, by the host's own word: shown as its `ls` listing, from the same host.
+          const dir = typeof payload.path === 'string' && payload.path ? payload.path : path;
+          if (owner && await openFolder(owner, dir, lifetime.signal)) return;
+          if (lifetime.signal.aborted) return;
+          error = 'This is a folder, and its listing could not be read';
+          flushSync();
+          return;
+        }
         if (!payload.exists) {
           // Not a file — perhaps a folder. The host's own listing answers that (filetree:stat /
           // filetree:list, on the owner's session), and a folder is shown as its `ls` listing.

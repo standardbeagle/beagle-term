@@ -10,10 +10,12 @@ public interface ISessionFiles
 {
     /// <summary>
     /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage,
-    /// resolvedPath) — the last the absolute path the session's host resolved <paramref name="path"/>
-    /// to (a relative one against the session's live cwd), or null when the host did not say.
+    /// resolvedPath, isDirectory) — resolvedPath the absolute path the session's host resolved
+    /// <paramref name="path"/> to (a relative one against the session's live cwd), or null when the
+    /// host did not say; isDirectory the host's own word that the path is a folder (exists is true
+    /// for one too, at size 0).
     /// </summary>
-    Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
+    Task<(bool Exists, long Size, string? Error, string? ResolvedPath, bool IsDirectory)> ProbeFileAsync(
         string path, CancellationToken ct = default);
 
     /// <summary>

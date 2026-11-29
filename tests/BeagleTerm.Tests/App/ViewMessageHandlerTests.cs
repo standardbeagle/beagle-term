@@ -235,6 +235,33 @@ public class ViewMessageHandlerTests
         finally { Directory.Delete(dir, true); }
     }
 
+    // A folder is the host's to say: view:info carries isDirectory (and no preview fields), and
+    // the page shows the folder's listing. It used to answer as a zero-byte file, "No preview".
+    [Fact]
+    public async Task ViewOpen_AFolder_IsReportedAsOne()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "scripts"));
+        try
+        {
+            var routes = new Dictionary<string, Func<JsonElement, Task>>();
+            new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, null)
+                .Register((type, h) => routes[type] = h);
+
+            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
+                new { path = "scripts", sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
+
+            var (type, payload) = Assert.Single(GetMessages());
+            Assert.Equal("view:info", type);
+            Assert.True(payload.GetProperty("exists").GetBoolean());
+            Assert.True(payload.GetProperty("isDirectory").GetBoolean());
+            Assert.Equal(Path.Combine(dir, "scripts"), payload.GetProperty("path").GetString());
+            Assert.False(payload.TryGetProperty("viewerType", out _));
+            Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     // The host resolves a relative path (against the session's live cwd) and says where it landed;
     // view:info carries THAT path, and the preview URL names it, so the viewer, the persisted
     // attachment and every later request address the file absolutely — a later `cd` moves nothing.
@@ -410,14 +437,16 @@ public class ViewMessageHandlerTests
         /// <summary>Stands in for the host's session cwd: what a relative path resolves against.</summary>
         public string? SessionCwd { get; init; }
 
-        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
+        public Task<(bool Exists, long Size, string? Error, string? ResolvedPath, bool IsDirectory)> ProbeFileAsync(
             string path, CancellationToken ct = default)
         {
             var resolved = SessionCwd is not null && !Path.IsPathRooted(path) ? Path.Combine(SessionCwd, path) : path;
+            if (Directory.Exists(resolved))
+                return Task.FromResult((true, 0L, (string?)null, (string?)Path.GetFullPath(resolved), true));
             if (!File.Exists(resolved))
-                return Task.FromResult((false, 0L, (string?)"File not found", (string?)null));
+                return Task.FromResult((false, 0L, (string?)"File not found", (string?)null, false));
             var info = new FileInfo(resolved);
-            return Task.FromResult((true, info.Length, (string?)null, (string?)info.FullName));
+            return Task.FromResult((true, info.Length, (string?)null, (string?)info.FullName, false));
         }
 
         public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(

@@ -166,11 +166,11 @@ internal sealed class BridgeFileContext : ISessionFiles
     /// that predates it): a relative path is resolved there, against this session's live cwd.
     /// </para>
     /// </summary>
-    public Task<(bool Exists, long Size, string? Error, string? ResolvedPath)> ProbeFileAsync(
+    public Task<(bool Exists, long Size, string? Error, string? ResolvedPath, bool IsDirectory)> ProbeFileAsync(
         string path, CancellationToken ct = default)
-        => CallAsync<(bool, long, string?, string?)>("file.stat", new { path, sessionManagerId = SessionManagerId },
-            result => (IsTrue(result, "exists"), Int64Of(result, "size"), null, StringOf(result, "path")),
-            error => (false, 0L, error, null), ct);
+        => CallAsync<(bool, long, string?, string?, bool)>("file.stat", new { path, sessionManagerId = SessionManagerId },
+            result => (IsTrue(result, "exists"), Int64Of(result, "size"), null, StringOf(result, "path"), IsTrue(result, "isDirectory")),
+            error => (false, 0L, error, null, false), ct);
 
     /// <summary>
     /// Reads at most <paramref name="maxSize"/> bytes. The ceiling is enforced on the host, so a
