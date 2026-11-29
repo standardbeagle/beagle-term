@@ -4,7 +4,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
-  import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
+  import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
@@ -462,16 +462,8 @@
     // An exited CLI (`cliExited`) likewise: nothing to kill, and its kept transcript is what Close discards.
     close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted || cliExited }); },
     forgetRecord(pid) { send('desktop:forgetAttachment', { id: pid }); },
-    watchCreate(correlationId, outcome) {
-      const unsubSpawned = on<{ correlationId?: string; processId: string }>('process:spawned', (payload) => {
-        if (payload.correlationId === correlationId) outcome.created(payload.processId);
-      });
-      // Refused: nothing was spawned, so there is nothing to stop.
-      const unsubRefused = on<{ correlationId?: string }>('process:error', (payload) => {
-        if (payload.correlationId === correlationId) outcome.refused();
-      });
-      return () => { unsubSpawned(); unsubRefused(); };
-    },
+    // Refused: nothing was spawned, so there is nothing to stop.
+    watchCreate: watchCreateOn({ created: 'process:spawned', idField: 'processId', refusedOn: ['process:error'] }),
     /**
      * This chat's spawn was answered while it was unmounted (a tab or desktop switch in the
      * second a spawn takes). The CLI is running; record it on the desktop now, under the chat

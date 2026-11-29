@@ -63,6 +63,7 @@ import {
 import { reportUnconfirmedStartClose } from './agent-close';
 import { interruptions } from './interruptions.svelte';
 import { on as onMessage } from '$lib/stores/messages';
+import { matchesCorrelation } from '$lib/stores/rpc';
 
 /**
  * A start this chat sent and has not yet BOUND. Kept on the chat's session across remounts.
@@ -247,6 +248,34 @@ export interface AgentChatAdapter {
    * old behaviour (the remount waits for the answer itself).
    */
   recordUnmountedBinding?(sessionId: string): void;
+}
+
+/**
+ * The one `watchCreate`: the create's `created` message names the new session in `idField`, and
+ * any of `refusedOn` answering the same correlation id refuses it.
+ *
+ * The three chats each hand-wrote this with `payload.correlationId === correlationId`, which is
+ * not the correlation rule (`matchesCorrelation`: either id spelling, blank never matches) and
+ * which handed `created` an undefined id when an answer named no session.
+ */
+export function watchCreateOn(spec: {
+  created: string;
+  idField: 'sessionId' | 'processId';
+  refusedOn: readonly string[];
+}): AgentChatAdapter['watchCreate'] {
+  return (correlationId, outcome) => {
+    const unsubs = [
+      onMessage<Record<string, unknown>>(spec.created, (payload) => {
+        if (!matchesCorrelation(payload, correlationId)) return;
+        const id = payload?.[spec.idField];
+        if (typeof id === 'string' && id !== '') outcome.created(id);
+      }),
+      ...spec.refusedOn.map((type) => onMessage<unknown>(type, (payload) => {
+        if (matchesCorrelation(payload, correlationId)) outcome.refused();
+      }))
+    ];
+    return () => { for (const unsub of unsubs) unsub(); };
+  };
 }
 
 export interface AgentChatLifecycleHooks {

@@ -4,10 +4,10 @@
   import AcpActivity from './AcpActivity.svelte';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
-  import { send, on, onConnectionChange } from '$lib/stores/messages';
+  import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
-  import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
+  import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import { recordAcpUsage } from '$lib/utils/acp-usage';
   import AiChat from '$lib/components/AiChat.svelte';
@@ -282,17 +282,9 @@
     // The record is forgotten by the close's answer, never alongside it — see agent-close.
     close(sessionId) { void closeAgentSession('acp:close', sessionId); },
     forgetRecord(sessionId) { send('desktop:forgetAttachment', { id: sessionId }); },
-    watchCreate(correlationId, outcome) {
-      const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
-        if (payload.correlationId === correlationId) outcome.created(payload.sessionId);
-      });
-      const refused = (payload: { correlationId?: string }) => {
-        if (payload.correlationId === correlationId) outcome.refused();
-      };
-      const unsubError = on<{ correlationId?: string }>('acp:error', refused);
-      const unsubExited = on<{ correlationId?: string }>('acp:exited', refused);
-      return () => { unsubCreated(); unsubError(); unsubExited(); };
-    },
+    watchCreate: watchCreateOn({
+      created: 'acp:created', idField: 'sessionId', refusedOn: ['acp:error', 'acp:exited']
+    }),
     /**
      * This chat's create was answered while it was unmounted (a tab or desktop switch in the
      * second a create takes). The agent is running; record it on the desktop now, under the chat
