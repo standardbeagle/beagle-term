@@ -497,6 +497,51 @@ public sealed class AgentSessionResolutionTests : IDisposable
         => Assert.Equal(AcpMessageHandler.UnknownSessionManagerError,
             AiChatMessageHandler.UnknownSessionManagerError);
 
+    // -- A failed ACP control answers with the request's ids --------------------
+    //
+    // acp:abort, acp:setConfigOption and a failed acp:permissionResponse used to send acp:error
+    // with the sessionId alone, so nothing that asked could match the answer to its request.
+
+    [Fact]
+    public async Task AcpSetConfigOption_Refused_EchoesTheRequestsIds()
+    {
+        var (type, payload) = await SingleReplyFor("acp:setConfigOption", """
+        { "sessionId": "acp-1", "sessionManagerId": "wsl-1", "correlationId": "corr-cfg" }
+        """);
+
+        Assert.Equal("acp:error", type);
+        Assert.Equal("corr-cfg", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("acp-1", payload.GetProperty("sessionId").GetString());
+        Assert.Equal("wsl-1", payload.GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task AcpPermissionResponse_Undelivered_EchoesTheCorrelation_AndTheQuestionIdAsItself()
+    {
+        var (type, payload) = await SingleReplyFor("acp:permissionResponse", """
+        { "sessionId": "acp-unbound", "requestId": "perm-7", "optionId": "allow", "correlationId": "corr-p" }
+        """);
+
+        Assert.Equal("acp:error", type);
+        Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+        Assert.Equal("corr-p", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("perm-7", payload.GetProperty("requestId").GetString());
+        Assert.Equal("acp-unbound", payload.GetProperty("sessionId").GetString());
+    }
+
+    [Fact]
+    public async Task AcpPermissionResponse_TheQuestionId_IsNeverEchoedAsACorrelationId()
+    {
+        // On this message requestId is the agent's question id, not the legacy correlation
+        // spelling; echoing it as a correlation id would let it match some other request.
+        var (_, payload) = await SingleReplyFor("acp:permissionResponse", """
+        { "sessionId": "acp-unbound", "requestId": "perm-8", "optionId": "allow" }
+        """);
+
+        Assert.False(payload.TryGetProperty("correlationId", out _));
+        Assert.Equal("perm-8", payload.GetProperty("requestId").GetString());
+    }
+
     // -- A close that did not happen is not a close ----------------------------
     //
     // The host keeps an agent whose close failed, for retry. The GUI used to drop its route to the

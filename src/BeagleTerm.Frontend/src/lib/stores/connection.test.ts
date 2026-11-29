@@ -73,7 +73,6 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 import {
   connectionStore,
   connectionKeyFromUri,
-  connectionKeyFromProfile,
   processConnectionKey,
   formatFailureReason,
   describeOlderServer
@@ -736,53 +735,30 @@ describe('connectionStore', () => {
       });
     });
 
-    it('connectionKeyFromProfile mirrors backend BuildKey for wsl + ssh', () => {
-      expect(
-        connectionKeyFromProfile({ transportKind: 'wsl', distro: 'Ubuntu' })
-      ).toBe('Ubuntu');
-      expect(
-        connectionKeyFromProfile({
-          transportKind: 'ssh',
-          hostname: 'example',
-          port: 2222,
-          username: 'bob'
-        })
-      ).toBe('bob@example:2222');
-      expect(
-        connectionKeyFromProfile({ transportKind: 'ssh', hostname: 'example' })
-      ).toBe('@example:22');
-      expect(connectionKeyFromProfile({ transportKind: 'local' })).toBeUndefined();
-    });
-
-    it('findConnectionStateForProfile exact-matches when username is known', () => {
+    it('findConnectionStateForProfile looks up the key the backend sent with the profile', () => {
       emit('connection:stateChanged', {
         connectionKey: 'bob@example:22',
         state: 'connecting'
       });
-      const match = connectionStore.findConnectionStateForProfile({
-        transportKind: 'ssh',
-        hostname: 'example',
-        username: 'bob'
-      });
+      const match = connectionStore.findConnectionStateForProfile({ connectionKey: 'bob@example:22' });
       expect(match).toBeDefined();
       expect(match!.connectionKey).toBe('bob@example:22');
       expect(match!.state.state).toBe('connecting');
     });
 
-    it('findConnectionStateForProfile suffix-matches when username unknown', () => {
+    // The old page-side copy keyed a user-less profile '@example:22' and took ANY key ending in it,
+    // so another account's connection to the same host showed as this profile's (and its cancel
+    // button cancelled that connection). The backend's key names the account the connect uses.
+    it("findConnectionStateForProfile never takes another account's connection to the same host", () => {
       emit('connection:stateChanged', {
         connectionKey: 'alice@example:22',
         state: 'failed',
         failureReason: 'timeout',
         error: 'timed out'
       });
-      const match = connectionStore.findConnectionStateForProfile({
-        transportKind: 'ssh',
-        hostname: 'example'
-      });
-      expect(match).toBeDefined();
-      expect(match!.connectionKey).toBe('alice@example:22');
-      expect(match!.state.failureReason).toBe('timeout');
+      expect(connectionStore.findConnectionStateForProfile({ connectionKey: 'bob@example:22' })).toBeUndefined();
+      // A profile with no session server has no key, and so no connection state.
+      expect(connectionStore.findConnectionStateForProfile({})).toBeUndefined();
     });
 
     it('preserves `since` across same-state re-emissions but resets on transition', () => {

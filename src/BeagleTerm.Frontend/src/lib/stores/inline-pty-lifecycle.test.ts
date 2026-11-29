@@ -421,6 +421,23 @@ describe('an inline PTY spawn in flight', () => {
     expect(sent('desktop:recordAttachment')).toEqual([]);
   });
 
+  // Abandoned spawns are remembered by one helper for both ways a block gives up (a failed spawn,
+  // a retired block), and the memory is bounded to the most recent 64.
+  it('remembers only the most recent 64 abandoned spawns, whichever way they were abandoned', () => {
+    restoreTwoDesktops();
+    for (let i = 0; i < 65; i++) {
+      const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+      desktopStore.registerInlineSpawn(executionId, `corr-${i}`);
+    }
+    dropLink();
+    mockSend.mockClear();
+
+    emit('process:spawned', { correlationId: 'corr-0', processId: 'process:oldest', pid: 1, sessionManagerId: 'sm-1' });
+    emit('process:spawned', { correlationId: 'corr-64', processId: 'process:newest', pid: 2, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([{ processId: 'process:newest', sessionManagerId: 'sm-1' }]);
+  });
+
   it('ends after 30s of silence, and a progress heartbeat restarts the deadline', () => {
     vi.useFakeTimers();
     try {

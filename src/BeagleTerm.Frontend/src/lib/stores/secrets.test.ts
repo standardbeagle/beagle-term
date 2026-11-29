@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, normalizeHostKey } from './secrets.svelte';
+import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey } from './secrets.svelte';
 
 const listReply = {
   ok: true,
@@ -78,26 +78,31 @@ describe('secret helpers', () => {
   });
 
   // A host: scope must name the connection key exactly, or it lends to nothing and says nothing.
-  it.each([
-    ['beagle@buildhost3:22', 'beagle@buildhost3:22'],
-    ['beagle@buildhost3', 'beagle@buildhost3:22'],
-    ['ssh://beagle@buildhost3:2222', 'beagle@buildhost3:2222'],
-    ['  beagle@buildhost3  ', 'beagle@buildhost3:22'],
-    ['wsl:Ubuntu-24.04', 'Ubuntu-24.04'],
-    ['wsl://Ubuntu', 'Ubuntu'],
-    ['wsl://', 'default'],
-  ])('normalizeHostKey(%s) = %s', (input, key) => {
-    expect(normalizeHostKey(input)).toEqual({ key });
-  });
+  // The key is the backend's (SecretHostKey, tested in .NET): the page asks, it never derives.
+  describe('resolveHostKey', () => {
+    beforeEach(() => mockTryRequest.mockReset());
 
-  it('reads a bare name as a WSL distro and says so', () => {
-    const r = normalizeHostKey('Ubuntu');
-    expect(r).toMatchObject({ key: 'Ubuntu' });
-    expect('note' in r && r.note).toMatch(/WSL distro/);
-  });
+    it('asks the backend and takes its key, an alias resolved to its configured user and port', async () => {
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { connectionKey: 'beagle@buildhost3:2202', note: 'Read as the SSH host alias “buildhost3”.' } });
+      expect(await resolveHostKey('buildhost3')).toEqual({ key: 'beagle@buildhost3:2202', note: 'Read as the SSH host alias “buildhost3”.' });
+      expect(mockTryRequest).toHaveBeenCalledWith('secret:resolveHost', { host: 'buildhost3' });
+    });
 
-  it.each(['', 'a b', 'beagle@', '@host', 'beagle@host:99999', 'wsl:has space', 'user@host/path'])(
-    'refuses %j', (input) => expect(normalizeHostKey(input)).toHaveProperty('error'));
+    it('leaves out a note the backend did not give', async () => {
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { connectionKey: 'beagle@box:22', note: null } });
+      expect(await resolveHostKey('beagle@box')).toEqual({ key: 'beagle@box:22' });
+    });
+
+    it('shows the backend refusal as written', async () => {
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'The port must be from 1 to 65535.' } });
+      expect(await resolveHostKey('beagle@host:99999')).toEqual({ error: 'The port must be from 1 to 65535.' });
+    });
+
+    it('never asks about a blank host', async () => {
+      expect(await resolveHostKey('   ')).toHaveProperty('error');
+      expect(mockTryRequest).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('secret usage (SPEC §5.5)', () => {

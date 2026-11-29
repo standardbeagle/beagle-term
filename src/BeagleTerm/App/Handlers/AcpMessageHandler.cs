@@ -544,7 +544,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"acp:abort failed for {sessionId}: {ex.Message}");
-            _sender.Send("acp:error", new { sessionId, error = $"Could not stop the agent: {ErrorSanitizer.ForClient(ex)}" });
+            _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), $"Could not stop the agent: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -554,7 +554,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var requestId = JsonPayload.String(payload, "requestId");
         if (string.IsNullOrEmpty(requestId))
         {
-            _sender.Send("acp:error", new { sessionId, error = "acp:permissionResponse needs a requestId" });
+            ReplyPermissionAnswerError(payload, requestId: null, "acp:permissionResponse needs a requestId");
             return;
         }
         var optionId = JsonPayload.String(payload, "optionId");
@@ -564,13 +564,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         {
             // With the requestId, like every other failed answer: the chat dismissed the prompt on
             // the click, and the requestId is how it knows which question to put back.
-            _sender.Send("acp:error", new
-            {
-                sessionId,
-                requestId,
-                correlationId = JsonPayload.String(payload, "correlationId"),
-                error = UnboundSessionError
-            });
+            ReplyPermissionAnswerError(payload, requestId, UnboundSessionError);
             return;
         }
 
@@ -580,13 +574,28 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}");
             // The chat dismissed its dialog when it clicked; it has to hear that the click did
             // not land, or the agent sits blocked behind a panel that says "Responding...".
-            _sender.Send("acp:error", new
-            {
-                sessionId,
-                requestId,
-                error = $"The permission answer was not delivered: {ErrorSanitizer.ForClient(ex)}"
-            });
+            ReplyPermissionAnswerError(payload, requestId,
+                $"The permission answer was not delivered: {ErrorSanitizer.ForClient(ex)}");
         }
+    }
+
+    /// <summary>
+    /// A failed permission answer, with the request's ids echoed. Not <see cref="RequestIds.From"/>
+    /// as it stands: on this message <c>requestId</c> is the AGENT's question id, which the generic
+    /// reader would take for the legacy spelling of a correlation id and echo back as one. The
+    /// question id goes back as itself — it is how the chat knows which prompt to put back.
+    /// </summary>
+    private void ReplyPermissionAnswerError(JsonElement payload, string? requestId, string error)
+    {
+        var correlationId = JsonPayload.String(payload, RequestCorrelation.Canonical);
+        var ids = RequestIds.From(payload) with
+        {
+            CorrelationId = string.IsNullOrWhiteSpace(correlationId) ? null : correlationId
+        };
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        if (requestId is not null) fields[RequestCorrelation.Legacy] = requestId;
+        ids.MergeInto(fields);
+        _sender.Send("acp:error", fields);
     }
 
     private async Task HandleSetConfigOptionAsync(JsonElement payload)
@@ -595,7 +604,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var optionId = JsonPayload.String(payload, "optionId");
         if (string.IsNullOrEmpty(optionId))
         {
-            _sender.Send("acp:error", new { sessionId, error = "acp:setConfigOption needs an optionId" });
+            _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), "acp:setConfigOption needs an optionId");
             return;
         }
         var value = JsonPayload.String(payload, "value") ?? "";
@@ -611,11 +620,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             DiagnosticLog.Log($"[AcpMessageHandler] HandleSetConfigOptionAsync failed: {ex}");
             // Surfaced, not swallowed: a silently ignored model switch looks like the agent
             // obeying and then answering as the wrong model.
-            _sender.Send("acp:error", new
-            {
-                sessionId,
-                error = $"Failed to set {optionId}: {ErrorSanitizer.ForClient(ex)}"
-            });
+            _sender.ReplyErrorAs("acp:error", RequestIds.From(payload),
+                $"Failed to set {optionId}: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

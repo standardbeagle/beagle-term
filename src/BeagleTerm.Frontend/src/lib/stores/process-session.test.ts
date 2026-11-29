@@ -43,6 +43,8 @@ import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { notificationStore } from './notifications.svelte';
+import { createProcessSessions } from './process-session';
+import type { DesktopContext } from './desktop-shared';
 
 function emit(type: string, payload: unknown) {
   for (const h of [...(handlers.get(type) ?? [])]) h(payload);
@@ -231,5 +233,81 @@ describe('attaching a discovered PowerShell session', () => {
     await flush();
     expect(desktopStore.desktops[0].processes).toHaveLength(0);
     expect(mockCreateSessionManager).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A reconnect rebind re-sends the open for a process that already has a session. Its OWN answer
+ * naming a different session is adopted (a daemon restart minted a new id); the superseded local
+ * registration is closed, a remote one is not (its daemon already went), and the same id again is
+ * a no-op. Driven through the open's own request, never a broadcast.
+ */
+describe('a rebind\'s own answer', () => {
+  type Proc = {
+    id: string; type: string; state: string; sessionManagerId: string; sessionId?: string;
+    source?: { kind: string; uri: string };
+  };
+  let procs: Proc[];
+  let sessions: ReturnType<typeof createProcessSessions>;
+  let unsubs: (() => void)[] = [];
+
+  beforeEach(() => {
+    for (const u of unsubs) u();
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    procs = [];
+    const ctx = {
+      getDesktops: () => [{ id: 'd1', processes: procs }],
+      updateProcess: (_d: string, id: string, fn: (p: Proc) => Proc) => {
+        procs = procs.map((p) => (p.id === id ? fn(p) : p));
+      },
+      addProcess: vi.fn(), removeProcess: vi.fn(), getProcessState: vi.fn()
+    } as unknown as DesktopContext;
+    sessions = createProcessSessions({ ctx, rebindProcess: vi.fn(() => Promise.resolve(null)) });
+    unsubs = sessions.subscribe();
+  });
+
+  async function openAndAnswer(processId: string, host: string | null, sessionId: string) {
+    const sessionManagerId = procs.find((p) => p.id === processId)!.sessionManagerId;
+    sessions.openSession(processId, { sessionManagerId, host });
+    const request = [...mockSend.mock.calls].reverse()
+      .find(([t]) => t === 'createSession' || t === 'workspace:openTab')![1] as { correlationId: string };
+    emit('session:created', { correlationId: request.correlationId, sessionId, processId });
+    await flush();
+  }
+
+  it('adopts a new id on a LOCAL process and closes the superseded registration', async () => {
+    procs.push({ id: 'p1', type: 'powershell', state: 'running', sessionManagerId: 'sm-local' });
+    await openAndAnswer('p1', null, 'sess-first');
+    expect(procs[0].sessionId).toBe('sess-first');
+    mockSend.mockClear();
+
+    await openAndAnswer('p1', null, 'sess-second');
+    expect(procs[0].sessionId).toBe('sess-second');
+    expect(mockSend).toHaveBeenCalledWith('closeSession', { sessionId: 'sess-first' });
+  });
+
+  it('adopts a new id on a REMOTE process without closing anything', async () => {
+    procs.push({
+      id: 'p2', type: 'powershell', state: 'running', sessionManagerId: 'sm-ssh',
+      source: { kind: 'ssh', uri: 'ssh://box' }
+    });
+    await openAndAnswer('p2', 'ssh://box', 'sess-a');
+    mockSend.mockClear();
+
+    await openAndAnswer('p2', 'ssh://box', 'sess-b');
+    expect(procs[0].sessionId).toBe('sess-b');
+    expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
+  });
+
+  it('the same id again is a no-op', async () => {
+    procs.push({ id: 'p3', type: 'powershell', state: 'running', sessionManagerId: 'sm-local' });
+    await openAndAnswer('p3', null, 'sess-only');
+    mockSend.mockClear();
+
+    await openAndAnswer('p3', null, 'sess-only');
+    expect(procs[0].sessionId).toBe('sess-only');
+    expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
   });
 });

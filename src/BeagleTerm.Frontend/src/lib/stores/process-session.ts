@@ -156,8 +156,8 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
   }
 
   /**
-   * Binds the session the backend created for `processId` — this window's own request's answer
-   * (or an uncorrelated one from a backend that predates the echo).
+   * Binds the session the backend created for `processId` — the answer to this window's own
+   * request, never a broadcast.
    *
    * A reconnect rebind resends the open for a process that already has a session from before. A
    * daemon restart mints a new session id (remote: sessionId === sessionManagerId), so a reply
@@ -331,7 +331,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     return processId;
   }
 
-  /** The pending tabs a host's uncorrelated failure or creation could belong to. */
+  /** The pending tabs a host's uncorrelated failure could belong to. */
   function pendingCandidates(matches: (sm: ReturnType<typeof sessionManagerStore.getSessionManager>) => boolean) {
     const candidates: { desktopId: string; processId: string }[] = [];
     for (const desktop of ctx.getDesktops()) {
@@ -375,36 +375,13 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
         reportConnectFailure('workspace', target, payload.host, payload.error);
       }),
 
-      on<SessionCreatedPayload>('session:created', (payload) => {
-        if (correlationOf(payload) !== null) return;
-        // The request carries a processId and the reply echoes it: matched to the exact process
-        // that asked, even when several creates race.
-        if (payload.processId) {
-          // Sent but no longer present (killed before the reply): nothing to bind, and never a
-          // fall-through to the guessing below — that is the race the id exists to prevent.
-          bindCreatedSession(payload.processId, payload.sessionId);
-          return;
-        }
-
-        // No processId (an older backend): host match, and only when UNAMBIGUOUS. Binding a
-        // session id to a guessed tab gives one tab the other's session when two are mid-connect
-        // to the same host, and every command typed into it runs somewhere the user did not choose.
-        const candidates = pendingCandidates((sm) => payload.host
-          ? sm?.connectionUri === payload.host
-          : (!sm || sm.connectionKind === 'local'));
-        if (candidates.length > 1) {
-          console.warn(
-            `[session:created] ${candidates.length} tabs match host '${payload.host ?? 'local'}' ` +
-            `and the reply carries no processId — refusing to guess which one owns this session`);
-          return;
-        }
-        if (candidates.length === 1) {
-          bindCreatedSession(candidates[0].processId, payload.sessionId);
-          return;
-        }
-        // An attach reply from a backend that does not echo the attach's correlation id.
-        adoptAttachedSession(payload);
-      }),
+      // No `session:created` subscription. Every backend sender answers with the request's ids
+      // (ReplyAs), and every open this page sends is a correlated request (`openSession`,
+      // AttachSessionDialog) that takes its own answer. An uncorrelated one is therefore some
+      // other client's — another window restoring the same layout shares this page's process
+      // ids — and binding it, by process id or by "the one pending tab on that host", gave this
+      // window that client's session: every command typed in the tab then ran in a runspace the
+      // user never opened here.
 
       on<{ error: string; processId?: string }>('session:error', (payload) => {
         if (correlationOf(payload) !== null) return;

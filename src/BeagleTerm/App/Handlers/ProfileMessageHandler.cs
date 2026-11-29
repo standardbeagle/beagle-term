@@ -61,11 +61,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         try
         {
             var profiles = _profileService.GetAll();
-            var grouped = profiles
-                .GroupBy(p => p.TransportKind, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            _sender.ReplyAs("profile:list:result", ids, new Dictionary<string, object?> { ["profiles"] = profiles, ["grouped"] = grouped });
+            _sender.ReplyAs("profile:list:result", ids, ProfileWire.ListFields(profiles));
         }
         catch (Exception ex)
         {
@@ -94,7 +90,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 return;
             }
 
-            _sender.ReplyAs("profile:get:result", ids, new Dictionary<string, object?> { ["profile"] = profile });
+            _sender.ReplyAs("profile:get:result", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(profile) });
         }
         catch (Exception ex)
         {
@@ -116,7 +112,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             }
 
             var created = _profileService.Create(profile);
-            _sender.ReplyAs("profile:created", ids, new Dictionary<string, object?> { ["profile"] = created });
+            _sender.ReplyAs("profile:created", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(created) });
         }
         catch (ArgumentException ex)
         {
@@ -152,7 +148,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
             var withId = profile with { Id = id };
             var updated = _profileService.Update(withId);
-            _sender.ReplyAs("profile:updated", ids, new Dictionary<string, object?> { ["profile"] = updated });
+            _sender.ReplyAs("profile:updated", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(updated) });
         }
         catch (KeyNotFoundException ex)
         {
@@ -218,11 +214,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         {
             _profileService.SyncSshConfigProfiles();
             var profiles = _profileService.GetAll();
-            var grouped = profiles
-                .GroupBy(p => p.TransportKind, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            _sender.ReplyAs("profile:list:result", ids, new Dictionary<string, object?> { ["profiles"] = profiles, ["grouped"] = grouped });
+            _sender.ReplyAs("profile:list:result", ids, ProfileWire.ListFields(profiles));
         }
         catch (Exception ex)
         {

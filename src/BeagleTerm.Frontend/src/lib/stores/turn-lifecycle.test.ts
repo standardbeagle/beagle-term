@@ -62,6 +62,19 @@ function sent(type: string): Record<string, unknown>[] {
   return mockSend.mock.calls.filter(([t]) => t === type).map(([, p]) => p as Record<string, unknown>);
 }
 
+/**
+ * Answers the latest session open this page sent for `processId`, under that request's
+ * correlation id -- the only `session:created` a page binds. Resolves once it has settled.
+ */
+async function answerOpen(processId: string, fields: Record<string, unknown>) {
+  const request = [...mockSend.mock.calls].reverse()
+    .find(([t, p]) => (t === 'createSession' || t === 'workspace:openTab')
+      && (p as { processId?: string }).processId === processId)?.[1] as { correlationId: string } | undefined;
+  if (!request) throw new Error(`no session open was sent for ${processId}`);
+  emit('session:created', { ...fields, processId, correlationId: request.correlationId });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
 /** One desktop, its PowerShell process connected to sm-1 and in front. */
 async function restoreOneDesktop() {
   emit('desktop:restored', {
@@ -71,7 +84,7 @@ async function restoreOneDesktop() {
     }]
   });
   for (let i = 0; i < 10; i++) await Promise.resolve();
-  emit('session:created', { processId: 'd1-p0', sessionId: 'sess-1' });
+  await answerOpen('d1-p0', { sessionId: 'sess-1' });
   const proc = desktopStore.desktops[0].processes[0];
   expect(proc.sessionManagerId).toBe('sm-1');
   expect(proc.sessionId).toBeTruthy();
