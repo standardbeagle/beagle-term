@@ -110,10 +110,19 @@ public class PaneRpcTests
         return rig;
     }
 
+    /// <summary>
+    /// Sends from the fake tmux. Like the real one, it runs inside the pane the request names as
+    /// <c>caller</c>, so it carries that pane's process token; the daemon believes the token, and
+    /// <c>caller</c> only confirms it.
+    /// </summary>
     private static async Task<JsonElement> CallAsync(Rig rig, string method, object args)
     {
         rig.Cli.Sink.SetLength(0);
-        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (node["caller"]?.GetValue<string>() is { Length: > 0 } caller && !node.ContainsKey(ProcessTokens.Param)
+            && (caller[0] == '%' ? rig.Handler.Panes.ResolveProcess(caller) : caller) is { } callerPid)
+            node[ProcessTokens.Param] = ProcessTokens.Issue(callerPid);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
         await rig.Handler.HandleAsync(method, rig.Cli.Client, request, CancellationToken.None);
         return JsonDocument.Parse(rig.Cli.Sink.ToArray()).RootElement.Clone();
     }
@@ -771,6 +780,58 @@ public class PaneRpcTests
         Assert.Equal("held-elsewhere", Reason(reply));
         Assert.Equal(elsewhere.Client.Id, reply.GetProperty("error").GetProperty("data").GetProperty("holderClientId").GetString());
         Assert.False(rig.Ptys["t1"].Killed);
+    }
+
+    // ---- the user's window --------------------------------------------------------------------
+
+    /// <summary>The rig with <c>Window</c> declared the user's window, as the GUI declares itself.</summary>
+    private static Rig UserWindowRig()
+    {
+        var rig = NewRig();
+        var callers = new CallerDirectory(rig.Clients);
+        rig.Window.Client.Callers = callers;
+        rig.Cli.Client.Callers = callers;
+        Assert.True(rig.Window.Client.TryDeclareWindow());
+        return rig;
+    }
+
+    [Fact]
+    public async Task ACallerClaimingAPane_WithoutItsToken_IsNoPaneAtAll()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig);
+        var reply = await CallAsync(rig, "pane.kill", new { target = mate, caller = LeaderId(rig), callerToken = "forged" });
+        Assert.NotNull(Reason(reply));
+        Assert.False(rig.Ptys["t1"].Killed);
+    }
+
+    [Fact]
+    public async Task ASessionTheUserHolds_TakesNewPanesOnlyFromItsOwnPanes()
+    {
+        var rig = UserWindowRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var refused = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), argv = new[] { "cat" } });
+        Assert.Equal("other-session", Reason(refused));
+        Assert.Empty(rig.Spawns);
+
+        Assert.Null(Reason(await CallAsync(rig, "pane.split", new { target = LeaderId(rig), argv = new[] { "cat" }, caller = LeaderId(rig) })));
+        Assert.Single(rig.Spawns);
+    }
+
+    [Fact]
+    public async Task APaneTheUserHolds_IsNotEndedByNamingTheWindow_AndTheRefusalNamesNoId()
+    {
+        var rig = UserWindowRig();
+        var (pane, pty) = OtherTerminal(rig, rig.Window);
+        var plain = await CallAsync(rig, "pane.kill", new { target = pane, caller = LeaderId(rig) });
+        Assert.Equal("other-session", Reason(plain));
+        Assert.False(plain.GetProperty("error").GetProperty("data").TryGetProperty("holderClientId", out var id)
+                     && id.ValueKind == JsonValueKind.String);
+
+        // The window's id only asks the user; with no way to ask here, the answer is no.
+        var forced = await CallAsync(rig, "pane.kill", new { target = pane, caller = LeaderId(rig), force = rig.Window.Client.Id });
+        Assert.Equal("user-no-answer", Reason(forced));
+        Assert.False(pty.Killed);
     }
 
     [Fact]

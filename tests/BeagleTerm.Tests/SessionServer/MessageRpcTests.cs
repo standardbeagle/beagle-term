@@ -87,11 +87,15 @@ public class MessageRpcTests
         }, pty, onExited: null, hasScreen: hasScreen);
 
     /// <param name="mateHeldByWindow">The window has the teammate's terminal attached (the usual case).</param>
-    private static Rig NewRig(bool mateHeldByWindow = false)
+    /// <param name="windowDeclared">The holder declared itself the user's window (as the GUI does).</param>
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
+        var callers = new CallerDirectory(clients);
         var window = NewPeer(clients);
+        window.Client.Callers = callers;
+        if (windowDeclared) Assert.True(window.Client.TryDeclareWindow());
 
         var lead = NewProcess("p-lead", "bash", new QuietPty());
         var matePty = new QuietPty();
@@ -115,17 +119,32 @@ public class MessageRpcTests
         {
             Processes = processes,
             Handler = new MessageRpcHandler(processes, () => desktops),
-            Window = window, Cli = NewPeer(clients), Other = NewPeer(clients),
+            Window = window, Cli = WithCallers(NewPeer(clients), callers), Other = WithCallers(NewPeer(clients), callers),
             Lead = lead, Mate = mate, Chat = chat, MatePty = matePty,
             LeadPane = PaneRegistry.PaneId(leadNumber), MatePane = PaneRegistry.PaneId(mateNumber),
             WindowId = PaneRegistry.WindowId(leadNumber),
         };
     }
 
+    private static Peer WithCallers(Peer p, CallerDirectory callers)
+    {
+        p.Client.Callers = callers;
+        return p;
+    }
+
+    /// <summary>
+    /// Sends from <paramref name="peer"/>. Cli and Other are beaglectl inside the terminal the request
+    /// names in <c>from</c>/<c>as</c>, so they carry that terminal's token, as the real one does; the
+    /// Window never carries one.
+    /// </summary>
     private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
     {
         peer.Sink.SetLength(0);
-        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        var claimed = (node["from"] ?? node["as"])?.GetValue<string>();
+        if (peer != rig.Window && !node.ContainsKey(ProcessTokens.Param) && rig.Handler.Resolve(claimed) is { } self)
+            node[ProcessTokens.Param] = ProcessTokens.Issue(self.Id);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
         await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
         return JsonDocument.Parse(Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n')[0]).RootElement.Clone();
     }
@@ -344,7 +363,7 @@ public class MessageRpcTests
         Result(await CallAsync(rig, "msg.directory", new { }));
         Assert.Equal(0, rig.Handler.Mailboxes.Count("p-chat"));
         Assert.Equal(0, rig.Handler.Mailboxes.TotalChars);
-        Assert.Equal("no-mailbox", Reason(await CallAsync(rig, "msg.recv", new { @as = "p-chat" })));
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, "msg.recv", new { @as = "p-chat" })));
     }
 
     // ---- addressing ---------------------------------------------------------------------------
@@ -394,7 +413,85 @@ public class MessageRpcTests
     public async Task ASenderThatIsNotALiveProcessIsRefused()
     {
         var rig = NewRig();
-        Assert.Equal("no-sender", Reason(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", from = "%999" })));
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", from = "%999" })));
+    }
+
+    // ---- caller identity ----------------------------------------------------------------------
+
+    [Fact]
+    public async Task AClaimedFrom_WithoutAToken_IsRefused_NotBelieved()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, rig.Window, "msg.send", new { to = rig.MatePane, text = "hi", from = rig.LeadPane });
+        Assert.Equal("no-identity", Reason(reply));
+        Assert.Equal(0, rig.Handler.Mailboxes.Count(rig.MatePane));
+    }
+
+    [Fact]
+    public async Task AClaimedFrom_NamingAnotherTerminal_IsRefused()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, rig.Cli, "msg.send", new
+        {
+            to = rig.MatePane, text = "hi", from = rig.LeadPane, callerToken = ProcessTokens.Issue("p-chat"),
+        });
+        Assert.Equal("not-you", Reason(reply));
+    }
+
+    [Fact]
+    public async Task TheTokenAlone_NamesTheSender()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, rig.Cli, "msg.send", new
+        {
+            to = rig.MatePane, text = "hi", callerToken = ProcessTokens.Issue("p-lead"),
+        }));
+        Assert.Equal(rig.LeadPane, sent.GetProperty("from").GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public async Task AnotherTerminalsMailbox_CannotBeRead_ByNamingIt()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "secret", from = rig.LeadPane }));
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Window, "msg.recv", new { @as = rig.MatePane })));
+        Assert.Equal("not-you", Reason(await CallAsync(rig, rig.Cli, "msg.recv",
+            new { @as = rig.MatePane, callerToken = ProcessTokens.Issue("p-lead") })));
+        Assert.Equal(1, rig.Handler.Mailboxes.Count(rig.MatePane));
+    }
+
+    [Fact]
+    public async Task TheUsersWindow_MayReadAnyTerminalsMailbox()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", from = rig.LeadPane }));
+        var got = Result(await CallAsync(rig, rig.Window, "msg.recv", new { @as = rig.MatePane }));
+        Assert.Equal("hi", got.GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Typed_IntoAUserHeldTerminal_FromItsOwnTeam_IsDelivered()
+    {
+        var rig = NewRig(mateHeldByWindow: true, windowDeclared: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var d = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane }), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Typed_IntoAUserHeldTerminal_FromAStranger_IsRefused_AndTheWindowsIdIsNoBypass()
+    {
+        var rig = NewRig(mateHeldByWindow: true, windowDeclared: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var refused = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat" }), rig.MatePane);
+        Assert.Equal("user-held", refused.GetProperty("reason").GetString());
+        Assert.False(refused.TryGetProperty("holderClientId", out var h) && h.ValueKind == JsonValueKind.String);
+
+        // Naming the window's id asks the user; with no way to ask here, that is no.
+        var forced = Delivery(await CallAsync(rig, "msg.send",
+            new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat", force = new[] { rig.Window.Client.Id } }), rig.MatePane);
+        Assert.Equal("user-no-answer", forced.GetProperty("reason").GetString());
+        Assert.Equal("", rig.MatePty.Typed);
     }
 
     [Fact]

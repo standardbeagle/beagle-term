@@ -326,6 +326,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // after a bridge loss names its own dead bridge's client id, which sshd has not yet
         // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.
         var takeover = AttachTakeover.Parse(request);
+        // Only a window takes over what the user's window holds (OwnershipGuard): by id it is a consent bypass.
+        if (OwnershipGuard.IsUserHeld(session.AttachedClientId, client)) takeover = null;
 
         if (!session.Attach(client, takeover: takeover))
         {
@@ -335,7 +337,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // fixed text.
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
                 AttachTakeover.RefusedMessage,
-                new { holderClientId = session.AttachedClientId }, cancellationToken);
+                OwnershipGuard.HolderData(session.AttachedClientId, client), cancellationToken);
             return;
         }
 

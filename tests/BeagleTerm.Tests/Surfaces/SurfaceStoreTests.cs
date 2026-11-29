@@ -96,4 +96,58 @@ public class SurfaceStoreTests
         Assert.True(store.Remove("p1", "pin", "dismissed"));
         Assert.Equal(0, store.TotalBytes);
     }
+
+    // ---- gone owners' pins: bounded by count and by age ---------------------------------------
+
+    [Fact]
+    public void EndedPins_PastTheCap_AreRemovedOldestFirst_AndAnnounced()
+    {
+        var store = new SurfaceStore();
+        var removed = new List<(string Owner, string Id, string Reason)>();
+        store.Removed = (o, i, r) => removed.Add((o, i, r));
+        for (var i = 0; i <= SurfaceStore.MaxEnded; i++)
+        {
+            store.Put(Record("gone-" + i, "pin", placement: "pinned"), byUser: true);
+            store.OwnerGone("gone-" + i);
+        }
+
+        Assert.Equal(SurfaceStore.MaxEnded, store.List().Count);
+        Assert.Null(store.Get("gone-0", "pin"));
+        Assert.NotNull(store.Get("gone-" + SurfaceStore.MaxEnded, "pin"));
+        Assert.Equal(("gone-0", "pin", "expired"), Assert.Single(removed));
+    }
+
+    [Fact]
+    public void EndedPins_PastTheirAge_AreRemoved_ButALiveOwnersPinIsNot()
+    {
+        var now = DateTime.UtcNow;
+        var store = new SurfaceStore(() => now);
+        var removed = new List<string>();
+        store.Removed = (o, i, r) => removed.Add($"{o}/{i}:{r}");
+        store.Put(Record("gone", "pin", placement: "pinned"), byUser: true);
+        store.Put(Record("live", "pin", placement: "pinned"), byUser: true);
+        store.OwnerGone("gone");
+        Assert.True(store.IsOwnerGone("gone"));
+
+        now += SurfaceStore.EndedTtl + TimeSpan.FromMinutes(1);
+        var left = store.List();
+
+        Assert.Equal("live", Assert.Single(left).OwnerProcessId);
+        Assert.Equal(["gone/pin:expired"], removed);
+        Assert.False(store.IsOwnerGone("gone"));
+    }
+
+    [Fact]
+    public void AStoreFullOfEndedPins_MakesRoomForALiveOwner()
+    {
+        var store = new SurfaceStore();
+        var big = SurfaceStore.MaxPayloadBytes;
+        var n = 0;
+        while (store.Put(Record("g" + n / SurfaceStore.MaxPerOwner, "s" + n, big, placement: "pinned"), byUser: true)
+               == SurfaceStore.PutResult.Ok) n++;
+        for (var o = 0; o <= n / SurfaceStore.MaxPerOwner; o++) store.OwnerGone("g" + o);
+
+        Assert.Equal(SurfaceStore.PutResult.Ok, store.Put(Record("p-live", "x", big), byUser: true));
+        Assert.NotNull(store.Get("p-live", "x"));
+    }
 }

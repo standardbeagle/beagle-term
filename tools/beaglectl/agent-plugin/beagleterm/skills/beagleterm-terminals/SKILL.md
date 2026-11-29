@@ -31,9 +31,9 @@ State is one of `needs-input`, `working`, `idle`, `exited`. The id every other v
 
 `term wait` exits 0 when the state is reached, 124 on timeout, 125 when there is no such terminal.
 
-`term kill` is the deliberate way to end any terminal by id: it refuses one another window holds
-unless you pass `--force <holder>`. `tmux kill-pane` is narrower — it ends only panes of your own
-session (see the beagleterm-agent-teams skill).
+`term kill` is the deliberate way to end any terminal by id: it refuses one another client holds
+(see Ownership). `tmux kill-pane` is narrower — it ends only panes of your own session (see the
+beagleterm-agent-teams skill).
 
 To answer an interactive program: `send` or `key`, then `wait --after-change`, then `read`.
 Never poll `read` in a tight loop; `wait` blocks on the daemon.
@@ -51,8 +51,22 @@ sets the default. Without one it talks to the daemon of the machine you are on.
 
 ## Ownership
 
-A terminal another client holds refuses input, and the error names the holder. Tell the user
-rather than retrying with `--force <clientId>`: that client is a person or another agent.
+A terminal another client holds refuses input, `kill` and the rest. Who holds it decides what
+happens next:
+
+- **The user's window** (the error says the user's window holds it, and names no id): only the user
+  can allow it. Ask the user. If they agree, repeat the command with `--force user` (MCP:
+  `force: "user"`); that only shows them an Allow / Deny question in the window, and the command
+  goes ahead on Allow. Deny, dismissing it or a minute of silence refuses it — do not ask again
+  unless they tell you to.
+- **Another agent's client** (the error names its client id): tell the user before retrying with
+  `--force <clientId>`; that client is another agent's work.
+
+You never need `--force` to type into a pane of your own tmux session or into the terminal you
+report to (`op start --report-to`): the daemon knows those are yours.
+
+BeagleTerm knows which terminal you are from a secret in your environment (`BEAGLE_PROCESS_TOKEN`),
+not from any id you name. Never print, log or pass it on.
 
 ## As MCP tools
 

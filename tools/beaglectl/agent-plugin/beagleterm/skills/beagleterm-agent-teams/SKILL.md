@@ -85,8 +85,11 @@ the terminal you run in plus every pane split from it and every window opened (`
 A refusal is an error naming the pane and why (`refused: pane %7: it is in another session`).
 `kill-pane -a` keeps the target, the window's leader, the session's leader and any pane it may not
 end, ends the rest and prints `kill-pane: kept %1 (the window's leader)` for each it kept. To end a
-terminal outside your session on purpose, use `beaglectl term kill <id>` (it refuses a terminal
-another window holds unless you pass `--force <holder>`).
+terminal outside your session on purpose, use `beaglectl term kill <id>` (a terminal the user's
+window holds needs the user's Allow — see the beagleterm-terminals skill, Ownership).
+
+Only a pane of the session can open new panes in a session the user's window holds: `split-window`
+and `new-window` work from inside your team's panes, and are refused from anywhere else.
 
 Window and session names are not tmux's: `:N` and `sess:N.M` name window `@N` (window numbers are
 pane numbers, daemon-wide), and the session part is ignored. `tmux -L name …` and `tmux -S path …`

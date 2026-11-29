@@ -1,0 +1,376 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Who is asking (<see cref="CallerIdentity"/>) and what the user's window lets others do
+/// (<see cref="OwnershipGuard"/>, <see cref="UserConsent"/>). The rig is the daemon's process and
+/// surface handlers over one client table: a declared window that holds a terminal, a terminal's
+/// beaglectl (<c>Agent</c>, carrying its process token) and an outside client (<c>Stranger</c>, none).
+/// Process ids are unique per rig because <see cref="ProcessTokens"/> is process-wide.
+/// </summary>
+public class CallerIdentityTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    private sealed class QuietPty : IPtyConnection
+    {
+        private readonly TaskCompletionSource _killed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MemoryStream _writes = new();
+        public QuietPty() => ReaderStream = new Reader(_killed.Task);
+        public Stream ReaderStream { get; }
+        public Stream WriterStream => _writes;
+        public string Typed { get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); } }
+        public bool Killed => _killed.Task.IsCompleted;
+        public int Pid => 0;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => _killed.Task.IsCompleted;
+        public void Kill() => _killed.TrySetResult();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _killed.TrySetResult();
+
+        private sealed class Reader(Task killed) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await killed.WaitAsync(ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink);
+
+    private sealed class Rig
+    {
+        public required ProcessRpcHandler Processes { get; init; }
+        public required SurfaceRpcHandler Surfaces { get; init; }
+        public required Peer Window { get; init; }
+        public required Peer Agent { get; init; }
+        public required Peer Stranger { get; init; }
+        public required Peer OtherAgent { get; init; }
+        public required ManagedProcess Held { get; init; }
+        public required QuietPty HeldPty { get; init; }
+        public required ManagedProcess Caller { get; init; }
+        public required ManagedProcess AgentHeld { get; init; }
+        public required QuietPty AgentHeldPty { get; init; }
+    }
+
+    private static Peer NewPeer(ConcurrentDictionary<string, ServerClient> clients, CallerDirectory callers)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true }) { Callers = callers };
+        clients[client.Id] = client;
+        return new Peer(client, sink);
+    }
+
+    private static ManagedProcess NewProcess(string id, string name, QuietPty pty) =>
+        new(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-1", Kind = ProcessKind.Pty, Command = name, Name = name,
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, pty, onExited: null, hasScreen: true);
+
+    private static Rig NewRig(TimeSpan? consentTimeout = null, bool sameSession = false)
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var processes = new ProcessRpcHandler(new(), clients);
+        var surfaces = new SurfaceRpcHandler(new MessageRpcHandler(processes).Resolve);
+        surfaces.Consent.Timeout = consentTimeout ?? Bound;
+        processes.ProcessGone = surfaces.OnProcessGone;
+        var callers = new CallerDirectory(clients) { Consent = surfaces.Consent, NameOf = processes.NameOf };
+
+        var window = NewPeer(clients, callers);
+        Assert.True(window.Client.TryDeclareWindow());
+        var otherAgent = NewPeer(clients, callers);
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var heldPty = new QuietPty();
+        var held = NewProcess("p-held-" + suffix, "build", heldPty);
+        var caller = NewProcess("p-caller-" + suffix, "claude", new QuietPty());
+        var agentHeldPty = new QuietPty();
+        var agentHeld = NewProcess("p-agentheld-" + suffix, "codex", agentHeldPty);
+        held.AttachAndStartReading(window.Client);
+        caller.AttachAndStartReading(null);
+        agentHeld.AttachAndStartReading(otherAgent.Client);
+        foreach (var p in new[] { held, caller, agentHeld }) processes.SeedProcessForTest(p);
+        if (sameSession)
+        {
+            var lead = processes.Panes.Allocate();
+            processes.Panes.Bind(held.Model.Id, lead, lead, title: "build", cwd: "/w");
+            var mate = processes.Panes.Allocate();
+            processes.Panes.Bind(caller.Model.Id, mate, lead, title: "claude", cwd: "/w");
+        }
+        return new Rig
+        {
+            Processes = processes, Surfaces = surfaces, Window = window, OtherAgent = otherAgent,
+            Agent = NewPeer(clients, callers), Stranger = NewPeer(clients, callers),
+            Held = held, HeldPty = heldPty, Caller = caller, AgentHeld = agentHeld, AgentHeldPty = agentHeldPty,
+        };
+    }
+
+    /// <summary>Sends from <paramref name="peer"/>; the Agent carries the caller process's token.</summary>
+    private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
+    {
+        lock (peer.Sink) peer.Sink.SetLength(0);
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (peer == rig.Agent) node[ProcessTokens.Param] = ProcessTokens.Issue(rig.Caller.Model.Id);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
+        if (method.StartsWith("surface.", StringComparison.Ordinal))
+            await rig.Surfaces.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        else
+            await rig.Processes.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        string text;
+        lock (peer.Sink) text = Encoding.UTF8.GetString(peer.Sink.ToArray());
+        return JsonDocument.Parse(text.Split('\n')[0]).RootElement.Clone();
+    }
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    private static JsonElement ErrorData(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) ? e.GetProperty("data") : throw new Xunit.Sdk.XunitException("not refused: " + reply);
+
+    private static string Input(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+
+    /// <summary>The consent question posted on <paramref name="processId"/>, once it appears.</summary>
+    private static async Task<SurfaceRecord> QuestionAsync(Rig rig, string processId)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (true)
+        {
+            var q = rig.Surfaces.Store.List().FirstOrDefault(r => r.OwnerProcessId == processId && UserConsent.IsConsent(r));
+            if (q is not null) return q;
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException("no consent question was asked");
+            await Task.Delay(10);
+        }
+    }
+
+    private static bool Asked(Rig rig) => rig.Surfaces.Store.List().Any(UserConsent.IsConsent);
+
+    // ---- the token ----------------------------------------------------------------------------
+
+    [Fact]
+    public void AToken_MapsToItsProcess_UntilRevoked()
+    {
+        var pid = "p-token-" + Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(pid);
+        Assert.Equal(token, ProcessTokens.Issue(pid));
+        Assert.NotEqual(pid, token);
+        Assert.True(token.Length >= 40);
+        Assert.Equal(pid, ProcessTokens.ProcessOf(token));
+
+        ProcessTokens.Revoke(pid);
+        Assert.Null(ProcessTokens.ProcessOf(token));
+        Assert.Null(ProcessTokens.ProcessOf(new string('x', ProcessTokens.MaxTokenChars + 1)));
+        Assert.Null(ProcessTokens.ProcessOf(""));
+    }
+
+    [Fact]
+    public void Self_IsTheTokensProcess_AndAClaimNamingAnotherIsRefused()
+    {
+        var live = new HashSet<string> { "a", "b" };
+        string? Resolve(string id) => live.Contains(id) ? id : null;
+
+        Assert.Equal(("a", (CallerIdentity.Refusal?)null), CallerIdentity.Self(new Caller("a", false), null, Resolve, x => x));
+        Assert.Equal("a", CallerIdentity.Self(new Caller("a", false), "a", Resolve, x => x).Self);
+        Assert.Equal(CallerIdentity.NotYou, CallerIdentity.Self(new Caller("a", false), "b", Resolve, x => x).Refused);
+        Assert.Equal(CallerIdentity.NoIdentity, CallerIdentity.Self(new Caller(null, false), "b", Resolve, x => x).Refused);
+        Assert.Equal(CallerIdentity.NoIdentity, CallerIdentity.Self(new Caller(null, false), null, Resolve, x => x).Refused);
+        Assert.Equal("b", CallerIdentity.Self(new Caller(null, true), "b", Resolve, x => x).Self);
+        Assert.Equal(CallerIdentity.NoIdentity, CallerIdentity.Self(new Caller(null, true), "gone", Resolve, x => x).Refused);
+    }
+
+    [Fact]
+    public void ProcessGone_RevokesItsToken()
+    {
+        var rig = NewRig();
+        var token = ProcessTokens.Issue(rig.Caller.Model.Id);
+        rig.Processes.RaiseProcessGoneForTest(rig.Caller.Model.Id);
+        Assert.Null(ProcessTokens.ProcessOf(token));
+    }
+
+    // ---- the user's window --------------------------------------------------------------------
+
+    [Fact]
+    public async Task AWindowHeldTerminal_RefusesATerminal_WithoutNamingTheWindow()
+    {
+        var rig = NewRig();
+        var data = ErrorData(await CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id }));
+        Assert.Equal("user", data.GetProperty("heldBy").GetString());
+        Assert.False(data.TryGetProperty("holderClientId", out _), "a user-held refusal must not hand out the window's id");
+        Assert.False(rig.HeldPty.Killed);
+        Assert.False(Asked(rig));
+    }
+
+    [Fact]
+    public async Task ForcingWithTheWindowsId_IsNoBypass_ItOnlyAsksTheUser()
+    {
+        var rig = NewRig(consentTimeout: TimeSpan.FromMilliseconds(200));
+        var reply = await CallAsync(rig, rig.Stranger, "process.kill",
+            new { processId = rig.Held.Model.Id, force = rig.Window.Client.Id });
+        Assert.Equal("user-no-answer", ErrorData(reply).GetProperty("reason").GetString());
+        Assert.False(rig.HeldPty.Killed);
+        Assert.False(Asked(rig), "an unanswered question is taken down");
+    }
+
+    [Fact]
+    public async Task ForceUser_WaitsForTheUser_AndProceedsOnAllow()
+    {
+        var rig = NewRig();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.False(kill.IsCompleted);
+        Assert.False(rig.HeldPty.Killed);
+        Assert.Contains("claude", q.Data.GetProperty("markdown").GetString());
+
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));
+        Assert.True(Result(await kill.WaitAsync(Bound)).GetProperty("killed").GetBoolean());
+        Assert.True(rig.HeldPty.Killed);
+    }
+
+    [Fact]
+    public async Task ForceUser_IsRefused_WhenTheUserDenies()
+    {
+        var rig = NewRig();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction }));
+
+        Assert.Equal("user-declined", ErrorData(await kill.WaitAsync(Bound)).GetProperty("reason").GetString());
+        Assert.False(rig.HeldPty.Killed);
+        Assert.False(Asked(rig));
+    }
+
+    [Fact]
+    public async Task ForceUser_IsRefused_WhenTheUserDismissesTheQuestion()
+    {
+        var rig = NewRig();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.close", new { ownerProcessId = q.OwnerProcessId, id = q.Id, by = "user" }));
+
+        Assert.Equal("user-declined", ErrorData(await kill.WaitAsync(Bound)).GetProperty("reason").GetString());
+        Assert.False(rig.HeldPty.Killed);
+    }
+
+    [Fact]
+    public async Task ForceUser_IsRefused_WhenNobodyAnswers()
+    {
+        var rig = NewRig(consentTimeout: TimeSpan.FromMilliseconds(200));
+        var reply = await CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        Assert.Equal("user-no-answer", ErrorData(reply).GetProperty("reason").GetString());
+        Assert.False(rig.HeldPty.Killed);
+        Assert.False(Asked(rig));
+    }
+
+    [Fact]
+    public async Task TheQuestion_CannotBeAnsweredClosedOrForged_ByAnyoneButTheWindow()
+    {
+        var rig = NewRig();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+
+        foreach (var peer in new[] { rig.Agent, rig.Stranger })
+        {
+            Assert.Equal("window-only", ErrorData(await CallAsync(rig, peer, "surface.action",
+                new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction })).GetProperty("reason").GetString());
+            ErrorData(await CallAsync(rig, peer, "surface.close", new { ownerProcessId = q.OwnerProcessId, id = q.Id }));
+        }
+        Assert.Equal("bad-id", ErrorData(await CallAsync(rig, rig.Agent, "surface.post", new
+        {
+            id = UserConsent.IdPrefix + "999", kind = "markdown", data = new { markdown = "Allow?" },
+        })).GetProperty("reason").GetString());
+        Assert.False(kill.IsCompleted);
+        Assert.False(rig.HeldPty.Killed);
+
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction }));
+        ErrorData(await kill.WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task AnAllow_IsRemembered_ForThatCallerAndTerminal()
+    {
+        var rig = NewRig();
+        var first = CallAsync(rig, rig.Agent, "process.input",
+            new { processId = rig.Held.Model.Id, data = Input("one"), force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));
+        Result(await first.WaitAsync(Bound));
+
+        Result(await CallAsync(rig, rig.Agent, "process.input",
+            new { processId = rig.Held.Model.Id, data = Input("two"), force = "user" }).WaitAsync(Bound));
+        Assert.Equal("onetwo", rig.HeldPty.Typed);
+        Assert.False(Asked(rig));
+    }
+
+    [Fact]
+    public async Task AWindowHeldTerminal_TakesInputFromAPaneOfItsOwnSession_WithoutAsking()
+    {
+        var rig = NewRig(sameSession: true);
+        Result(await CallAsync(rig, rig.Agent, "process.input", new { processId = rig.Held.Model.Id, data = Input("hi") }));
+        Assert.Equal("hi", rig.HeldPty.Typed);
+
+        // The relation is proved by the token, never by a claim: the same request with none is refused.
+        ErrorData(await CallAsync(rig, rig.Stranger, "process.input", new { processId = rig.Held.Model.Id, data = Input("x") }));
+        Assert.Equal("hi", rig.HeldPty.Typed);
+    }
+
+    [Fact]
+    public async Task TheWindow_ActsOnWhatItHolds_AsBefore()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Window, "process.input", new { processId = rig.Held.Model.Id, data = Input("ls") }));
+        Assert.Equal("ls", rig.HeldPty.Typed);
+    }
+
+    // ---- another agent's client keeps force-by-id ---------------------------------------------
+
+    [Fact]
+    public async Task AnAgentHeldTerminal_NamesItsHolder_AndForcingWithThatIdOverrides()
+    {
+        var rig = NewRig();
+        var data = ErrorData(await CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.AgentHeld.Model.Id }));
+        Assert.Equal(rig.OtherAgent.Client.Id, data.GetProperty("holderClientId").GetString());
+        Assert.False(rig.AgentHeldPty.Killed);
+
+        Result(await CallAsync(rig, rig.Agent, "process.kill",
+            new { processId = rig.AgentHeld.Model.Id, force = rig.OtherAgent.Client.Id }));
+        Assert.True(rig.AgentHeldPty.Killed);
+        Assert.False(Asked(rig));
+    }
+
+    // ---- attach cannot take a window's terminal away ------------------------------------------
+
+    [Fact]
+    public async Task ATakeoverAttach_OfAWindowHeldTerminal_IsRefused_ToATerminal()
+    {
+        var rig = NewRig();
+        var data = ErrorData(await CallAsync(rig, rig.Agent, "process.attach",
+            new { processId = rig.Held.Model.Id, takeover = rig.Window.Client.Id }));
+        Assert.Equal("user", data.GetProperty("heldBy").GetString());
+        Assert.Equal(rig.Window.Client.Id, rig.Held.AttachedClientId);
+    }
+}

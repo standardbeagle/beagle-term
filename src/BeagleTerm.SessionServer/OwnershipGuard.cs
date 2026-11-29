@@ -18,9 +18,15 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// A thing with NO holder is fair game. That is not a hole, it is the tmux contract: a detached
 /// session belongs to whoever reclaims it, and requiring ownership to close one would leave
-/// abandoned sessions permanently unkillable. Only a live foreign holder refuses, and the refusal
-/// carries the holder id so an informed caller can pass <c>force</c> — the same shape a takeover
-/// takes on attach.
+/// abandoned sessions permanently unkillable. Only a live foreign holder refuses.
+/// </para>
+/// <para>
+/// Who holds it decides what overrides the refusal. Another agent's (non-window) client: naming its
+/// id in <c>force</c>, as before — agent to agent, the refusal only stops a mistake, and the refusal
+/// carries the id. The user's WINDOW: nothing the caller can type. The refusal names no id
+/// (<c>heldBy:"user"</c>), and <c>force:"user"</c> asks the user in the window, proceeding only on
+/// Allow (<see cref="UserConsent"/>). A refusal that printed the window's id was a paste-ready way
+/// for an agent to kill the terminal the user was typing in.
 /// </para>
 /// </summary>
 internal static class OwnershipGuard
@@ -28,15 +34,35 @@ internal static class OwnershipGuard
     /// <summary>Fixed public text; the holder id travels in <c>data</c>.</summary>
     public const string RefusedMessage = "Refused: another client holds this session";
 
+    /// <summary>Fixed public text for a thing the user's window holds; no holder id travels with it.</summary>
+    public const string UserHeldMessage = "Refused: the user's window holds this; ask the user";
+
     /// <summary>
-    /// Whether the caller may act destructively on something held by <paramref name="holder"/>.
-    /// True when nobody holds it, when the caller holds it, or when the caller named the holder
-    /// it means to override via <c>force</c>.
+    /// The <c>force</c> value that names the user's window as the holder to override. The window's
+    /// client id is never given to a non-window caller, so this is the way to ask, and asking is all
+    /// it does: the user answers in the window.
     /// </summary>
-    public static bool MayAct(string? holder, string callerClientId, JsonRpcRequest request)
+    public const string ForceUser = "user";
+
+    /// <summary>
+    /// Whether the user's window holds what <paramref name="holder"/> names and the caller is not a
+    /// window. Then a holder id is not enough: only the user's consent overrides.
+    /// </summary>
+    public static bool IsUserHeld(string? holder, ServerClient caller) =>
+        !string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow
+        && caller.Callers?.IsWindow(holder) == true;
+
+    /// <summary>
+    /// Whether the caller may act destructively on something held by <paramref name="holder"/>, with
+    /// no question asked. True when nobody holds it, when the caller holds it, or when the caller named
+    /// the holder it means to override via <c>force</c> — except that a thing the user's window holds
+    /// is never overridden by an id: that takes the user's consent (<see cref="RefuseIfForeignAsync"/>).
+    /// </summary>
+    public static bool MayAct(string? holder, ServerClient caller, JsonRpcRequest request)
     {
         if (string.IsNullOrEmpty(holder)) return true;
-        if (string.Equals(holder, callerClientId, StringComparison.Ordinal)) return true;
+        if (string.Equals(holder, caller.Id, StringComparison.Ordinal)) return true;
+        if (IsUserHeld(holder, caller)) return false;
         return string.Equals(ParseForce(request), holder, StringComparison.Ordinal);
     }
 
@@ -54,20 +80,86 @@ internal static class OwnershipGuard
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
+    /// <summary>Whether <paramref name="forced"/> asks to override the user's window <paramref name="holder"/>.</summary>
+    public static bool AsksUser(string? forced, string? holder) =>
+        forced is not null && (forced == ForceUser || forced == holder);
+
+    /// <summary>
+    /// What a refusal tells the caller about the holder: its id when that is something the caller may
+    /// name in <c>force</c>, and <c>heldBy</c>. A non-window caller refused for a window-held thing gets
+    /// <c>heldBy:"user"</c> and no id.
+    /// </summary>
+    public static object HolderData(string? holder, ServerClient caller, string? reason = null) =>
+        IsUserHeld(holder, caller)
+            ? new { holderClientId = (string?)null, heldBy = "user", reason = reason ?? "user-held" }
+            : new { holderClientId = holder, heldBy = "client", reason = reason ?? "held" };
+
+    /// <summary>The thing a consent question is about: a terminal the user can see the question on.</summary>
+    internal sealed record Subject(string ProcessId, string Name);
+
     /// <summary>
     /// Writes the standard refusal. Returns true if it wrote one (i.e. the caller must stop);
-    /// false when the caller may proceed.
+    /// false when the caller may proceed. A window-held thing with <c>force:"user"</c> and a
+    /// <paramref name="subject"/> to show the question on is put to the user first; without a subject
+    /// (a chat, a session) there is nothing to show it on, and it is refused.
     /// </summary>
     public static async Task<bool> RefuseIfForeignAsync(ServerClient client, JsonRpcRequest request,
-        string? holder, CancellationToken ct)
+        string? holder, CancellationToken ct, Subject? subject = null)
     {
-        if (MayAct(holder, client.Id, request)) return false;
+        if (MayAct(holder, client, request)) return false;
+
+        if (IsUserHeld(holder, client) && AsksUser(ParseForce(request), holder))
+        {
+            var outcome = await AskUserAsync(client, request, holder!, subject, ct).ConfigureAwait(false);
+            if (outcome == UserConsent.Outcome.Allowed) return false;
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeclinedMessage(outcome),
+                    HolderData(holder, client, ConsentReason(outcome)), ct);
+            return true;
+        }
 
         if (!request.IsNotification)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                RefusedMessage, new { holderClientId = holder }, ct);
+                IsUserHeld(holder, client) ? UserHeldMessage : RefusedMessage, HolderData(holder, client), ct);
         }
         return true;
     }
+
+    /// <summary>
+    /// Asks the user whether <paramref name="client"/> may act on <paramref name="subject"/>, which the
+    /// window <paramref name="holder"/> holds. No subject, or no way to ask: the answer is no.
+    /// </summary>
+    internal static async Task<UserConsent.Outcome> AskUserAsync(ServerClient client, JsonRpcRequest request,
+        string holder, Subject? subject, CancellationToken ct)
+    {
+        if (subject is null || client.Callers?.Consent is not { } consent) return UserConsent.Outcome.NoAnswer;
+        var caller = CallerIdentity.Of(client, request);
+        var who = caller.ProcessId is { } pid && client.Callers.NameOf?.Invoke(pid) is { } name
+            ? $"The terminal \"{name}\""
+            : "A client outside BeagleTerm's terminals";
+        return await consent.AskAsync(client.Id, holder, subject.ProcessId, who, VerbOf(request.Method), subject.Name, ct)
+            .ConfigureAwait(false);
+    }
+
+    internal static string ConsentReason(UserConsent.Outcome outcome) =>
+        outcome == UserConsent.Outcome.Declined ? "user-declined" : "user-no-answer";
+
+    internal static string DeclinedMessage(UserConsent.Outcome outcome) =>
+        outcome == UserConsent.Outcome.Declined
+            ? "Refused: the user declined in the window"
+            : "Refused: the user did not allow it in the window";
+
+    private static string VerbOf(string method) => method switch
+    {
+        "process.kill" or "pane.kill" => "end",
+        "process.input" => "type into",
+        "msg.send" => "type a message into",
+        "process.resize" => "resize",
+        "pane.respawn" => "restart",
+        "pane.join" => "move",
+        "operation.cancel" => "stop",
+        "process.background" or "process.foreground" or "process.resume" or "process.detach" => "take over",
+        _ => "act on",
+    };
 }

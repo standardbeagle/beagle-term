@@ -49,7 +49,11 @@ internal sealed class SessionHostTerminal : IHostTerminal
         environment.TryAdd("COLORTERM", "truecolor");
         environment.Remove("COLUMNS");
         environment.Remove("LINES");
-        if (execution.ProcessId is { } processId) environment[SessionManagerInstance.ProcessIdEnvVar] = processId;
+        if (execution.ProcessId is { } processId)
+        {
+            environment[SessionManagerInstance.ProcessIdEnvVar] = processId;
+            environment[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
+        }
         if (PtyEnvironment.DaemonSocketPath is { Length: > 0 } socket) environment[PtyEnvironment.DaemonSocketEnvVar] = socket;
         return terminal.Run(launch.Path, launch.Arguments, launch.WorkingDirectory, environment, stop, StopGrace);
     }

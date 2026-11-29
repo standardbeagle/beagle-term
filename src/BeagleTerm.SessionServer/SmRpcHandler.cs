@@ -1526,11 +1526,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         var result = await StopAsync(new SmStopSelector(key, id, processId,
                 LegacyOnly: request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True }),
-            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client.Id, request), ct);
+            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client, request), ct);
         if (result.RefusedHolder is { } holder)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                OwnershipGuard.RefusedMessage, new { holderClientId = holder }, ct);
+                OwnershipGuard.IsUserHeld(holder, client) ? OwnershipGuard.UserHeldMessage : OwnershipGuard.RefusedMessage,
+                OwnershipGuard.HolderData(holder, client), ct);
             return;
         }
         if (result.Invalid is { } invalid)

@@ -149,9 +149,11 @@ func (r *msgDirRow) label() string {
 }
 
 // sendMessage sends, then — for a typed message only — retries once the recipients whose terminal
-// another window holds, naming those holders (`force`) and keeping the message id (`retryOf`). That is
-// the rule `tmux send-keys` follows: the sender named the target, which is the intent the ownership
-// guard asks for. A mailbox delivery never touches a terminal, so it is never refused that way.
+// another agent's client holds, naming those holders (`force`) and keeping the message id (`retryOf`).
+// That is the rule `tmux send-keys` follows: the sender named the target, which is the intent the
+// ownership guard asks for. A terminal the user's window holds comes back "user-held" with no holder
+// and is never retried: that takes the user's Allow (`force: "user"`), not the sender's. A mailbox
+// delivery never touches a terminal, so it is never refused that way.
 func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
 	raw, err := c.Call("msg.send", params)
 	if err != nil {

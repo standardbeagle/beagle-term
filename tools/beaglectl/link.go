@@ -74,9 +74,11 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-// tellParent types line plus Enter into the parent. The daemon's ownership guard may refuse because
-// another client holds the parent; the child is linked on purpose, so it names that holder and retries
-// once. This is the only override path: nothing else in beaglectl forces past the guard unasked.
+// tellParent types line plus Enter into the parent. The daemon lets a proven report-to child type into
+// its parent even while the user's window holds it (the parent's token made the link). An agent's
+// client holding the parent may still refuse; the child is linked on purpose, so it names that holder
+// and retries once. This is the only override path: nothing else in beaglectl forces past the guard
+// unasked, and it never forces past the user's window (no holder id is ever given for one).
 func tellParent(c *Client, parent, line string) error {
 	_, err := sendInput(c, parent, line+"\r", "")
 	if err == nil {

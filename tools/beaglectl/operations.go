@@ -73,6 +73,9 @@ func cmdOp(args []string) {
 				fmt.Fprintf(os.Stderr, "beaglectl: %s\n", rpcErr.Message)
 				os.Exit(exitNotFound)
 			}
+			if heldByUser(err) {
+				fatal(userHeldText(err, force))
+			}
 			if holder := holderOf(err); holder != "" {
 				// The daemon refuses to let one client stop work another is attached to, unless the
 				// caller names that holder. Say who it is so the override is a decision, not a guess.
@@ -151,6 +154,40 @@ func hasFlag(args []string, flag string) bool {
 		}
 	}
 	return false
+}
+
+// heldByUser reports a refusal for something the user's WINDOW holds. The daemon names no holder
+// then (heldBy "user"): a window is overridden only by the user's own Allow in the window, which
+// `force user` asks for. Printing the window's id was a paste-ready way past the user.
+func heldByUser(err error) bool {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	var d struct {
+		HeldBy string `json:"heldBy"`
+	}
+	_ = json.Unmarshal(rpcErr.Data, &d)
+	return d.HeldBy == "user"
+}
+
+// userHeldText words a refusal for a user-held terminal: what happened, and that only the user can
+// allow it. Never a command to paste: --force user only ASKS, and the user answers in the window.
+func userHeldText(err error, force string) string {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Reason() {
+		case "user-declined":
+			return fmt.Sprintf("%v. The user said no in the window; do not ask again unless they tell you to.", err)
+		case "user-no-answer":
+			return fmt.Sprintf("%v. Nobody answered in the window; ask the user before trying again.", err)
+		}
+	}
+	if force != "" {
+		return err.Error()
+	}
+	return fmt.Sprintf("%v. The user's window holds this terminal. Ask the user first; if they agree, "+
+		"repeating it with force \"user\" shows them an Allow/Deny question in the window.", err)
 }
 
 // holderOf returns data.holderClientId from a refusal, or "".

@@ -1,4 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+const mockTryRequest = vi.hoisted(() => vi.fn());
+vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
+
 import { surfaces, parseSurface, MAX_SURFACES } from './surfaces.svelte';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -48,6 +52,77 @@ describe('surfaces', () => {
   it('is bounded', () => {
     for (let i = 0; i < MAX_SURFACES + 10; i++) surfaces.changed({ sessionId: 'sm1', surface: wire('s' + i) });
     expect(surfaces.all).toHaveLength(MAX_SURFACES);
+  });
+});
+
+describe('ended surfaces', () => {
+  beforeEach(() => {
+    surfaces.reset();
+    mockTryRequest.mockReset();
+  });
+
+  it('lists only what a gone terminal left, newest first', () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('live', { seq: 1 }) });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('old', { seq: 2, state: 'closed' }) });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('new', { seq: 3, state: 'closed', ownerProcessId: 'p2' }) });
+    expect(surfaces.ended.map((s) => s.id)).toEqual(['new', 'old']);
+  });
+
+  it('asks the daemon to close each one and forgets those it closed', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('a', { seq: 1, state: 'closed' }) });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('b', { seq: 2, state: 'closed' }) });
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+
+    expect(await surfaces.dismissAll(surfaces.ended)).toBeNull();
+
+    expect(mockTryRequest).toHaveBeenCalledTimes(2);
+    for (const [method, args] of mockTryRequest.mock.calls) {
+      expect(method).toBe('surface:dismiss');
+      expect(args).toMatchObject({ sessionManagerId: 'sm1', ownerProcessId: 'p1' });
+    }
+    expect(surfaces.ended).toEqual([]);
+  });
+
+  it('keeps what the daemon refused, and says why', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('a', { seq: 1, state: 'closed' }) });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('b', { seq: 2, state: 'closed' }) });
+    mockTryRequest.mockImplementation(async (_m: string, args: { id: string }) =>
+      args.id === 'a'
+        ? { ok: false, error: { message: 'Refused', payload: { code: 'not-yours' } } }
+        : { ok: true, value: {} });
+
+    expect(await surfaces.dismissAll(surfaces.ended)).toBe('Refused');
+    expect(surfaces.ended.map((s) => s.id)).toEqual(['a']);
+  });
+
+  it("shows the daemon's consent question on the held terminal, and answers it as the user", async () => {
+    // UserConsent posts this when another client asks to act on a terminal this window holds.
+    surfaces.changed({
+      sessionId: 'sm1',
+      surface: wire('beagle-consent-1', {
+        ownerProcessId: 'held', carrier: 'daemon', placement: 'panel',
+        emitter: { processId: 'held', name: 'BeagleTerm' },
+        title: 'Allow another client to kill this terminal?',
+        actions: [
+          { id: 'allow', label: 'Allow', style: 'danger', effect: { type: 'event' } },
+          { id: 'deny', label: 'Deny', style: 'primary', effect: { type: 'event' } }
+        ]
+      })
+    });
+    const [q] = surfaces.forProcess('held', 'panel');
+    expect(q.actions.map((a) => [a.id, a.effect.type])).toEqual([['allow', 'event'], ['deny', 'event']]);
+
+    mockTryRequest.mockResolvedValue({ ok: true, value: { delivered: true } });
+    expect(await surfaces.act(q, 'allow')).toBeNull();
+    expect(mockTryRequest).toHaveBeenCalledWith('surface:action',
+      { sessionManagerId: 'sm1', ownerProcessId: 'held', id: 'beagle-consent-1', actionId: 'allow' });
+  });
+
+  it('forgets one the daemon no longer has', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('a', { state: 'closed' }) });
+    mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'gone', payload: { code: 'no-surface' } } });
+    await surfaces.dismiss(surfaces.ended[0]);
+    expect(surfaces.ended).toEqual([]);
   });
 });
 

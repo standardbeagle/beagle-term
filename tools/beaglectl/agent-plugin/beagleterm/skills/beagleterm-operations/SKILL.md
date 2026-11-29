@@ -22,6 +22,11 @@ command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Eve
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
 
+`op cancel` refuses an operation whose terminal another client holds. When that is the user's
+window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
+shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
+client the error names its id, and `--force <clientId>` overrides it — tell the user first.
+
 ## Activity states
 
 BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`, `idle` or
