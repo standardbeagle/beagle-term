@@ -60,7 +60,8 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack) plus PowerShell objects as JSON.
+message_read, message_ack) plus PowerShell objects as JSON, and one `ui` tool for the window's
+editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More
 
@@ -69,6 +70,9 @@ Inside BeagleTerm, also:
 - `beaglectl open <url>` opens a page from any host (a remote localhost is forwarded) where the
   user's "Open web pages in" setting says: their system browser by default, or a BeagleTerm browser
   panel. `--system` / `--panel` pick one explicitly; `beaglectl browser …` drives a panel.
+- `beaglectl editor open <file> --line N` opens a file of this host in an editor in the window, from
+  any host; `editor read|write|save`, `viewer`, `panel` (git views), `chat`, `overlay` and `dock`
+  drive the rest of what the window shows beside you.
 - `tmux` in a BeagleTerm terminal is BeagleTerm: `TMUX` is set and new panes open as tiles, so
   agent teams spawn teammates into visible panes.
 - `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON.
@@ -78,5 +82,5 @@ Inside BeagleTerm, also:
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets and
-beagleterm-widgets.
+beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets,
+beagleterm-widgets and beagleterm-window.

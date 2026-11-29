@@ -28,8 +28,9 @@ Python's `webbrowser` and CLI login flows already land where the user's setting 
 
 ## Drive a browser panel
 
-Panels live in the running window, so these need the window open. Each verb acts on the newest
-panel unless you add `--panel <id>`.
+Panels live in the running window, so these need the window open. They go through this host's
+session server to the window, so they work from a WSL or SSH terminal too. Each verb acts on the
+newest panel unless you add `--panel <id>`.
 
     beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
     beaglectl browser list
@@ -51,5 +52,11 @@ selectors.
 
 ## As MCP tools
 
-The `beagleterm` MCP server exposes the panel verbs as `browser_*` tools (`browser_open`,
-`browser_snapshot`, `browser_click`, `browser_type`, `browser_console`, `browser_network` …).
+The `beagleterm` MCP server exposes the panel verbs through its one `ui` tool, domain `browser`:
+
+    ui {domain: "browser", cmd: "help"}                      # the verbs and their args
+    ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"}}
+    ui {domain: "browser", cmd: "snapshot"}
+    ui {domain: "browser", cmd: "click", args: {ref: "e7", panel: "<id>"}}
+
+`args` are the CLI flags without `--`; `panel` picks a panel (omit for the newest).

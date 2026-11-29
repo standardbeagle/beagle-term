@@ -118,7 +118,8 @@ func (s *mcpServer) handleLine(line []byte) {
 				"after_change=true, then terminal_read. If a call is refused because another client holds the " +
 				"terminal, tell the user before retrying with force. " +
 				"To coordinate with another agent: process_list, then message_send (mailbox by default; typed only for a " +
-				"program that reads just its screen), and message_read with wait_seconds to wait for an answer.",
+				"program that reads just its screen), and message_read with wait_seconds to wait for an answer. " +
+				"For the window's editors, viewers, panels, chats, dock and browser panels: ui {domain:\"help\"}.",
 		})
 	case "ping":
 		s.writeResult(req.ID, map[string]any{})
@@ -260,8 +261,8 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(terminalMCPTools(), guiMCPTools()...), browserMCPTools()...), messagingMCPTools()...),
-		surfaceMCPTools()...), desktopMCPTools()...)
+	return append(append(append(append(append(terminalMCPTools(), guiMCPTools()...), messagingMCPTools()...),
+		surfaceMCPTools()...), desktopMCPTools()...), uiMCPTool())
 }
 
 func terminalMCPTools() []mcpTool {

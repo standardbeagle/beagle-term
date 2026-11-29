@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,31 +38,6 @@ func TestBrowserVerbTable_IsConsistent(t *testing.T) {
 	}
 }
 
-func TestMCP_ListsBrowserToolsBesideTerminalTools(t *testing.T) {
-	names := map[string]bool{}
-	for _, tl := range mcpTools() {
-		if names[tl.Name] {
-			t.Fatalf("duplicate tool %s", tl.Name)
-		}
-		names[tl.Name] = true
-	}
-	for _, n := range []string{"terminal_list", "browser_open", "browser_snapshot", "browser_click", "browser_wait_for"} {
-		if !names[n] {
-			t.Errorf("tool %s missing", n)
-		}
-	}
-}
-
-func TestMCP_BrowserClickNeedsTarget(t *testing.T) {
-	sock := serveMany(t, func(map[string]any) []string { return nil })
-	got := runMCP(t, sock,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_click","arguments":{}}}`)
-	text, isErr := toolText(t, got["1"])
-	if !isErr || !strings.Contains(text, "ref or selector") {
-		t.Fatalf("want a clear refusal, got %q (isError=%v)", text, isErr)
-	}
-}
-
 func TestBrowserCall_SendsTheVerbOverTheControlSocket(t *testing.T) {
 	var seen map[string]any
 	sock := serveMany(t, func(req map[string]any) []string {
@@ -74,6 +50,8 @@ func TestBrowserCall_SendsTheVerbOverTheControlSocket(t *testing.T) {
 	})
 	t.Setenv("BEAGLE_CONTROL_SOCKET", sock)
 	t.Setenv("BEAGLE_CONTROL_KEY", "k")
+	// No daemon here: the verb falls back to the window's control socket.
+	t.Setenv("BEAGLE_DAEMON_SOCKET", filepath.Join(t.TempDir(), "no-daemon.sock"))
 
 	r, err := browserCall("wait_for", "p1", map[string]any{"selector": "#go", "timeoutMs": float64(3000)})
 	if err != nil {

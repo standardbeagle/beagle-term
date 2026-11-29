@@ -72,6 +72,18 @@ func main() {
 		cmdDesktop(args)
 	case "browser":
 		cmdBrowser(args)
+	case "editor":
+		cmdWindow(cmd, args)
+	case "viewer":
+		cmdWindow(cmd, args)
+	case "panel":
+		cmdWindow(cmd, args)
+	case "chat":
+		cmdWindow(cmd, args)
+	case "overlay":
+		cmdWindow(cmd, args)
+	case "dock":
+		cmdWindow(cmd, args)
 	case "mcp":
 		cmdMCP(args)
 	case "tmux":
@@ -121,7 +133,21 @@ Usage:
                                 browser. A localhost port of this host is forwarded first. Terminals get
                                 BROWSER=beaglectl on Linux hosts, so "beaglectl <url>" does the same.
   beaglectl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
-                                (beaglectl browser help lists the verbs; add --panel <id> to pick one)
+                                (beaglectl browser help lists the verbs; add --panel <id> to pick one). Goes
+                                through this host's daemon, so it works from WSL/SSH terminals too
+  beaglectl editor open|list|read|write|save|close [<path|id>] [--line N] [--column N] [--desktop D]
+                                Editors in the window, from any host: open a file of this host (relative
+                                paths are taken against your cwd), read or replace a buffer (write takes
+                                --text or stdin and leaves it unsaved), save, close (refused when unsaved)
+  beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, PDF, markdown …)
+  beaglectl panel kinds|open|list|read|refresh|close [<kind|id>] [--repo dir] [--process id]
+                                Widget panels (git status, log, branches …) bound to a repository
+  beaglectl chat open|list|close [<acp|copilot|claude|id>]   Agent chat overlays
+  beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
+  beaglectl dock list|show|hide             The dock drawer
+                                (these take --desktop <id|name>, --timeout <s> and --host; "<domain> help"
+                                lists the verbs. They go through this host's daemon to the window holding
+                                your terminal, so they work from WSL/SSH terminals too)
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
   beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)
