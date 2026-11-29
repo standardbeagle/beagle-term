@@ -19,6 +19,11 @@ export interface ConnectionProfile {
   color?: string;
   icon?: string;
   sortOrder: number;
+  /**
+   * The key this profile's connection is reported under, from the backend (`ProfileWire`). Absent
+   * for a profile with no session server (local, docker). Never derive it here.
+   */
+  connectionKey?: string;
 }
 
 export interface ConnectionHistoryEntry {

@@ -69,6 +69,54 @@ public class ProfileMessageHandlerTests : IDisposable
 
     // -- Profile CRUD ---------------------------------------------------------
 
+    /// <summary>
+    /// Every profile reply carries the key its connection is reported under, computed by the
+    /// connect's own factory — so the page never rebuilds it, and a user-less SSH profile is keyed
+    /// as the account the connect fills in instead of matching any user's connection to that host.
+    /// </summary>
+    [Fact]
+    public async Task ProfileReplies_CarryTheBackendsConnectionKey()
+    {
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "box", "transportKind": "ssh", "hostname": "box.lan", "port": 2222, "username": "beagle" } }
+        """);
+        var created = GetLastMessage().Payload.GetProperty("profile");
+        Assert.Equal("beagle@box.lan:2222", created.GetProperty("connectionKey").GetString());
+
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "nouser", "transportKind": "ssh", "hostname": "box.lan", "port": 22 } }
+        """);
+        Assert.Equal($"{Environment.UserName}@box.lan:22",
+            GetLastMessage().Payload.GetProperty("profile").GetProperty("connectionKey").GetString());
+
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "ubuntu", "transportKind": "wsl", "distro": "Ubuntu" } }
+        """);
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "wsl", "transportKind": "wsl" } }
+        """);
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "here", "transportKind": "local" } }
+        """);
+
+        await InvokeHandler("profile:list", "{}");
+        var list = GetLastMessage().Payload;
+        var keys = list.GetProperty("profiles").EnumerateArray().ToDictionary(
+            p => p.GetProperty("name").GetString()!,
+            p => p.TryGetProperty("connectionKey", out var k) ? k.GetString() : null);
+        Assert.Equal("beagle@box.lan:2222", keys["box"]);
+        Assert.Equal("Ubuntu", keys["ubuntu"]);
+        Assert.Equal("default", keys["wsl"]);
+        Assert.Null(keys["here"]); // no session server, no key
+        Assert.All(list.GetProperty("grouped").GetProperty("ssh").EnumerateArray(),
+            p => Assert.True(p.TryGetProperty("connectionKey", out _)));
+
+        var id = created.GetProperty("id").GetString();
+        await InvokeHandler("profile:get", $$"""{ "id": "{{id}}" }""");
+        Assert.Equal("beagle@box.lan:2222",
+            GetLastMessage().Payload.GetProperty("profile").GetProperty("connectionKey").GetString());
+    }
+
     [Fact]
     public async Task ProfileList_ReturnsEmptyInitially()
     {

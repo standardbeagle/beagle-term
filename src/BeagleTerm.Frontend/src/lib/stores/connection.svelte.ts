@@ -127,32 +127,6 @@ interface ConnectionStateChangedPayload {
   stageMessage?: string;
 }
 
-/**
- * Derive a connectionKey from a ConnectionProfile-shaped object, mirroring
- * the backend BuildKey rules (WorkspaceConnectionManager.BuildKey /
- * WslConnectionManager.BuildKey). Returns undefined for local/docker profiles,
- * or when the hostname/distro is missing. When the username is absent on an
- * SSH profile the caller should treat the result as a suffix match (see
- * `findConnectionStateForProfile`).
- */
-export function connectionKeyFromProfile(profile: {
-  transportKind: string;
-  hostname?: string;
-  port?: number;
-  username?: string;
-  distro?: string;
-}): string | undefined {
-  if (profile.transportKind === 'wsl') {
-    return profile.distro ?? 'default';
-  }
-  if (profile.transportKind === 'ssh' && profile.hostname) {
-    const user = profile.username ?? '';
-    const port = profile.port ?? 22;
-    return `${user}@${profile.hostname}:${port}`;
-  }
-  return undefined;
-}
-
 export { connectionKeyFromUri };
 
 /**
@@ -244,35 +218,18 @@ function createConnectionStore() {
   }
 
   /**
-   * Look up the connection state for a profile. Uses exact-match when a
-   * username is known; falls back to a suffix match on `@host:port` when the
-   * profile's username is absent (the backend fills it from Environment.UserName
-   * so the frontend can't predict it offline).
-   * Returns the matched connectionKey along with the state so callers can
-   * wire a cancel button to it.
+   * Look up the connection state for a profile, by the `connectionKey` the backend sent with it
+   * (`ProfileWire`: the connect's own factory). Nothing is derived here: a page-side copy could not
+   * know the account a user-less SSH profile connects as, so it matched any user's connection to the
+   * same host. Returns the key with the state so callers can wire a cancel button to it.
    */
   function findConnectionStateForProfile(profile: {
-    transportKind: string;
-    hostname?: string;
-    port?: number;
-    username?: string;
-    distro?: string;
+    connectionKey?: string;
   }): { connectionKey: string; state: ConnectionState } | undefined {
-    const derived = connectionKeyFromProfile(profile);
-    if (!derived) return undefined;
-
-    const exact = connectionStates.get(derived);
-    if (exact) return { connectionKey: derived, state: exact };
-
-    // SSH profile with unknown username → suffix match.
-    if (profile.transportKind === 'ssh' && !profile.username && derived.startsWith('@')) {
-      for (const [key, state] of connectionStates) {
-        if (key.endsWith(derived)) {
-          return { connectionKey: key, state };
-        }
-      }
-    }
-    return undefined;
+    const key = profile.connectionKey;
+    if (!key) return undefined;
+    const state = connectionStates.get(key);
+    return state ? { connectionKey: key, state } : undefined;
   }
 
   /**
