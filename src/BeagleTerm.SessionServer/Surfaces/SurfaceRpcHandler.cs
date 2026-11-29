@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 
@@ -80,6 +81,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         Consent.ForgetProcess(processId);
         Store.OwnerGone(processId);
     }
+
+    /// <summary>Clients subscribed to surface changes now (tests).</summary>
+    internal int SubscriberCountForTest => _subscribers.Count;
+
+    /// <summary>A string's size in UTF-8 bytes — what every surface limit is stated in.</summary>
+    private static int Utf8(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);
 
     internal void CleanupClient(string clientId)
     {
@@ -361,9 +368,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             parsed = list!;
         }
 
+        // Bytes, as the limits it is held to are named (MaxPayloadBytes, MaxTotalBytes): counted in
+        // chars, a payload of CJK or emoji text held up to three times what the store budgets.
         var raw = d.GetRawText();
-        var bytes = raw.Length + (title?.Length ?? 0) + parsed.Sum(a => a.Label.Length + (a.Effect.Target?.Length ?? 0)
-            + (a.Effect.Command?.Length ?? 0) + 32);
+        var bytes = Utf8(raw) + Utf8(title) + parsed.Sum(a => Utf8(a.Label) + Utf8(a.Effect.Target)
+            + Utf8(a.Effect.Command) + 32);
         var record = new SurfaceRecord(id!, owner.Id, new SurfaceEmitter(owner.Id, owner.Name, owner.PaneId), carrier,
             kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes);
         return (record, null);
@@ -430,7 +439,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // The GUI declares itself a window here as well as on desktop.subscribe: both are its first word
         // on a host, and only a window may answer for the user (surface.action, by:"user", consent).
         if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
-        if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True }) _subscribers[client.Id] = client;
+        if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
+        {
+            _subscribers[client.Id] = client;
+            if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
+        }
         await client.ReplyAsync(request, new
         {
             surfaces = Store.List().Select(Wire).ToArray(),
@@ -487,7 +500,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var values = request.GetParam("values");
-        if (values is { } v && v.GetRawText().Length > SurfaceStore.MaxValuesBytes)
+        if (values is { } v && Utf8(v.GetRawText()) > SurfaceStore.MaxValuesBytes)
         {
             await RefuseAsync(client, request, new("Values are too large",
                 new { reason = "too-large", maxBytes = SurfaceStore.MaxValuesBytes }), ct);

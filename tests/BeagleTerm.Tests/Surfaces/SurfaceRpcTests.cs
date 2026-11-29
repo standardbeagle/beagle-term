@@ -331,6 +331,26 @@ public class SurfaceRpcTests
         Assert.Equal("bad-actions", Reason(reply));
     }
 
+    /// <summary>
+    /// The cap is in bytes and was counted in chars: raw UTF-8 text (what Go's encoder sends) of
+    /// three-byte characters was stored at up to three times the budget.
+    /// </summary>
+    [Fact]
+    public async Task Post_UnderTheCapInChars_ButOverItInBytes_IsRefused()
+    {
+        var rig = NewRig();
+        var md = new string('\u20ac', SurfaceStore.MaxPayloadBytes / 3 + 100);
+        var token = ProcessTokens.Issue(rig.Agent.Model.Id);
+        var line = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"surface.post\",\"params\":{\"as\":\"p-agent\",\"id\":\"wide\","
+            + "\"kind\":\"markdown\",\"data\":{\"markdown\":\"" + md + "\"},\"" + ProcessTokens.Param + "\":\"" + token + "\"}}";
+        var request = JsonRpcProtocol.TryParseRequest(line)!;
+        rig.Cli.Sink.SetLength(0);
+        await rig.Handler.HandleAsync("surface.post", rig.Cli.Client, request, CancellationToken.None).WaitAsync(Bound);
+        var reply = JsonDocument.Parse(Encoding.UTF8.GetString(rig.Cli.Sink.ToArray()).Split('\n')[0]).RootElement;
+
+        Assert.Equal("too-large", Reason(reply));
+    }
+
     [Fact]
     public async Task Post_OverThePayloadCap_IsRefusedBeforeItIsStored()
     {

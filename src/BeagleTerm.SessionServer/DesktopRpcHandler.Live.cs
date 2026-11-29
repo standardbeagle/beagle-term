@@ -33,6 +33,7 @@ internal sealed partial class DesktopRpcHandler
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Too many desktop subscribers", ct);
             return;
         }
+        if (LateRegistration.UndoIfClientGone(client, () => CleanupClient(client.Id))) return;
         if (!request.IsNotification)
             await client.WriteResponseAsync(request.Id, new { daemonInstanceId = SessionServer.InstanceId, rev = _feed.Rev }, ct);
     }

@@ -163,6 +163,84 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         Assert.DoesNotContain(Canary, _window.Text() + _otherWindow.Text() + _caller.Text());
     }
 
+    /// <summary>
+    /// The vault stored item by item, so a refusal on a later item (a delivery the parse does not
+    /// check) left the earlier ones stored — and a rotated one rotated — behind an error.
+    /// </summary>
+    [Fact]
+    public async Task WithAVault_ARefusalPartway_StoresNothing_AndRotatesNothing()
+    {
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(vault, cache);
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("KEPT", Canary) } }).WaitAsync(Bound);
+
+        await Send(handler, _caller, "secret.store", new
+        {
+            replace = true,
+            secrets = new object[]
+            {
+                Item("KEPT", Canary + "-rotated"),
+                Item("NEW_ONE", Canary),
+                new { name = "LATER", value = Canary, delivery = "bogus" },
+            },
+        }).WaitAsync(Bound);
+
+        Assert.True(Last(_caller).TryGetProperty("error", out _));
+        Assert.Equal(["KEPT"], vault.List().Select(m => m.Name));
+        Assert.Null(vault.List()[0].RotatedAt);
+        // On disk too: a fresh open reads what the failed store did not write.
+        var reopened = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()).List();
+        Assert.Equal(["KEPT"], reopened.Select(m => m.Name));
+        Assert.Equal(Canary.Length, reopened[0].ValueLength);
+    }
+
+    [SkippableFact]
+    public void Vault_AWriteThatFails_LeavesMemoryAsItWas()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "read-only directory via unix mode");
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        vault.Put("KEPT", Canary);
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Skip.If(CanWrite(_dir), "running with privileges that ignore directory modes");
+            Assert.ThrowsAny<Exception>(() => vault.PutAll([new SecretVault.PutItem("KEPT", Canary + "x"),
+                new SecretVault.PutItem("NEW_ONE", Canary)]));
+            Assert.Equal(["KEPT"], vault.List().Select(m => m.Name));
+            Assert.Null(vault.List()[0].RotatedAt);
+        }
+        finally { File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    private static bool CanWrite(string dir)
+    {
+        try { File.WriteAllText(Path.Combine(dir, "probe"), ""); File.Delete(Path.Combine(dir, "probe")); return true; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (IOException) { return false; }
+    }
+
+    /// <summary>
+    /// The window that took a request went away: nobody can answer now, and the caller waited out
+    /// the full answer timeout (minutes). It hears at once, told to check rather than "nothing stored".
+    /// </summary>
+    [Fact]
+    public async Task WithoutAVault_TheTakerGoingAway_AnswersTheCallerAtOnce()
+    {
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: Clients());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+        await Send(handler, _window, "secret.takeStore", new { storeId = id });
+
+        handler.CleanupClient(_otherWindow.Client.Id); // a window that took nothing changes nothing
+        Assert.False(store.IsCompleted);
+        handler.CleanupClient(_window.Client.Id);
+
+        await store.WaitAsync(Bound);
+        Assert.Equal("window-gone", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(0, handler.PendingStoreCount);
+    }
+
     [Fact]
     public async Task WithoutAVault_NoWindow_IsAnError_NotAWait()
     {

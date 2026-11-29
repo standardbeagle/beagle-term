@@ -148,39 +148,26 @@ public sealed class ControlSocket : IAsyncDisposable
         await Task.CompletedTask;
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
+    private Task AcceptLoopAsync(CancellationToken cancellationToken) =>
+        SocketAcceptLoop.RunAsync(ct => _listener!.AcceptAsync(ct), async clientSocket =>
         {
-            try
+            var client = new TerminalSocketClient(clientSocket);
+            if (_clients.TryAdd(client.ConnectionId, client))
             {
-                var clientSocket = await _listener!.AcceptAsync(cancellationToken);
-                var client = new TerminalSocketClient(clientSocket);
-
-                if (_clients.TryAdd(client.ConnectionId, client))
+                _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
                 {
-                    _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
+                    if (t.IsFaulted)
                     {
-                        if (t.IsFaulted)
-                        {
-                            System.Diagnostics.Debug.WriteLine(
-                                $"Control socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
-                        }
-                    }, TaskScheduler.Default);
-                }
-                else
-                {
-                    await client.DisposeAsync();
-                }
+                        System.Diagnostics.Debug.WriteLine(
+                            $"Control socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
+                    }
+                }, TaskScheduler.Default);
             }
-            catch (OperationCanceledException) { break; }
-            catch (ObjectDisposedException) { break; }
-            catch (Exception ex)
+            else
             {
-                System.Diagnostics.Debug.WriteLine($"Control socket accept error: {ex.Message}");
+                await client.DisposeAsync();
             }
-        }
-    }
+        }, "control socket", cancellationToken);
 
     private async Task HandleClientAsync(TerminalSocketClient client, CancellationToken cancellationToken)
     {

@@ -104,47 +104,27 @@ public sealed class TerminalSocket : IAsyncDisposable
         }
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
+    private Task AcceptLoopAsync(CancellationToken cancellationToken) =>
+        SocketAcceptLoop.RunAsync(ct => _listener!.AcceptAsync(ct), async clientSocket =>
         {
-            try
+            var client = new TerminalSocketClient(clientSocket);
+            if (_clients.TryAdd(client.ConnectionId, client))
             {
-                var clientSocket = await _listener!.AcceptAsync(cancellationToken);
-                var client = new TerminalSocketClient(clientSocket);
-
-                if (_clients.TryAdd(client.ConnectionId, client))
+                // Fire-and-forget client handler (matching PtySession.ReadOutputAsync pattern)
+                _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
                 {
-                    // Fire-and-forget client handler (matching PtySession.ReadOutputAsync pattern)
-                    _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
+                    if (t.IsFaulted)
                     {
-                        if (t.IsFaulted)
-                        {
-                            System.Diagnostics.Debug.WriteLine(
-                                $"Terminal socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
-                        }
-                    }, TaskScheduler.Default);
-                }
-                else
-                {
-                    await client.DisposeAsync();
-                }
+                        System.Diagnostics.Debug.WriteLine(
+                            $"Terminal socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
+                    }
+                }, TaskScheduler.Default);
             }
-            catch (OperationCanceledException)
+            else
             {
-                break;
+                await client.DisposeAsync();
             }
-            catch (ObjectDisposedException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine(
-                    $"Terminal socket accept error for session {_sessionId}: {ex.Message}");
-            }
-        }
-    }
+        }, $"terminal socket for session {_sessionId}", cancellationToken);
 
     private async Task HandleClientAsync(TerminalSocketClient client, CancellationToken cancellationToken)
     {

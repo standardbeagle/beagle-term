@@ -582,14 +582,12 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
-    [SkippableFact]
-    public async Task ResolveFile_RejectsCaseFoldedGitMetadataOnCaseInsensitiveHosts()
+    [Fact]
+    public async Task ResolveFile_RejectsCaseFoldedGitMetadata_OnEveryHost()
     {
-        // `.GIT` names the same metadata directory on a case-folding host (Windows) but is an
-        // ordinary directory name on a case-sensitive one, where git itself does not treat it as
-        // metadata. Compare names the way the host's filesystem does.
-        Skip.IfNot(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(),
-            "Case-folded metadata names only resolve to the git dir on case-insensitive hosts");
+        // `.GIT` names the metadata directory on a case-folding host — Windows, and macOS by
+        // default, where the OS-based comparison took the case-sensitive branch and let
+        // `.GIT/config` through. Git refuses `.git` in any case on every platform; so does this.
         var root = Directory.CreateTempSubdirectory("git-resolve-gitdir-case-").FullName;
         var gitDir = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
         var config = Path.Combine(gitDir, "config");
@@ -615,6 +613,60 @@ public sealed class GitRpcHandlerTests
             Assert.Equal("original-config", await File.ReadAllTextAsync(config));
         }
         finally { DeleteTree(root); }
+    }
+
+    /// <summary>
+    /// A FIFO in the worktree blocked the open itself — synchronously, before any await — until a
+    /// writer appeared, holding the request's chain and a thread-pool thread for good.
+    /// </summary>
+    [SkippableFact]
+    public async Task Conflict_OnAFifo_IsRefusedPromptly_NotHungInOpen()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "No FIFOs in a Windows directory tree");
+        var root = Directory.CreateTempSubdirectory("git-conflict-fifo-").FullName;
+        var fifo = Path.Combine(root, "pipe.txt");
+        try
+        {
+            using (var mk = System.Diagnostics.Process.Start("mkfifo", fifo))
+                Assert.True(mk.WaitForExit(10_000));
+            Assert.True(File.Exists(fifo));
+
+            var read = Task.Run(() => GitRpcHandler.ReadContainedFile(root, "pipe.txt", CancellationToken.None));
+            var finished = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(10)));
+            if (finished != read)
+            {
+                // Release the blocked open so the test host is not left with a stuck thread.
+                using var w = new FileStream(fifo, FileMode.Open, FileAccess.Write);
+                Assert.Fail("the open blocked on the FIFO");
+            }
+            await Assert.ThrowsAsync<GitRpcHandler.GitRequestValidationException>(() => read);
+
+            var write = Task.Run(() => GitRpcHandler.WriteContainedFile("pipe.txt", root, "x", CancellationToken.None));
+            finished = await Task.WhenAny(write, Task.Delay(TimeSpan.FromSeconds(10)));
+            if (finished != write)
+            {
+                using var r = new FileStream(fifo, FileMode.Open, FileAccess.Read);
+                Assert.Fail("the write open blocked on the FIFO");
+            }
+            Assert.False((await write).Success);
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Fact]
+    public async Task MalformedParameters_AreRefused_WithoutTheSerializersInternals()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult(("", "", 0))));
+
+        var response = await DispatchRawAsync(handler, GitCapabilityMethods.ResolveFile,
+            "{\"cwd\":{\"nested\":1},\"path\":[1,2]}", CancellationToken.None);
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        var message = error.GetProperty("message").GetString()!;
+        Assert.DoesNotContain("System.", message);
+        Assert.DoesNotContain("$.", message);
+        Assert.DoesNotContain("Path:", message);
     }
 
     [Fact]

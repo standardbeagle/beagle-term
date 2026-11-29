@@ -359,6 +359,42 @@ public class ActivityPublisherTests
         Assert.Equal(ActivityClassifier.Unknown, proc.CurrentActivity(at + TimeSpan.FromSeconds(2))!.State);
     }
 
+    /// <summary>
+    /// The process-table snapshot (the one costly step, seconds on a loaded host) ran under
+    /// <c>_activityLock</c> — which the emulator's OSC callback takes while the pump's lock is held,
+    /// so every PTY read under this process stalled behind a scan. The scan runs outside it now.
+    /// </summary>
+    [Fact]
+    public async Task TheProcessTableScan_DoesNotHoldTheActivityLock()
+    {
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        proc.ProcessTable = () =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return [];
+        };
+        pty.Feed("PS> ");
+        var at = await WaitForOutputAsync(proc);
+
+        var poll = Task.Run(() => proc.CurrentActivity(at + TimeSpan.FromSeconds(1)));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the scan never started");
+            // Anything else that takes the activity lock — here a hook's report — must not wait on it.
+            var report = Task.Run(() => proc.ReportActivity("working", null, at));
+            var finished = await Task.WhenAny(report, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(report, finished);
+        }
+        finally
+        {
+            release.Set();
+            await poll.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
     [Fact]
     public async Task ABareAgent_UnderAShellPane_IsFollowedLikeASpawnedOne()
     {

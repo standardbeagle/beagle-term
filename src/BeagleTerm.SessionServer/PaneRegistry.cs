@@ -35,6 +35,8 @@ internal sealed class PaneRegistry
     private readonly ConcurrentDictionary<int, int> _openers = new();
     private readonly ConcurrentDictionary<int, string> _activePane = new();
     private readonly ConcurrentDictionary<int, int> _current = new();
+    // Orders a window becoming empty (and its metadata being dropped) against a pane joining it.
+    private readonly object _windowLock = new();
 
     internal const int MaxWindowNameChars = 64;
 
@@ -46,8 +48,11 @@ internal sealed class PaneRegistry
 
     public void Bind(string processId, int number, int window, string? title = null, string? cwd = null)
     {
-        _byProcess[processId] = new Pane(number, window, title, cwd);
-        _byNumber[number] = processId;
+        lock (_windowLock)
+        {
+            _byProcess[processId] = new Pane(number, window, title, cwd);
+            _byNumber[number] = processId;
+        }
     }
 
     /// <summary>Points an existing pane at a new process (respawn-pane). The old process keeps no pane.</summary>
@@ -75,10 +80,15 @@ internal sealed class PaneRegistry
     /// <summary>Moves a pane to another window (break-pane, join-pane). False for a process with no pane.</summary>
     public bool Move(string processId, int window)
     {
-        if (!_byProcess.TryGetValue(processId, out var pane)) return false;
-        _byProcess[processId] = pane with { Window = window };
-        foreach (var kv in _activePane)
-            if (kv.Value == processId && kv.Key != window) _activePane.TryRemove(kv);
+        Pane pane;
+        lock (_windowLock)
+        {
+            if (!_byProcess.TryGetValue(processId, out pane!)) return false;
+            _byProcess[processId] = pane with { Window = window };
+            foreach (var kv in _activePane)
+                if (kv.Value == processId && kv.Key != window) _activePane.TryRemove(kv);
+        }
+        if (pane.Window != window) PruneIfEmpty(pane.Window);
         return true;
     }
 
@@ -206,7 +216,41 @@ internal sealed class PaneRegistry
     /// <summary>Forgets a process that exited. A pane already re-pointed at another process is left alone.</summary>
     public void Forget(string processId)
     {
-        if (_byProcess.TryRemove(processId, out var pane))
-            _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
+        if (!_byProcess.TryRemove(processId, out var pane)) return;
+        _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
+        PruneIfEmpty(pane.Window);
+    }
+
+    /// <summary>Window metadata entries held (names, desktops, openers, active panes, currents). Test seam.</summary>
+    internal int WindowMetadataCount =>
+        _windowNames.Count + _windowDesktops.Count + _openers.Count + _activePane.Count + _current.Count;
+
+    /// <summary>
+    /// Drops what an EMPTY window kept — its name, desktop, active pane, and the session currents
+    /// that pointed at it. Window numbers are never reused, so nothing else ever removed these and
+    /// every window a daemon made stayed in five maps for its lifetime. The opener link (and the
+    /// session's current, keyed by its root) survives while a live window was opened from this one:
+    /// it is how that window finds its session (<see cref="RootWindow"/>). Dropping the link walks
+    /// up, since the opener may now be prunable too.
+    /// </summary>
+    private void PruneIfEmpty(int window)
+    {
+        lock (_windowLock)
+        {
+            var w = window;
+            for (var hops = 0; hops < 64; hops++)
+            {
+                if (_byProcess.Values.Any(p => p.Window == w)) return;
+                _windowNames.TryRemove(w, out _);
+                _windowDesktops.TryRemove(w, out _);
+                _activePane.TryRemove(w, out _);
+                foreach (var kv in _current)
+                    if (kv.Value == w) _current.TryRemove(kv);
+                if (_openers.Values.Contains(w)) return; // still a link in a live window's chain
+                _current.TryRemove(w, out _);
+                if (!_openers.TryRemove(w, out var opener)) return;
+                w = opener;
+            }
+        }
     }
 }

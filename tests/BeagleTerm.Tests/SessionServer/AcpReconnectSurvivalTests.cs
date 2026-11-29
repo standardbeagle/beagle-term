@@ -278,7 +278,9 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Assert.True(handler.IsAnnouncedForTest("failed-response"));
             var stored = await store.LoadAsync("acp", "failed-response");
             Assert.NotNull(stored);
-            var methods = stored.Lines.Select(line => JsonDocument.Parse(line).RootElement.GetProperty("method").GetString()).ToList();
+            // The recovered conversation stays on disk; the new session's lines follow it.
+            Assert.Equal("old-daemon-transcript", stored.Lines[0]);
+            var methods = stored.Lines.Skip(1).Select(line => JsonDocument.Parse(line).RootElement.GetProperty("method").GetString()).ToList();
             Assert.Equal("acp.created", methods[0]);
             Assert.Contains("acp.configOptions", methods);
 

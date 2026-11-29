@@ -21,6 +21,14 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     internal const long MaxFileBytes = 50L * 1024 * 1024; // 50 MB
 
     /// <summary>
+    /// Whether base64 text can decode to at most <paramref name="maxBytes"/>, judged from its
+    /// length alone — BEFORE the decode allocates the bytes (security requirement 2). The exact
+    /// size is still checked after decoding; this bounds what a decode can cost.
+    /// </summary>
+    internal static bool Base64FitsCap(string base64, long maxBytes) =>
+        base64.Length <= 4 * ((maxBytes + 2) / 3);
+
+    /// <summary>
     /// How much <c>file.read</c> takes from a file that reports no length. Linux pseudo-files
     /// (<c>/proc</c>, <c>/sys</c>) are small and report 0; a device like <c>/dev/zero</c> never
     /// ends, so this must stay modest. Past it the read is reported <c>truncated</c>.
@@ -340,7 +348,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         // Every supported text encoding spends at least one byte per UTF-16 char, so this bounds
         // the result before anything is allocated; the exact size is checked after encoding.
-        if (encoding == "base64" ? content.Length > 4 * ((MaxFileBytes + 2) / 3)
+        if (encoding == "base64" ? !Base64FitsCap(content, MaxFileBytes)
             : content.Length > MaxFileBytes)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,

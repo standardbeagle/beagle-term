@@ -987,6 +987,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             chunks = transcript.Lines,
             // How many leading chunks came from the archive (0 unless includeArchive).
             archivedChunks = transcript.ArchivedLineCount,
+            // The archive's oldest chunks were left out: it is larger than one read returns.
+            archiveTruncated = transcript.ArchiveTruncated,
         }, cancellationToken);
     }
 

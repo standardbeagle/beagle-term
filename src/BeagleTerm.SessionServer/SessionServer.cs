@@ -1178,6 +1178,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
+        RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
         // client, and while it is, the state says Running — which process.attach cannot come

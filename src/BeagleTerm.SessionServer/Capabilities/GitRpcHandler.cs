@@ -651,12 +651,36 @@ internal sealed class GitRpcHandler : CapabilityHandler
         try { value = p?.Deserialize<T>(JsonOptions); }
         catch (JsonException ex)
         {
-            throw new GitRequestValidationException(ex.Message, ex);
+            // The serializer's message names CLR types and converter internals — not an answer
+            // (security requirement 3). Say which of the CALLER's fields was wrong, in the
+            // caller's own words; the cause stays on the exception for the log.
+            throw new GitRequestValidationException(DescribeJsonFault(ex), ex);
         }
         if (value is null)
             throw new GitRequestValidationException("Missing Git request parameters");
         Validate(value);
         return value;
+    }
+
+    /// <summary>
+    /// A client-safe description of a deserialization fault: the missing required members (names
+    /// the request itself uses), else the JSON path of the bad value, else nothing specific.
+    /// </summary>
+    internal static string DescribeJsonFault(JsonException ex)
+    {
+        const string marker = "missing required properties including:";
+        var message = ex.Message;
+        var at = message.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at >= 0)
+        {
+            var names = System.Text.RegularExpressions.Regex.Matches(message[(at + marker.Length)..], "'([A-Za-z0-9_]{1,64})'")
+                .Select(m => m.Groups[1].Value).Distinct().Take(8).ToArray();
+            if (names.Length > 0) return $"Missing required parameter(s): {string.Join(", ", names)}";
+        }
+        if (ex.Path is { Length: > 2 } path && path.StartsWith("$.", StringComparison.Ordinal)
+            && path.Length <= 130 && path.Skip(2).All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '[' or ']'))
+            return $"Invalid value for parameter '{path[2..]}'";
+        return "Invalid Git request parameters";
     }
 
     private static void Validate(object value)
@@ -861,10 +885,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             // Resolve-file edits an existing conflicted worktree file. Open-only is deliberate:
             // creation before handle verification could leave an empty file outside the authority
             // if a parent directory were replaced with a link between validation and open.
-            using var handle = File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write,
-                FileShare.None, FileOptions.Asynchronous);
+            using var handle = OpenRegularFile(fullPath, FileAccess.Write);
             EnsureHandleRemainsContained(cwd, handle);
-            await using var stream = new FileStream(handle, FileAccess.Write, 4096, isAsync: true);
+            await using var stream = new FileStream(handle, FileAccess.Write, 4096);
             stream.SetLength(0);
             await stream.WriteAsync(Encoding.UTF8.GetBytes(content), ct).ConfigureAwait(false);
             await stream.FlushAsync(ct).ConfigureAwait(false);
@@ -909,9 +932,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// <c>.git/rebase-merge/git-rebase-todo</c> through it on purpose, from its own fixed path
     /// rather than from a request. The check therefore applies only at the request boundary.
     /// <para>
-    /// Any <c>.git</c> segment is metadata; names are compared the way the host's filesystem
-    /// compares them, so <c>.GIT</c> is caught on Windows and left as an ordinary directory name
-    /// on a case-sensitive host, where git does not treat it as metadata either. The git dir is
+    /// Any <c>.git</c> segment, in any letter case, is metadata — git's own rule for paths. The git dir is
     /// then resolved from the worktree (<c>.git</c> directory, or the <c>gitdir:</c> pointer of a
     /// linked worktree / submodule) so a path that reaches it without a <c>.git</c> segment is
     /// refused too; this is the filesystem equivalent of <c>git rev-parse --git-dir</c>, without
@@ -922,7 +943,12 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         const string refusal = "Write path must not be inside the Git metadata directory";
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        // Case-insensitively on EVERY host. "The way the host's filesystem compares" was decided
+        // by OS, and macOS (case-insensitive APFS/HFS+ by default) took the case-sensitive branch,
+        // so `.GIT/config` reached the real git dir there. Git itself refuses `.git` in any case
+        // in a path on every platform (verify_dotfile), so this is git's rule, not a new one; on
+        // a case-sensitive host it costs only writes into a directory literally named `.GIT`.
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
         var fullPath = Path.GetFullPath(Path.Combine(root, path));
 
         var relative = Path.GetRelativePath(root, fullPath);
@@ -967,14 +993,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException(refusal);
     }
 
-    private static async Task<string?> ReadContainedFile(string cwd, string path, CancellationToken ct)
+    internal static async Task<string?> ReadContainedFile(string cwd, string path, CancellationToken ct)
     {
         var fullPath = ResolveContainedChild(cwd, path);
         if (!File.Exists(fullPath)) return null;
-        using var handle = File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read,
-            FileShare.Read, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var handle = OpenRegularFile(fullPath, FileAccess.Read);
         EnsureHandleRemainsContained(cwd, handle);
-        await using var stream = new FileStream(handle, FileAccess.Read, 4096, isAsync: true);
+        await using var stream = new FileStream(handle, FileAccess.Read, 4096);
         // Security requirement 2: validate bounds before allocating. The conflict view is the
         // only Git path that reads a whole host file, and without this cap it was the cheap way
         // around FileRpcHandler.MaxFileBytes. The length is taken from the OPENED handle, after
@@ -986,6 +1011,51 @@ internal sealed class GitRpcHandler : CapabilityHandler
             bufferSize: 4096, leaveOpen: false);
         return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Opens an EXISTING regular file. A FIFO in the worktree (any user can <c>mkfifo</c> one, and
+    /// a repository can be cloned with one checked out by a hook) made the open itself block until
+    /// a writer — or reader — appeared: <c>open(2)</c> waits, synchronously, before any await, so
+    /// the request's chain and a thread-pool thread stayed stuck for good. On Unix the open is
+    /// non-blocking and an unseekable result (FIFO, socket) is refused; a regular file ignores
+    /// <c>O_NONBLOCK</c>. Windows has no such files in a directory tree.
+    /// </summary>
+    internal static SafeFileHandle OpenRegularFile(string fullPath, FileAccess access)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return access == FileAccess.Read
+                ? File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan)
+                : File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write, FileShare.None,
+                    FileOptions.Asynchronous);
+        }
+
+        var mac = OperatingSystem.IsMacOS();
+        int nonBlock = mac ? 0x4 : 0x800, cloExec = mac ? 0x1000000 : 0x80000, noCtty = mac ? 0x20000 : 0x100;
+        var flags = (access == FileAccess.Read ? 0 : 1) | nonBlock | cloExec | noCtty;
+        var fd = open(fullPath, flags);
+        if (fd < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            // ENXIO: a write-only open of a FIFO nobody reads. Not a regular file either.
+            if (errno == 6) throw new GitRequestValidationException("Path is not a regular file");
+            throw new IOException($"open failed (errno {errno})");
+        }
+        var handle = new SafeFileHandle(fd, ownsHandle: true);
+        if (lseek(fd, 0, 1 /* SEEK_CUR */) < 0)
+        {
+            handle.Dispose();
+            throw new GitRequestValidationException("Path is not a regular file");
+        }
+        return handle;
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern long lseek(int fd, long offset, int whence);
 
     private static void EnsureHandleRemainsContained(string cwd, SafeFileHandle handle)
     {

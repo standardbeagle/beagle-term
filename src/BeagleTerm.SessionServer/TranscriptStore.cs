@@ -32,11 +32,16 @@ internal sealed record TranscriptHeader
 /// How many of <paramref name="Lines"/> came from the transcript's archive (its older part, moved
 /// aside when the live file reached the cap). Zero unless the read asked for the archive.
 /// </param>
+/// <param name="ArchiveTruncated">
+/// The archive held more than one read returns (<see cref="TranscriptStore.MaxArchiveReadBytes"/>),
+/// so its OLDEST lines were left out; they are still on disk. False unless the read asked for it.
+/// </param>
 internal sealed record RecoveredTranscript(
     TranscriptHeader Header,
     IReadOnlyList<string> Lines,
     DateTime LastWriteUtc,
-    int ArchivedLineCount = 0);
+    int ArchivedLineCount = 0,
+    bool ArchiveTruncated = false);
 
 /// <summary>
 /// Durable, bounded, line-oriented storage for what the daemon would otherwise hold only in
@@ -94,6 +99,15 @@ internal sealed class TranscriptStore : IAsyncDisposable
     internal static readonly long MaxFileBytes = ParseEnvLong("BEAGLE_TRANSCRIPT_FILE_BYTES", 8L * 1024 * 1024);
     /// <summary>A single line larger than this is refused: a framing bound, not a storage one.</summary>
     internal const int MaxLineBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// The most archive text (UTF-16 chars, the unit it is held in) one archive-inclusive read
+    /// returns: its NEWEST lines that fit. An archive is never trimmed, so a long-lived pipe's grows
+    /// without end and a read of all of it was an unbounded allocation any client could ask for
+    /// (security requirement 2). The rest stays on disk; the read says it was cut
+    /// (<see cref="RecoveredTranscript.ArchiveTruncated"/>). Well under the frame cap.
+    /// </summary>
+    internal const long MaxArchiveReadBytes = 32L * 1024 * 1024;
     /// <summary>The archive beside a live transcript: <c>&lt;hash&gt;.archive</c> (deliberately not <c>*.jsonl</c>).</summary>
     internal const string ArchiveExtension = ".archive";
     /// <summary>How long after a failed archive move before the next one is attempted for that file.</summary>
@@ -124,6 +138,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private readonly string _root;
     private readonly long _maxFileBytes;
     private readonly Func<string, Stream> _openRead;
+    private readonly long _maxArchiveReadBytes;
     private readonly int _maxTrackedSizes;
     private readonly Channel<Op> _queue;
     private readonly Task _writer;
@@ -156,7 +171,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
     private sealed record AppendOp(string Path, byte[] Bytes) : Op;
-    private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0) : Op;
+    private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0,
+        bool Continue = false) : Op;
     private sealed record DeleteOp(string Path) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
     private sealed record FlushOp(TaskCompletionSource Done) : Op;
@@ -174,9 +190,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     public TranscriptStore(string root, long? maxFileBytes = null, int queueCapacity = QueueCapacity,
         Func<string, Stream>? openRead = null, int maxTrackedSizes = MaxTrackedSizes,
-        long? maxQueuedAppendBytes = null, long? maxQueuedControlBytes = null)
+        long? maxQueuedAppendBytes = null, long? maxQueuedControlBytes = null, long? maxArchiveReadBytes = null)
     {
         _root = root;
+        _maxArchiveReadBytes = Math.Max(1, maxArchiveReadBytes ?? MaxArchiveReadBytes);
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
         _maxQueuedAppendBytes = maxQueuedAppendBytes ?? MaxQueuedAppendBytes;
         _maxQueuedControlBytes = maxQueuedControlBytes ?? MaxQueuedControlBytes;
@@ -226,9 +243,23 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// be written. Nothing deletes a transcript by size — a rewrite that keeps only a recent window
     /// must hand the rest to the archive.
     /// </summary>
+    /// <remarks>
+    /// The archive is left as it is: it is the same key's older history, and a later overflow
+    /// appends after it. A reset never removes or rewrites archived lines.
+    /// </remarks>
     public void Reset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines,
         int archiveHead = 0)
         => Enqueue(BuildReset(kind, key, header, lines) with { ArchiveHead = archiveHead });
+
+    /// <summary>
+    /// Carries a transcript on under a new header: the lines already on disk are kept (their
+    /// <c>Created</c> too) and <paramref name="lines"/> are appended after them; with nothing on
+    /// disk it is <see cref="Reset"/>. For a session that continues a recorded one under the same
+    /// key — a recovered or exited agent chat restarted or resumed — whose transcript is core
+    /// data: append, never reset.
+    /// </summary>
+    public void Continue(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines)
+        => Enqueue(BuildReset(kind, key, header, lines) with { Continue = true });
 
     /// <summary>
     /// <see cref="Reset"/> whose task completes when the rewrite is on disk and faults with the
@@ -580,7 +611,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
             catch (JsonException) { return null; }
             if (header is null || header.BeagleTranscript != 1) return null;
 
-            var lines = includeArchive ? ReadArchive(ArchivePathOf(path)) : new List<string>();
+            var truncated = false;
+            var lines = includeArchive ? ReadArchive(ArchivePathOf(path), out truncated) : new List<string>();
             var archived = lines.Count;
             string? line;
             while ((line = reader.ReadLine()) is not null)
@@ -588,7 +620,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 if (line.Length == 0) continue;
                 lines.Add(Unescape(line));
             }
-            return new RecoveredTranscript(header, lines, File.GetLastWriteTimeUtc(path), archived);
+            return new RecoveredTranscript(header, lines, File.GetLastWriteTimeUtc(path), archived, truncated);
         }
         catch (Exception ex)
         {
@@ -601,26 +633,57 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// An archive's lines, oldest first; empty when there is none. Its first line is the header it
     /// was created under and is skipped. A torn last line (a crash mid-append) is skipped too: it
     /// is a fragment of a line the live file still held whole when the move was interrupted.
+    /// Streamed, never read whole: only the newest lines within <see cref="_maxArchiveReadBytes"/>
+    /// are held, and <paramref name="truncated"/> says older ones were left on disk.
     /// </summary>
-    private List<string> ReadArchive(string archivePath)
+    private List<string> ReadArchive(string archivePath, out bool truncated)
     {
+        truncated = false;
         Stream stream;
         try { stream = _openRead(archivePath); }
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }
-        string text;
-        using (var reader = new StreamReader(stream, Encoding.UTF8)) text = reader.ReadToEnd();
-        var lines = new List<string>();
-        var start = text.IndexOf('\n');
-        if (start < 0) return lines;
-        start++;
-        while (start < text.Length)
+        var kept = new Queue<string>();
+        long keptChars = 0;
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
         {
-            var end = text.IndexOf('\n', start);
-            if (end < 0) break; // torn tail
-            if (end > start) lines.Add(Unescape(text[start..end]));
-            start = end + 1;
+            var buffer = new char[16 * 1024];
+            var line = new StringBuilder();
+            var tooLong = false;   // a line past the budget alone can never be kept: skip it whole
+            var headerSkipped = false;
+            int n;
+            while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    var c = buffer[i];
+                    if (c != '\n')
+                    {
+                        if (tooLong) continue;
+                        if (line.Length >= _maxArchiveReadBytes) { tooLong = true; line.Clear(); continue; }
+                        line.Append(c);
+                        continue;
+                    }
+                    if (!headerSkipped) headerSkipped = true;
+                    else if (tooLong) truncated = true;
+                    else if (line.Length > 0)
+                    {
+                        kept.Enqueue(line.ToString());
+                        keptChars += line.Length;
+                        while (keptChars > _maxArchiveReadBytes)
+                        {
+                            keptChars -= kept.Dequeue().Length;
+                            truncated = true;
+                        }
+                    }
+                    line.Clear();
+                    tooLong = false;
+                }
+            }
+            // Whatever is left in `line` had no newline: a torn tail, not a line.
         }
+        var lines = new List<string>(kept.Count);
+        foreach (var l in kept) lines.Add(Unescape(l));
         return lines;
     }
 
@@ -706,6 +769,24 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 DeleteIfPresent(del.Path);
                 DeleteIfPresent(ArchivePathOf(del.Path));
                 break;
+
+            case ResetOp { Continue: true } carry:
+            {
+                // A read failure throws (and faults the next flush) rather than rewriting the file
+                // over lines it could not read.
+                var current = ReadFile(carry.Path);
+                if (current is null)
+                {
+                    WriteWhole(carry.Path, carry.Header, carry.Lines);
+                    break;
+                }
+                var header = JsonSerializer.Deserialize<TranscriptHeader>(carry.Header, HeaderJson)!;
+                var lines = new List<string>(current.Lines.Count + carry.Lines.Count);
+                lines.AddRange(current.Lines);
+                lines.AddRange(carry.Lines);
+                WriteWhole(carry.Path, SerializeHeader(header with { Created = current.Header.Created }), lines);
+                break;
+            }
 
             case ResetOp reset:
                 WriteWhole(reset.Path, reset.Header, reset.Lines, minKeepFrom: reset.ArchiveHead);

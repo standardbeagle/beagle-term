@@ -837,7 +837,10 @@ internal sealed class AgentSessionEntry
         {
             if (store is not null)
             {
-                store.Reset(kind, SessionId, new TranscriptHeader
+                // Continue, never Reset: a create under a recovered or exited chat's id (a restart,
+                // Copilot's reuse of an exited id) is the same conversation carried on, and a
+                // reset replaced the recorded transcript with this entry's few new lines.
+                store.Continue(kind, SessionId, new TranscriptHeader
                 {
                     Command = Command, Cwd = Cwd, AgentSessionId = agentSessionId,
                     DaemonInstanceId = SessionServer.InstanceId,

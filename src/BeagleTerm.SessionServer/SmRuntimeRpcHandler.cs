@@ -420,7 +420,12 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
             byte[] package;
             try
             {
-                package = Convert.FromBase64String(request.GetStringParam("package") ?? "");
+                // Bounded before the decode allocates: the check after it used to run on a 50 MB+
+                // array a caller could make arbitrarily large (up to the frame cap).
+                var encoded = request.GetStringParam("package") ?? "";
+                package = FileRpcHandler.Base64FitsCap(encoded, FileRpcHandler.MaxFileBytes)
+                    ? Convert.FromBase64String(encoded)
+                    : [];
             }
             catch (FormatException)
             {

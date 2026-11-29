@@ -135,4 +135,56 @@ public class PaneRegistryTests
         Assert.Equal("/repo", mate.Cwd);
         Assert.False(r.TryGet("nobody", out _));
     }
+
+    /// <summary>
+    /// Window numbers are never reused, and a window's name, desktop, opener, active pane and
+    /// session current were never removed: a daemon kept every window it ever made in five maps.
+    /// An empty window's metadata goes now — except the opener link while a live window was opened
+    /// from it, which is how that window still finds its session.
+    /// </summary>
+    [Fact]
+    public void AnEmptyWindow_LeavesNoMetadata_ButKeepsTheSessionChainForLiveWindows()
+    {
+        var r = new PaneRegistry();
+        var root = r.Allocate();
+        r.Bind("lead", root, root);
+        var w2 = r.Allocate();
+        r.Bind("two", w2, w2);
+        r.SetOpener(w2, root);
+        r.SetWindowName(w2, "team");
+        r.SetWindowDesktop(w2, "desk-1");
+        r.SetActive(w2, "two");
+        r.SetCurrent(w2);
+        var w3 = r.Allocate();
+        r.Bind("three", w3, w3);
+        r.SetOpener(w3, w2);
+        r.SetWindowName(w3, "inner");
+
+        // w2 empties while w3, opened from it, lives: w3 is still in lead's session.
+        r.Forget("two");
+        Assert.Null(r.WindowName(w2));
+        Assert.Null(r.WindowDesktop(w2));
+        Assert.True(r.SameSession("lead", "three"));
+
+        r.Forget("three");
+        r.Forget("lead");
+        Assert.Equal(0, r.WindowMetadataCount);
+    }
+
+    [Fact]
+    public void AWindowEmptiedByAMove_IsPruned_AndItsDestinationKept()
+    {
+        var r = new PaneRegistry();
+        var a = r.Allocate();
+        r.Bind("a", a, a);
+        var b = r.Allocate();
+        r.Bind("b", b, b);
+        r.SetWindowName(b, "doomed");
+        r.SetWindowName(a, "kept");
+
+        Assert.True(r.Move("b", a)); // join-pane: b's window is empty now
+
+        Assert.Null(r.WindowName(b));
+        Assert.Equal("kept", r.WindowName(a));
+    }
 }
