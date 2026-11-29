@@ -5,9 +5,20 @@
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { hasLivePty } from '$lib/stores/desktop-executions';
-  import { handles, leaves, rects, type PaneHandle } from '$lib/utils/pane-layout';
+  import { handles, leaves, neighbor, rects, splitSizesAt, type Direction, type PaneHandle } from '$lib/utils/pane-layout';
+  import { autoSizeLayout, paneModes, type PaneMode } from '$lib/utils/pane-sizing';
+  import { processActivityState } from '$lib/utils/process-activity-state';
+  import type { ActivityState } from '$lib/utils/activity-state';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { processSuspension } from '$lib/stores/process-suspension.svelte';
+  import { chatActivityState } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { lastOutputLine } from '$lib/utils/live-shelf';
+  import StateRing from './StateRing.svelte';
+  import PaneGlance from './PaneGlance.svelte';
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
-  import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
+  import { isPaneNavChord, inPaneLayout, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
@@ -917,8 +928,6 @@ import type { Execution } from '$lib/types';
   // Every pane of the layout, zoomed or not: a pane hidden by a zoom stays mounted (its terminal
   // keeps running and is not repainted from a snapshot when the zoom ends).
   const paneIds = $derived(leaves(paneLayout?.root));
-  const paneBoxes = $derived(new Map(rects(paneLayout).map((r) => [r.id, r])));
-  const paneHandles = $derived(handles(paneLayout));
   const paneLists = $derived.by(() => {
     const lists = new Map<string, Execution[]>();
     for (const r of renderedExecutions) {
@@ -945,6 +954,85 @@ import type { Execution } from '$lib/types';
   // The pane scrollers, by process: follow-the-bottom and the live shelf address them.
   const paneEls: Record<string, HTMLDivElement> = $state({});
 
+  // --- Sizes follow focus and state (pane-sizing.ts) ------------------------------------------
+  // The stored tree says where each pane is; what it is drawn at is decided here, each render, from
+  // the focused pane and every pane's activity state. A split the user dragged is pinned in the
+  // tree (persisted with the layout) and keeps its sizes. The panes area's size is a measurement,
+  // not state: it is re-read on every mount.
+  let panesWidth = $state(0);
+  let panesHeight = $state(0);
+  const paneArea = $derived(panesWidth > 0 && panesHeight > 0 ? { w: panesWidth, h: panesHeight } : null);
+
+  /** A pane's newest live terminal, if it has one. */
+  const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
+
+  /**
+   * A pane's state: the dock card's rule (process-activity-state.ts). A console running a live
+   * terminal (claude or htop from the prompt) is what that terminal is doing, as the daemon reads
+   * its screen; unknown to the daemon, it is busy.
+   */
+  function paneStateOf(processId: string): ActivityState | undefined {
+    const p = processById.get(processId);
+    if (!p) return undefined;
+    let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
+    let executing = desktopStore.isProcessExecuting(processId);
+    if (p.type !== 'pty' && p.type !== 'agent') {
+      const live = newestLivePty(processId);
+      if (live) {
+        daemon = processActivity.get(liveSessionOf(live.id))?.state;
+        executing = !daemon || daemon === 'unknown';
+      }
+    }
+    const slot = p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined;
+    return processActivityState({
+      isAgent: p.type === 'agent',
+      chat: slot ? chatActivityState(slot.session, activityClock.now) : null,
+      exited: p.state === 'exited',
+      interruption: interruptions.forOwner(processId),
+      daemon,
+      suspended: p.state !== 'exited' && processSuspension.isSuspended(p.daemonProcessId),
+      executing
+    });
+  }
+
+  const paneStates = $derived.by(() => {
+    const out = new Map<string, ActivityState>();
+    for (const id of paneIds) {
+      const state = paneStateOf(id);
+      if (state) out.set(id, state);
+    }
+    return out;
+  });
+  /** The layout as drawn: unpinned splits sized from focus and states. */
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea }));
+  const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
+  const paneHandles = $derived(handles(drawnLayout));
+  /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
+  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, foregroundId));
+  const modeOf = (processId: string): PaneMode => paneModeOf.get(processId) ?? 'live';
+
+  /** What a glance shows: a terminal's daemon screen, else the transcript's or the chat's last line. */
+  function glanceOf(processId: string): { screenId?: string; sessionManagerId?: string; fallback: string } {
+    const p = processById.get(processId);
+    if (!p) return { fallback: '' };
+    if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
+    if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
+    const live = newestLivePty(processId);
+    if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
+    const last = (paneLists.get(processId) ?? []).at(-1);
+    return { fallback: last ? lastOutputLine(last.outputs) || last.command : '' };
+  }
+
+  /** A border drag is under way: boxes follow the pointer without animating. */
+  let draggingBorder = $state(false);
+
+  /** A drag begins: pin the split at what is on screen, so the drag starts from there. */
+  function pinForDrag(id: string, handle: PaneHandle) {
+    if (!drawnLayout) return;
+    const sizes = splitSizesAt(drawnLayout, handle.path);
+    if (sizes) desktopStore.pinPaneSplit(id, handle.path, sizes);
+  }
+
   /** A drag on a pane border: live while it moves, saved once on release. */
   function startBorderDrag(event: PointerEvent, handle: PaneHandle) {
     if (!desktopId || !panesEl) return;
@@ -956,6 +1044,8 @@ import type { Execution } from '$lib/types';
     // window-level listeners resizing the pane on every later mouse move.
     const el = event.currentTarget as HTMLElement;
     el.setPointerCapture?.(event.pointerId);
+    pinForDrag(id, handle);
+    draggingBorder = true;
     let last = -1;
     const move = (e: PointerEvent) => {
       last = handle.dir === 'h'
@@ -968,6 +1058,7 @@ import type { Execution } from '$lib/types';
       el.removeEventListener('pointerup', end);
       el.removeEventListener('pointercancel', end);
       el.removeEventListener('lostpointercapture', end);
+      draggingBorder = false;
       if (last >= 0) desktopStore.dragPaneBorder(id, handle.path, handle.index, last, true); // persist once
     };
     el.addEventListener('pointermove', move);
@@ -985,11 +1076,40 @@ import type { Execution } from '$lib/types';
     const forward = h.dir === 'h' ? 'ArrowRight' : 'ArrowDown';
     if (e.key !== back && e.key !== forward) return;
     e.preventDefault();
+    pinForDrag(desktopId, h);
     desktopStore.dragPaneBorder(desktopId, h.path, h.index, borderAt(h) + (e.key === back ? -0.05 : 0.05), true);
+  }
+
+  /** Double-click on a border: the split follows focus and activity again. */
+  function unpinBorder(h: PaneHandle) {
+    if (desktopId) desktopStore.unpinPaneSplit(desktopId, h.path);
   }
 
   function focusPane(processId: string | null) {
     if (desktopId && processId && processId !== foregroundId) desktopStore.focusSplitPane(desktopId, processId);
+  }
+
+  /** A pane drawn as a glance was clicked: focus it, and once it is live, put the keyboard in it. */
+  function focusGlance(processId: string) {
+    focusPane(processId);
+    centerFocus.request(desktopId ?? desktopStore.activeDesktopId);
+  }
+
+  const ARROW_DIRECTION: Record<string, Direction> = { ArrowLeft: 'L', ArrowRight: 'R', ArrowUp: 'U', ArrowDown: 'D' };
+
+  /**
+   * Alt+Arrow: the keyboard moves to the pane beside the focused one, by the geometry on screen
+   * (the drawn sizes, wrapping at the edges as tmux select-pane does), and lands in that pane's
+   * input through the one focus owner (center-focus.svelte.ts). True when it handled the key.
+   */
+  function movePaneFocus(event: KeyboardEvent): boolean {
+    if (!desktopId || !drawnLayout || !foregroundId || drawnLayout.zoomed) return false;
+    const direction = ARROW_DIRECTION[event.key];
+    const next = direction ? neighbor(drawnLayout, foregroundId, direction) : null;
+    if (!next || next === foregroundId) return false;
+    focusPane(next);
+    centerFocus.request(desktopId);
+    return true;
   }
 
   /** The test id a pane has: the first two keep the two-way split's names. */
@@ -1471,6 +1591,18 @@ import type { Execution } from '$lib/types';
     // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 Copilot sessions).
     if (desktopId && desktopId !== desktopStore.activeDesktopId) return;
 
+    // Alt+Arrow walks the live panes: from inside one (a terminal included — terminal-focus.ts
+    // gives it up there), from the command input, or with nothing focused. It takes the place of
+    // Alt+Up's step into the history while a pane layout is shown.
+    if (splitActive && isPaneNavChord(event)) {
+      const t = event.target as HTMLElement | null;
+      const fromInput = !t || t === document.body || t.classList?.contains('input');
+      if ((fromInput || inPaneLayout(event)) && movePaneFocus(event)) {
+        event.preventDefault();
+        return;
+      }
+    }
+
     // Ctrl+C, Ctrl+L and Ctrl+H below are the three a terminal needs most — interrupt, clear, and
     // a plain control code. While a terminal has focus they are its input, not app shortcuts.
     if (shouldYieldToTerminal(event)) return;
@@ -1689,28 +1821,41 @@ import type { Execution } from '$lib/types';
       </div>
     {/snippet}
     {#if splitActive}
-      <div class="panes" data-testid="split-panes" data-pane-count={paneIds.length} bind:this={panesEl}>
+      <div class="panes" class:dragging={draggingBorder} data-testid="split-panes" data-pane-count={paneIds.length}
+        data-pane-nav=""
+        bind:this={panesEl} bind:clientWidth={panesWidth} bind:clientHeight={panesHeight}>
         <!-- One box per pane, absolutely placed from the layout, keyed by process: a split, a
              select-layout or a drag moves boxes and never remounts a running terminal. -->
         {#each paneIds as processId, i (processId)}
           {@const box = paneBoxes.get(processId)}
           {@const list = paneLists.get(processId) ?? []}
           {@const fills = list.length > 0 && list.every((e) => fillsPane(processId, e))}
+          {@const mode = modeOf(processId)}
+          {@const paneState = paneStates.get(processId)}
           <!-- The column takes the pointer, so a click on this pane's header or shelf focuses it too. -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="pane-col" class:zoomed-out={!box} data-testid="layout-pane" data-process-id={processId}
+          <div class="pane-col" class:zoomed-out={!box} class:glance={mode !== 'live'} data-testid="layout-pane"
+            data-process-id={processId} data-pane-mode={mode} data-pane-state={paneState ?? 'unknown'}
             style:left="{(box?.x ?? 0) * 100}%" style:top="{(box?.y ?? 0) * 100}%"
             style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
-            onpointerdown={() => focusPane(processId)}>
+            onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}>
+            {#if paneState}<StateRing state={paneState} announce={false} />{/if}
             <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
               title={processById.get(processId)?.name ?? ''}>{processById.get(processId)?.name ?? ''}</div>
-            <SurfaceStrip {processId} />
+            {#if mode === 'live'}<SurfaceStrip {processId} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
-              active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+              active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />
+            <!-- A glance keeps the pane's blocks MOUNTED, hidden like a parked terminal: growing or
+                 focusing it shows its terminal again with no re-attach, and while hidden its WebGL
+                 context goes back to the page's budget (gpu-renderer.ts). -->
+            {#if mode !== 'live'}
+              {@const g = glanceOf(processId)}
+              <PaneGlance {mode} state={paneState} screenId={g.screenId} sessionManagerId={g.sessionManagerId} fallback={g.fallback} />
+            {/if}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="pane" class:focused={processId === foregroundId} class:fill={fills} data-testid={paneTestId(i)}
-              bind:this={paneEls[processId]} onscroll={trackFollow}>
+            <div class="pane" class:focused={processId === foregroundId} class:fill={fills} class:glanced={mode !== 'live'}
+              data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills)}{/each}
             </div>
@@ -1724,7 +1869,9 @@ import type { Execution } from '$lib/types';
             tabindex="0" aria-valuenow={Math.round(borderAt(h) * 100)}
             style:left="{h.x * 100}%" style:top="{h.y * 100}%"
             style:width={h.dir === 'h' ? null : `${h.w * 100}%`} style:height={h.dir === 'h' ? `${h.h * 100}%` : null}
+            title="Drag to size · double-click to let it follow focus again"
             onpointerdown={(e) => startBorderDrag(e, h)}
+            ondblclick={() => unpinBorder(h)}
             onkeydown={(e) => nudgeBorder(e, h)}></div>
         {/each}
         {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
@@ -1818,6 +1965,15 @@ import type { Execution } from '$lib/types';
   .panes { flex: 1; position: relative; min-height: 0; }
   .pane-col { position: absolute; box-sizing: border-box; padding: 3px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .pane-col.zoomed-out { display: none; }
+  /* Sizes follow focus and state: a box glides to its new size, except under the pointer. */
+  .pane-col, .split-handle { transition: left 0.22s ease, top 0.22s ease, width 0.22s ease, height 0.22s ease; }
+  .panes.dragging .pane-col, .panes.dragging .split-handle { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .pane-col, .split-handle { transition: none; }
+  }
+  .pane-col.glance { cursor: pointer; }
+  /* Hidden, never unmounted: the pane's terminal stays attached while its glance is shown. */
+  .pane.glanced { display: none; }
   .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pane-title.focused { color: var(--fg-primary, inherit); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }

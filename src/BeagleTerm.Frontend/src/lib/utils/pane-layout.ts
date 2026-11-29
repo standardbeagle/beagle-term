@@ -16,7 +16,15 @@ export type SplitDir = 'h' | 'v';
 
 export type PaneNode =
   | { kind: 'leaf'; id: string }
-  | { kind: 'split'; dir: SplitDir; children: PaneNode[]; sizes: number[] };
+  | {
+      kind: 'split'; dir: SplitDir; children: PaneNode[]; sizes: number[];
+      /**
+       * The user (or a program's resize-pane) sized this split by hand: its `sizes` are kept as they
+       * are. An unpinned split is sized from focus and activity at render time (pane-sizing.ts), and
+       * its stored `sizes` are only the starting point for a drag.
+       */
+      pinned?: boolean;
+    };
 
 export type LayoutPreset = 'tiled' | 'even-horizontal' | 'even-vertical' | 'main-vertical' | 'main-horizontal';
 
@@ -331,7 +339,38 @@ export function moveBorder(layout: PaneLayout, path: number[], index: number, po
   const sizes = [...node.sizes];
   sizes[index] = at - before;
   sizes[index + 1] = pairTotal - sizes[index];
-  return { ...layout, root: withNodeAt(layout.root, path, (n) => (n.kind === 'split' ? { ...n, sizes } : n)) };
+  // A border someone moved stays where they put it: the split is pinned.
+  return { ...layout, root: withNodeAt(layout.root, path, (n) => (n.kind === 'split' ? { ...n, sizes, pinned: true } : n)) };
+}
+
+/** The sizes of the split at `path`, or null when there is none. */
+export function splitSizesAt(layout: PaneLayout, path: number[]): number[] | null {
+  const node = nodeAt(layout.root, path);
+  return node && node.kind === 'split' ? [...node.sizes] : null;
+}
+
+/**
+ * Pins the split at `path` with `sizes` (what was on screen when a drag began): from then on it
+ * keeps them, and focus and activity no longer resize it. Sizes of the wrong length are refused.
+ */
+export function pinSplit(layout: PaneLayout, path: number[], sizes: readonly number[]): PaneLayout {
+  const node = nodeAt(layout.root, path);
+  if (!node || node.kind !== 'split' || sizes.length !== node.children.length) return layout;
+  const clean = normalizeSizes([...sizes], node.children.length);
+  return { ...layout, root: withNodeAt(layout.root, path, (n) => (n.kind === 'split' ? { ...n, sizes: clean, pinned: true } : n)) };
+}
+
+/** Hands the split at `path` back to automatic sizing. */
+export function unpinSplit(layout: PaneLayout, path: number[]): PaneLayout {
+  const node = nodeAt(layout.root, path);
+  if (!node || node.kind !== 'split' || !node.pinned) return layout;
+  return {
+    ...layout,
+    root: withNodeAt(layout.root, path, (n) => {
+      if (n.kind !== 'split') return n;
+      return { kind: 'split', dir: n.dir, children: n.children, sizes: n.sizes };
+    })
+  };
 }
 
 export type Direction = 'L' | 'R' | 'U' | 'D';
@@ -457,7 +496,10 @@ export function parsePaneLayout(raw: unknown): PaneLayout | null {
       const children = node.children.map((c) => parse(c, depth + 1)).filter((c): c is PaneNode => c !== null);
       if (children.length === 0) return null;
       const sizes = Array.isArray(node.sizes) ? (node.sizes as unknown[]).map((s) => (typeof s === 'number' ? s : NaN)) : [];
-      return children.length === node.children.length ? split(node.dir, children, sizes) : split(node.dir, children);
+      const intact = children.length === node.children.length;
+      const built = intact ? split(node.dir, children, sizes) : split(node.dir, children);
+      // A pin is kept only on a split that came back whole: its sizes are what the user set.
+      return intact && node.pinned === true && built.kind === 'split' ? { ...built, pinned: true } : built;
     }
     return null;
   };

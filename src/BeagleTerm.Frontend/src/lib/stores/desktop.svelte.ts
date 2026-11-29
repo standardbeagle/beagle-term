@@ -58,6 +58,7 @@ import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
+import { leaves } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -223,8 +224,36 @@ function createDesktopStore() {
   const panes = createDesktopPanes({
     getDesktops: () => desktops,
     updateDesktop: (id, updater) => updateDesktop(id, updater),
-    send: (type, payload) => send(type, payload)
+    send: (type, payload) => send(type, payload),
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId)
   });
+
+  /**
+   * The dock is a drawer for the processes that are NOT panes. Docking one (here, from the daemon,
+   * or from another window) takes it out of the pane tree; this window restoring one puts it back as
+   * a pane beside the focused one. A placement applied from the daemon never ADDS a pane: a restore
+   * row saying "pane" is every ordinary process, and the stored tree already says which are panes.
+   */
+  function onPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
+    if (kind === 'drawer') {
+      // The front goes to a neighbouring pane first, so the rest of the layout stays on screen.
+      // The stored tree, not the drawn one: the dock already prunes this process from what is drawn.
+      const d = desktops.find((x) => x.id === desktopId);
+      const shown = leaves(d?.paneLayout?.root).filter((id) => d?.processes.some((p) => p.id === id));
+      if (d?.foregroundProcessId === processId && shown.length >= 2) {
+        const at = shown.indexOf(processId);
+        const next = shown[at > 0 ? at - 1 : 1];
+        if (next && next !== processId) setForeground(desktopId, next);
+      }
+      panes.forgetProcess(desktopId, processId);
+      return;
+    }
+    if (origin !== 'local') return;
+    const d = desktops.find((x) => x.id === desktopId);
+    const fg = d?.foregroundProcessId;
+    if (!d || !fg || fg === processId) return;
+    panes.addPane(desktopId, processId, fg, { dir: 'h' });
+  }
   const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
 
   /** Focus one pane of the layout: it becomes the foreground; the layout stays as it is. */
@@ -1709,6 +1738,7 @@ function createDesktopStore() {
     unsubscribes.push(...hist.subscribeHistoryEvents());
     unsubscribes.push(...unverified.subscribe());
     unsubscribes.push(browserPanelStore.start(() => activeDesktopId));
+    unsubscribes.push(dockStore.onPlacement(onPlacement));
   }
 
   function cleanup() {
@@ -1764,6 +1794,10 @@ function createDesktopStore() {
     visiblePaneLayout: (desktopId: string) => panes.visibleLayout(desktopId),
     /** A drag on a pane border; saved once, on release. */
     dragPaneBorder: panes.dragBorder,
+    /** A drag begins on a split: it keeps the sizes on screen and stops following focus. */
+    pinPaneSplit: panes.pinSplitAt,
+    /** A split follows focus and activity again. */
+    unpinPaneSplit: panes.unpinSplitAt,
     selectPaneLayout: panes.selectLayout,
     togglePaneZoom: panes.zoom,
     paneNeighbor: panes.neighborOf,

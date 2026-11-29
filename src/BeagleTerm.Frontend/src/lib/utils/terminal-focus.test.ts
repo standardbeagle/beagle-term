@@ -7,8 +7,44 @@ import {
   unclaimedTerminalKey,
   isTerminalPasteChord,
   isTerminalCopyChord,
-  TERMINAL_ESCAPE_CHORD
+  TERMINAL_ESCAPE_CHORD,
+  isPaneNavChord,
+  inPaneLayout,
+  isPaneNavEvent
 } from './terminal-focus';
+
+/** Alt+Arrow inside a shown pane layout is the app's pane navigation, even from a terminal. */
+describe('pane navigation chord', () => {
+  const inPanes = { closest: (sel: string) => (sel === '[data-pane-nav]' || sel === '.xterm' ? {} : null) };
+  const elsewhere = { closest: () => null };
+  const at = (target: unknown, k = 'ArrowLeft') =>
+    ({ key: k, ctrlKey: false, shiftKey: false, altKey: true, metaKey: false, target }) as unknown as KeyboardEvent;
+  const plain = (k: string, mods: Partial<KeyboardEvent> = {}) =>
+    ({ key: k, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods }) as KeyboardEvent;
+  const focusIn = { activeElement: inPanes } as unknown as Document;
+
+  it('is Alt+Arrow with no other modifier', () => {
+    expect(isPaneNavChord(plain('ArrowUp', { altKey: true }))).toBe(true);
+    expect(isPaneNavChord(plain('ArrowUp', { altKey: true, ctrlKey: true }))).toBe(false);
+    expect(isPaneNavChord(plain('ArrowUp'))).toBe(false);
+    expect(isPaneNavChord(plain('a', { altKey: true }))).toBe(false);
+  });
+
+  it('counts only inside a pane layout', () => {
+    expect(inPaneLayout(at(inPanes))).toBe(true);
+    expect(inPaneLayout(at(elsewhere))).toBe(false);
+    expect(inPaneLayout(at(null))).toBe(false);
+    expect(isPaneNavEvent(at(inPanes))).toBe(true);
+    expect(isPaneNavEvent(at(elsewhere))).toBe(false);
+  });
+
+  it('a terminal in a pane layout gives it up; outside one it keeps it', () => {
+    expect(terminalTakesKey(at(inPanes))).toBe(false);
+    expect(unclaimedTerminalKey(at(inPanes), true)).toBe('pass');
+    expect(shouldYieldToTerminal(at(inPanes), focusIn)).toBe(false);
+    expect(terminalTakesKey(at(elsewhere))).toBe(true);
+  });
+});
 
 /**
  * Minimal stand-in for the parts of the DOM this reads: an activeElement whose `closest`
