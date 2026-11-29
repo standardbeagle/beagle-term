@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 )
 
 // cmdTerm implements `beaglectl term list|read|send|key|wait|kill`: the verbs an agent (or a script)
@@ -101,7 +100,7 @@ func cmdTerm(args []string) {
 		if until == "" {
 			fatal("term wait needs --until needs-input|working|idle|exited")
 		}
-		row, code, err := termWait(client, id, until, timeoutSec, hasFlag(rest2, "--after-change"), 500*time.Millisecond)
+		row, code, err := termWait(client, id, until, timeoutSec, hasFlag(rest2, "--after-change"))
 		if err != nil {
 			fatal(err.Error())
 		}
@@ -227,71 +226,46 @@ type activityRow struct {
 	LastOutput string `json:"lastOutputAt"`
 }
 
-// stateAliases lets a caller use the words other agent terminals use. The daemon's own vocabulary is
-// needs-input / working / idle (/ unknown).
-var stateAliases = map[string]string{"blocked": "needs-input", "waiting": "needs-input", "done": "idle", "ready": "idle"}
-
-// termWait polls process.listActivity until the terminal reaches `until`. It returns the terminal's
-// activity row (nil for "exited") and the exit status: 0 reached, exitTimedOut, or exitNotFound when the
-// terminal was never there to wait on. The daemon lists only live terminals, so absence is "exited"; that
-// is also why waiting for any other state on an absent id is "not found" rather than a hang.
-//
-// afterChange makes a match count only after the terminal has been seen in a DIFFERENT state first —
-// the way to wait for "idle" right after typing a prompt, which would otherwise return at once because
-// the terminal is still idle for the instant before it starts working.
-func termWait(c *Client, id, until string, timeoutSec float64, afterChange bool, poll time.Duration) (*activityRow, int, error) {
-	if a, ok := stateAliases[until]; ok {
-		until = a
-	}
-	switch until {
-	case "needs-input", "working", "idle", "exited":
-	default:
-		return nil, 1, fmt.Errorf("--until must be needs-input, working, idle or exited (blocked/done are accepted for needs-input/idle), got %q", until)
-	}
-	var deadline time.Time
+// termWait asks the daemon to wait (process.waitActivity) and maps its answer to the exit statuses:
+// 0 reached (row nil once the terminal exited), exitTimedOut, or exitNotFound when there was no live
+// terminal to wait on or it exited before reaching the state. The CLI's `term wait` and the MCP
+// terminal_wait share it. The rule - which words are states, that a terminal no longer live has
+// exited, after-change - is the daemon's (ActivityWait); this used to poll process.listActivity and
+// decide all of it here. A negative timeout leaves the daemon's own bound (an hour); the daemon
+// heartbeats while it waits, so the client's silence deadline does not fire on a long wait.
+func termWait(c caller, id, until string, timeoutSec float64, afterChange bool) (*activityRow, int, error) {
+	params := map[string]any{"processId": id, "until": until}
 	if timeoutSec >= 0 {
-		deadline = time.Now().Add(time.Duration(timeoutSec * float64(time.Second)))
+		params["timeoutMs"] = int64(timeoutSec * 1000)
 	}
-	seenDifferent := !afterChange
-	everSeen := false
-	for {
-		reply, err := c.Call("process.listActivity", map[string]any{})
-		if err != nil {
-			return nil, 1, err
-		}
-		var r struct {
-			Processes []activityRow `json:"processes"`
-		}
-		if err := json.Unmarshal(reply, &r); err != nil {
-			return nil, 1, err
-		}
-		var row *activityRow
-		for i := range r.Processes {
-			if r.Processes[i].ProcessID == id {
-				row = &r.Processes[i]
-				break
+	if afterChange {
+		params["afterChange"] = true
+	}
+	raw, err := c.Call("process.waitActivity", params)
+	if err != nil {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) {
+			if r := rpcErr.Reason(); r == "not-found" || r == "exited" {
+				return nil, exitNotFound, errors.New(rpcErr.Message)
 			}
+			return nil, 1, errors.New(rpcErr.Message)
 		}
-		switch {
-		case row == nil && until == "exited":
-			return nil, 0, nil
-		case row == nil && !everSeen:
-			return nil, exitNotFound, fmt.Errorf("no live terminal %s (unknown or already exited)", id)
-		case row == nil:
-			// Seen earlier, gone now: it ended before reaching the state asked for.
-			return nil, exitNotFound, fmt.Errorf("terminal %s exited while waiting for %s", id, until)
-		}
-		everSeen = true
-		if row.State != until {
-			seenDifferent = true
-		} else if seenDifferent && until != "exited" {
-			return row, 0, nil
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return row, exitTimedOut, nil
-		}
-		time.Sleep(poll)
+		return nil, 1, err
 	}
+	var r struct {
+		Outcome string       `json:"outcome"`
+		Process *activityRow `json:"process"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, 1, err
+	}
+	switch r.Outcome {
+	case "reached":
+		return r.Process, 0, nil
+	case "timed-out":
+		return r.Process, exitTimedOut, nil
+	}
+	return nil, 1, fmt.Errorf("unexpected wait outcome %q", r.Outcome)
 }
 
 // keyData is the bytes a named key sends. ctrl-<letter> is the control character (ctrl-c = 0x03).

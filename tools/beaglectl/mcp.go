@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
 
 // `beaglectl mcp` is a Model Context Protocol server on stdio. An agent (Claude Code, Codex, Gemini,
@@ -391,7 +390,7 @@ func terminalMCPTools() []mcpTool {
 					timeout = 600
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					row, code, err := termWait(c, id, until, timeout, boolArg(a, "after_change"), 500*time.Millisecond)
+					row, code, err := termWait(c, id, until, timeout, boolArg(a, "after_change"))
 					if err != nil {
 						return "", err
 					}
