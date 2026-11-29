@@ -4,6 +4,7 @@
   import { loadFileEditor } from '$lib/components/lazy-components';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
+  import { viewerOwnerState } from '$lib/utils/viewer-owner';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import CopilotChat from '$lib/components/CopilotChat.svelte';
@@ -97,8 +98,10 @@
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
   const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
-  const viewerSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
-    ?.processes.find((p) => p.id === overlay.viewerOwnerProcessId)?.sessionManagerId ?? null);
+  // A viewer asks for its file once, through its owner's session: after a reload it waits for
+  // that session rather than asking without one (viewer-owner.ts).
+  const viewerOwner = $derived(viewerOwnerState(
+    desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
@@ -550,10 +553,16 @@
   <div class="overlay-layer viewer-layer">
     <!-- Keyed by its DURABLE binding, like the editor: a new file or owner is a new request, and
          the old instance's destroy aborts its in-flight load. -->
+    {#if viewerOwner.kind === 'waiting'}
+      <div class="lazy-state" role="status" data-testid="viewer-waiting">
+        <span>Waiting for {viewerOwner.ownerName} to connect…</span>
+        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeViewer(overlay)}>Close</button>
+      </div>
+    {:else}
     {#key `${overlay.viewerOwnerProcessId}:${overlay.viewerFilePath}`}
     <ViewerOverlay
       filePath={overlay.viewerFilePath}
-      sessionId={viewerSessionId}
+      sessionId={viewerOwner.sessionId}
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
@@ -565,6 +574,7 @@
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
     />
     {/key}
+    {/if}
   </div>
 {/if}
 
