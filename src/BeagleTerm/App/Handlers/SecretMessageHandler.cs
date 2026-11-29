@@ -52,9 +52,31 @@ internal sealed class SecretMessageHandler : IMessageHandler
         foreach (var (type, route) in Routes)
             register(type, payload => RelayAsync(type, route.Method, route.Mutates, payload));
         register("secret:usage", UsageAsync);
+        register("secret:resolveHost", payload => { ResolveHost(payload); return Task.CompletedTask; });
         // The consent dialog (SPEC §6.2): its answer, and a mounting page asking for open questions.
         register("secret:consent", payload => { _consent?.HandleAnswer(payload); return Task.CompletedTask; });
         register("secret:consentPending", _ => { _consent?.ReplayPending(); return Task.CompletedTask; });
+    }
+
+    /// <summary>
+    /// The connection key a typed host names (<see cref="SecretHostKey"/>), for a <c>host:</c> scope.
+    /// Answered here, not derived in the page, because the key is what the connect resolves —
+    /// SSH config alias, port and user included.
+    /// </summary>
+    private void ResolveHost(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var answer = SecretHostKey.Resolve(JsonPayload.String(payload, "host"));
+        if (answer.Error is { } error)
+        {
+            _sender.ReplyError("secret:resolveHost", ids, error);
+            return;
+        }
+        _sender.Reply("secret:resolveHost", ids, new Dictionary<string, object?>
+        {
+            ["connectionKey"] = answer.ConnectionKey,
+            ["note"] = answer.Note,
+        });
     }
 
     /// <summary>

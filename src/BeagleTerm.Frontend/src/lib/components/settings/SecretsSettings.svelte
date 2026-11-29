@@ -10,7 +10,7 @@
     isValidSecretName,
     describeScope,
     hostScope,
-    normalizeHostKey,
+    resolveHostKey,
     SCOPE_LOCAL,
     SCOPE_ALL_HOSTS,
     staleProcesses,
@@ -120,8 +120,11 @@
     d.scopes = d.scopes.includes(scope) ? d.scopes.filter((s) => s !== scope) : [...d.scopes, scope];
   }
 
-  function addHost(d: SecretDraft) {
-    const r = normalizeHostKey(hostDraft);
+  async function addHost(d: SecretDraft) {
+    const typed = hostDraft;
+    const r = await resolveHostKey(typed);
+    // Typed over while the backend answered: that answer is for text no longer in the box.
+    if (hostDraft !== typed) return;
     if ('error' in r) {
       hostProblem = r.error;
       hostNote = null;
@@ -283,7 +286,7 @@
         {/each}
         {#if !all}
           <div class="add-host">
-            <input class="sk-input mono" bind:value={hostDraft} placeholder="user@host:22 or a WSL distro name"
+            <input class="sk-input mono" bind:value={hostDraft} placeholder="user@host:22, an SSH alias, or a WSL distro name"
               aria-label="Another host" aria-invalid={!!hostProblem}
               oninput={() => (hostProblem = null)}
               onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHost(d); } }} />

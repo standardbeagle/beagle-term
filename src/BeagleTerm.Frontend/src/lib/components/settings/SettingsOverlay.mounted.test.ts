@@ -50,6 +50,11 @@ vi.mock('$lib/stores/rpc', () => ({
         else h.vault.push(next);
         return { ok: true, value: next };
       }
+      case 'secret:resolveHost':
+        // The backend's answer (SecretHostKey): the page sends what was typed and stores the key.
+        return payload?.host === 'wsl:Ubuntu-24.04'
+          ? { ok: true, value: { connectionKey: 'Ubuntu-24.04' } }
+          : { ok: false, error: { message: 'Write user@host[:port] for SSH, an SSH host alias, or a WSL distro name.' } };
       case 'secret:delete':
         h.vault = h.vault.filter((s) => s.name !== payload?.name);
         return { ok: true, value: {} };
@@ -167,7 +172,7 @@ describe('Settings → Secrets on the collection editor', () => {
     expect(host.textContent).toContain('TAKEN already exists');
   });
 
-  it('adds a secret with a typed host normalised to its connection key', async () => {
+  it('adds a secret with a typed host resolved by the backend to its connection key', async () => {
     await openSecrets();
     button('+ Add secret').click();
     await settle();
@@ -180,6 +185,7 @@ describe('Settings → Secrets on the collection editor', () => {
     await settle();
     button('Add secret').click();
     await settle();
+    expect(h.calls).toContainEqual({ method: 'secret:resolveHost', payload: { host: 'wsl:Ubuntu-24.04' } });
     const put = h.calls.find((c) => c.method === 'secret:put');
     expect(put?.payload).toMatchObject({ name: 'OPENAI_API_KEY', value: 'sk-test-1234567890', scopes: ['local', 'host:Ubuntu-24.04'] });
     expect(q('[data-sk-editor]')).toBeNull();

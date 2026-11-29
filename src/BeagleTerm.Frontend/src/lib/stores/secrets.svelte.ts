@@ -47,32 +47,18 @@ export function isValidSecretName(name: string): boolean {
 }
 
 /**
- * A host as the user typed it → the connection key a `host:` scope must name, which is how the
- * backend keys a connection (`connectionKeyFromProfile`): `user@host:port` for SSH (port 22 when
- * left out), the bare distro name for WSL. A key that matches no connection lends to nothing and
- * says nothing, so the forms people naturally type — a URI, `wsl:Ubuntu`, `user@host` — are
- * translated here rather than stored as written.
+ * A host as the user typed it → the connection key a `host:` scope must name. A key that matches no
+ * connection lends to nothing and says nothing, so the backend answers it (`SecretHostKey`): it
+ * parses the input the way the connect does, SSH config alias, port and user included, which a
+ * derivation here could not see.
  */
-export function normalizeHostKey(input: string): { key: string; note?: string } | { error: string } {
-  let text = input.trim();
-  if (!text) return { error: 'Enter a host.' };
-  text = text.replace(/^ssh:\/\//i, '').replace(/^workspace:\/\//i, '');
-  const wsl = text.match(/^wsl:(?:\/\/)?(.*)$/i);
-  if (wsl) {
-    const distro = wsl[1] || 'default';
-    return /^[\w.-]+$/.test(distro) ? { key: distro } : { error: 'A WSL distro name has no spaces or slashes.' };
-  }
-  if (text.includes('@')) {
-    const m = text.match(/^([^@\s/]+)@([^@\s:/]+)(?::(\d{1,5}))?$/);
-    if (!m) return { error: 'Write an SSH host as user@host or user@host:port.' };
-    const port = m[3] ? Number(m[3]) : 22;
-    if (port < 1 || port > 65535) return { error: 'The port must be from 1 to 65535.' };
-    return { key: `${m[1]}@${m[2]}:${port}` };
-  }
-  if (/^[\w.-]+$/.test(text)) {
-    return { key: text, note: `Read as the WSL distro “${text}”. For an SSH host, write user@${text}.` };
-  }
-  return { error: 'Write user@host[:port] for SSH, or a WSL distro name.' };
+export async function resolveHostKey(input: string): Promise<{ key: string; note?: string } | { error: string }> {
+  if (!input.trim()) return { error: 'Enter a host.' };
+  const outcome = await tryRequest<{ connectionKey?: string; note?: string | null }>('secret:resolveHost', { host: input });
+  if (!outcome.ok) return { error: outcome.error.message };
+  const key = outcome.value.connectionKey;
+  if (!key) return { error: 'Could not read that host.' };
+  return outcome.value.note ? { key, note: outcome.value.note } : { key };
 }
 
 /** A scope as a short label for a chip. */
