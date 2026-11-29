@@ -120,6 +120,30 @@ public class ExitNotificationSweepTests
         Assert.True(operations.Get(OperationStore.IdForProcess("p-swept"))!.IsDone);
     }
 
+    /// <summary>
+    /// The prune kept its own shorter copy of the exit bookkeeping and never forgot the tmux pane:
+    /// a terminal disposed with its swept manager stayed in list-panes, and %N kept resolving to a
+    /// process that no longer existed.
+    /// </summary>
+    [Fact]
+    public void Prune_OfADisposedProcess_ForgetsItsPane()
+    {
+        var pty = new OpenReaderPty();
+        var process = new ManagedProcess(NewModel("p-paned"), pty, onExited: null);
+        var handler = new ProcessRpcHandler(new(), new());
+        handler.SeedProcessForTest(process);
+        var number = handler.Panes.Allocate();
+        handler.Panes.Bind("p-paned", number, window: number);
+        process.AttachAndStartReading(null);
+
+        process.Dispose();
+
+        Assert.Equal(1, handler.PruneExitedProcesses());
+        Assert.False(handler.Panes.TryGet("p-paned", out _));
+        Assert.Null(handler.Panes.ResolveProcess(PaneRegistry.PaneId(number)));
+        Assert.DoesNotContain(number, handler.Panes.Windows());
+    }
+
     private static ProcessModel NewModel(string id) => new()
     {
         Id = id,

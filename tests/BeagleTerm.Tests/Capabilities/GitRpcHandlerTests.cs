@@ -390,6 +390,34 @@ public sealed class GitRpcHandlerTests
     }
 
     [Fact]
+    public async Task WriteContainedFile_OverTheByteCap_IsRefused_AndLeavesTheFileUntouched()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "beagle-resolve-cap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = Path.Combine(root, "conflict.txt");
+            File.WriteAllText(file, "original");
+
+            // 8 chars, 24 UTF-8 bytes: under the cap in chars, over it in bytes.
+            var result = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
+                new string('\u20ac', 8), maxBytes: 16, CancellationToken.None);
+
+            Assert.False(result.Success);
+            Assert.Equal("original", File.ReadAllText(file));
+
+            var ok = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
+                "resolved", maxBytes: 16, CancellationToken.None);
+            Assert.True(ok.Success);
+            Assert.Equal("resolved", File.ReadAllText(file));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task WriteContainedFile_MissingTargetDoesNotCreateOutsideOrInsideAuthority()
     {
         var root = Directory.CreateTempSubdirectory("git-contained-write-root-").FullName;

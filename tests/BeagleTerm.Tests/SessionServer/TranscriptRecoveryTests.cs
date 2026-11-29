@@ -67,6 +67,34 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.DoesNotContain(history, e => JsonSerializer.Serialize(e.Data).Contains("\"0:", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The seed keeps only the newest window in memory, and the rewrite that followed wrote that
+    /// window alone — so every older entry on disk was deleted by the first connect after a
+    /// restart. Nothing may delete a transcript by size: what the seed leaves out is archived.
+    /// </summary>
+    [Fact]
+    public async Task Console_SeedFromALargeTranscript_ArchivesWhatItDoesNotHold()
+    {
+        var first = new ConsoleProcess("sm-big", maxHistoryBytes: 64L * 1024 * 1024);
+        await first.BindPersistenceAsync(_store, "big", Header("d-1"));
+        var chunk = new string('s', 8 * 1024);
+        for (var i = 0; i < 100; i++) first.AppendOutput($"{i}:{chunk}");
+        await _store.FlushAsync();
+
+        var second = new ConsoleProcess("sm-small", maxHistoryBytes: 64 * 1024);
+        await second.BindPersistenceAsync(_store, "big", Header("d-2"));
+        await _store.FlushAsync();
+
+        var all = await _store.LoadAsync(ConsoleProcess.TranscriptKind, "big", includeArchive: true);
+        Assert.NotNull(all);
+        var text = string.Join("\n", all!.Lines);
+        for (var i = 0; i < 100; i++)
+            Assert.Contains($"\"{i}:", text);
+        // The live file still holds just the seeded window.
+        var live = await _store.LoadAsync(ConsoleProcess.TranscriptKind, "big");
+        Assert.DoesNotContain(live!.Lines, l => l.Contains("\"0:", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

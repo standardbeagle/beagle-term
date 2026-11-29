@@ -36,21 +36,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private Task? _readTask;
     private int _disposed;
     private int _exitConfirmed;
-    private readonly object _exitLock = new();
-    private int? _pendingExitCode;
 
     /// <summary>
-    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event
-    /// thread and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A plain
-    /// non-volatile <c>int?</c> gave no memory barrier, so the poll could miss the write and
-    /// synthesize exitCode=0. Every access goes through <see cref="_exitLock"/> so the read
-    /// loop always observes the real code.
+    /// The exit code once known, and the exactly-once report (<see cref="PtyExitTracker"/>, shared
+    /// with <see cref="ManagedSession"/>). Output that reached EOF while its child lived on — a
+    /// shell that closed its stdout, a daemonising child — used to leave the exit unreported for
+    /// good: no process.exited, an operation record stuck at Running, a suspension entry never
+    /// removed. Whichever of the read loop and the exit event ends second reports, and only once.
     /// </summary>
-    private int? PendingExitCode
-    {
-        get { lock (_exitLock) return _pendingExitCode; }
-        set { lock (_exitLock) _pendingExitCode = value; }
-    }
+    private readonly PtyExitTracker _exit = new();
+    private int? PendingExitCode => _exit.Code;
 
     public ProcessModel Model { get; }
     public string Id => Model.Id;
@@ -83,14 +78,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // false again until that report has run (see ReportExitOnce).
         || (_readTask is { IsCompleted: true } && PendingExitCode is null);
 
-    // Exactly-once exit report. The read loop reported only if it knew the exit code when it
-    // ended; the PTY exit event never reported at all. So output that reached EOF while its child
-    // lived on — a shell that closed its stdout, a daemonising child that kept the PTY's slave
-    // closed, a read loop that gave up after 5s of waiting — left the exit unreported for good:
-    // no process.exited to the owner, an operation record stuck at Running, a suspension entry
-    // never removed. Whichever of the two ends second now reports, and only once.
-    private int _readEnded;
-    private int _exitReportClaimed;
     private int _exitReported;
 
     /// <summary>
@@ -510,6 +497,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock) return _userVars.Snapshot;
     }
 
+    /// <summary>How many notifications are waiting to be taken (tests).</summary>
+    internal int PendingNotificationCount { get { lock (_activityLock) return _notifications.Count; } }
+
     /// <summary>Notifications raised since the last call, oldest first. Each is returned exactly once.</summary>
     internal IReadOnlyList<(string Title, string Body)> TakeNotifications()
     {
@@ -552,7 +542,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
         store.Begin(TranscriptKind, Model.Id, header);
         _transcripts = store;
+        _pump.Stored = MirrorToTranscript;
     }
+
+    /// <summary>
+    /// One stored chunk into the transcript as a base64 line. Enqueue only — the store's writer
+    /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
+    /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
+    /// </summary>
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
+        _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
     /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
     internal void DeleteTranscript()
@@ -967,10 +966,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
                 // loop's own buffer and outside the ring's lock.
                 FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
-                // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
-                // slow disk can never stall delivery. The line is the chunk's base64, encoded
-                // straight from the read buffer (the ring holds raw bytes).
-                _transcripts?.AppendBase64(TranscriptKind, Model.Id, buffer.AsSpan(0, bytesRead));
+                // The transcript is fed by the pump (Stored), with the bytes the ring kept.
                 await _pump.DeliverAsync();
             }
         }
@@ -980,50 +976,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ServerLog.Log($"Process {Id} read error: {ex.Message}");
         }
 
-        // Wait for exit event if it hasn't arrived yet
-        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
-        {
-            for (int i = 0; i < ExitWaitPolls && PendingExitCode is null; i++)
-            {
-                // The connection starts watching its child in its own constructor, so a command that
-                // exits at once raises ProcessExited BEFORE this class subscribes and the event is
-                // gone for good. The connection still holds the real code (set before the exit is
-                // signalled): take it from there instead of waiting out the loop for an event that
-                // is not coming and then inventing exit code 0 — which made `sh -c 'exit 4'` report
-                // success about one run in six. Only consulted once the output has ended, when the
-                // process really is gone.
-                if (_connection.WaitForExit(0))
-                {
-                    lock (_exitLock) _pendingExitCode ??= _connection.ExitCode;
-                    break;
-                }
-                await Task.Delay(100);
-            }
-        }
+        // Waits for the exit (taking the connection's own code when the event was raised before
+        // this class subscribed), then publishes "the read has ended" — see PtyExitTracker.
+        var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
+            waitForEvent: !cancellationToken.IsCancellationRequested);
 
-        // Synthesize exit if ProcessExited never fired. Use ??= under the lock so a real
-        // exit code arriving concurrently is never clobbered by the synthesized 0.
-        if (PendingExitCode is null)
-        {
-            try
-            {
-                if (_connection.WaitForExit(0))
-                {
-                    // The connection's own code, not a made-up 0: it knows how the child ended.
-                    lock (_exitLock) _pendingExitCode ??= _connection.ExitCode;
-                    ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
-                    Model.ExitCode = PendingExitCode ?? 0;
-                }
-            }
-            catch { }
-        }
-
-        // Publish "the read has ended" BEFORE reading the code; the exit event writes the code
-        // (under _exitLock, a full fence) BEFORE reading this flag. Whichever runs second sees
-        // the other's write, so at least one of the two reports.
-        Interlocked.Exchange(ref _readEnded, 1);
-
-        if (PendingExitCode is { } exitCode)
+        if (known is { } exitCode)
         {
             if (Model.State != ProcessModelState.Exited)
             {
@@ -1040,19 +998,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        PendingExitCode = e.ExitCode;
+        var readEnded = _exit.OnExitEvent(e.ExitCode);
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         Model.ExitCode = e.ExitCode;
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
-        if (Volatile.Read(ref _readEnded) == 1 && Volatile.Read(ref _disposed) == 0)
+        if (readEnded && Volatile.Read(ref _disposed) == 0)
             ReportExitOnce(e.ExitCode);
     }
 
     private void ReportExitOnce(int exitCode)
     {
-        if (Interlocked.Exchange(ref _exitReportClaimed, 1) == 1) return;
+        if (!_exit.TryClaimReport()) return;
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);

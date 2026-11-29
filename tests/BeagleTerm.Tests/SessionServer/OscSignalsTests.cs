@@ -329,6 +329,43 @@ public class OscSignalsTests
         Assert.Single(Sent(sink, "process.notify")); // news once, never replayed
     }
 
+    /// <summary>
+    /// A program's last words - "build finished", then exit - waited for the activity tick, which
+    /// visits only live processes, so a notification raised within one tick of exiting was never sent.
+    /// </summary>
+    [Fact]
+    public async Task ANotificationRaisedJustBeforeExit_IsDelivered_WithTheExit()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new ProcessRpcHandler(new(), clients);
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        clients[client.Id] = client;
+        var pty = new FeedablePty();
+        var model = new ProcessModel
+        {
+            Id = "p-last", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "make", Name = "make",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        };
+        using var proc = new ManagedProcess(model, pty, onExited: null);
+        proc.AttachAndStartReading(null);
+        handler.SeedProcessForTest(proc);
+        handler.SeedOwnerForTest("p-last", client.Id);
+
+        pty.Feed(Osc("777;notify;Build;finished"));
+        for (var i = 0; i < 500 && proc.PendingNotificationCount == 0; i++) await Task.Delay(10);
+        Assert.Equal(1, proc.PendingNotificationCount);
+
+        handler.OnProcessExited("sm", "p-last", 0);
+
+        for (var i = 0; i < 200 && Sent(sink, "process.exited").Count == 0; i++) await Task.Delay(10);
+        for (var i = 0; i < 200 && Sent(sink, "process.notify").Count == 0; i++) await Task.Delay(10);
+        var note = Assert.Single(Sent(sink, "process.notify"));
+        Assert.Equal("finished", note.GetProperty("params").GetProperty("body").GetString());
+        Assert.Single(Sent(sink, "process.exited"));
+    }
+
     [Fact]
     public async Task AFloodOfNotifications_IsBoundedNotRelayedOneForOne()
     {

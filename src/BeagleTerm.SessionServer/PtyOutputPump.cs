@@ -488,6 +488,15 @@ internal sealed class PtyOutputPump
         return seq;
     }
 
+    /// <summary>Receives each chunk exactly as the ring stored it. Called under <see cref="_lock"/>; must not block.</summary>
+    internal delegate void StoredChunkSink(ReadOnlySpan<byte> bytes);
+
+    /// <summary>
+    /// Where a stored chunk is mirrored (a pipes process's transcript), or null. Every byte the
+    /// ring keeps reaches it in order, post-redaction (docs/design/secrets/SPEC.md §7.1).
+    /// </summary>
+    internal StoredChunkSink? Stored { get; set; }
+
     private readonly Secrets.SecretRedactor _redactor = new();
     private Timer? _redactorFlush;
 
@@ -518,6 +527,12 @@ internal sealed class PtyOutputPump
     {
         {
             _ring.Append(bytes);
+            // The persisted mirror takes exactly what the ring took — after redaction, and
+            // including a held tail FlushRedactor releases later. It used to be fed by the read
+            // loop from its own raw buffer, which wrote every leased secret to disk in plaintext
+            // (and process.transcript handed it back after a restart) while the ring showed the
+            // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
+            Stored?.Invoke(bytes);
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
             //

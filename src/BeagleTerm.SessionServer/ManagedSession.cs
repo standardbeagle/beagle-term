@@ -21,21 +21,23 @@ internal sealed class ManagedSession : IExitedPtyHolder
     private Task? _readTask;
     private int _disposed;
     private int _isRunning = 1;
-    private readonly object _exitLock = new();
-    private int? _pendingExitCode;
 
     /// <summary>
-    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event thread
-    /// and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A bare non-volatile
-    /// <c>int?</c> gave no memory barrier, so the poll could miss the write and synthesize
-    /// exitCode=0 over a real one. Every access goes through <see cref="_exitLock"/>, exactly as
-    /// <c>ManagedProcess.PendingExitCode</c> does.
+    /// The PTY exit code once known, and the exactly-once report — the same
+    /// <see cref="PtyExitTracker"/> <see cref="ManagedProcess"/> uses. This class had its own copy
+    /// that lacked both of that one's fixes: a quick exit whose event fired before this class
+    /// subscribed waited 5s and reported a made-up 0, and an exit that arrived after the read loop
+    /// had ended was never reported, so <see cref="ExitedAt"/> stayed null and the session was
+    /// never reaped.
     /// </summary>
-    private int? PendingExitCode
-    {
-        get { lock (_exitLock) return _pendingExitCode; }
-        set { lock (_exitLock) _pendingExitCode = value; }
-    }
+    private readonly PtyExitTracker _exit = new();
+    private int? PendingExitCode => _exit.Code;
+
+    /// <summary>How many 100ms polls the read loop spends, after EOF, waiting for the exit (5s).</summary>
+    internal int ExitWaitPolls { get; set; } = 50;
+
+    /// <summary>Whether the read loop has ended (tests).</summary>
+    internal bool ReadEnded => _exit.ReadEnded;
 
     public string Id { get; }
     public string Name { get; set; }
@@ -311,54 +313,36 @@ internal sealed class ManagedSession : IExitedPtyHolder
         ServerLog.Log($"ReadOutputAsync ended for session {Id}: totalBytes={totalBytes} " +
             $"buffered={_pump.BufferedBytes}B droppedOverflow={_pump.DroppedBytes}B");
 
-        // The read loop may exit (via EIO/EOF) before OnProcessExited fires —
-        // the PTY slave closes before Porta.Pty delivers the exit event.
-        // Wait briefly for the exit event to arrive (skip if we're being disposed).
-        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
-        {
-            for (int i = 0; i < 50 && PendingExitCode is null; i++)
-                await Task.Delay(100);
-        }
+        // The read loop may exit (via EIO/EOF) before OnProcessExited fires — the PTY slave
+        // closes before Porta.Pty delivers the exit event — or the event may have fired before
+        // this class subscribed. PtyExitTracker waits briefly, takes the connection's own code
+        // when the child has gone, and publishes "the read has ended".
+        var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
+            waitForEvent: !cancellationToken.IsCancellationRequested);
 
-        // Fire exit AFTER all output has been drained — this guarantees
-        // clients receive all output notifications before session.exited.
-        if (PendingExitCode is null)
+        // Fire exit AFTER all output has been drained — this guarantees clients receive all
+        // output notifications before session.exited. Not known yet: the exit event reports it.
+        if (known is { } exitCode)
         {
-            // ProcessExited event never fired (common on Windows ConPTY for
-            // short-lived processes). Check if the process actually exited
-            // and synthesize the exit notification so clients aren't left waiting.
-            // ??= under the lock: a real exit code arriving concurrently must never be
-            // clobbered by the synthesized 0.
-            try
-            {
-                if (_connection.WaitForExit(0))
-                {
-                    ServerLog.Log($"Session {Id} process exited but ProcessExited event never fired — synthesizing exit code 0");
-                    lock (_exitLock) _pendingExitCode ??= 0;
-                    Volatile.Write(ref _isRunning, 0);
-                }
-            }
-            catch { /* WaitForExit may throw if already disposed */ }
+            Volatile.Write(ref _isRunning, 0);
+            ReportExitOnce(exitCode);
         }
+    }
 
-        if (PendingExitCode is { } exitCode)
-        {
-            ExitCode = exitCode;
-            ExitedAt = DateTime.UtcNow;
-            ServerLog.Log($"Session {Id} firing Exited (deferred) with code {exitCode}");
-            Exited?.Invoke(Id, exitCode);
-        }
-        else if (!IsRunning)
-        {
-            ServerLog.Log($"Session {Id} WARNING: read loop ended, IsRunning=false but no pending exit code");
-        }
+    private void ReportExitOnce(int exitCode)
+    {
+        if (!_exit.TryClaimReport()) return;
+        ExitCode = exitCode;
+        ExitedAt = DateTime.UtcNow;
+        ServerLog.Log($"Session {Id} firing Exited with code {exitCode}");
+        Exited?.Invoke(Id, exitCode);
     }
 
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {
         ServerLog.Log($"Session {Id} process exited with code {e.ExitCode}");
         Secrets.SecretUsage.Process.Forget(Id);
-        PendingExitCode = e.ExitCode;
+        var readEnded = _exit.OnExitEvent(e.ExitCode);
         Volatile.Write(ref _isRunning, 0);
         // Don't fire Exited here — ReadOutputAsync will fire it after
         // draining all remaining output from the PTY stream.
@@ -368,6 +352,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // ReadAsync gets interrupted (unlike a separate drain CTS which
         // only takes effect on the next iteration).
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+
+        // The read loop already ended without a code (output hit EOF while the child lived on),
+        // so it reported nothing and never will: this event is the last chance.
+        if (readEnded && Volatile.Read(ref _disposed) == 0)
+            ReportExitOnce(e.ExitCode);
     }
 
     public void Dispose()

@@ -167,27 +167,16 @@ internal sealed class ActivityPublisher : IDisposable
                 // A stop that no key started (SIGTSTP from `kill`, a program suspending itself) is found
                 // here; a change publishes from RefreshSuspended, an unchanged one re-checks the owner.
                 if (process.UnderJobParent && !process.RefreshSuspended()) _processes.PublishSuspension(process);
-                if (process.CurrentActivity(now) is not { } verdict) continue;
-
                 _processes.TryGetOwnerClient(id, out var owner);
                 var ownerId = owner?.Id;
 
                 // A notification is news once: taken (and so forgotten) even when nobody is attached,
                 // because replaying a stale "build finished" to a GUI that reconnects an hour later is noise.
-                var notes = process.TakeNotifications();
-                if (owner is not null)
-                {
-                    foreach (var (title, body) in notes)
-                    {
-                        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.notify", new
-                        {
-                            processId = id,
-                            sessionManagerId = process.Model.SessionManagerId,
-                            title,
-                            body,
-                        }), CancellationToken.None);
-                    }
-                }
+                // Before the verdict: a process that exited since the listing has no verdict, and
+                // skipping it here dropped the notification it raised on its way out.
+                ProcessRpcHandler.DeliverNotifications(process, owner);
+
+                if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 var surface = process.CurrentSurface();
                 var outcome = TrackTurn(id, verdict, now);
