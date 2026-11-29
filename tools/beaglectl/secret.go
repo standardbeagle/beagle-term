@@ -322,6 +322,7 @@ var knownCommands = map[string]bool{
 	"send": true, "wait": true, "hooks": true, "skill": true, "plugin": true, "agents": true,
 	"activity": true, "op": true, "term": true, "browser": true, "mcp": true, "tmux": true, "msg": true,
 	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "desktop": true, "version": true,
+	"editor": true, "viewer": true, "panel": true, "chat": true, "overlay": true, "dock": true,
 	"help": true, "--help": true, "-h": true,
 }
 

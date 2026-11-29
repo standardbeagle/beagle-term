@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -73,8 +74,57 @@ func findBrowserVerb(name string) *browserVerb {
 	return nil
 }
 
-// browserCall sends one verb to the window and returns the page's JSON answer.
+// browserCall sends one verb to the window and returns the page's JSON answer. It asks this host's
+// daemon first (window.call {domain:"browser"}), which reaches the window from a WSL or SSH host too,
+// and falls back to the window's control socket when the daemon could not hand the verb to a window
+// (unreachable, too old to know window.call, or no window subscribed to it) — so nothing that worked
+// on the window's own machine before stops working.
 func browserCall(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
+	reply, err := browserCallDaemon(verb, panelID, args)
+	if err == nil || !browserFallsBack(err) {
+		return reply, err
+	}
+	reply, cerr := browserCallControl(verb, panelID, args)
+	var daemonSaid, controlSaid *RPCError
+	if cerr != nil && errors.As(err, &daemonSaid) && !errors.As(cerr, &controlSaid) {
+		// No control socket here (a WSL/SSH host): the daemon's reason ("no-window") is the useful one.
+		return nil, err
+	}
+	return reply, cerr
+}
+
+func browserCallDaemon(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
+	c, err := ConnectDaemon()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	wargs := map[string]any{}
+	for k, v := range args {
+		wargs[k] = v
+	}
+	if panelID != "" {
+		wargs["panelId"] = panelID
+	}
+	timeout := 0.0
+	if t, ok := args["timeoutMs"].(float64); ok && t > 0 {
+		timeout = t + 5000
+	}
+	return windowCall(c, "browser", verb, wargs, timeout)
+}
+
+// browserFallsBack: the daemon never reached a window, so the control socket may still. A refusal a
+// window gave (timeout, not-found, invalid …) is its answer and is not retried elsewhere.
+func browserFallsBack(err error) bool {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return true // no daemon, or the connection broke
+	}
+	return rpcErr.Code == -32601 || rpcErr.Reason() == "no-window"
+}
+
+// browserCallControl is the window's own control socket: only on the machine the window runs on.
+func browserCallControl(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
 	client, err := ConnectAndAuth()
 	if err != nil {
 		// On a WSL or SSH host there is no window control socket: the window is on another machine.
@@ -141,7 +191,11 @@ func browserMCPTools() []mcpTool {
 					}
 				}
 				r, err := browserCall(v.name, strArg(a, "panel"), args)
-				return string(r), err
+				if err != nil {
+					msg, _ := describeWindowError(err)
+					return "", errors.New(msg)
+				}
+				return string(r), nil
 			},
 		}
 		if v.ro {
@@ -255,8 +309,9 @@ func cmdBrowser(args []string) {
 	}
 	reply, err := browserCall(v.name, panelID, out)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", err)
-		os.Exit(1)
+		msg, code := describeWindowError(err)
+		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
+		os.Exit(code)
 	}
 	outputJSON(json.RawMessage(reply), pretty)
 }

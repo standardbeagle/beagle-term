@@ -1,0 +1,440 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// The window verbs: what the BeagleTerm window shows over and beside a desktop — editors, viewers,
+// widget panels, agent chats, the dock — driven from any host's terminal. One table drives both
+// `beaglectl <domain> <verb>` and the MCP `<domain>_<verb>` tools, so the two cannot drift.
+//
+// Every verb is one daemon RPC, `window.call {domain, cmd, args}`: THIS host's daemon hands it to the
+// window holding the caller's terminal (or the newest window) and relays the window's answer. That is
+// what makes them work from a WSL or SSH host, where there is no window control socket. The daemon
+// learns which terminal is asking from BEAGLE_PROCESS_TOKEN (callerToken, added by Client.Call), and
+// the window uses that terminal as the default desktop and session — "open it beside me".
+//
+// A path names a file on the host the caller runs on: a relative one is made absolute against the
+// caller's cwd before it is sent, because neither the daemon nor the window knows that cwd.
+
+type windowVerb struct {
+	domain  string
+	name    string
+	desc    string
+	primary string   // the field a bare CLI argument fills ("target": an id or a path, see classifyTarget)
+	fields  []string // fields the verb accepts, from windowFields
+	require []string
+	target  bool // needs an id or a path (either field)
+	ro      bool
+	destroy bool
+}
+
+// windowPathFields hold a path on the caller's host; a relative one is made absolute before sending.
+var windowPathFields = map[string]bool{"path": true, "repo": true}
+
+var windowFields = map[string]map[string]any{
+	"path":    str("A file on this host. A relative path is taken against the caller's working directory."),
+	"id":      str("The id a list or open call returned."),
+	"line":    num("Line to put the cursor on (1-based)."),
+	"column":  num("Column to put the cursor on (1-based)."),
+	"desktop": str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
+	"text":    str("The editor's new contents (replaces the buffer; it is left unsaved)."),
+	"kind":    str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp, copilot or claude)."),
+	"repo":    str("Repository directory on this host. Omit for the caller terminal's working directory."),
+	"process": str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
+	"discard": flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
+}
+
+var windowDomains = []string{"editor", "viewer", "panel", "chat", "overlay", "dock"}
+
+var windowVerbs = []windowVerb{
+	{domain: "editor", name: "open", desc: "Open a file of this host in an editor overlay in the BeagleTerm window (focuses it if already open). Returns its id.", primary: "path", fields: []string{"path", "line", "column", "desktop"}, require: []string{"path"}},
+	{domain: "editor", name: "list", desc: "List the open editors with their path, desktop, host and whether they have unsaved changes.", fields: []string{"desktop"}, ro: true},
+	{domain: "editor", name: "read", desc: "Read an open editor's buffer, unsaved changes included.", primary: "target", fields: []string{"id", "path"}, target: true, ro: true},
+	{domain: "editor", name: "write", desc: "Replace an open editor's buffer with new text. The change is left unsaved for the user to see; editor_save writes it.", primary: "target", fields: []string{"id", "path", "text"}, require: []string{"text"}, target: true},
+	{domain: "editor", name: "save", desc: "Save an open editor's buffer to its file.", primary: "target", fields: []string{"id", "path"}, target: true},
+	{domain: "editor", name: "close", desc: "Close an editor. An editor with unsaved changes is refused (reason dirty): save it, or let the user close it.", primary: "target", fields: []string{"id", "path", "discard"}, target: true, destroy: true},
+
+	{domain: "viewer", name: "open", desc: "Open a file of this host in a viewer overlay (images, PDF, markdown, …). Returns its id.", primary: "path", fields: []string{"path", "desktop"}, require: []string{"path"}},
+	{domain: "viewer", name: "list", desc: "List the open viewers.", fields: []string{"desktop"}, ro: true},
+	{domain: "viewer", name: "close", desc: "Close a viewer.", primary: "target", fields: []string{"id", "path"}, target: true, destroy: true},
+
+	{domain: "panel", name: "kinds", desc: "List the widget panel kinds the window can open (git status, log, branches …) and whether each needs a repository.", ro: true},
+	{domain: "panel", name: "open", desc: "Open a widget panel (e.g. a git view) on a desktop, bound to a repository of this host. Returns its id.", primary: "kind", fields: []string{"kind", "repo", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "panel", name: "list", desc: "List the open widget panels with their kind, repository and whether they are frozen.", fields: []string{"desktop"}, ro: true},
+	{domain: "panel", name: "read", desc: "Read the data a widget panel is showing, as JSON.", primary: "id", fields: []string{"id"}, require: []string{"id"}, ro: true},
+	{domain: "panel", name: "refresh", desc: "Have a widget panel re-read its repository.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
+	{domain: "panel", name: "close", desc: "Close a widget panel.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
+
+	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp, copilot or claude) on a desktop. Returns its id.", primary: "kind", fields: []string{"kind", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state.", fields: []string{"desktop"}, ro: true},
+	{domain: "chat", name: "close", desc: "Close an agent chat overlay.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
+
+	{domain: "overlay", name: "list", desc: "List everything shown over or beside a desktop — editors, viewers, panels, chats, browser panels, the dock — with its id and type.", fields: []string{"desktop"}, ro: true},
+	{domain: "overlay", name: "focus", desc: "Bring an overlay forward in the window.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
+
+	{domain: "dock", name: "list", desc: "List the terminals docked in a desktop's drawer, and whether the drawer is showing.", fields: []string{"desktop"}, ro: true},
+	{domain: "dock", name: "show", desc: "Show the dock drawer."},
+	{domain: "dock", name: "hide", desc: "Hide the dock drawer."},
+}
+
+func isWindowDomain(d string) bool {
+	for _, x := range windowDomains {
+		if x == d {
+			return true
+		}
+	}
+	return false
+}
+
+func findWindowVerb(domain, name string) *windowVerb {
+	name = strings.ReplaceAll(name, "-", "_")
+	for i := range windowVerbs {
+		if windowVerbs[i].domain == domain && windowVerbs[i].name == name {
+			return &windowVerbs[i]
+		}
+	}
+	return nil
+}
+
+func windowVerbNames(domain string) []string {
+	var names []string
+	for _, v := range windowVerbs {
+		if v.domain == domain {
+			names = append(names, v.name)
+		}
+	}
+	return names
+}
+
+// windowArgs validates a verb's arguments and makes its paths absolute. cwd is the caller's working
+// directory; "" means the call goes to another host (--host), where this host's cwd means nothing, so
+// a relative path is refused rather than resolved against the wrong machine.
+func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, error) {
+	accepted := map[string]bool{}
+	for _, f := range v.fields {
+		accepted[f] = true
+	}
+	out := map[string]any{}
+	for k, val := range in {
+		if !accepted[k] {
+			continue
+		}
+		if s, ok := val.(string); ok && s == "" && k != "text" { // empty text clears a buffer
+			continue
+		}
+		out[k] = val
+	}
+	for f := range windowPathFields {
+		p, ok := out[f].(string)
+		if !ok || filepath.IsAbs(p) {
+			continue
+		}
+		if cwd == "" {
+			return nil, fmt.Errorf("%s %q is relative; give an absolute path when calling another host", f, p)
+		}
+		out[f] = filepath.Clean(filepath.Join(cwd, p))
+	}
+	for _, r := range v.require {
+		if _, ok := out[r]; !ok {
+			return nil, fmt.Errorf("%s %s needs %s", v.domain, v.name, r)
+		}
+	}
+	if v.target && out["id"] == nil && out["path"] == nil {
+		return nil, fmt.Errorf("%s %s needs an id or a path", v.domain, v.name)
+	}
+	if v.domain == "chat" && v.name == "open" {
+		switch out["kind"] {
+		case "acp", "copilot", "claude":
+		default:
+			return nil, fmt.Errorf("chat kind must be acp, copilot or claude")
+		}
+	}
+	return out, nil
+}
+
+// classifyTarget decides whether a bare CLI argument for an id-or-path verb names a file (sent as
+// path, made absolute) or an open overlay's id. A path is anything that looks like one — absolute,
+// ./ ../ or ~, a separator — or exists relative to cwd; everything else is an id, which the window
+// still matches against open paths by suffix, so `beaglectl editor read main.go` finds the editor.
+func classifyTarget(arg, cwd string) string {
+	if filepath.IsAbs(arg) || strings.HasPrefix(arg, ".") || strings.HasPrefix(arg, "~") ||
+		strings.ContainsAny(arg, `/\`) {
+		return "path"
+	}
+	if cwd != "" {
+		if _, err := os.Stat(filepath.Join(cwd, arg)); err == nil {
+			return "path"
+		}
+	}
+	return "id"
+}
+
+// windowCall sends one verb to the window through c's daemon and returns the window's answer.
+// timeoutMs, when positive, is the daemon's wait for the window (it clamps it to 1-120 s).
+func windowCall(c *Client, domain, cmd string, args map[string]any, timeoutMs float64) (json.RawMessage, error) {
+	params := map[string]any{"domain": domain, "cmd": cmd, "args": args}
+	if timeoutMs > 0 {
+		params["timeoutMs"] = int(timeoutMs)
+	}
+	return c.Call("window.call", params)
+}
+
+// describeWindowError is the daemon's refusal as it said it: its fixed message, its reason and the
+// window's short detail when it gave one. The daemon never forwards a window's free text, and neither
+// does this.
+func describeWindowError(err error) (string, int) {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return err.Error(), 1
+	}
+	msg := rpcErr.Message
+	reason := rpcErr.Reason()
+	if reason != "" {
+		msg += " (" + reason + ")"
+	}
+	if d := rpcErr.dataString("detail"); d != "" {
+		msg += ": " + d
+	}
+	if rpcErr.Code == -32601 {
+		msg = "this host's session server does not know window.call yet; reconnect from the window to update it"
+	}
+	if reason == "not-found" {
+		return msg, exitNotFound
+	}
+	return msg, 1
+}
+
+// maxWindowText bounds `editor write` from stdin; it matches the daemon's file cap
+// (FileRpcHandler.MaxFileBytes), so nothing bigger than the window could save is read into memory.
+const maxWindowText = 50 << 20
+
+func readWindowText(r io.Reader) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxWindowText+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxWindowText {
+		return "", fmt.Errorf("text on stdin is larger than %d MB", maxWindowText>>20)
+	}
+	return string(b), nil
+}
+
+// stdinIsPiped reports whether stdin is a pipe or file rather than a terminal.
+func stdinIsPiped() bool {
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice == 0
+}
+
+// parseWindowCLI reads `<verb> [value] [--field value …] [--timeout s]` into the verb's raw arguments
+// (before windowArgs). stdin supplies editor write's text when --text did not.
+func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (string, bool, error)) (map[string]any, float64, error) {
+	fields := map[string]bool{}
+	for _, f := range v.fields {
+		fields[f] = true
+	}
+	out := map[string]any{}
+	var timeoutMs float64
+	var positional []string
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if !strings.HasPrefix(a, "--") {
+			positional = append(positional, a)
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+		next := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			if i+1 >= len(rest) {
+				return "", fmt.Errorf("--%s needs a value", name)
+			}
+			i++
+			return rest[i], nil
+		}
+		switch {
+		case name == "json":
+			continue
+		case name == "timeout":
+			s, err := next()
+			if err != nil {
+				return nil, 0, err
+			}
+			secs, err := strconv.ParseFloat(s, 64)
+			if err != nil || secs <= 0 {
+				return nil, 0, errors.New("--timeout needs seconds")
+			}
+			timeoutMs = secs * 1000
+			continue
+		case !fields[name]:
+			return nil, 0, fmt.Errorf("%s %s does not take --%s", v.domain, v.name, name)
+		}
+		switch windowFields[name]["type"] {
+		case "boolean":
+			out[name] = true
+		case "number":
+			s, err := next()
+			if err != nil {
+				return nil, 0, err
+			}
+			n, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return nil, 0, fmt.Errorf("--%s needs a number", name)
+			}
+			out[name] = n
+		default:
+			s, err := next()
+			if err != nil {
+				return nil, 0, err
+			}
+			out[name] = s
+		}
+	}
+	if len(positional) > 0 {
+		switch v.primary {
+		case "":
+			return nil, 0, fmt.Errorf("%s %s takes no argument", v.domain, v.name)
+		case "target":
+			if len(positional) > 1 {
+				return nil, 0, fmt.Errorf("%s %s takes one id or path (text goes in --text or on stdin)", v.domain, v.name)
+			}
+			out[classifyTarget(positional[0], cwd)] = positional[0]
+		default:
+			out[v.primary] = strings.Join(positional, " ")
+		}
+	}
+	if fields["text"] && out["text"] == nil && stdin != nil {
+		text, ok, err := stdin()
+		if err != nil {
+			return nil, 0, err
+		}
+		if ok {
+			out["text"] = text
+		}
+	}
+	return out, timeoutMs, nil
+}
+
+func windowUsage(domain string) string {
+	return fmt.Sprintf("Usage: beaglectl %s <%s> [value] [--field value] [--timeout s] [--host URI]",
+		domain, strings.Join(windowVerbNames(domain), "|"))
+}
+
+// cmdWindow implements `beaglectl <editor|viewer|panel|chat|overlay|dock> <verb> …`.
+//
+//	beaglectl editor open src/main.go --line 40
+//	beaglectl editor read main.go
+//	git show HEAD:README.md | beaglectl editor write README.md
+//	beaglectl panel open gitStatus
+//	beaglectl overlay list
+//	beaglectl dock hide
+func cmdWindow(domain string, args []string) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		if len(args) == 0 {
+			fatal(domain + " requires a verb\n" + windowUsage(domain))
+		}
+		fmt.Fprintln(os.Stderr, windowUsage(domain))
+		for _, v := range windowVerbs {
+			if v.domain == domain {
+				fmt.Fprintf(os.Stderr, "  %-8s %s\n", v.name, v.desc)
+			}
+		}
+		return
+	}
+	v := findWindowVerb(domain, args[0])
+	if v == nil {
+		fatal(fmt.Sprintf("unknown %s verb %q (see beaglectl %s help)", domain, args[0], domain))
+	}
+	host, rest := takeHostFlag(args[1:])
+	rest, pretty, _ := parseFlagsAndArgs(rest)
+	cwd := ""
+	if host == "" {
+		cwd, _ = os.Getwd()
+	}
+	stdin := func() (string, bool, error) {
+		if !stdinIsPiped() {
+			return "", false, nil
+		}
+		s, err := readWindowText(os.Stdin)
+		return s, err == nil, err
+	}
+	raw, timeoutMs, err := parseWindowCLI(v, rest, cwd, stdin)
+	if err != nil {
+		fatal(err.Error())
+	}
+	wargs, err := windowArgs(v, raw, cwd)
+	if err != nil {
+		if v.domain == "editor" && v.name == "write" && raw["text"] == nil {
+			fatal(err.Error() + " (--text \"…\" or pipe it on stdin)")
+		}
+		fatal(err.Error())
+	}
+	client, err := connectForOp(host)
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer client.Close()
+	reply, err := windowCall(client, v.domain, v.name, wargs, timeoutMs)
+	if err != nil {
+		msg, code := describeWindowError(err)
+		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
+		os.Exit(code)
+	}
+	outputJSON(json.RawMessage(reply), pretty)
+}
+
+func windowSchema(v windowVerb) map[string]any {
+	props := map[string]map[string]any{}
+	for _, f := range v.fields {
+		props[f] = windowFields[f]
+	}
+	props["timeoutMs"] = num("How long to wait for the window to answer, in milliseconds (1000-120000; default 30000).")
+	return schema(props, v.require...)
+}
+
+func windowMCPTools() []mcpTool {
+	var tools []mcpTool
+	for _, v := range windowVerbs {
+		v := v
+		desc := v.desc + " Needs the BeagleTerm window open; works from any host's terminal."
+		t := mcpTool{
+			Name:        v.domain + "_" + v.name,
+			Description: desc,
+			InputSchema: windowSchema(v),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				cwd := ""
+				if strArg(a, "host") == "" && os.Getenv("BEAGLE_HOST") == "" {
+					cwd, _ = os.Getwd()
+				}
+				args, err := windowArgs(&v, a, cwd)
+				if err != nil {
+					return "", err
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := windowCall(c, v.domain, v.name, args, numArg(a, "timeoutMs", 0))
+					if err != nil {
+						msg, _ := describeWindowError(err)
+						return "", errors.New(msg)
+					}
+					return string(r), nil
+				})
+			},
+		}
+		if v.ro {
+			t.Annotations = readOnly
+		}
+		if v.destroy {
+			t.Annotations = destructive
+		}
+		tools = append(tools, t)
+	}
+	return tools
+}

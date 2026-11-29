@@ -1,0 +1,415 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func TestWindowVerbTable_IsConsistent(t *testing.T) {
+	seen := map[string]bool{}
+	for _, v := range windowVerbs {
+		key := v.domain + "_" + v.name
+		if seen[key] {
+			t.Fatalf("duplicate verb %s", key)
+		}
+		seen[key] = true
+		if !isWindowDomain(v.domain) {
+			t.Errorf("%s: unknown domain", key)
+		}
+		in := map[string]bool{}
+		for _, f := range v.fields {
+			if windowFields[f] == nil {
+				t.Errorf("%s: unknown field %s", key, f)
+			}
+			in[f] = true
+		}
+		for _, r := range v.require {
+			if !in[r] {
+				t.Errorf("%s: requires %s but does not accept it", key, r)
+			}
+		}
+		switch v.primary {
+		case "":
+		case "target":
+			if !v.target || !in["id"] || !in["path"] {
+				t.Errorf("%s: a target primary needs target and both id and path", key)
+			}
+		default:
+			if !in[v.primary] {
+				t.Errorf("%s: primary %s is not an accepted field", key, v.primary)
+			}
+		}
+		if v.ro && v.destroy {
+			t.Errorf("%s: read-only and destructive", key)
+		}
+	}
+	// The contract's verbs, every one.
+	for _, want := range []string{"editor_open", "editor_list", "editor_read", "editor_write", "editor_save", "editor_close",
+		"viewer_open", "viewer_list", "viewer_close", "panel_kinds", "panel_open", "panel_list", "panel_read",
+		"panel_refresh", "panel_close", "chat_open", "chat_list", "chat_close", "overlay_list", "overlay_focus",
+		"dock_list", "dock_show", "dock_hide"} {
+		if !seen[want] {
+			t.Errorf("verb %s is missing", want)
+		}
+	}
+}
+
+// One table drives both surfaces: every verb is an MCP tool with the verb's annotations, and every
+// window domain is a command main.go dispatches.
+func TestWindowVerbs_AreMCPToolsAndCommands(t *testing.T) {
+	tools := map[string]mcpTool{}
+	for _, tl := range mcpTools() {
+		if _, dup := tools[tl.Name]; dup {
+			t.Fatalf("duplicate tool %s", tl.Name)
+		}
+		tools[tl.Name] = tl
+	}
+	for _, v := range windowVerbs {
+		tl, ok := tools[v.domain+"_"+v.name]
+		if !ok {
+			t.Errorf("no MCP tool for %s %s", v.domain, v.name)
+			continue
+		}
+		if v.ro && tl.Annotations["readOnlyHint"] != true {
+			t.Errorf("%s should be read-only", tl.Name)
+		}
+		if v.destroy && tl.Annotations["destructiveHint"] != true {
+			t.Errorf("%s should be destructive", tl.Name)
+		}
+		props := tl.InputSchema["properties"].(map[string]any)
+		for _, f := range v.fields {
+			if props[f] == nil {
+				t.Errorf("%s: schema lacks %s", tl.Name, f)
+			}
+		}
+	}
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range windowDomains {
+		if !strings.Contains(string(src), `"`+d+`"`) {
+			t.Errorf("main.go does not dispatch %q", d)
+		}
+	}
+}
+
+func TestParseWindowCLI_PrimaryFlagsAndAbsolutePaths(t *testing.T) {
+	cwd := t.TempDir()
+	v := findWindowVerb("editor", "open")
+	raw, timeout, err := parseWindowCLI(v, []string{"src/main.go", "--line", "40", "--column=3", "--desktop", "work", "--timeout", "5"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if timeout != 5000 {
+		t.Fatalf("timeout = %v", timeout)
+	}
+	args, err := windowArgs(v, raw, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args["path"] != filepath.Join(cwd, "src", "main.go") {
+		t.Fatalf("a relative path must be made absolute against cwd, got %v", args["path"])
+	}
+	if args["line"] != float64(40) || args["column"] != float64(3) || args["desktop"] != "work" {
+		t.Fatalf("args = %v", args)
+	}
+
+	abs := filepath.Join(cwd, "x.txt")
+	raw, _, _ = parseWindowCLI(v, []string{abs}, cwd, nil)
+	if args, _ = windowArgs(v, raw, cwd); args["path"] != abs {
+		t.Fatalf("an absolute path is sent as given, got %v", args["path"])
+	}
+
+	if _, _, err := parseWindowCLI(v, []string{"a", "--nope", "x"}, cwd, nil); err == nil || !strings.Contains(err.Error(), "--nope") {
+		t.Fatalf("an unknown flag must be refused, got %v", err)
+	}
+	if _, _, err := parseWindowCLI(findWindowVerb("dock", "show"), []string{"x"}, cwd, nil); err == nil {
+		t.Fatal("a verb with no argument must refuse one")
+	}
+	if _, err := windowArgs(v, map[string]any{}, cwd); err == nil || !strings.Contains(err.Error(), "path") {
+		t.Fatalf("editor open without a path must be refused, got %v", err)
+	}
+}
+
+func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T) {
+	cwd := t.TempDir()
+	v := findWindowVerb("panel", "open")
+	args, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": ".", "host": "ignored", "bogus": 1}, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args["repo"] != cwd {
+		t.Fatalf("repo = %v want %v", args["repo"], cwd)
+	}
+	if args["host"] != nil || args["bogus"] != nil {
+		t.Fatalf("only the verb's fields are sent: %v", args)
+	}
+	// With --host there is no meaningful cwd: a relative path is an error, never resolved here.
+	if _, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": "src"}, ""); err == nil {
+		t.Fatal("a relative path for another host must be refused")
+	}
+	if _, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "gpt"}, cwd); err == nil {
+		t.Fatal("an unknown chat kind must be refused")
+	}
+}
+
+func TestParseWindowCLI_TargetIsAPathOrAnId(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "notes.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v := findWindowVerb("editor", "read")
+	cases := map[string]string{"notes.md": "path", "./a": "path", "src/a.go": "path", "ed-12": "id", "main.go": "id"}
+	for in, want := range cases {
+		raw, _, err := parseWindowCLI(v, []string{in}, cwd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw[want] != in {
+			t.Errorf("%q: want it sent as %s, got %v", in, want, raw)
+		}
+	}
+	raw, _, _ := parseWindowCLI(v, []string{"notes.md"}, cwd, nil)
+	args, _ := windowArgs(v, raw, cwd)
+	if args["path"] != filepath.Join(cwd, "notes.md") {
+		t.Fatalf("a target path is made absolute too, got %v", args["path"])
+	}
+	if _, err := windowArgs(v, map[string]any{}, cwd); err == nil {
+		t.Fatal("editor read without an id or a path must be refused")
+	}
+}
+
+func TestParseWindowCLI_EditorWriteTakesTextFromFlagOrStdin(t *testing.T) {
+	cwd := t.TempDir()
+	v := findWindowVerb("editor", "write")
+	piped := func() (string, bool, error) { return "from stdin\n", true, nil }
+	raw, _, err := parseWindowCLI(v, []string{"ed-1"}, cwd, piped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw["text"] != "from stdin\n" || raw["id"] != "ed-1" {
+		t.Fatalf("raw = %v", raw)
+	}
+	raw, _, _ = parseWindowCLI(v, []string{"ed-1", "--text", "flag"}, cwd, func() (string, bool, error) {
+		t.Fatal("stdin must not be read when --text is given")
+		return "", false, nil
+	})
+	if raw["text"] != "flag" {
+		t.Fatalf("raw = %v", raw)
+	}
+	raw, _, _ = parseWindowCLI(v, []string{"ed-1"}, cwd, func() (string, bool, error) { return "", false, nil })
+	if _, err := windowArgs(v, raw, cwd); err == nil || !strings.Contains(err.Error(), "text") {
+		t.Fatalf("no text anywhere must be refused, got %v", err)
+	}
+	// Empty text is a real value (clear the buffer), not a missing one.
+	if args, err := windowArgs(v, map[string]any{"id": "ed-1", "text": ""}, cwd); err != nil || args["text"] != "" {
+		t.Fatalf("empty text must be sent (it clears the buffer), got %v %v", args, err)
+	}
+	if _, _, err := parseWindowCLI(v, []string{"a", "b"}, cwd, piped); err == nil {
+		t.Fatal("two targets must be refused")
+	}
+}
+
+func TestReadWindowText_IsBounded(t *testing.T) {
+	big := strings.NewReader(strings.Repeat("x", maxWindowText+1))
+	if _, err := readWindowText(big); err == nil {
+		t.Fatal("text over the cap must be refused")
+	}
+	if s, err := readWindowText(strings.NewReader("ok")); err != nil || s != "ok" {
+		t.Fatalf("got %q %v", s, err)
+	}
+}
+
+// windowCall sends window.call with the domain, cmd and args, and Call adds the terminal's token.
+func TestWindowCall_SendsTheVerbWithTheCallerToken(t *testing.T) {
+	var mu sync.Mutex
+	var seen map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		mu.Lock()
+		seen = req
+		mu.Unlock()
+		return reply(req, `{"id":"ed-1","path":"/w/a.go","desktop":"d1"}`)
+	})
+	c, err := Connect(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.token = "secret-tok"
+	r, err := windowCall(c, "editor", "open", map[string]any{"path": "/w/a.go", "line": float64(3)}, 4000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(r), `"id":"ed-1"`) {
+		t.Fatalf("reply not passed through: %s", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["method"] != "window.call" {
+		t.Fatalf("method = %v", seen["method"])
+	}
+	p := seen["params"].(map[string]any)
+	if p["domain"] != "editor" || p["cmd"] != "open" || p["callerToken"] != "secret-tok" || p["timeoutMs"] != float64(4000) {
+		t.Fatalf("params = %v", p)
+	}
+	if a := p["args"].(map[string]any); a["path"] != "/w/a.go" || a["line"] != float64(3) {
+		t.Fatalf("args = %v", a)
+	}
+}
+
+func TestMCP_WindowToolSendsArgsAndPrintsTheDaemonsRefusal(t *testing.T) {
+	var mu sync.Mutex
+	var params []map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		p := req["params"].(map[string]any)
+		mu.Lock()
+		params = append(params, p)
+		mu.Unlock()
+		b, _ := json.Marshal(req["id"])
+		if p["cmd"] == "close" {
+			return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32000,"message":"The editor has unsaved changes","data":{"reason":"dirty"}}}`}
+		}
+		return reply(req, `{"editors":[]}`)
+	})
+	r := runMCP(t, sock,
+		call(1, "editor_list", `{"desktop":"work"}`),
+		call(2, "editor_close", `{"id":"ed-1"}`),
+		call(3, "editor_open", `{}`))
+	if text, isErr := toolText(t, r["1"]); isErr || text != `{"editors":[]}` {
+		t.Fatalf("editor_list: %q err=%v", text, isErr)
+	}
+	text, isErr := toolText(t, r["2"])
+	if !isErr || text != "The editor has unsaved changes (dirty)" {
+		t.Fatalf("editor_close: want the daemon's message and reason, got %q", text)
+	}
+	if text, isErr := toolText(t, r["3"]); !isErr || !strings.Contains(text, "path") {
+		t.Fatalf("editor_open without a path must be refused before calling, got %q", text)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(params) != 2 {
+		t.Fatalf("daemon calls = %d (the refused open must not reach it)", len(params))
+	}
+	for _, p := range params {
+		if p["domain"] != "editor" {
+			t.Fatalf("params = %v", p)
+		}
+	}
+}
+
+func TestDescribeWindowError(t *testing.T) {
+	nf := &RPCError{Code: -32000, Message: "No such editor", Data: json.RawMessage(`{"reason":"not-found","detail":"ed-9"}`)}
+	if msg, code := describeWindowError(nf); msg != "No such editor (not-found): ed-9" || code != exitNotFound {
+		t.Fatalf("got %q %d", msg, code)
+	}
+	old := &RPCError{Code: -32601, Message: "Method not found"}
+	if msg, code := describeWindowError(old); !strings.Contains(msg, "window.call") || code != 1 {
+		t.Fatalf("got %q %d", msg, code)
+	}
+	if msg, _ := describeWindowError(errors.New("connect: refused")); msg != "connect: refused" {
+		t.Fatalf("got %q", msg)
+	}
+}
+
+// Browser verbs go to the daemon first, so they work from a WSL/SSH host.
+func TestBrowserCall_GoesThroughTheDaemonFirst(t *testing.T) {
+	var seen map[string]any
+	var mu sync.Mutex
+	daemon := serveMany(t, func(req map[string]any) []string {
+		mu.Lock()
+		seen = req
+		mu.Unlock()
+		return reply(req, `{"panelId":"p1"}`)
+	})
+	t.Setenv("BEAGLE_DAEMON_SOCKET", daemon)
+	t.Setenv("BEAGLE_DAEMON_KEY", "")
+	t.Setenv(ProcessTokenEnv, "tok")
+	t.Setenv("BEAGLE_CONTROL_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
+
+	r, err := browserCall("wait_for", "p1", map[string]any{"selector": "#go", "timeoutMs": float64(3000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(r), `"panelId":"p1"`) {
+		t.Fatalf("reply = %s", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["method"] != "window.call" {
+		t.Fatalf("method = %v", seen["method"])
+	}
+	p := seen["params"].(map[string]any)
+	a := p["args"].(map[string]any)
+	if p["domain"] != "browser" || p["cmd"] != "wait_for" || a["panelId"] != "p1" || a["selector"] != "#go" {
+		t.Fatalf("params = %v", p)
+	}
+	if p["timeoutMs"] != float64(8000) || p["callerToken"] != "tok" {
+		t.Fatalf("params = %v", p)
+	}
+}
+
+// A daemon with no window (or none at all) falls back to the window's control socket.
+func TestBrowserCall_FallsBackToTheControlSocketOnNoWindow(t *testing.T) {
+	daemon := serveMany(t, func(req map[string]any) []string {
+		b, _ := json.Marshal(req["id"])
+		return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32000,"message":"No BeagleTerm window is open","data":{"reason":"no-window"}}}`}
+	})
+	var method string
+	var mu sync.Mutex
+	control := serveMany(t, func(req map[string]any) []string {
+		if req["method"] == "auth" {
+			return reply(req, `{"authenticated":true}`)
+		}
+		mu.Lock()
+		method = req["method"].(string)
+		mu.Unlock()
+		return reply(req, `{"panels":[]}`)
+	})
+	t.Setenv("BEAGLE_DAEMON_SOCKET", daemon)
+	t.Setenv("BEAGLE_DAEMON_KEY", "")
+	t.Setenv("BEAGLE_CONTROL_SOCKET", control)
+	t.Setenv("BEAGLE_CONTROL_KEY", "k")
+	r, err := browserCall("list", "", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if method != "browser" || string(r) != `{"panels":[]}` {
+		t.Fatalf("method %q reply %s", method, r)
+	}
+
+	// With no control socket either (a remote host), the daemon's reason is what the caller sees.
+	t.Setenv("BEAGLE_CONTROL_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
+	_, err = browserCall("list", "", map[string]any{})
+	if msg, _ := describeWindowError(err); !strings.Contains(msg, "no-window") {
+		t.Fatalf("want the daemon's no-window, got %q", msg)
+	}
+}
+
+// A window's own refusal is its answer: the control socket is not asked again.
+func TestBrowserCall_DoesNotFallBackOnAWindowsRefusal(t *testing.T) {
+	daemon := serveMany(t, func(req map[string]any) []string {
+		b, _ := json.Marshal(req["id"])
+		return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32000,"message":"No such panel","data":{"reason":"not-found"}}}`}
+	})
+	var called atomic.Bool
+	control := serveMany(t, func(req map[string]any) []string { called.Store(true); return reply(req, `{}`) })
+	t.Setenv("BEAGLE_DAEMON_SOCKET", daemon)
+	t.Setenv("BEAGLE_DAEMON_KEY", "")
+	t.Setenv("BEAGLE_CONTROL_SOCKET", control)
+	t.Setenv("BEAGLE_CONTROL_KEY", "k")
+	if _, err := browserCall("close", "p9", map[string]any{}); err == nil {
+		t.Fatal("want the refusal")
+	}
+	if called.Load() {
+		t.Fatal("the control socket must not be asked after a window refused")
+	}
+}

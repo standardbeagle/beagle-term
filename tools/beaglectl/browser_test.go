@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,8 @@ func TestBrowserCall_SendsTheVerbOverTheControlSocket(t *testing.T) {
 	})
 	t.Setenv("BEAGLE_CONTROL_SOCKET", sock)
 	t.Setenv("BEAGLE_CONTROL_KEY", "k")
+	// No daemon here: the verb falls back to the window's control socket.
+	t.Setenv("BEAGLE_DAEMON_SOCKET", filepath.Join(t.TempDir(), "no-daemon.sock"))
 
 	r, err := browserCall("wait_for", "p1", map[string]any{"selector": "#go", "timeoutMs": float64(3000)})
 	if err != nil {

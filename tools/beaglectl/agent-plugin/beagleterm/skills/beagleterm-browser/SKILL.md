@@ -28,8 +28,9 @@ Python's `webbrowser` and CLI login flows already land where the user's setting 
 
 ## Drive a browser panel
 
-Panels live in the running window, so these need the window open. Each verb acts on the newest
-panel unless you add `--panel <id>`.
+Panels live in the running window, so these need the window open. They go through this host's
+session server to the window, so they work from a WSL or SSH terminal too. Each verb acts on the
+newest panel unless you add `--panel <id>`.
 
     beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
     beaglectl browser list
