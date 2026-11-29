@@ -1039,6 +1039,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
             env[ProcessIdEnvVar] = processId;
+            // The secret that proves it (CallerIdentity): the id alone is public.
+            env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.

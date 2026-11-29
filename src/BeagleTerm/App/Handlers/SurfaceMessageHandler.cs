@@ -61,7 +61,8 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
     {
         var (_, sessionManagerId, scope) = Begin("surface:list", payload);
         var reply = await _pipeline.SendAsync(sessionManagerId, "surface.list",
-            new Dictionary<string, object?> { ["subscribe"] = true }, scope);
+            // window: only a window may answer for the user (surface.action, dismiss, a consent question).
+            new Dictionary<string, object?> { ["subscribe"] = true, ["window"] = true }, scope);
         if (Finish(reply, scope, "surface.list") is not { } result) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {

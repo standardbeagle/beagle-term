@@ -9,12 +9,18 @@ namespace BeagleTerm.SessionServer.Surfaces;
 /// answers going back to them (docs/features/surfaces.md).
 ///
 /// <para>
-/// An emitter posts with <c>as</c> naming its own process (a pane id or process id, what
-/// <c>BEAGLE_PROCESS_ID</c> holds), the way <c>msg.recv</c> names a mailbox: the daemon checks only
-/// that it is live, and fills the emitter's name itself, so a surface always shows who posted it.
-/// GUIs subscribe with <c>surface.list {subscribe:true}</c> and receive <c>surface.changed</c> /
-/// <c>surface.removed</c>; they report what the user did with <c>surface.action</c>, which queues an
-/// event the emitter collects with <c>surface.waitEvent</c>.
+/// An emitter posts as its own process, which the daemon knows from the terminal's token
+/// (<see cref="CallerIdentity"/>); an <c>as</c> it sends is only checked against that, so one
+/// terminal cannot post, update, close or read the events of another's surfaces. The daemon fills
+/// the emitter's name itself, so a surface always shows who posted it. Windows subscribe with
+/// <c>surface.list {subscribe:true, window:true}</c> and receive <c>surface.changed</c> /
+/// <c>surface.removed</c>; only a window reports what the user did (<c>surface.action</c>, which
+/// queues an event the emitter collects with <c>surface.waitEvent</c>) or dismisses on the user's
+/// behalf (<c>by:"user"</c>).
+/// </para>
+/// <para>
+/// A surface whose owner has gone has nobody left to close it: anyone may (<see cref="HandleClose"/>),
+/// and the store bounds how many it keeps and for how long (<see cref="SurfaceStore.MaxEnded"/>).
 /// </para>
 /// <para>
 /// The daemon never acts on an <c>open</c> or <c>command</c> effect — those are the GUI's, and a
@@ -50,10 +56,14 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     internal SurfaceStore Store { get; }
 
+    /// <summary>Asks the user in the window, on a surface of the terminal concerned (<see cref="OwnershipGuard"/>).</summary>
+    internal UserConsent Consent { get; }
+
     public SurfaceRpcHandler(Func<string, MessageRpcHandler.Peer?> resolve, SurfaceStore? store = null)
     {
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
+        Consent = new UserConsent(Store);
         Store.Changed = r => Broadcast("surface.changed", new { surface = Wire(r) });
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
         Register("surface.post", HandlePost);
@@ -65,9 +75,17 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
-    internal void OnProcessGone(string processId) => Store.OwnerGone(processId);
+    internal void OnProcessGone(string processId)
+    {
+        Consent.ForgetProcess(processId);
+        Store.OwnerGone(processId);
+    }
 
-    internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
+    internal void CleanupClient(string clientId)
+    {
+        _subscribers.TryRemove(clientId, out _);
+        Consent.ForgetClient(clientId);
+    }
 
     private void Broadcast(string method, object payload)
     {
@@ -221,15 +239,25 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         _ => new("The surface store is full", new { reason = "store-full" }),
     };
 
+    /// <summary>
+    /// The process the caller acts as: the one its token proves (an <c>as</c> naming another is
+    /// refused), or for a window the one it names. Anyone else owns nothing.
+    /// </summary>
     private async Task<MessageRpcHandler.Peer?> OwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var who = request.GetStringParam("as");
-        if (who is { Length: > 0 and <= MessageRpcHandler.MaxAddressChars } && !who.Any(char.IsControl)
-            && _resolve(who) is { } peer) return peer;
-        await RefuseAsync(client, request, new(string.IsNullOrEmpty(who) ? "Missing required 'as' parameter" : "Unknown process",
-            new { reason = "no-owner" }), ct);
+        if (who is { Length: > MessageRpcHandler.MaxAddressChars } || who?.Any(char.IsControl) == true) who = "\u0000";
+        var (self, refused) = CallerIdentity.Self(CallerIdentity.Of(client, request), who, _resolve, p => p.Id);
+        if (self is not null) return self;
+        await RefuseAsync(client, request, new(refused!.Message, new { reason = refused.Reason }), ct);
         return null;
     }
+
+    private static Task NoSurfaceAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+
+    private static Task WindowOnlyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new("Only the user's window can do that", new { reason = "window-only" }), ct);
 
     // ---- surface.post / update ----------------------------------------------------------------
 
@@ -240,6 +268,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (!RpcCarriers.Contains(carrier))
         {
             await RefuseAsync(client, request, new("Unknown carrier", new { reason = "bad-carrier" }), ct);
+            return;
+        }
+        if (request.GetStringParam("id") is { } postId
+            && (postId.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal)
+                || Store.Get(owner.Id, postId) is { } existing && UserConsent.IsConsent(existing)))
+        {
+            await RefuseAsync(client, request, new("That id is reserved", new { reason = "bad-id" }), ct);
             return;
         }
         var outcome = Build(owner, carrier, request.GetStringParam("id"), request.GetStringParam("kind"),
@@ -268,9 +303,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         if (await OwnerAsync(client, request, ct) is not { } owner) return;
         var id = request.GetStringParam("id");
-        if (!IsCleanId(id) || Store.Get(owner.Id, id!) is not { } prior)
+        if (!IsCleanId(id) || Store.Get(owner.Id, id!) is not { } prior || UserConsent.IsConsent(prior))
         {
-            await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+            await NoSurfaceAsync(client, request, ct);
             return;
         }
         var outcome = Build(owner, prior.Carrier, id, prior.Kind,
@@ -337,28 +372,64 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     // ---- surface.close / list -----------------------------------------------------------------
 
     /// <summary>
-    /// Closes a surface. The emitter closes its own (<c>as</c>); a GUI closes on the user's behalf
-    /// (<c>ownerProcessId</c> + <c>by: "user"</c>), which also tells the emitter it was dismissed.
+    /// Closes a surface. Three callers may, and the daemon tells them apart rather than taking the
+    /// request's word for it:
+    /// <list type="bullet">
+    /// <item>the emitter closes its own (its token; <c>as</c> is only checked);</item>
+    /// <item>the user's window closes ANY surface (<c>ownerProcessId</c> + <c>by:"user"</c>), which
+    /// tells the emitter it was dismissed — <c>by:"user"</c> from anything but a window is refused;</item>
+    /// <item>anyone authenticated closes a surface whose owner has GONE (<c>ownerProcessId</c>): a
+    /// pinned card outlives its terminal on purpose, and nobody else is left to close it.</item>
+    /// </list>
+    /// A consent question (<see cref="UserConsent"/>) is the daemon's: the window's dismiss declines
+    /// it, and nobody else closes it.
     /// </summary>
     private async Task HandleClose(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("id");
         var byUser = request.GetStringParam("by") == "user";
+        var named = request.GetStringParam("ownerProcessId");
         string? ownerId;
-        if (byUser) ownerId = request.GetStringParam("ownerProcessId");
-        else ownerId = (await OwnerAsync(client, request, ct))?.Id;
-        if (ownerId is null) return;
-        if (!IsCleanId(id) || !Store.Remove(ownerId, id!, byUser ? "dismissed" : "closed"))
+        string reason;
+        if (byUser)
         {
-            await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+            if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }
+            ownerId = named;
+            reason = "dismissed";
+        }
+        else if (named is not null && Store.IsOwnerGone(named))
+        {
+            ownerId = named;
+            reason = "closed";
+        }
+        else
+        {
+            ownerId = (await OwnerAsync(client, request, ct))?.Id;
+            reason = "closed";
+        }
+        if (ownerId is null) return;
+        if (IsCleanId(id) && Store.Get(ownerId, id!) is { } record && UserConsent.IsConsent(record))
+        {
+            if (!byUser || !Consent.TryAnswer(ownerId, id!, allow: false)) { await NoSurfaceAsync(client, request, ct); return; }
+            await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
+            return;
+        }
+        if (!IsCleanId(id) || !Store.Remove(ownerId, id!, reason))
+        {
+            await NoSurfaceAsync(client, request, ct);
             return;
         }
         if (byUser) Store.Raise(ownerId, id!, "dismissed", null, null);
+        else if (named is not null && ownerId == named && Store.IsOwnerGone(named))
+            ServerLog.Log($"surface.close: {named}/{id} closed for its gone owner by client {client.Id[..Math.Min(8, client.Id.Length)]}");
         await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
     }
 
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // The GUI declares itself a window here as well as on desktop.subscribe: both are its first word
+        // on a host, and only a window may answer for the user (surface.action, by:"user", consent).
+        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True }) _subscribers[client.Id] = client;
         await client.ReplyAsync(request, new
         {
@@ -376,6 +447,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task HandleAction(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // What the USER did: a terminal pressing its own (or another's) buttons would be an agent
+        // answering for the user, which is exactly what a consent question must not allow.
+        if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }
         var ownerId = request.GetStringParam("ownerProcessId");
         var id = request.GetStringParam("id");
         var actionId = request.GetStringParam("actionId");
@@ -387,6 +461,17 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (surface.State == "closed")
         {
             await RefuseAsync(client, request, new("The surface is closed", new { reason = "closed" }), ct);
+            return;
+        }
+        if (UserConsent.IsConsent(surface))
+        {
+            if (actionId is not (UserConsent.AllowAction or UserConsent.DenyAction)
+                || !Consent.TryAnswer(ownerId, id!, actionId == UserConsent.AllowAction))
+            {
+                await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                return;
+            }
+            await client.ReplyAsync(request, new { delivered = true }, ct);
             return;
         }
         var declared = surface.Actions.FirstOrDefault(a => a.Id == actionId);

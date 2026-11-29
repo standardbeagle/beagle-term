@@ -51,6 +51,13 @@ internal sealed record SurfaceEvent(
 /// user dismisses it (<see cref="OwnerGone"/>). A daemon restart takes every surface with it, but it
 /// also takes every owner; the GUI keeps its own copy of what it pinned.
 /// </para>
+/// <para>
+/// Those ended records are incidental data, so they are bounded: at most <see cref="MaxEnded"/>, each
+/// for at most <see cref="EndedTtl"/>, and the first to go when the store is full. A removal for any
+/// of those reasons is announced (<c>surface.removed {reason:"expired"}</c>) and logged — nothing
+/// disappears without a trace. Before this a pinned card whose terminal had exited could not be
+/// closed by anyone but its (gone) owner, and nothing ever removed it.
+/// </para>
 /// </summary>
 internal sealed class SurfaceStore
 {
@@ -63,6 +70,10 @@ internal sealed class SurfaceStore
     internal const int MaxValuesBytes = 16 * 1024;
     internal const double RatePerSecond = 5;
     internal const double RateBurst = 20;
+    /// <summary>Most ended records (a gone owner's pinned surfaces) kept at once; the oldest go first.</summary>
+    internal const int MaxEnded = 64;
+    /// <summary>How long an ended record is kept after its owner went.</summary>
+    internal static readonly TimeSpan EndedTtl = TimeSpan.FromHours(24);
 
     internal enum PutResult { Ok, TooLarge, TooMany, StoreFull, RateLimited, Closed }
 
@@ -106,23 +117,81 @@ internal sealed class SurfaceStore
     {
         var limit = record.Kind == "frame" ? MaxFrameBytes : MaxPayloadBytes;
         if (record.Bytes > limit) return PutResult.TooLarge;
-        lock (_lock)
+        List<SurfaceRecord> expired = [];
+        PutResult result;
+        lock (_lock) result = PutLocked(record, byUser, expired);
+        Expired(expired, "store full or aged out");
+        if (result == PutResult.Ok) Changed?.Invoke(record);
+        return result;
+    }
+
+    private PutResult PutLocked(SurfaceRecord record, bool byUser, List<SurfaceRecord> expired)
+    {
+        PruneEndedLocked(expired);
+        if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
         {
-            if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
-            {
-                owner = new Owner();
-                _owners[record.OwnerProcessId] = owner;
-            }
-            if (owner.Gone && !byUser) return PutResult.Closed;
-            owner.Surfaces.TryGetValue(record.Id, out var prior);
-            if (prior is null && owner.Surfaces.Count >= MaxPerOwner) return PutResult.TooMany;
-            if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes) return PutResult.StoreFull;
-            if (!byUser && !TakeToken(owner)) return PutResult.RateLimited;
-            owner.Surfaces[record.Id] = record;
-            _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
+            owner = new Owner();
+            _owners[record.OwnerProcessId] = owner;
         }
-        Changed?.Invoke(record);
+        if (owner.Gone && !byUser) return PutResult.Closed;
+        owner.Surfaces.TryGetValue(record.Id, out var prior);
+        if (prior is null && owner.Surfaces.Count >= MaxPerOwner) return PutResult.TooMany;
+        // A live owner's surface outranks an ended one: make room from the ended records first.
+        if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes)
+        {
+            EvictEndedLocked(expired, () => _totalBytes - (prior?.Bytes ?? 0) + record.Bytes <= MaxTotalBytes);
+            if (prior is not null && !owner.Surfaces.ContainsKey(record.Id)) prior = null; // evicted itself
+            _owners.TryAdd(record.OwnerProcessId, owner);
+        }
+        if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes) return PutResult.StoreFull;
+        if (!byUser && !TakeToken(owner)) return PutResult.RateLimited;
+        owner.Surfaces[record.Id] = record;
+        _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
+    }
+
+    /// <summary>Whether <paramref name="ownerProcessId"/> has gone and left surfaces behind.</summary>
+    public bool IsOwnerGone(string ownerProcessId)
+    {
+        lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Gone;
+    }
+
+    /// <summary>Removes ended records past <see cref="EndedTtl"/> and beyond <see cref="MaxEnded"/>, oldest first.</summary>
+    private void PruneEndedLocked(List<SurfaceRecord> expired)
+    {
+        var cutoff = _now() - EndedTtl;
+        var ended = EndedLocked();
+        foreach (var r in ended.Where(r => r.UpdatedAt < cutoff)) RemoveEndedLocked(r, expired);
+        var left = ended.Where(r => r.UpdatedAt >= cutoff).ToList();
+        foreach (var r in left.Take(Math.Max(0, left.Count - MaxEnded))) RemoveEndedLocked(r, expired);
+    }
+
+    private void EvictEndedLocked(List<SurfaceRecord> expired, Func<bool> enough)
+    {
+        foreach (var r in EndedLocked())
+        {
+            if (enough()) return;
+            RemoveEndedLocked(r, expired);
+        }
+    }
+
+    /// <summary>Every gone owner's record, oldest first.</summary>
+    private List<SurfaceRecord> EndedLocked() =>
+        _owners.Values.Where(o => o.Gone).SelectMany(o => o.Surfaces.Values).OrderBy(r => r.Seq).ToList();
+
+    private void RemoveEndedLocked(SurfaceRecord r, List<SurfaceRecord> expired)
+    {
+        if (!_owners.TryGetValue(r.OwnerProcessId, out var owner) || !owner.Surfaces.Remove(r.Id)) return;
+        _totalBytes -= r.Bytes;
+        if (owner.Surfaces.Count == 0) _owners.Remove(r.OwnerProcessId);
+        expired.Add(r);
+    }
+
+    private void Expired(List<SurfaceRecord> expired, string why)
+    {
+        if (expired.Count == 0) return;
+        ServerLog.Log($"surface: removed {expired.Count} ended surface(s) of gone owners ({why}, keep {MaxEnded} for {EndedTtl.TotalHours:0}h)");
+        foreach (var r in expired) Removed?.Invoke(r.OwnerProcessId, r.Id, "expired");
     }
 
     private bool TakeToken(Owner owner)
@@ -147,7 +216,14 @@ internal sealed class SurfaceStore
 
     public IReadOnlyList<SurfaceRecord> List()
     {
-        lock (_lock) return _owners.Values.SelectMany(o => o.Surfaces.Values).OrderBy(r => r.Seq).ToList();
+        List<SurfaceRecord> expired = [], list;
+        lock (_lock)
+        {
+            PruneEndedLocked(expired);
+            list = _owners.Values.SelectMany(o => o.Surfaces.Values).OrderBy(r => r.Seq).ToList();
+        }
+        Expired(expired, "aged out");
+        return list;
     }
 
     /// <summary>Removes one surface. False when there was none.</summary>
@@ -170,7 +246,7 @@ internal sealed class SurfaceStore
     /// </summary>
     public void OwnerGone(string ownerProcessId)
     {
-        List<SurfaceRecord> removed = [], closed = [];
+        List<SurfaceRecord> removed = [], closed = [], expired = [];
         TaskCompletionSource? wake;
         lock (_lock)
         {
@@ -194,10 +270,12 @@ internal sealed class SurfaceStore
                 }
             }
             if (owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
+            PruneEndedLocked(expired);
         }
         wake.TrySetResult();
         foreach (var r in removed) Removed?.Invoke(ownerProcessId, r.Id, "owner-exited");
-        foreach (var c in closed) Changed?.Invoke(c);
+        foreach (var c in closed.Where(c => !expired.Contains(c))) Changed?.Invoke(c);
+        Expired(expired, "over the cap");
     }
 
     /// <summary>Queues a user act for the owner. False when the owner is gone or its queue is full.</summary>

@@ -19,9 +19,9 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// <para>
 /// Processes are read through <see cref="ProcessRpcHandler"/>'s existing surface, the way
-/// <see cref="OperationRpcHandler"/> does; nothing here owns a process. The sender (<c>from</c>) is
-/// a claim the daemon checks only for liveness — any process of the user can reach this socket — so
-/// the record also carries the connection it really came from. See the design note's trust model.
+/// <see cref="OperationRpcHandler"/> does; nothing here owns a process. The sender and the mailbox a
+/// read names are the terminal the caller's token proves (<see cref="CallerIdentity"/>): <c>from</c> and
+/// <c>as</c> are only checked against it. The record also carries the connection it really came from.
 /// </para>
 /// </summary>
 internal sealed class MessageRpcHandler : RpcHandlerBase
@@ -264,15 +264,25 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             return;
         }
 
+        // The sender is the terminal the caller's token proves; `from` is only checked against it.
+        // No token and no `from`: a client outside every terminal, recorded as that client.
         Peer? senderPeer = null;
-        if (request.GetStringParam("from") is { Length: > 0 } from)
+        var caller = CallerIdentity.Of(client, request);
+        var from = request.GetStringParam("from") is { Length: > 0 } f ? f : null;
+        if (from is not null || caller.ProcessId is not null)
         {
-            senderPeer = IsCleanToken(from, MaxAddressChars) ? Resolve(from) : null;
-            if (senderPeer is null)
+            if (from is not null && !IsCleanToken(from, MaxAddressChars)) from = "\u0000";
+            var (self, refused) = CallerIdentity.Self(caller, from, Resolve, p => p.Id);
+            if (self is null)
             {
-                await RefuseAsync(client, request, new("Unknown sender", new { reason = "no-sender" }), ct);
-                return;
+                // A token for a process that has since gone, with no claim: send as a plain client.
+                if (from is not null)
+                {
+                    await RefuseAsync(client, request, new(refused!.Message, new { reason = refused.Reason }), ct);
+                    return;
+                }
             }
+            senderPeer = self;
         }
         var sender = senderPeer is { } sp
             ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id)
@@ -326,7 +336,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         {
             var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now);
             var delivery = mode == "typed"
-                ? DeliverTyped(peer, message, typedText!, client, interrupt, submit, forced)
+                ? await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct)
                 : DeliverMailbox(peer, message);
             results.Add(delivery);
             if (delivery.Delivered) Notify(peer, message, client);
@@ -344,18 +354,37 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             _ => new(peer.Address, peer.Id, false, "mailbox", "store-full"),
         };
 
-    private static Delivery DeliverTyped(Peer peer, ProcessMailboxes.Message message, string sanitized,
-        ServerClient client, bool interrupt, bool submit, HashSet<string> forced)
+    private async Task<Delivery> DeliverTypedAsync(Peer peer, ProcessMailboxes.Message message, string sanitized,
+        ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool interrupt, bool submit,
+        HashSet<string> forced, CancellationToken ct)
     {
         if (!peer.Process.HasScreen) return new(peer.Address, peer.Id, false, "typed", "no-terminal");
         if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } state)
             return new(peer.Address, peer.Id, false, "typed", "exited");
         if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
             return new(peer.Address, peer.Id, false, "typed", "busy", state);
-        // OwnershipGuard's rule: nobody holds it, the caller does, or the caller named the holder.
+        // OwnershipGuard's rule: nobody holds it, the caller does, or the caller named the holder —
+        // except the user's window, which no id overrides. Typing into a terminal of the sender's own
+        // team (same tmux session, report-to link) is allowed: the relation is proved by its token.
+        // Anything else the window holds takes the user's consent (force "user"), asked in the window.
         var holder = peer.Process.AttachedClientId;
-        if (!string.IsNullOrEmpty(holder) && holder != client.Id && !forced.Contains(holder))
-            return new(peer.Address, peer.Id, false, "typed", "held", state, holder);
+        if (!string.IsNullOrEmpty(holder) && holder != client.Id)
+        {
+            if (OwnershipGuard.IsUserHeld(holder, client))
+            {
+                if (!_processes.IsRelated(senderPeer?.Id, peer.Id))
+                {
+                    if (!forced.Contains(OwnershipGuard.ForceUser) && !forced.Contains(holder))
+                        return new(peer.Address, peer.Id, false, "typed", "user-held", state);
+                    var outcome = await OwnershipGuard.AskUserAsync(client, request, holder,
+                        new OwnershipGuard.Subject(peer.Id, peer.Name), ct);
+                    if (outcome != UserConsent.Outcome.Allowed)
+                        return new(peer.Address, peer.Id, false, "typed", OwnershipGuard.ConsentReason(outcome), state);
+                }
+            }
+            else if (!forced.Contains(holder))
+                return new(peer.Address, peer.Id, false, "typed", "held", state, holder);
+        }
 
         var line = TypedLine(message, sanitized) + (submit ? "\r" : "");
         try
@@ -443,12 +472,17 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
 
     // ---- msg.recv / msg.ack -------------------------------------------------------------------
 
+    /// <summary>
+    /// Whose mailbox a request reads: the terminal its token proves (an <c>as</c> naming another is
+    /// refused, <c>not-you</c>), or for a window the one it names. No token: no mailbox.
+    /// </summary>
     private async Task<Peer?> MailboxOwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var who = request.GetStringParam("as");
-        if (who is { Length: > 0 } && IsCleanToken(who, MaxAddressChars) && Resolve(who) is { } peer) return peer;
-        await RefuseAsync(client, request, new(string.IsNullOrEmpty(who) ? "Missing required 'as' parameter" : "Unknown mailbox",
-            new { reason = "no-mailbox" }), ct);
+        if (who is { Length: > 0 } && !IsCleanToken(who, MaxAddressChars)) who = "\u0000";
+        var (self, refused) = CallerIdentity.Self(CallerIdentity.Of(client, request), who, Resolve, p => p.Id);
+        if (self is not null) return self;
+        await RefuseAsync(client, request, new(refused!.Message, new { reason = refused.Reason }), ct);
         return null;
     }
 

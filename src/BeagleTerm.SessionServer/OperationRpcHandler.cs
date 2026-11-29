@@ -190,7 +190,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
 
         // Same rule as process.kill: a process another client is attached to is not this caller's to
         // end without naming that holder. A CLI must not stop a shell a GUI is typing into by accident.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct)) return;
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct,
+                new OwnershipGuard.Subject(managed.Id, managed.Model.Name))) return;
 
         _store.RequestCancel(op.Id);
         await managed.TerminateAsync();

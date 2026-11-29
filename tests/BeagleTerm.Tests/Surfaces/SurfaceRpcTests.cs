@@ -58,6 +58,7 @@ public class SurfaceRpcTests
         public required SurfaceRpcHandler Handler { get; init; }
         public required Peer Gui { get; init; }
         public required Peer Cli { get; init; }
+        public required Peer Stranger { get; init; }
         public required ManagedProcess Agent { get; init; }
     }
 
@@ -84,13 +85,22 @@ public class SurfaceRpcTests
         var messages = new MessageRpcHandler(processes);
         var handler = new SurfaceRpcHandler(messages.Resolve, store);
         processes.ProcessGone = handler.OnProcessGone;
-        return new Rig { Processes = processes, Handler = handler, Gui = NewPeer(clients), Cli = NewPeer(clients), Agent = agent };
+        var gui = NewPeer(clients);
+        Assert.True(gui.Client.TryDeclareWindow());
+        return new Rig { Processes = processes, Handler = handler, Gui = gui, Cli = NewPeer(clients), Stranger = NewPeer(clients), Agent = agent };
     }
 
+    /// <summary>
+    /// Sends <paramref name="args"/> from <paramref name="peer"/>. The Cli carries the agent's process
+    /// token, as beaglectl in the agent's terminal does; the Gui (a declared window) and the Stranger
+    /// (an old or outside client) carry none.
+    /// </summary>
     private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
     {
         peer.Sink.SetLength(0);
-        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (peer == rig.Cli) node[ProcessTokens.Param] = ProcessTokens.Issue(rig.Agent.Model.Id);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
         await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
         return JsonDocument.Parse(Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n')[0]).RootElement.Clone();
     }
@@ -173,14 +183,129 @@ public class SurfaceRpcTests
     }
 
     [Fact]
-    public async Task Post_AsAProcessThatIsNotLive_IsRefused()
+    public async Task Post_AsAnotherProcess_IsRefused_EvenWithAValidTokenOfItsOwn()
     {
         var rig = NewRig();
         var reply = await CallAsync(rig, rig.Cli, "surface.post", new
         {
             @as = "p-nobody", id = "x", kind = "markdown", data = new { markdown = "hi" },
         });
-        Assert.Equal("no-owner", Reason(reply));
+        Assert.Equal("not-you", Reason(reply));
+    }
+
+    // ---- caller identity ----------------------------------------------------------------------
+
+    [Fact]
+    public async Task Post_WithNoAs_ActsAsTheProcessTheTokenProves()
+    {
+        var rig = NewRig();
+        var s = Result(await CallAsync(rig, rig.Cli, "surface.post", new
+        {
+            id = "x", kind = "markdown", data = new { markdown = "hi" },
+        })).GetProperty("surface");
+        Assert.Equal("p-agent", s.GetProperty("ownerProcessId").GetString());
+    }
+
+    [Fact]
+    public async Task AClaimedAs_WithoutAToken_IsRefused_AndStoresNothing()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, rig.Stranger, "surface.post", Approval());
+        Assert.Equal("no-identity", Reason(reply));
+        Assert.Empty(rig.Handler.Store.List());
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Stranger, "surface.waitEvent", new { @as = "p-agent" })));
+    }
+
+    [Fact]
+    public async Task AForgedToken_ActsAsNobody()
+    {
+        var rig = NewRig();
+        var reply = await CallAsync(rig, rig.Stranger, "surface.post", new
+        {
+            @as = "p-agent", callerToken = "not-a-real-token", id = "x", kind = "markdown", data = new { markdown = "hi" },
+        });
+        Assert.Equal("no-identity", Reason(reply));
+    }
+
+    [Fact]
+    public async Task TheUsersWindow_MayActForAnyLiveTerminal()
+    {
+        var rig = NewRig();
+        var s = Result(await CallAsync(rig, rig.Gui, "surface.post", Approval())).GetProperty("surface");
+        Assert.Equal("p-agent", s.GetProperty("ownerProcessId").GetString());
+    }
+
+    [Fact]
+    public async Task AConnectionThatPresentedAToken_CanNeverBecomeAWindow()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Cli, "surface.list", new { window = true }));
+        Assert.False(rig.Cli.Client.IsWindow);
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Cli, "surface.action",
+            new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" })));
+    }
+
+    [Fact]
+    public async Task DismissByUser_FromATerminal_IsRefused()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Cli, "surface.close",
+            new { ownerProcessId = "p-agent", id = "plan", by = "user" })));
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Stranger, "surface.close",
+            new { ownerProcessId = "p-agent", id = "plan", by = "user" })));
+        Assert.NotNull(rig.Handler.Store.Get("p-agent", "plan"));
+    }
+
+    [Fact]
+    public async Task AnAction_FromAnyoneButTheWindow_IsRefused_AndNeverReachesTheEmitter()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Stranger, "surface.action",
+            new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" })));
+        Assert.Equal(0, rig.Handler.Store.EventCount("p-agent"));
+    }
+
+    // ---- a gone owner's surfaces --------------------------------------------------------------
+
+    private static async Task<Rig> RigWithAGoneOwnersPinAsync()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", new
+        {
+            @as = "p-agent", id = "progress", kind = "markdown", placement = "pinned", data = new { markdown = "3/5" },
+        });
+        rig.Processes.ProcessGone!("p-agent");
+        Assert.Equal("closed", rig.Handler.Store.Get("p-agent", "progress")!.State);
+        return rig;
+    }
+
+    [Fact]
+    public async Task AGoneOwnersPin_CanBeClosedByAnyone()
+    {
+        var rig = await RigWithAGoneOwnersPinAsync();
+        Result(await CallAsync(rig, rig.Stranger, "surface.close", new { ownerProcessId = "p-agent", id = "progress" }));
+        Assert.Null(rig.Handler.Store.Get("p-agent", "progress"));
+    }
+
+    [Fact]
+    public async Task AGoneOwnersPin_CanBeDismissedByTheUser()
+    {
+        var rig = await RigWithAGoneOwnersPinAsync();
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "progress", by = "user" }));
+        Assert.Null(rig.Handler.Store.Get("p-agent", "progress"));
+    }
+
+    [Fact]
+    public async Task ALiveOwnersSurface_CannotBeClosedByAStranger()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        var reply = await CallAsync(rig, rig.Stranger, "surface.close", new { ownerProcessId = "p-agent", id = "plan" });
+        Assert.Equal("no-identity", Reason(reply));
+        Assert.NotNull(rig.Handler.Store.Get("p-agent", "plan"));
     }
 
     [Fact]

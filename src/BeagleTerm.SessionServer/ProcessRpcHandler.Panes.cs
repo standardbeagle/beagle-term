@@ -199,14 +199,38 @@ internal sealed partial class ProcessRpcHandler
     };
 
     /// <summary>
-    /// The pane the fake tmux runs in: <c>caller</c> (its <c>TMUX_PANE</c>), else the pane a
-    /// <c>~%N</c> target is seen from. Only a <c>%N</c> names a caller. Null when neither says.
+    /// The process the fake tmux runs in, for what it may END: the one its token proves
+    /// (<see cref="CallerIdentity"/>). <c>caller</c> (its <c>TMUX_PANE</c>) and a <c>~%N</c> target only
+    /// confirm it — a claim that names another pane, or a claim with no token behind it, gives no caller
+    /// at all, so the verdict treats the request as coming from outside every session.
     /// </summary>
-    private string? CallerProcess(JsonRpcRequest request)
+    private string? CallerProcess(ServerClient client, JsonRpcRequest request)
     {
+        var own = CallerIdentity.Of(client, request).ProcessId;
+        if (own is null || !TryGetLiveProcess(own, out _)) return null;
         var caller = request.GetStringParam("caller");
         if (string.IsNullOrEmpty(caller) && request.GetStringParam("target") is ['~', .. var seenFrom]) caller = seenFrom;
-        return caller is ['%', ..] ? _panes.ResolveProcess(caller) : null;
+        if (caller is not ['%', ..]) return own;
+        return _panes.ResolveProcess(caller) == own ? own : null;
+    }
+
+    /// <summary>
+    /// <see cref="PaneKillVerdict"/>, and when it refuses only because the user's window holds the pane,
+    /// the user's answer: with <c>force:"user"</c> the question is put in the window and an Allow lets it.
+    /// </summary>
+    private async Task<PaneRefusal?> PaneVerdictAsync(ServerClient client, JsonRpcRequest request, string? callerPid,
+        ManagedProcess target, CancellationToken ct)
+    {
+        if (PaneKillVerdict(client, request, callerPid, target) is not { } refused) return null;
+        var holder = target.AttachedClientId;
+        if (!OwnershipGuard.IsUserHeld(holder, client) || !OwnershipGuard.AsksUser(OwnershipGuard.ParseForce(request), holder))
+            return refused;
+        var name = _panes.TryGet(target.Id, out var p) && p.Title is { Length: > 0 } t ? t : target.Model.Name;
+        var outcome = await OwnershipGuard.AskUserAsync(client, request, holder!,
+            new OwnershipGuard.Subject(target.Id, name), ct);
+        return outcome == UserConsent.Outcome.Allowed
+            ? null
+            : new PaneRefusal(OwnershipGuard.ConsentReason(outcome), OwnershipGuard.DeclinedMessage(outcome), null);
     }
 
     /// <summary>Why a destructive pane verb was refused.</summary>
@@ -234,9 +258,10 @@ internal sealed partial class ProcessRpcHandler
     /// deliberate way to end a terminal by id.</item>
     /// </list>
     /// </summary>
-    internal PaneRefusal? PaneKillVerdict(string clientId, JsonRpcRequest request, string? callerPid, ManagedProcess target)
+    internal PaneRefusal? PaneKillVerdict(ServerClient client, JsonRpcRequest request, string? callerPid, ManagedProcess target)
     {
-        if (callerPid == target.Id) return null;
+        if (callerPid is not null && callerPid == target.Id) return null;
+        var clientId = client.Id;
         var holder = target.AttachedClientId;
         PaneRefusal refusal;
         if (callerPid is not null && _panes.SameSession(callerPid, target.Id))
@@ -254,8 +279,26 @@ internal sealed partial class ProcessRpcHandler
         {
             refusal = new("other-session", OtherSessionMessage, holder);
         }
-        // What process.kill allows: the caller holds it, or names the holder it means to override.
-        return !string.IsNullOrEmpty(holder) && OwnershipGuard.MayAct(holder, clientId, request) ? null : refusal;
+        // What process.kill allows: the caller holds it, or names the holder it means to override —
+        // never the user's window by id (PaneVerdictAsync asks the user instead). A refusal does not
+        // hand a non-window caller the window's id.
+        if (!string.IsNullOrEmpty(holder) && OwnershipGuard.MayAct(holder, client, request)) return null;
+        return OwnershipGuard.IsUserHeld(holder, client) ? refusal with { HolderClientId = null } : refusal;
+    }
+
+    /// <summary>
+    /// Whether the caller may open a pane in <paramref name="source"/>'s session; null when it may. A
+    /// new pane is a member of that session, and a member may type into and end its teammates
+    /// (<see cref="IsRelated"/>, <see cref="PaneKillVerdict"/>) — so joining a session the user's window
+    /// holds is only for a member (its token proves it) or the window itself. Otherwise any client
+    /// could split a pane off the user's tile and act through it as one of the team.
+    /// </summary>
+    private PaneRefusal? JoinRefusal(ServerClient client, JsonRpcRequest request, ManagedProcess source)
+    {
+        var callerPid = CallerProcess(client, request);
+        if (callerPid is not null && _panes.SameSession(callerPid, source.Id)) return null;
+        var holder = HolderOf(_panes.SessionLeaderOf(source.Id) ?? source.Id);
+        return OwnershipGuard.IsUserHeld(holder, client) ? new("other-session", OtherSessionMessage, null) : null;
     }
 
     private string? HolderOf(string processId) =>
@@ -297,6 +340,11 @@ internal sealed partial class ProcessRpcHandler
     {
         if (await ResolvePaneAsync(client, request, ct) is not { } source) return;
         if (!_panes.TryGet(source.Id, out var sourcePane)) { await NoPaneAsync(client, request, ct); return; } // resolved above, so only a race with its exit
+        if (JoinRefusal(client, request, source) is { } joinRefused)
+        {
+            await RefuseAsync(client, request, joinRefused, PaneRegistry.PaneId(sourcePane.Number), ct);
+            return;
+        }
         var argv = StringArray(request, "argv");
         var cwd = ValidCwd(request);
         var title = Title(request);
@@ -361,7 +409,7 @@ internal sealed partial class ProcessRpcHandler
                 new { reason = "pane-active", target = PaneRegistry.PaneId(pane.Number) }, ct);
             return;
         }
-        if (PaneKillVerdict(client.Id, request, CallerProcess(request), old) is { } refused)
+        if (await PaneVerdictAsync(client, request, CallerProcess(client, request), old, ct) is { } refused)
         {
             await RefuseAsync(client, request, refused, PaneRegistry.PaneId(pane.Number), ct);
             return;
@@ -424,13 +472,13 @@ internal sealed partial class ProcessRpcHandler
         if (await ResolvePaneAsync(client, request, ct) is not { } managed) return;
         // Resolved above, so only its exit since: still a reply, never a silence.
         if (!_panes.TryGet(managed.Id, out var pane)) { await NoPaneAsync(client, request, ct); return; }
-        var caller = CallerProcess(request);
+        var caller = CallerProcess(client, request);
         if (request.GetParam("others") is { ValueKind: JsonValueKind.True })
         {
             await KillOthersAsync(client, request, caller, managed, pane, ct);
             return;
         }
-        if (PaneKillVerdict(client.Id, request, caller, managed) is { } refused)
+        if (await PaneVerdictAsync(client, request, caller, managed, ct) is { } refused)
         {
             await RefuseAsync(client, request, refused, PaneRegistry.PaneId(pane.Number), ct);
             return;
@@ -476,7 +524,7 @@ internal sealed partial class ProcessRpcHandler
                 kept.Add(new { paneId, reason = "leader", holderClientId = (string?)null });
                 continue;
             }
-            if (PaneKillVerdict(client.Id, request, caller, managed) is { } refused)
+            if (PaneKillVerdict(client, request, caller, managed) is { } refused)
             {
                 kept.Add(new { paneId, reason = refused.Reason, holderClientId = refused.HolderClientId });
                 continue;
@@ -536,6 +584,11 @@ internal sealed partial class ProcessRpcHandler
     {
         if (await ResolvePaneAsync(client, request, ct) is not { } source) return;
         if (!_panes.TryGet(source.Id, out var sourcePane)) { await NoPaneAsync(client, request, ct); return; }
+        if (JoinRefusal(client, request, source) is { } joinRefused)
+        {
+            await RefuseAsync(client, request, joinRefused, PaneRegistry.PaneId(sourcePane.Number), ct);
+            return;
+        }
         var name = WindowName(request);
         var detached = request.GetParam("detached") is { ValueKind: JsonValueKind.True };
         var cwd = ValidCwd(request);
@@ -663,7 +716,7 @@ internal sealed partial class ProcessRpcHandler
         }
         // Taking a pane into this session would make it this session's to kill: the same verdict.
         if (_processIndex.TryGetValue(sourcePid, out var sourceProcess)
-            && PaneKillVerdict(client.Id, request, CallerProcess(request), sourceProcess) is { } refused)
+            && await PaneVerdictAsync(client, request, CallerProcess(client, request), sourceProcess, ct) is { } refused)
         {
             await RefuseAsync(client, request, refused, PaneRegistry.PaneId(sourcePane.Number), ct);
             return;

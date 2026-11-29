@@ -92,6 +92,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     private void RaiseProcessGone(string processId)
     {
+        // Its token goes with it: a leftover tool still holding it acts as nobody.
+        ProcessTokens.Revoke(processId);
+        _provenParent.TryRemove(processId, out _);
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
     }
@@ -104,6 +107,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// exit and outlives the beaglectl that started it, so the report is made here.
     /// </summary>
     private readonly ConcurrentDictionary<string, (string Parent, string Command)> _reportTo = new();
+
+    /// <summary>
+    /// child processId -> parent processId, for a report-to link the SPAWNER proved it is the parent of
+    /// (its token named the parent, or a window spawned it). <see cref="IsRelated"/> reads only these: a
+    /// <c>reportTo</c> is otherwise just text, and an unproven one would let any client make itself
+    /// "related" to a terminal the user holds.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _provenParent = new(StringComparer.Ordinal);
 
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
@@ -134,6 +145,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _processIndex[process.Model.Id] = process;
         process.ActivityNudge = NudgeActivity;
     }
+
+    /// <summary>Test seam: what a process leaving the index does (token revoked, surfaces closed).</summary>
+    internal void RaiseProcessGoneForTest(string processId) => RaiseProcessGone(processId);
 
     // processId -> currently-owning clientId. process.exited must reach only the owner and never
     // fan out, so this is re-pointed on every attach and dropped when that client disconnects.
@@ -259,7 +273,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             {
                 if (prop.Value.ValueKind != JsonValueKind.String || prop.Value.GetString() is not { Length: <= 512 } val
                     || !prop.Name.StartsWith("BEAGLE_", StringComparison.Ordinal) || prop.Name.Length > 64
-                    || prop.Name == SessionManagerInstance.ProcessIdEnvVar || val.Contains('\0'))
+                    || prop.Name == SessionManagerInstance.ProcessIdEnvVar
+                    || prop.Name == ProcessTokens.EnvVar || val.Contains('\0'))
                 {
                     await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                         "env accepts only BEAGLE_* string values", new { reason = "bad-env" }, cancellationToken);
@@ -322,6 +337,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             {
                 var line = args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command;
                 _reportTo[managed.Id] = (reportTo, line.Length > 300 ? line[..300] + "…" : line);
+                var parentPid = reportTo[0] == '%' ? _panes.ResolveProcess(reportTo) : reportTo;
+                var spawner = CallerIdentity.Of(client, request);
+                if (parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsWindow))
+                    _provenParent[managed.Id] = parentPid;
             }
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
@@ -766,7 +785,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // process has no holder and stays killable by anyone — the reattach contract, not a hole.
         // See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -882,6 +901,31 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }, cancellationToken);
     }
 
+    /// <summary>What a consent question about <paramref name="managed"/> shows the user.</summary>
+    private OwnershipGuard.Subject SubjectOf(ManagedProcess managed) =>
+        new(managed.Id, NameOf(managed.Id) ?? managed.Id);
+
+    /// <summary>A live process's display name: its pane title, else its program. Null when gone.</summary>
+    internal string? NameOf(string processId)
+    {
+        if (!_processIndex.TryGetValue(processId, out var managed)) return null;
+        return _panes.TryGet(processId, out var pane) && pane.Title is { Length: > 0 } title ? title : managed.Model.Name;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="callerPid"/> (proved by its token) and <paramref name="targetPid"/> work
+    /// together: the same tmux session (<see cref="PaneRegistry.SameSession"/>) or a report-to link
+    /// either way (<c>process.spawn {reportTo}</c>).
+    /// </summary>
+    internal bool IsRelated(string? callerPid, string targetPid)
+    {
+        if (callerPid is null) return false;
+        if (callerPid == targetPid) return true;
+        if (_panes.SameSession(callerPid, targetPid)) return true;
+        if (_provenParent.TryGetValue(callerPid, out var up) && up == targetPid) return true;
+        return _provenParent.TryGetValue(targetPid, out var down) && down == callerPid;
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -903,9 +947,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         // Owner-checked like process.kill: a second GUI must not type into, resize, background
-        // or detach a terminal another window holds. A process with no holder is fair game.
-        if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+        // or detach a terminal another window holds. A process with no holder is fair game. A
+        // terminal typing into one it is related to — a pane of its own tmux session, its
+        // report-to parent or child — needs no consent: that is how agent teams talk (send-keys,
+        // link's report back), and the relation is proved by the caller's token, not claimed.
+        if (!IsRelated(CallerIdentity.Of(client, request).ProcessId, managed.Id)
+            && await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1010,7 +1058,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1062,7 +1110,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1128,7 +1176,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1169,7 +1217,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1210,7 +1258,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken))
+                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1255,6 +1303,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
         // AttachTakeover). Absent, or the legacy `true`: a live foreign holder keeps the refusal.
         var takeover = AttachTakeover.Parse(request);
+        // A takeover is the user's to give when the user's window holds it: by id it would be
+        // a consent bypass (take it over, then kill it as its holder). Only a window takes over
+        // from a window; anyone else is refused and is not told the window's id.
+        if (OwnershipGuard.IsUserHeld(managed.AttachedClientId, client)) takeover = null;
 
         // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
         // process's entire retained transcript (a /claude chat), and the GUI binds its processId
@@ -1268,7 +1320,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 var holder = managed.AttachedClientId;
                 if (holder is not null && managed.Model.State != ProcessModelState.Exited)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                        AttachTakeover.RefusedMessage, new { holderClientId = holder }, cancellationToken);
+                        AttachTakeover.RefusedMessage, OwnershipGuard.HolderData(holder, client), cancellationToken);
                 else
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                         $"Cannot attach process in state '{managed.Model.State}'", cancellationToken);

@@ -25,6 +25,8 @@ internal sealed partial class DesktopRpcHandler
     private async Task HandleSubscribe(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var window = request.GetParam("window") is { ValueKind: JsonValueKind.True };
+        // A terminal's connection (it presented its token) is never a window. CallerIdentity.
+        if (window && !client.TryDeclareWindow()) window = false;
         if (!_feed.Subscribe(client.Id, window, line => client.WriteLineAsync(line, CancellationToken.None)))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Too many desktop subscribers", ct);

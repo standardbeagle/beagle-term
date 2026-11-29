@@ -27,6 +27,8 @@ public sealed class SessionServer : IAsyncDisposable
     /// the exposure is real only for the SSH-forwarded-socket case this daemon also serves.
     /// </summary>
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
+    // What a handler may learn about other clients (is it a window?) and how to ask the user. CallerIdentity.
+    private readonly CallerDirectory _callers;
     /// <summary>Session managers, their reattach index, client holdings and key locks.</summary>
     private readonly SessionManagerRegistry _managerRegistry = new();
     private ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers => _managerRegistry.Managers;
@@ -223,6 +225,8 @@ public sealed class SessionServer : IAsyncDisposable
             isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
+        _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
@@ -296,6 +300,8 @@ public sealed class SessionServer : IAsyncDisposable
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg)));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
+        _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
@@ -914,7 +920,7 @@ public sealed class SessionServer : IAsyncDisposable
                     await RejectOverCapacityAsync(clientSocket, cancellationToken);
                     continue;
                 }
-                var client = new ServerClient(clientSocket);
+                var client = new ServerClient(clientSocket) { Callers = _callers };
 
                 if (_clients.TryAdd(client.Id, client))
                 {
@@ -972,6 +978,7 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     internal async Task HandleStreamClientAsync(ServerClient client, CancellationToken cancellationToken)
     {
+        client.Callers ??= _callers;
         _clients.TryAdd(client.Id, client);
         await HandleClientAsync(client, cancellationToken);
     }
@@ -1755,6 +1762,31 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         Volatile.Write(ref _authenticated, 1);
     }
+
+    private int _window;        // 1 = declared itself a window (desktop.subscribe / surface.list {window:true})
+    private int _processCaller; // 1 = has presented a terminal's process token (ProcessTokens)
+
+    /// <summary>
+    /// Whether this connection is a window — the user — and may act as one (<c>by:"user"</c>, a
+    /// surface action, an answer to a consent request). A connection that has ever presented a
+    /// terminal's token is a terminal's, never a window, whatever it declared. See AGENTS.md
+    /// "Caller identity" for what this claim does and does not prove.
+    /// </summary>
+    public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;
+
+    /// <summary>Declares this connection a window. False (and nothing changes) for a terminal's connection.</summary>
+    internal bool TryDeclareWindow()
+    {
+        if (Volatile.Read(ref _processCaller) == 1) return false;
+        Interlocked.Exchange(ref _window, 1);
+        return Volatile.Read(ref _processCaller) == 0;
+    }
+
+    /// <summary>This connection presented a terminal's token: it is that terminal's, sticky.</summary>
+    internal void MarkProcessCaller() => Interlocked.Exchange(ref _processCaller, 1);
+
+    /// <summary>The daemon's directory of its clients; null for a bare test client.</summary>
+    internal CallerDirectory? Callers { get; set; }
 
     public ServerClient(Socket socket)
     {

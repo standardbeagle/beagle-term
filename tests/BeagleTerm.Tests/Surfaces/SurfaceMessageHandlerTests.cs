@@ -48,6 +48,8 @@ public sealed class SurfaceMessageHandlerTests
         var (method, sent) = Assert.Single(rig.Bridge.Requests);
         Assert.Equal("surface.list", method);
         Assert.Contains("\"subscribe\":true", sent);
+        // The GUI is the user's window: only a window may answer for the user (surface.action, consent).
+        Assert.Contains("\"window\":true", sent);
     }
 
     [Fact]

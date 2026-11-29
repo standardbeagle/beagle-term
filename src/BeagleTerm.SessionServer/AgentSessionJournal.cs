@@ -1061,13 +1061,15 @@ internal static class AgentSessionAttach
         ServerClient client, BeagleTerm.Terminal.JsonRpcRequest request, string sessionId, string surface,
         CancellationToken ct)
     {
-        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request),
+        // Only a window takes over a chat the user's window holds (OwnershipGuard): by id it is a consent bypass.
+        var takeover = OwnershipGuard.IsUserHeld(journal.OwnerOf(sessionId), client) ? null : AttachTakeover.Parse(request);
+        var result = journal.TryAttach(sessionId, client.Id, takeover,
             id => ServerClient.IsLiveHolderId(clients, id));
 
         if (result.HeldBy is { } holder)
         {
             await client.WriteErrorAsync(request.Id, BeagleTerm.Terminal.JsonRpcProtocol.InternalError,
-                AttachTakeover.RefusedMessage, new { holderClientId = holder }, ct).ConfigureAwait(false);
+                AttachTakeover.RefusedMessage, OwnershipGuard.HolderData(holder, client), ct).ConfigureAwait(false);
             return result;
         }
 

@@ -1050,6 +1050,27 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    `dotnet restore BeagleTerm.sln` produces every declared RID.
    Still watch for plain **version drift** (`7.5.9` → `7.5.10`): a restore picks up newer patch
    versions, it is not your change, and it does not belong in a feature diff.
+6. **A caller is who its token proves, never who it says it is.** Each terminal is spawned with
+   `BEAGLE_PROCESS_TOKEN` (`ProcessTokens`, revoked when the process goes); `beaglectl` sends it
+   as `callerToken` on `msg.*`, `surface.*`, `process.*`, `pane.*` and `operation.*`, only to the
+   daemon its terminal runs under. The daemon maps it to a process id (`CallerIdentity.Self`): a
+   claimed `as` / `from` / `caller` naming another process is `not-you`, a claim with no token is
+   `no-identity` — an old client acts as no process, never the one it names. Tokens are secrets
+   like the socket key: never log, print or echo them. The GUI declares itself the user's window
+   (`window: true` on `surface.list` / `desktop.subscribe`; refused once a connection presented a
+   token); only a window may act for any terminal, press a surface's actions, or close `by:"user"`.
+   **Force is not a bypass of the user.** A process the window holds is user-held: a non-window
+   caller's refusal carries `heldBy:"user"` and no client id, and `force:"user"` (or the window's
+   id) posts an Allow/Deny question on that terminal (`UserConsent`, 60s, grant remembered per
+   caller/process/holder) and proceeds only on Allow — deny, dismiss or silence refuse
+   (`user-declined` / `user-no-answer`). Terminals of the same pane session or a proven report-to
+   link (`IsRelated`) may type into each other without asking. Force-by-holder-id between AGENTS is
+   kept on purpose: it is an agent-to-agent handover, and both sides are tools. A gone owner's
+   pinned surfaces may be closed by anyone and are bounded (`SurfaceStore.MaxEnded` 64, `EndedTtl`
+   24h, removals logged); the rail lists them under "Ended". Limits, stated: the token is in the
+   process environment, so a same-uid reader of `/proc/<pid>/environ` can take it, and the window
+   claim itself is unverified — the threat this closes is one terminal's agent naming another, not
+   a hostile process of the same user.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).
