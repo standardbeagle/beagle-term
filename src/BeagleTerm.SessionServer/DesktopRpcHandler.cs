@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using BeagleTerm.Layout;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
@@ -44,6 +45,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private readonly LayoutService _layout;
     private readonly DesktopChangeFeed _feed = new();
     private readonly DesktopForwarding _forwarding;
+    // Desktops made for a tmux window (CreateForWindow). In tmux a window ends with its last pane,
+    // so one of these closes when a process leaving it leaves it empty. A desktop the user made is
+    // never here and never closes on its own. In memory: after a daemon restart they are ordinary.
+    private readonly ConcurrentDictionary<string, byte> _tmuxWindowDesktops = new();
 
     /// <summary>The live-update stream (tests read its revision).</summary>
     internal DesktopChangeFeed Feed => _feed;
@@ -95,7 +100,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private sealed record Change(IReadOnlyList<string> DesktopIds, IReadOnlyList<string>? Removed = null,
         IReadOnlyDictionary<string, object?>? Extra = null);
 
-    private sealed record Outcome(object Result, Change? Change);
+    /// <param name="Vacated">Desktops a process left in this write (remove, move, re-add elsewhere).</param>
+    private sealed record Outcome(object Result, Change? Change, IReadOnlyList<string>? Vacated = null);
 
     private static Outcome Done(Change? change, object? result = null) => new(result ?? Ok, change);
 
@@ -117,8 +123,47 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             }
             // Announced before the reply is written, on this chain: the revision order is the write order.
             long? rev = outcome.Change is { } change ? Publish(op, client.Id, OriginRequestId(request), change) : null;
+            foreach (var vacated in outcome.Vacated ?? [])
+                CloseIfEmptiedTmuxWindow(vacated);
             if (!request.IsNotification) await client.WriteResponseAsync(request.Id, WithRev(outcome.Result, rev), ct);
         };
+
+    /// <summary>The origin a daemon-made close is announced under: no window's own echo.</summary>
+    internal const string TmuxWindowClosedOrigin = "daemon:tmux-window";
+
+    /// <summary>
+    /// Closes a desktop made for a tmux window once nothing is left on it — no process and no
+    /// attachment — announced as a <c>shutdown</c> so every window drops the tab. It used to stay
+    /// as an empty tab after <c>kill-pane</c> or <c>join-pane</c> took its last pane. Kept when it is
+    /// the last attached desktop (closing it would mint a replacement no window asked for).
+    /// </summary>
+    private void CloseIfEmptiedTmuxWindow(string desktopId)
+    {
+        if (!_tmuxWindowDesktops.ContainsKey(desktopId)) return;
+        try
+        {
+            var desktops = _layout.ListDesktops().Desktops;
+            if (desktops.FirstOrDefault(d => d.Id == desktopId) is not { } desktop) { _tmuxWindowDesktops.TryRemove(desktopId, out _); return; }
+            if (desktop.Processes.Count > 0 || desktop.Attachments.Count > 0) return;
+            if (!desktops.Any(d => d.Id != desktopId && d.DetachedAt is null)) return;
+            _layout.ShutdownDesktop(desktopId, desktop);
+            _tmuxWindowDesktops.TryRemove(desktopId, out _);
+            ServerLog.Log($"desktop {desktopId}: its tmux window has no panes left; closed");
+            Publish("shutdown", TmuxWindowClosedOrigin, null,
+                new Change([], [desktopId], new Dictionary<string, object?> { ["desktopId"] = desktopId }));
+        }
+        catch (InvalidOperationException)
+        {
+            // Gained work between the read and the close: it stays.
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"closing an emptied tmux desktop failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Test seam: whether a desktop is remembered as a tmux window's.</summary>
+    internal bool IsTmuxWindowDesktop(string desktopId) => _tmuxWindowDesktops.ContainsKey(desktopId);
 
     /// <summary>
     /// The caller's own request id (the GUI passes the frontend's correlation id), echoed as
@@ -223,7 +268,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         {
             if (_layout.ListDesktops().Desktops.Count >= MaxDesktops) return null;
             var clean = new string(name.Where(c => !char.IsControl(c)).Take(MaxNameChars).ToArray()).Trim();
-            return _layout.CreateDesktop(clean.Length > 0 ? clean : "window", Guid.NewGuid().ToString());
+            var id = _layout.CreateDesktop(clean.Length > 0 ? clean : "window", Guid.NewGuid().ToString());
+            if (id is not null) _tmuxWindowDesktops[id] = 0;
+            return id;
         }
         catch (Exception ex)
         {
@@ -536,8 +583,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             SessionKey = JsonString(el, "sessionKey", MaxFieldChars),
             Args = JsonArgs(el),
         });
-        return Done(new Change(from is null || from == desktopId ? [desktopId] : [desktopId, from], null,
-            ProcessField(processId)));
+        return new Outcome(Ok, new Change(from is null || from == desktopId ? [desktopId] : [desktopId, from], null,
+            ProcessField(processId)), from is null || from == desktopId ? null : [from]);
     }
 
     private Outcome HandleRemoveProcess(JsonRpcRequest r)
@@ -545,7 +592,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var processId = Id(r, "processId");
         var desktopId = DesktopOfProcess(processId);
         _layout.RemoveProcess(processId);
-        return Done(ForDesktop(desktopId, ProcessField(processId)));
+        return new Outcome(Ok, ForDesktop(desktopId, ProcessField(processId)), desktopId is null ? null : [desktopId]);
     }
 
     private Outcome HandleSetForeground(JsonRpcRequest r)
@@ -586,9 +633,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (target.Processes.Count >= MaxProcessesPerDesktop && target.Processes.All(p => p.Id != processId))
             throw new Invalid("Process limit reached");
         var from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process");
-        return Done(new Change(from == toDesktopId ? [toDesktopId] : [toDesktopId, from], null,
-            new Dictionary<string, object?> { ["processId"] = processId, ["fromDesktopId"] = from }),
-            new { ok = true, fromDesktopId = from });
+        return new Outcome(new { ok = true, fromDesktopId = from },
+            new Change(from == toDesktopId ? [toDesktopId] : [toDesktopId, from], null,
+                new Dictionary<string, object?> { ["processId"] = processId, ["fromDesktopId"] = from }),
+            from == toDesktopId ? null : [from]);
     }
 
     /// <summary>
