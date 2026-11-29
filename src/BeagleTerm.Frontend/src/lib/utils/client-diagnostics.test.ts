@@ -1,5 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FORWARD_BURST,
+  FORWARD_MAX_CHARS,
+  FORWARD_WINDOW_MS,
+  type ForwardedDiagnostic,
+  setDiagnosticSink,
   MAX_ENTRIES,
   MAX_MESSAGE_CHARS,
   clearDiagnostics,
@@ -38,5 +43,49 @@ describe('client diagnostics buffer', () => {
     recordDiagnostic('error', 'one');
     diagnosticsSnapshot()[0].message = 'changed';
     expect(diagnosticsSnapshot()[0].message).toBe('one');
+  });
+});
+
+describe('forwarding failures to the GUI log', () => {
+  beforeEach(() => clearDiagnostics());
+  afterEach(() => setDiagnosticSink(null));
+
+  it('forwards uncaught and render failures with more of the text, never console output', () => {
+    const got: ForwardedDiagnostic[] = [];
+    setDiagnosticSink((d) => got.push(d));
+    recordDiagnostic('render', '[rail]', new Error('boom'));
+    recordDiagnostic('unhandledrejection', 'x'.repeat(MAX_MESSAGE_CHARS + 100));
+    recordDiagnostic('console.error', 'chatter');
+    recordDiagnostic('console.warn', 'chatter');
+
+    expect(got.map((d) => d.kind)).toEqual(['render', 'unhandledrejection']);
+    expect(got[0].message).toContain('[rail]');
+    expect(got[0].message).toContain('boom');
+    // The buffer cuts for a person; the log keeps more for a developer.
+    expect(got[1].message.length).toBe(MAX_MESSAGE_CHARS + 100);
+    expect(got[1].message.length).toBeLessThanOrEqual(FORWARD_MAX_CHARS);
+  });
+
+  it('forwards a burst, then counts the rest onto the next one sent', () => {
+    vi.useFakeTimers();
+    try {
+      const got: ForwardedDiagnostic[] = [];
+      setDiagnosticSink((d) => got.push(d));
+      for (let i = 0; i < FORWARD_BURST + 5; i++) recordDiagnostic('error', `e${i}`);
+      expect(got).toHaveLength(FORWARD_BURST);
+
+      vi.advanceTimersByTime(FORWARD_WINDOW_MS);
+      recordDiagnostic('error', 'later');
+      expect(got).toHaveLength(FORWARD_BURST + 1);
+      expect(got.at(-1)).toMatchObject({ message: 'later', suppressed: 5 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('survives a sink that throws, and keeps the entry in the buffer', () => {
+    setDiagnosticSink(() => { throw new Error('transport gone'); });
+    expect(() => recordDiagnostic('error', 'kept')).not.toThrow();
+    expect(diagnosticsSnapshot().at(-1)!.message).toBe('kept');
   });
 });

@@ -37,6 +37,7 @@ import { restoreResults } from '$lib/stores/restore-results.svelte';
 import { turnIndex, commandWorkKey, ptyWorkKey } from '$lib/stores/turn-index.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { identityFromPayload } from '$lib/utils/editor-file';
+import { recordDiagnostic } from '$lib/utils/client-diagnostics';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { Execution } from '$lib/types';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -685,6 +686,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
     }
   }
 
+  /** Runs a step that draws, recording rather than propagating a render failure (see connectProcess). */
+  function drawSafely(step: () => void): void {
+    try {
+      step();
+    } catch (err) {
+      recordDiagnostic('error', '[desktop] a reconnected process failed to draw:', err);
+    }
+  }
+
   /**
    * Brings up one restored process's session and everything hanging off it.
    *
@@ -739,24 +749,32 @@ export function createDesktopRestore(deps: RestoreDeps) {
         releaseFor(result.sessionManagerId, desktopId, p);
         return null;
       }
-      flushSync(() => {
-        ctx.updateProcess(desktopId, p.id, (pr) => ({
-          ...pr,
-          sessionManagerId: result.sessionManagerId,
-          connectionStatus: undefined,
-          // `session:reconciled` marks a session the new daemon does not know as exited, and
-          // nothing on the reconnect path took that back: the tab rebound and worked while the
-          // dock, picker and taskbar went on styling it as exited and kill-all skipped it.
-          ...(pr.type === 'powershell' && pr.state === 'exited' ? { state: 'running' as const } : {})
-        }));
-      });
-      // A widget panel restored against this process was created frozen if its session was
-      // not up yet. Now it is, so re-point and thaw it. Flushed after the write: this runs in a
-      // reply callback, outside any Svelte event (flush-sync rule).
-      widgetPanelStore.bindSession(desktopId, p.id, result.sessionManagerId);
+      // The binding is a plain write and lands first, outside any flush: it is what makes the tab
+      // work. Everything after it draws — each flush runs the page's effects, and an effect that
+      // throws is rethrown out of the flush to whoever called it. That must not take the session
+      // with it. After "Replace all", one such failure stopped the continuation of every reconnect
+      // that came after it, here, before `openSession`: the daemon answered six `sm:connect`s and
+      // five tabs never asked for their session, so they stayed bound to managers the backend had
+      // just retired and every keystroke in them went nowhere. A failed draw is recorded (it
+      // reaches the GUI's debug log, client-diagnostics.ts) and the next flush redraws.
+      ctx.updateProcess(desktopId, p.id, (pr) => ({
+        ...pr,
+        sessionManagerId: result.sessionManagerId,
+        connectionStatus: undefined,
+        // `session:reconciled` marks a session the new daemon does not know as exited, and
+        // nothing on the reconnect path took that back: the tab rebound and worked while the
+        // dock, picker and taskbar went on styling it as exited and kill-all skipped it.
+        ...(pr.type === 'powershell' && pr.state === 'exited' ? { state: 'running' as const } : {})
+      }));
+      // Flushed after the write: this runs in a reply callback, outside any Svelte event
+      // (flush-sync rule). Each step on its own, so one failing draw skips nothing else.
+      drawSafely(() => flushSync());
+      // A widget panel restored against this process was created frozen if its session was not
+      // up yet. Now it is, so re-point and thaw it.
+      drawSafely(() => widgetPanelStore.bindSession(desktopId, p.id, result.sessionManagerId));
       // The same for the tasks this process owns, or adopts (an owner gone, the same host).
-      taskStore.bindOwner(desktopId, p.id, result.sessionManagerId);
-      flushSync();
+      drawSafely(() => taskStore.bindOwner(desktopId, p.id, result.sessionManagerId));
+      drawSafely(() => flushSync());
       // A correlated request: only THIS window's answer is applied (process-session.ts). A
       // second window restoring the same layout sends its own open for the same process ids.
       deps.openSession(p.id, {

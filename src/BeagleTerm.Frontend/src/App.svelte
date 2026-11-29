@@ -38,6 +38,8 @@
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
   import DesktopSidebar from '$lib/components/DesktopSidebar.svelte';
   import ErrorFallback from '$lib/components/ErrorFallback.svelte';
+  import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
+  import { recordDiagnostic } from '$lib/utils/client-diagnostics';
   import StoreDebug from '$lib/components/StoreDebug.svelte';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
@@ -721,6 +723,7 @@
 <div class="app">
   <StoreDebug />
   <div class="content">
+    <IsolatedRegion name="rail">
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
@@ -729,10 +732,11 @@
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
     />
+    </IsolatedRegion>
     <main class="main">
       <!-- The app's header line for hosts on an older session server: one question after an
            upgrade, asked above every desktop rather than on whichever tab is open. -->
-      <ReplaceServersBar />
+      <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
       <!--
         The restore surface. It renders above the tabs so the blank-window case — no layout ever
         arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and
@@ -776,7 +780,7 @@
             </div>
           {/if}
           <div class="desktop-main">
-            <svelte:boundary>
+            <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
               <OverlayStack
                 {overlay}
                 isEmptyDesktop={desktop.processes.length === 0}
@@ -802,10 +806,12 @@
       {/each}
     </main>
     {#if desktopStore.activeDesktop}
+      <IsolatedRegion name="dock">
       <DockSidebar
         desktop={desktopStore.activeDesktop}
         onForeground={handleProcessForeground}
       />
+      </IsolatedRegion>
     {/if}
     {#if showEnvVars}
       <div class="env-panel-container">
@@ -829,6 +835,7 @@
        desktop's menu), and the ones put away are cards on the dock. -->
   <!-- Every running transfer, whatever started it, with its progress and a Cancel. -->
   <TransfersTray />
+  <IsolatedRegion name="status bar">
   <StatusBar
     onOpenConnectionPicker={() => { showConnectionPopup = true; }}
     onOpenProcessPicker={() => { showProcessPicker = true; }}
@@ -959,7 +966,8 @@
       </span>
     {/snippet}
   </StatusBar>
-  <NotificationToast />
+  </IsolatedRegion>
+  <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
   {#if showKeybindingsHelp}
     <KeybindingsHelp onClose={() => { showKeybindingsHelp = false; }} />

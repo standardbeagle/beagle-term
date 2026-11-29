@@ -55,6 +55,19 @@ internal sealed class PerfMessageHandler : IMessageHandler
             return Task.CompletedTask;
         });
 
+        // A failure in the page — an uncaught error, an unhandled rejection, a render failure a
+        // boundary caught (client-diagnostics.ts). Without it a window that stopped responding left
+        // nothing here: after "Replace all" this log showed the daemons answering and the tabs
+        // never asking for their sessions, and the error between the two lived only in the page.
+        // Fire-and-forget: no reply.
+        register("diag:clientError", payload =>
+        {
+            var line = FormatClientError(payload);
+            if (line is not null && TakeClientErrorSlot(Environment.TickCount64, out var dropped))
+                DiagnosticLog.Log(dropped > 0 ? $"{line} (+{dropped} more not logged)" : line);
+            return Task.CompletedTask;
+        });
+
         // Runtime arm/disarm, so a profiling run can target an already-running session
         // instead of requiring a restart with BEAGLE_TRACE=perf. Payload {enabled: bool},
         // or omit `enabled` to revert to whatever the env var says.
@@ -139,6 +152,93 @@ internal sealed class PerfMessageHandler : IMessageHandler
                $"visible={Num(terminals, "visible")} hidden={Num(terminals, "hidden")} heldBytes={Num(payload, "heldBytes")} " +
                $"lost={Num(payload, "lostTerminals")} | longTasks={Num(payload, "longTasks")} " +
                $"total={Num(payload, "longTaskMs")}ms max={Num(payload, "longTaskMaxMs")}ms";
+    }
+
+    /// <summary>At most this many <c>[ClientError]</c> lines per <see cref="ClientErrorWindowMs"/>.</summary>
+    internal const int ClientErrorBurst = 20;
+    internal const long ClientErrorWindowMs = 60_000;
+    /// <summary>The longest message written; the page already cuts at 2000.</summary>
+    internal const int ClientErrorMaxChars = 2000;
+
+    private static readonly object ClientErrorGate = new();
+    private static long _clientErrorWindowStart = long.MinValue;
+    private static int _clientErrorsInWindow;
+    private static int _clientErrorsDropped;
+
+    /// <summary>
+    /// True when a <c>[ClientError]</c> line may be written at <paramref name="nowMs"/>. A page in a
+    /// render loop can throw every frame; the log keeps the first of a burst and counts the rest,
+    /// handing the count to the next line that is written.
+    /// </summary>
+    internal static bool TakeClientErrorSlot(long nowMs, out int dropped)
+    {
+        lock (ClientErrorGate)
+        {
+            if (_clientErrorWindowStart == long.MinValue || nowMs - _clientErrorWindowStart >= ClientErrorWindowMs)
+            {
+                _clientErrorWindowStart = nowMs;
+                _clientErrorsInWindow = 0;
+            }
+            if (_clientErrorsInWindow >= ClientErrorBurst)
+            {
+                _clientErrorsDropped++;
+                dropped = 0;
+                return false;
+            }
+            _clientErrorsInWindow++;
+            dropped = _clientErrorsDropped;
+            _clientErrorsDropped = 0;
+            return true;
+        }
+    }
+
+    /// <summary>Test seam.</summary>
+    internal static void ResetClientErrorSlot()
+    {
+        lock (ClientErrorGate)
+        {
+            _clientErrorWindowStart = long.MinValue;
+            _clientErrorsInWindow = 0;
+            _clientErrorsDropped = 0;
+        }
+    }
+
+    private static readonly HashSet<string> ClientErrorKinds = new(StringComparer.Ordinal) { "error", "unhandledrejection", "render" };
+
+    /// <summary>
+    /// The log line for a <c>diag:clientError</c> payload, or null when it is not one. The kind is
+    /// one of a known set; the message is the page's own text, so it is cut to a bound and put on ONE
+    /// line — control characters (a stack's newlines among them) become " | " or are dropped — so a
+    /// client can neither flood the log nor forge a line of it.
+    /// </summary>
+    internal static string? FormatClientError(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return null;
+        if (!payload.TryGetProperty("kind", out var k) || k.ValueKind != JsonValueKind.String) return null;
+        var kind = k.GetString()!;
+        if (!ClientErrorKinds.Contains(kind)) return null;
+        var message = payload.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+            ? m.GetString() ?? "" : "";
+        if (message.Length > ClientErrorMaxChars) message = message[..ClientErrorMaxChars] + "…";
+        var sb = new System.Text.StringBuilder(message.Length + 64);
+        sb.Append("[ClientError] ").Append(kind);
+        var suppressed = Num(payload, "suppressed");
+        if (suppressed > 0) sb.Append(" (page held back ").Append(suppressed).Append(')');
+        sb.Append(": ");
+        var lastWasBreak = false;
+        foreach (var ch in message)
+        {
+            if (ch is '\n' or '\r')
+            {
+                if (!lastWasBreak) sb.Append(" | ");
+                lastWasBreak = true;
+                continue;
+            }
+            lastWasBreak = false;
+            if (char.IsControl(ch) && ch != '\t') continue;
+            sb.Append(ch == '\t' ? ' ' : ch);
+        }
+        return sb.ToString();
     }
 
     private static long Num(JsonElement obj, string name)

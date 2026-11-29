@@ -8,6 +8,7 @@ import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
+import { recordDiagnostic } from '$lib/utils/client-diagnostics';
 
 /**
  * Severity ranking for session manager states (higher = worse).
@@ -243,12 +244,19 @@ function createSessionManagerStore() {
         ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {})
       };
 
-      flushSync(() => {
-        clearConnecting(payload.correlationId, payload.sessionManagerId);
-        const next = new Map(managers);
-        next.set(payload.sessionManagerId, model);
-        managers = next;
-      });
+      clearConnecting(payload.correlationId, payload.sessionManagerId);
+      const next = new Map(managers);
+      next.set(payload.sessionManagerId, model);
+      managers = next;
+      // The manager is connected whatever the page then fails to draw. A flush runs the window's
+      // effects, and one that throws is rethrown here; letting it out turned a connected manager
+      // into a failed connect, and the caller never opened the session it had just been given
+      // (see connectProcess). Recorded — it reaches the GUI's debug log — not propagated.
+      try {
+        flushSync();
+      } catch (err) {
+        recordDiagnostic('error', '[session-manager] the connected manager failed to draw:', err);
+      }
 
       // The shell is up, but not where the caller asked: say so rather than let the next relative
       // path land somewhere unexpected. Callers get the text too, for their own placement.
