@@ -861,3 +861,32 @@ describe('cleanup', () => {
     expect(restoreStatus.verifyFailures).toHaveLength(0);
   });
 });
+
+// --- A desktop opened from a host's whole list joins the tabs once ---
+
+describe('opening one desktop from a payload that lists the whole host', () => {
+  /**
+   * desktop-sync's `remote.open(id, rows)` hands over every row a `desktop.changed` carried. After
+   * "Replace all" the restarted daemons announce their desktops again, and restore rendered the
+   * whole list and inserted the FIRST one: a desktop that was already a tab went into the list a
+   * second time, and the duplicate key broke every `{#each desktops}` — the rail and the window
+   * both stopped drawing ("Cannot read properties of undefined (reading 'prev')").
+   */
+  it('adds only the named desktop, and never a second copy of an open tab', async () => {
+    answerActiveList();
+    const correlationId = sent('desktop:restore')[0].correlationId as string;
+    emit('desktop:restored', { correlationId, desktops: [desktopWire()] });
+    await settle();
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
+
+    const d2 = desktopWire({
+      id: 'd2', name: 'Desktop 2', sortOrder: 1, isActive: false, foregroundProcessId: 'proc-2',
+      processes: [{ id: 'proc-2', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]
+    });
+    desktopStore.remote.open('d2', [desktopWire(), d2]);
+    await settle();
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', 'd2']);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+  });
+});

@@ -433,7 +433,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // restored layout + active-desktop selection must paint now rather than on next interaction.
     flushSync(() => {
       applyDetachedList();
-      const rendered = uniqueDesktops.map((d: any) => {
+      // With `only`, the payload may hold the host's WHOLE list (desktop-sync's `remote.open`
+      // passes every row a `desktop.changed` carried), so render that one desktop and nothing
+      // else. Rendering them all and inserting `rendered[0]` put an already-open desktop into the
+      // tab list a second time — a duplicate key in every `{#each desktops}`, which Svelte's
+      // production build does not detect and answers by corrupting the list: after "Replace all"
+      // the rail and the window both failed with "Cannot read properties of undefined ('prev')".
+      const toRender = only ? uniqueDesktops.filter((d: any) => d.id === only) : uniqueDesktops;
+      const rendered = toRender.map((d: any) => {
         if (d.isActive) activeId = d.id;
 
         let foregroundId: string | null = null;
