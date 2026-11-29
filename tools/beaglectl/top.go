@@ -314,10 +314,10 @@ func cmdTop(args []string) {
 	}
 	defer c.Close()
 	sampler := newTopSampler(procProbe("/proc"), host == "", time.Now)
-	os.Exit(runTop(c, sampler, rest, host != "", os.Getenv, time.Sleep, os.Stdout, os.Stderr))
+	os.Exit(runTop(c, sampler, rest, time.Sleep, os.Stdout, os.Stderr))
 }
 
-func runTop(c caller, s *topSampler, args []string, remote bool, getenv func(string) string,
+func runTop(c caller, s *topSampler, args []string,
 	sleep func(time.Duration), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "beaglectl: "+format+"\n", a...)
@@ -364,13 +364,7 @@ func runTop(c caller, s *topSampler, args []string, remote bool, getenv func(str
 		return 0
 	}
 
-	self, err := resolveSelf(getenv, as, remote)
-	if err != nil {
-		return fail("%v", err)
-	}
-	if self == "" {
-		return fail("not in a BeagleTerm terminal: pass --as <%%N|processId>, or use --once")
-	}
+	self := as // a claim the daemon checks; the surfaces are the calling terminal's, known from its token
 	posted := map[string]bool{}
 	defer func() {
 		for id := range posted {

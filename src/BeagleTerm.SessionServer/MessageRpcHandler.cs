@@ -196,6 +196,9 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         Mailboxes.Prune(CurrentAddress);
         var desktops = _desktops?.Invoke() ?? new Dictionary<string, (string Id, string Name)>();
         var now = DateTime.UtcNow;
+        // `you` marks the caller's own row, from its token: the one identity rule (CallerIdentity), so a
+        // client never works out which row is its own from its environment.
+        var self = CallerIdentity.Of(client, request).ProcessId;
         var rows = Peers()
             .OrderBy(p => p.Pane?.Number ?? int.MaxValue).ThenBy(p => p.Process.Model.StartedAt)
             .Select(p =>
@@ -208,6 +211,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 return new
                 {
                     processId = m.Id,
+                    you = self is not null && self == m.Id,
                     address = p.Address,
                     paneId = p.PaneId,
                     windowId = p.Pane is { } pane ? PaneRegistry.WindowId(pane.Window) : null,
@@ -368,24 +372,24 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             return new(peer.Address, peer.Id, false, "typed", "exited");
         if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
             return new(peer.Address, peer.Id, false, "typed", "busy", state);
-        // OwnershipGuard's rule: nobody holds it, the caller does, or the caller named the holder —
-        // except the user's window, which no id overrides. Typing into a terminal of the sender's own
-        // team (same tmux session, report-to link) is allowed: the relation is proved by its token.
-        // Anything else the window holds takes the user's consent (force "user"), asked in the window.
+        // process.input's rule, applied here the same way: typing into a terminal of the sender's own
+        // team (same tmux session, report-to link — proved by its token) needs nobody's leave, whoever
+        // holds it. Otherwise OwnershipGuard's: nobody holds it, the caller does, or the caller named
+        // the holder — except the user's window, which no id overrides; what the window holds takes the
+        // user's consent (force "user"), asked in the window. The team rule used to cover only the
+        // window, so beaglectl retried every agent-held refusal with the holder id the refusal printed,
+        // which forced past strangers' holds as readily as teammates'.
         var holder = peer.Process.AttachedClientId;
-        if (!string.IsNullOrEmpty(holder) && holder != client.Id)
+        if (!string.IsNullOrEmpty(holder) && holder != client.Id && !_processes.IsRelated(senderPeer?.Id, peer.Id))
         {
             if (OwnershipGuard.IsUserHeld(holder, client))
             {
-                if (!_processes.IsRelated(senderPeer?.Id, peer.Id))
-                {
-                    if (!forced.Contains(OwnershipGuard.ForceUser) && !forced.Contains(holder))
-                        return new(peer.Address, peer.Id, false, "typed", "user-held", state);
-                    var outcome = await OwnershipGuard.AskUserAsync(client, request, holder,
-                        new OwnershipGuard.Subject(peer.Id, peer.Name), ct);
-                    if (outcome != UserConsent.Outcome.Allowed)
-                        return new(peer.Address, peer.Id, false, "typed", OwnershipGuard.ConsentReason(outcome), state);
-                }
+                if (!forced.Contains(OwnershipGuard.ForceUser) && !forced.Contains(holder))
+                    return new(peer.Address, peer.Id, false, "typed", "user-held", state);
+                var outcome = await OwnershipGuard.AskUserAsync(client, request, holder,
+                    new OwnershipGuard.Subject(peer.Id, peer.Name), ct);
+                if (outcome != UserConsent.Outcome.Allowed)
+                    return new(peer.Address, peer.Id, false, "typed", OwnershipGuard.ConsentReason(outcome), state);
             }
             else if (!forced.Contains(holder))
                 return new(peer.Address, peer.Id, false, "typed", "held", state, holder);

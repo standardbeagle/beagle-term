@@ -527,6 +527,21 @@ public class MessageRpcTests
         Assert.Equal(id, got.GetProperty("thread").GetString());
     }
 
+    [Fact]
+    public async Task Directory_MarksTheCallersOwnRow_FromItsToken_AndNoRowForAnUnprovenCaller()
+    {
+        var rig = NewRig();
+        var mine = Result(await CallAsync(rig, "msg.directory",
+            new Dictionary<string, object> { [ProcessTokens.Param] = ProcessTokens.Issue("p-mate") }));
+        var you = mine.GetProperty("processes").EnumerateArray()
+            .Where(r => r.GetProperty("you").GetBoolean()).Select(r => r.GetProperty("processId").GetString()).ToList();
+        Assert.Equal(["p-mate"], you);
+
+        // No token: nobody's row is "you", whatever the client might believe about itself.
+        var anon = Result(await CallAsync(rig, "msg.directory", new { }));
+        Assert.DoesNotContain(anon.GetProperty("processes").EnumerateArray(), r => r.GetProperty("you").GetBoolean());
+    }
+
     // ---- typed --------------------------------------------------------------------------------
 
     [Fact]
@@ -577,11 +592,25 @@ public class MessageRpcTests
     }
 
     [Fact]
-    public async Task Typed_RespectsTheHolder_AndARetryNamingItKeepsTheMessageId()
+    public async Task Typed_FromItsOwnTeam_IntoAnAgentHeldTerminal_IsDelivered_WithoutNamingTheHolder()
     {
+        // The holder is a plain client (not a declared window): another agent's attach. The lead is in
+        // the mate's tmux session, so the daemon lets it type — as process.input does — and no client
+        // has to echo the holder id back to get past it.
         var rig = NewRig(mateHeldByWindow: true);
         rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
-        var first = await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane });
+        var d = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane }), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.Contains("hi\r", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_RespectsTheHolder_AndARetryNamingItKeepsTheMessageId()
+    {
+        // p-chat is in no session with the mate and has no report-to link: a stranger.
+        var rig = NewRig(mateHeldByWindow: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var first = await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat" });
         var refused = Delivery(first, rig.MatePane);
         Assert.Equal("held", refused.GetProperty("reason").GetString());
         var holder = refused.GetProperty("holderClientId").GetString();
@@ -595,10 +624,10 @@ public class MessageRpcTests
 
         var id = Result(first).GetProperty("messageId").GetString();
         var retry = await CallAsync(rig, "msg.send",
-            new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane, force = new[] { holder }, retryOf = id });
+            new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat", force = new[] { holder }, retryOf = id });
         Assert.True(Delivery(retry, rig.MatePane).GetProperty("delivered").GetBoolean());
         Assert.Equal(id, Result(retry).GetProperty("messageId").GetString());
-        Assert.StartsWith($"[from {rig.LeadPane} lead | {id}] hi", rig.MatePty.Typed);
+        Assert.StartsWith($"[from p-chat claude | {id}] hi", rig.MatePty.Typed);
     }
 
     [Fact]

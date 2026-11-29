@@ -9,8 +9,8 @@ import (
 
 // The surface MCP tools (docs/features/surfaces.md): an agent posts something richer than text —
 // markdown, a table, a chart, a form, a list, or a sandboxed HTML frame — beside its terminal or
-// chat, and collects what the user did with it. Identity is the terminal the agent runs in
-// (BEAGLE_PROCESS_ID / TMUX_PANE), exactly as for the messaging tools.
+// chat, and collects what the user did with it. The owner is the terminal the agent runs in, which the
+// daemon knows from its token, exactly as for the messaging tools; `as` is only a claim it checks.
 
 const surfaceKinds = "markdown | table | chart | form | list | progress | frame"
 
@@ -28,17 +28,6 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 		return parsed, true, nil
 	}
 	return v, true, nil
-}
-
-func (s *mcpServer) surfaceSelf(a map[string]any) (string, error) {
-	self, err := s.msgSelf(a)
-	if err != nil {
-		return "", err
-	}
-	if self == "" {
-		return "", errors.New("not running inside a BeagleTerm terminal: pass as")
-	}
-	return self, nil
 }
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
@@ -114,10 +103,7 @@ func surfaceMCPTools() []mcpTool {
 				"as":        asProp,
 			}, "id", "kind", "data"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				id, err := requireStr(a, "id")
 				if err != nil {
 					return "", err
@@ -143,10 +129,7 @@ func surfaceMCPTools() []mcpTool {
 				"as":        asProp,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				id, err := requireStr(a, "id")
 				if err != nil {
 					return "", err
@@ -173,10 +156,7 @@ func surfaceMCPTools() []mcpTool {
 				if owner := strArg(a, "owner"); owner != "" {
 					return surfaceCall(s, a, "surface.close", map[string]any{"ownerProcessId": owner, "id": id})
 				}
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				return surfaceCall(s, a, "surface.close", map[string]any{"as": self, "id": id})
 			},
 		},
@@ -192,10 +172,7 @@ func surfaceMCPTools() []mcpTool {
 				"as":       asProp,
 			}, "markdown"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				md, err := requireStr(a, "markdown")
 				if err != nil {
 					return "", err
@@ -226,10 +203,7 @@ func surfaceMCPTools() []mcpTool {
 			}),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				params := map[string]any{"as": self}
 				if id := strArg(a, "surface_id"); id != "" {
 					params["surfaceId"] = id
@@ -259,10 +233,7 @@ func surfaceMCPTools() []mcpTool {
 				"as":           asProp,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				self, err := s.surfaceSelf(a)
-				if err != nil {
-					return "", err
-				}
+				self := strArg(a, "as")
 				id, err := requireStr(a, "id")
 				if err != nil {
 					return "", err

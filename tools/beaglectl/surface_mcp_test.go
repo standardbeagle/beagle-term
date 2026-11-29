@@ -68,8 +68,7 @@ func TestSurfaceToolsAreListed(t *testing.T) {
 	}
 }
 
-func TestSurfacePostSendsAsTheTerminal_AndAcceptsDataAsAJSONString(t *testing.T) {
-	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
+func TestSurfacePostSendsNoIdentityOfItsOwn_AndAcceptsDataAsAJSONString(t *testing.T) {
 	sock, calls := surfaceDaemon(t, "")
 	r := runMCP(t, sock, call(1, "surface_post",
 		`{"id":"build","kind":"table","placement":"pinned","data":"{\"rows\":[{\"a\":1}]}"}`))
@@ -78,36 +77,31 @@ func TestSurfacePostSendsAsTheTerminal_AndAcceptsDataAsAJSONString(t *testing.T)
 	}
 	p := paramsOf(calls(), "surface.post")
 	data, _ := p["data"].(map[string]any)
-	if p["as"] != "p1" || p["carrier"] != "mcp" || p["kind"] != "table" || p["placement"] != "pinned" || data["rows"] == nil {
+	if p["as"] != "" || p["carrier"] != "mcp" || p["kind"] != "table" || p["placement"] != "pinned" || data["rows"] == nil {
 		t.Fatalf("params %v", p)
 	}
 }
 
-func TestSurfacePostRefusesImpersonation(t *testing.T) {
-	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
+// An `as` goes to the daemon as a claim; it checks it against the token and refuses another terminal.
+func TestSurfacePostPassesAnAsClaimToTheDaemon(t *testing.T) {
 	sock, calls := surfaceDaemon(t, "")
-	r := runMCP(t, sock, call(1, "surface_post", `{"id":"x","kind":"markdown","data":{"markdown":"hi"},"as":"p2"}`))
-	if text, isErr := toolText(t, r["1"]); !isErr || !strings.Contains(text, "you are p1") {
-		t.Fatalf("%q err=%v", text, isErr)
-	}
-	if len(calls()) != 0 {
-		t.Fatal("the daemon must not be asked")
+	runMCP(t, sock, call(1, "surface_post", `{"id":"x","kind":"markdown","data":{"markdown":"hi"},"as":"p2"}`))
+	if p := paramsOf(calls(), "surface.post"); p["as"] != "p2" {
+		t.Fatalf("params %v", p)
 	}
 }
 
 func TestNotePinPostsAPinnedMarkdownSurface(t *testing.T) {
-	withMsgEnv(t, "TMUX_PANE", "%3")
 	sock, calls := surfaceDaemon(t, "")
 	runMCP(t, sock, call(1, "note_pin", `{"markdown":"3/5 tests green"}`))
 	p := paramsOf(calls(), "surface.post")
 	data, _ := p["data"].(map[string]any)
-	if p["as"] != "%3" || p["id"] != "note" || p["kind"] != "markdown" || p["placement"] != "pinned" || data["markdown"] != "3/5 tests green" {
+	if p["as"] != "" || p["id"] != "note" || p["kind"] != "markdown" || p["placement"] != "pinned" || data["markdown"] != "3/5 tests green" {
 		t.Fatalf("params %v", p)
 	}
 }
 
 func TestSurfaceUpdateNeverChangesTheKind(t *testing.T) {
-	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
 	sock, calls := surfaceDaemon(t, "")
 	runMCP(t, sock, call(1, "surface_update", `{"id":"x","kind":"frame","state":"stale"}`))
 	p := paramsOf(calls(), "surface.update")
@@ -117,7 +111,6 @@ func TestSurfaceUpdateNeverChangesTheKind(t *testing.T) {
 }
 
 func TestSurfaceAskDrainsPostsThenWaits_AndReturnsTheAnswer(t *testing.T) {
-	withMsgEnv(t, "BEAGLE_PROCESS_ID", "p1")
 	sock, calls := surfaceDaemon(t,
 		`{"events":[{"type":"action","surfaceId":"plan","actionId":"reject","values":{"comment":"split it"}}]}`)
 	r := runMCP(t, sock, call(1, "surface_ask", `{"id":"plan","title":"Ship it?","markdown":"# Plan","wait_seconds":30}`))

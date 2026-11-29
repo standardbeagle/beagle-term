@@ -48,32 +48,29 @@ func (f *fakeCaller) last(method string) map[string]any {
 	return nil
 }
 
-func runSurfaceTest(t *testing.T, c *fakeCaller, env map[string]string, stdin string, args ...string) (int, string, string) {
+func runSurfaceTest(t *testing.T, c *fakeCaller, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := runSurface(c, args[0], args[1:], false, false, func(k string) string { return env[k] },
-		func() (string, error) { return stdin, nil }, &out, &errOut)
+	code := runSurface(c, args[0], args[1:], false, func() (string, error) { return stdin, nil }, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
-var inTerminal = map[string]string{"BEAGLE_PROCESS_ID": "p1"}
-
 func TestSurfacePinReadsStdinAndPinsAsTheTerminal(t *testing.T) {
 	c := &fakeCaller{}
-	code, _, errOut := runSurfaceTest(t, c, inTerminal, "**green**", "pin", "-", "--title", "CI")
+	code, _, errOut := runSurfaceTest(t, c, "**green**", "pin", "-", "--title", "CI")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	p := c.last("surface.post")
 	data, _ := p["data"].(map[string]any)
-	if p["as"] != "p1" || p["placement"] != "pinned" || p["id"] != "note" || data["markdown"] != "**green**" || p["title"] != "CI" {
+	if p["as"] != "" || p["placement"] != "pinned" || p["id"] != "note" || data["markdown"] != "**green**" || p["title"] != "CI" {
 		t.Fatalf("params %v", p)
 	}
 }
 
 func TestSurfacePostRefusesDataThatIsNotJSON(t *testing.T) {
 	c := &fakeCaller{}
-	code, _, errOut := runSurfaceTest(t, c, inTerminal, "", "post", "t", "--kind", "table", "--data", "{rows")
+	code, _, errOut := runSurfaceTest(t, c, "", "post", "t", "--kind", "table", "--data", "{rows")
 	if code != 1 || !strings.Contains(errOut, "must be JSON") || len(c.calls) != 0 {
 		t.Fatalf("exit %d %q calls=%d", code, errOut, len(c.calls))
 	}
@@ -83,7 +80,7 @@ func TestSurfaceAskWithChoicesAndAComment_PrintsTheAnswerAndTheComment(t *testin
 	c := &fakeCaller{answers: map[string][]string{
 		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","surfaceId":"q","actionId":"b","values":{"comment":"because"}}]}`},
 	}}
-	code, out, errOut := runSurfaceTest(t, c, inTerminal, "", "ask", "q", "Which?", "--choice", "a=Alpha", "--choice", "b=Beta", "--comment", "--wait", "30")
+	code, out, errOut := runSurfaceTest(t, c, "", "ask", "q", "Which?", "--choice", "a=Alpha", "--choice", "b=Beta", "--comment", "--wait", "30")
 	if code != 0 || out != "b\nbecause\n" {
 		t.Fatalf("exit %d out %q err %q", code, out, errOut)
 	}
@@ -110,25 +107,28 @@ func TestSurfaceAskExitCodes(t *testing.T) {
 		{`{"events":[{"type":"action","surfaceId":"q","actionId":"approve"}]}`, 0},
 	} {
 		c := &fakeCaller{answers: map[string][]string{"surface.waitEvent": {`{"events":[]}`, tc.reply}}}
-		if code, _, _ := runSurfaceTest(t, c, inTerminal, "", "ask", "q", "ok?"); code != tc.code {
+		if code, _, _ := runSurfaceTest(t, c, "", "ask", "q", "ok?"); code != tc.code {
 			t.Errorf("%s: exit %d, want %d", tc.reply, code, tc.code)
 		}
 	}
 }
 
-func TestSurfaceCommandsOutsideATerminalNeedAs(t *testing.T) {
+// The CLI refuses nothing about identity itself: an --as goes to the daemon as a claim, and the
+// daemon's refusal (a caller outside every terminal, or one naming another) is printed and fails.
+func TestSurfaceIdentityIsTheDaemonsToRefuse(t *testing.T) {
 	c := &fakeCaller{}
-	if code, _, errOut := runSurfaceTest(t, c, map[string]string{}, "", "pin", "x"); code != 1 || !strings.Contains(errOut, "--as") {
-		t.Fatalf("exit %d %q", code, errOut)
-	}
-	if code, _, _ := runSurfaceTest(t, c, map[string]string{}, "", "close", "x", "--as", "p9"); code != 0 || c.last("surface.close")["as"] != "p9" {
+	if code, _, _ := runSurfaceTest(t, c, "", "close", "x", "--as", "p9"); code != 0 || c.last("surface.close")["as"] != "p9" {
 		t.Fatalf("exit %d", code)
+	}
+	c = &fakeCaller{answers: map[string][]string{"surface.post": {"ERR:This client is not a BeagleTerm terminal"}}}
+	if code, _, errOut := runSurfaceTest(t, c, "", "pin", "x"); code != 1 || !strings.Contains(errOut, "not a BeagleTerm terminal") {
+		t.Fatalf("exit %d %q", code, errOut)
 	}
 }
 
 func TestSurfaceRefusalIsReported(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"surface.post": {"ERR:Too many surfaces"}}}
-	code, _, errOut := runSurfaceTest(t, c, inTerminal, "", "pin", "x")
+	code, _, errOut := runSurfaceTest(t, c, "", "pin", "x")
 	if code != 1 || !strings.Contains(errOut, "Too many surfaces") {
 		t.Fatalf("exit %d %q", code, errOut)
 	}

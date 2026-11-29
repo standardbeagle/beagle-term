@@ -807,19 +807,11 @@ func (r *tmuxRun) sendKeys(o tmuxOpts) int {
 	// The wire carries base64 (term.go's sendInput): process.input decodes it, so control bytes
 	// (Enter is \r, C-c is \x03) survive JSON.
 	params := map[string]any{"processId": processID, "data": base64.StdEncoding.EncodeToString([]byte(text))}
+	// The daemon decides who may type here: a pane of the caller's own session (or report-to link)
+	// whoever holds it, otherwise only what nobody else holds. This used to retry a refusal naming the
+	// holder id the refusal printed, which forced past any agent's hold, teammate or not.
 	if _, err := r.call("process.input", params); err != nil {
-		// A pane another AGENT's client holds refuses a stranger's typing unless the stranger names that
-		// holder; the agent named the pane, which is the intent the guard asks for. A pane the user's
-		// window holds names no holder: the daemon already lets a pane of the caller's own session in,
-		// and anything else is the user's to allow, never this shim's.
-		holder := holderOf(err)
-		if holder == "" {
-			return r.fail("%v", err)
-		}
-		params["force"] = holder
-		if _, err := r.call("process.input", params); err != nil {
-			return r.fail("%v", err)
-		}
+		return r.fail("%v", err)
 	}
 	return 0
 }

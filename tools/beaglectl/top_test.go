@@ -137,7 +137,7 @@ func TestRunTopRefreshesUntilTheTableIsDismissed(t *testing.T) {
 	stats := map[int]procStat{10: {Pid: 10, PPid: 1}}
 	s := newTopSampler(fakeTopProbe(stats), true, time.Now)
 	var errOut bytes.Buffer
-	code := runTop(c, s, nil, false, func(k string) string { return inTerminal[k] }, func(time.Duration) {}, &bytes.Buffer{}, &errOut)
+	code := runTop(c, s, nil, func(time.Duration) {}, &bytes.Buffer{}, &errOut)
 	if code != 0 {
 		t.Fatalf("exit %d %s", code, errOut.String())
 	}
@@ -159,7 +159,7 @@ func TestRunTopOnceJSON(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"process.listActivity": {`{"processes":[{"processId":"p1","name":"dev","state":"idle","pid":10}]}`}}}
 	s := newTopSampler(fakeTopProbe(map[int]procStat{10: {Pid: 10, PPid: 1}}), true, time.Now)
 	var out bytes.Buffer
-	if code := runTop(c, s, []string{"--once", "--json"}, false, func(string) string { return "" }, func(time.Duration) {}, &out, &bytes.Buffer{}); code != 0 {
+	if code := runTop(c, s, []string{"--once", "--json"}, func(time.Duration) {}, &out, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if !strings.Contains(out.String(), `"resources":true`) || !strings.Contains(out.String(), `"branch":"feat/x"`) {

@@ -24,7 +24,7 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
 
     beaglectl msg list                      # who you can message: address, window, state, typed?, unread
     beaglectl msg send %2 "review src/x.go" # to a pane; @1 = every pane in window @1 but you; * = everyone
-    beaglectl msg send %2 "check your mailbox" --typed
+    beaglectl msg send %2 "check your mailbox" --typed   # --interrupt, --force <clientId|user>
     beaglectl msg recv --wait 300           # read and remove; waits for the first message (124 on timeout)
     beaglectl msg peek                      # read without removing, then:
     beaglectl msg ack m12 m13               # remove what you handled (or --all)
@@ -39,9 +39,14 @@ environment (`BEAGLE_PROCESS_TOKEN` — never print or pass it on), and a `--fro
 another terminal is refused. Outside a BeagleTerm terminal you are no terminal at all: you can send
 (as a plain client) but have no mailbox to read.
 
-A typed message into a terminal the user's window holds is delivered when it is a pane of your own
-tmux session or the terminal you report to; anything else comes back `user-held` and is never
-retried for you. Use the mailbox instead, or ask the user.
+`msg list` marks your own row `(you)` (`"you": true` in `--json` and `process_list`).
+
+A typed message into a pane of your own tmux session or the terminal you report to is delivered
+whoever holds it. Anything else that another client holds is refused, never retried for you:
+- `held` names another agent's client id. Tell the user before repeating with
+  `--force <clientId>` (MCP: `force`), or use the mailbox.
+- `user-held` means the user's window holds it. Use the mailbox, or ask the user; `--force user`
+  only shows them an Allow / Deny question in the window.
 
 ## In tmux
 

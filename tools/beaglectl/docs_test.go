@@ -60,7 +60,7 @@ func TestSplitDocBlocksTakesOutChartAndHtmlFencesOnly(t *testing.T) {
 func docsTestApp(t *testing.T, c *fakeCaller, files map[string]string) (*docsApp, *bytes.Buffer) {
 	t.Helper()
 	out := &bytes.Buffer{}
-	return &docsApp{c: c, getenv: func(k string) string { return map[string]string{"BEAGLE_PROCESS_ID": "p1"}[k] },
+	return &docsApp{c: c,
 		out: out, errOut: &bytes.Buffer{}, now: func() time.Time { return reviewDay },
 		readFile:  func(p string) ([]byte, error) { return []byte(files[p]), nil },
 		writeFile: func(p string, b []byte) error { files[p] = string(b); return nil }}, out

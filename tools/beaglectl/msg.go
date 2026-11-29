@@ -16,10 +16,10 @@ import (
 // (docs/features/process-messaging.md). The daemon holds the mailboxes; this is a thin client over
 // msg.directory / msg.send / msg.recv / msg.ack and the wait-for channels.
 //
-// Identity: inside a BeagleTerm terminal the sender is always that terminal (BEAGLE_PROCESS_ID, else
-// $TMUX_PANE) and --from/--as are refused, so an honest agent cannot claim to be another pane by
-// accident. The daemon cannot verify the claim (any process of the user can reach its socket), so
-// this is a convention for cooperating agents, not a security boundary.
+// Identity is the daemon's: it knows which terminal is calling from the BEAGLE_PROCESS_TOKEN beaglectl
+// sends (client.go; CallerIdentity in the daemon). --from / --as are passed through as a claim the
+// daemon checks against that token - it refuses one naming another terminal, and acts as nobody for a
+// caller with no token - and beaglectl decides nothing about who it is.
 
 const msgUsage = `Usage:
   beaglectl msg list [--json]                       Every process you can message: address, window, state, unread
@@ -29,45 +29,20 @@ const msgUsage = `Usage:
                     the target is idle or waiting on input)
       --interrupt   type it even while the target is busy      --no-enter   type without pressing Enter
       --thread <t>  thread id                                   --json       the daemon's reply
+      --force <clientId>   typed only: type into a terminal another agent's client holds (the refusal
+                    names it; your own team's panes need no force)
   beaglectl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread
   beaglectl msg recv [--wait <s>] [--max <n>] [--peek] [--json]   Read (and remove) your messages
   beaglectl msg peek [--max <n>] [--json]           Read without removing; then msg ack
   beaglectl msg ack <messageId…> | --all            Remove messages you have handled
   beaglectl msg wait [--timeout <s>]                Block until your mailbox has a message (0; 124 timed out)
   beaglectl msg channel signal|wait|lock|unlock <name> [--timeout <s>]   tmux wait-for channels
-  Outside a BeagleTerm terminal, name yourself with --from <who> (send) / --as <who> (recv, peek, ack, wait).
-  All take --host like "op".`
+  You are the terminal you run in: the daemon knows it from BEAGLE_PROCESS_TOKEN and refuses a
+  --from/--as naming another terminal. All take --host like "op" (on another host you are nobody).`
 
 // caller is a daemon connection (*Client, or a fake in tests).
 type caller interface {
 	Call(method string, params any) (json.RawMessage, error)
-}
-
-// msgIdentity is the process this program runs in, as the daemon knows it: the process id the daemon
-// put in its environment, else the tmux pane id. "" outside a BeagleTerm terminal.
-func msgIdentity(getenv func(string) string) string {
-	if id := strings.TrimSpace(getenv("BEAGLE_PROCESS_ID")); id != "" {
-		return id
-	}
-	return strings.TrimSpace(getenv("TMUX_PANE"))
-}
-
-// resolveSelf picks who the caller is: its terminal's identity, or the --from/--as it names when it runs
-// in none. Naming someone else from inside a terminal is refused. remote is true when the caller dialled
-// another daemon explicitly: its own identity belongs to the daemon that started it, not that one.
-func resolveSelf(getenv func(string) string, named string, remote bool) (string, error) {
-	own := ""
-	if !remote {
-		own = msgIdentity(getenv)
-	}
-	switch {
-	case own == "":
-		return named, nil
-	case named == "" || named == own:
-		return own, nil
-	default:
-		return "", fmt.Errorf("you are %s (this terminal); --from/--as are only for callers outside a BeagleTerm terminal", own)
-	}
 }
 
 type msgSender struct {
@@ -114,6 +89,7 @@ type msgRecvReply struct {
 
 type msgDirRow struct {
 	ProcessID string  `json:"processId"`
+	You       bool    `json:"you"`
 	Address   string  `json:"address"`
 	PaneID    *string `json:"paneId"`
 	WindowID  *string `json:"windowId"`
@@ -148,12 +124,11 @@ func (r *msgDirRow) label() string {
 	return r.Name
 }
 
-// sendMessage sends, then — for a typed message only — retries once the recipients whose terminal
-// another agent's client holds, naming those holders (`force`) and keeping the message id (`retryOf`).
-// That is the rule `tmux send-keys` follows: the sender named the target, which is the intent the
-// ownership guard asks for. A terminal the user's window holds comes back "user-held" with no holder
-// and is never retried: that takes the user's Allow (`force: "user"`), not the sender's. A mailbox
-// delivery never touches a terminal, so it is never refused that way.
+// sendMessage sends and decodes the daemon's per-recipient answer. It used to retry every typed
+// delivery an agent's client held, naming the holder the refusal printed - forcing past a stranger's
+// hold as readily as a teammate's, with nobody deciding to. The daemon lets the sender's own team in
+// (same tmux session, report-to link: msg.send's typed rule, as process.input's), and anything else
+// stays refused until a caller names the holder on purpose (--force, MCP force).
 func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
 	raw, err := c.Call("msg.send", params)
 	if err != nil {
@@ -162,45 +137,6 @@ func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
 	var reply msgSendReply
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return nil, err
-	}
-	var held, holders []string
-	seen := map[string]bool{}
-	for _, d := range reply.Results {
-		if d.Reason == "held" && d.HolderClientID != "" {
-			held = append(held, d.Address)
-			if !seen[d.HolderClientID] {
-				seen[d.HolderClientID] = true
-				holders = append(holders, d.HolderClientID)
-			}
-		}
-	}
-	if len(held) == 0 {
-		return &reply, nil
-	}
-	retry := map[string]any{}
-	for k, v := range params {
-		retry[k] = v
-	}
-	delete(retry, "replyTo") // the recipients are named now; the thread rides retryOf
-	retry["to"] = held
-	retry["force"] = holders
-	retry["retryOf"] = reply.MessageID
-	raw, err = c.Call("msg.send", retry)
-	if err != nil {
-		return &reply, nil // the first answer still says what happened to each recipient
-	}
-	var second msgSendReply
-	if json.Unmarshal(raw, &second) != nil {
-		return &reply, nil
-	}
-	byAddr := map[string]msgDelivery{}
-	for _, d := range second.Results {
-		byAddr[d.Address] = d
-	}
-	for i, d := range reply.Results {
-		if r, ok := byAddr[d.Address]; ok {
-			reply.Results[i] = r
-		}
 	}
 	return &reply, nil
 }
@@ -223,12 +159,12 @@ func msgRefusalText(err error) string {
 
 // ---- human output -------------------------------------------------------------------------------
 
-func printDirectory(w io.Writer, dir msgDirectory, self string) {
+func printDirectory(w io.Writer, dir msgDirectory) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "ADDRESS\tWINDOW\tKIND\tSTATE\tTYPED\tUNREAD\tNAME\tDESKTOP")
 	for _, r := range dir.Processes {
 		addr := r.Address
-		if self != "" && (self == r.ProcessID || self == r.Address) {
+		if r.You {
 			addr += " (you)"
 		}
 		win, desk := "-", "-"
@@ -287,7 +223,9 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 		case "no-terminal":
 			detail = "has no terminal to type into; send it to the mailbox"
 		case "held":
-			detail = "held by client " + d.HolderClientID
+			detail = "held by client " + d.HolderClientID + "; to type into it anyway: --force " + d.HolderClientID
+		case "user-held":
+			detail = "the user's window holds it; ask the user (force \"user\" asks them in the window)"
 		}
 		fmt.Fprintf(errOut, "%s -> %s refused: %s\n", r.MessageID, d.Address, detail)
 	}
@@ -305,7 +243,6 @@ func cmdMsg(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
-	remote := host != "" // --host or BEAGLE_HOST: another daemon, where this terminal's identity means nothing
 	asJSON := hasFlag(rest, "--json")
 	rest = dropFlag(rest, "--json")
 	c, err := connectForOp(host)
@@ -313,7 +250,7 @@ func cmdMsg(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runMsg(c, args[0], rest, asJSON, remote, os.Getenv, readStdin, os.Stdout, os.Stderr))
+	os.Exit(runMsg(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 func readStdin() (string, error) {
@@ -322,8 +259,7 @@ func readStdin() (string, error) {
 }
 
 // runMsg is cmdMsg after the connection is open, returning the exit status; the tests drive it.
-func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv func(string) string,
-	stdin func() (string, error), out, errOut io.Writer) int {
+func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "beaglectl: "+format+"\n", a...)
 		return 1
@@ -344,13 +280,13 @@ func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv fun
 		if err := json.Unmarshal(raw, &dir); err != nil {
 			return fail("%v", err)
 		}
-		self, _ := resolveSelf(getenv, "", remote)
-		printDirectory(out, dir, self)
+		printDirectory(out, dir)
 		return 0
 
 	case "send", "reply":
 		from, rest := takeStringFlag(args, "--from")
 		thread, rest := takeStringFlag(rest, "--thread")
+		force, rest := takeStringFlag(rest, "--force")
 		typed, interrupt, noEnter := hasFlag(rest, "--typed"), hasFlag(rest, "--interrupt"), hasFlag(rest, "--no-enter")
 		for _, f := range []string{"--typed", "--interrupt", "--no-enter"} {
 			rest = dropFlag(rest, f)
@@ -358,12 +294,9 @@ func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv fun
 		if len(rest) < 2 {
 			return fail("usage: beaglectl msg %s <%s> <text…>", sub, map[bool]string{true: "messageId", false: "to"}[sub == "reply"])
 		}
-		self, err := resolveSelf(getenv, from, remote)
-		if err != nil {
-			return fail("%v", err)
-		}
 		text := strings.Join(rest[1:], " ")
 		if text == "-" {
+			var err error
 			if text, err = stdin(); err != nil {
 				return fail("%v", err)
 			}
@@ -374,8 +307,11 @@ func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv fun
 		} else {
 			params["to"] = rest[0]
 		}
-		if self != "" {
-			params["from"] = self
+		if from != "" {
+			params["from"] = from
+		}
+		if force != "" {
+			params["force"] = force
 		}
 		if thread != "" {
 			params["thread"] = thread
@@ -418,14 +354,10 @@ func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv fun
 		if len(rest) > 0 {
 			return fail("unexpected argument %q", rest[0])
 		}
-		self, err := resolveSelf(getenv, as, remote)
-		if err != nil {
-			return fail("%v", err)
+		params := map[string]any{"peek": peek}
+		if as != "" {
+			params["as"] = as
 		}
-		if self == "" {
-			return fail("not in a BeagleTerm terminal: name the mailbox with --as <%%N|processId>")
-		}
-		params := map[string]any{"as": self, "peek": peek}
 		if waitArg == "" {
 			waitArg = timeoutArg
 		}
@@ -478,14 +410,10 @@ func runMsg(c caller, sub string, args []string, asJSON, remote bool, getenv fun
 		as, rest := takeStringFlag(args, "--as")
 		all := hasFlag(rest, "--all")
 		rest = dropFlag(rest, "--all")
-		self, err := resolveSelf(getenv, as, remote)
-		if err != nil {
-			return fail("%v", err)
+		params := map[string]any{}
+		if as != "" {
+			params["as"] = as
 		}
-		if self == "" {
-			return fail("not in a BeagleTerm terminal: name the mailbox with --as <%%N|processId>")
-		}
-		params := map[string]any{"as": self}
 		switch {
 		case all:
 			params["all"] = true
