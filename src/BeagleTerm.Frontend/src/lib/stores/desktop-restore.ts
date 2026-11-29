@@ -1671,6 +1671,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       /** Still-running executions the fill bound to this process. */
       const bound: string[] = [];
+      /** Restore's own terminal blocks the history showed inside their command (below). */
+      const supersededStandIns: string[] = [];
       const payload = outcome.value;
       const settleHistory = (executions: readonly Execution[]) => {
         const ended = new Map<string, { exit?: number }>();
@@ -1721,9 +1723,35 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ctx.setExecutionProcess(e.id, processId);
           if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
           bound.push(e.id);
+          // Its terminal, as `sm:terminal` adopts it live: this page never spawned it, so without
+          // an entry its input, resize and kill would route to the default session manager.
+          for (const o of e.outputs) {
+            if (o.type === 'pty' && o.attachSessionId) {
+              processStore.adoptProcess(o.attachSessionId, sessionManagerId, e.command);
+            }
+          }
+        }
+        // A command's terminal (`sm:terminal`) is recorded twice: as an inline-PTY attachment,
+        // which reattach may already have drawn as a block of its own, and in this history, inside
+        // the command that opened it. The command's block is the real one — its completion lands
+        // on it — so restore's stand-in goes, and the terminal shows once. Dropping the stand-in
+        // only detaches its view; the rebuilt block attaches the same process. (History first,
+        // reattach finds the command's block by the process id and draws nothing.)
+        const held = new Set(rebuilt.filter((e) => bound.includes(e.id)).flatMap((e) =>
+          e.outputs.flatMap((o) => (o.type === 'pty' && o.attachSessionId ? [o.attachSessionId] : []))));
+        const standIns = state.executions.filter((e) => restoredPtyExecutionIds.has(e.id)
+          && e.outputs.some((o) => o.type === 'pty' && !!o.attachSessionId && held.has(o.attachSessionId)));
+        if (standIns.length > 0) {
+          const gone = new Set(standIns.map((e) => e.id));
+          state.executions = state.executions.filter((e) => !gone.has(e.id));
+          state.activeExecutionIds = state.activeExecutionIds.filter((id) => !gone.has(id));
+          supersededStandIns.push(...gone);
         }
         state.executions = [...rebuilt, ...state.executions];
       });
+      // Their routes, live-session entries and turns go with them (a turn is re-entered below,
+      // under the command, as it was live). Retiring never kills: the process is the daemon's.
+      for (const id of supersededStandIns) ctx.retireExecution(id);
       // The commands still running are live turns again — entered, not started: nothing ends or
       // begins on a restore. Settled after `completedMeanwhile` was applied above.
       const desktopId = ctx.ownerOf(processId)?.desktopId;
@@ -1882,8 +1910,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // the default session manager instead of this desktop's host.
       processStore.adoptProcess(rec.sessionId, sessionManagerId, rec.command || '');
       // Idempotent on attachSessionId: a block already bound to this process is kept, not
-      // doubled (see createPtyExecutionForProcess). Remembered as restore's own block so the
-      // history fill does not mistake it for something the user ran (restoreTranscript).
+      // doubled (see createPtyExecutionForProcess) — the command's own block when the history
+      // fill rebuilt it with its terminal inside. A block made here is remembered as restore's
+      // own, so a history fill does not mistake it for something the user ran (restoreTranscript);
+      // a block that was already there keeps whatever it was.
+      const had = new Set(ctx.getProcessState(ownerProcessId)?.executions.map((e) => e.id) ?? []);
       const executionId = exec.createPtyExecutionForProcess(
         ownerProcessId, rec.command || '(reattached)', {
           args: [],
@@ -1893,7 +1924,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ...(rec.cwd ? { cwd: rec.cwd } : {})
         });
       if (executionId) {
-        restoredPtyExecutionIds.add(executionId);
+        if (!had.has(executionId)) restoredPtyExecutionIds.add(executionId);
         // A terminal found alive is a live turn again, under the key that survived the reload.
         const turnDesktopId = desktopId ?? ctx.ownerOf(ownerProcessId)?.desktopId;
         if (turnDesktopId) {

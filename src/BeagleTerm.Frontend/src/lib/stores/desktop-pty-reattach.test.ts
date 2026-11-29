@@ -772,6 +772,61 @@ describe('inline PTY reattach on restore', () => {
     expect(exec.cancelled).toBeUndefined();
   });
 
+  /**
+   * A command whose program runs on a terminal of its own (`sm:terminal`: `./build.sh`, htop typed
+   * in bash mode) is recorded twice — as an inline-PTY attachment and, in the history, inside the
+   * command that opened it. Each was rebuilt as a block, so a reload showed two `$ ./build.sh`
+   * headers with a Stop each for one program. Whichever reply lands first, it shows once, inside
+   * the command's block, attached to the same process.
+   */
+  const TERMINAL_HISTORY = {
+    sessionManagerId: 'sm-wsl',
+    entries: [
+      { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: './build.sh', executionId: 'x-build' },
+      { id: 'h2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'terminal', data: { processId: 'p-term' }, executionId: 'x-build' }
+    ]
+  };
+  const TERMINAL_RECORD = { sessionId: 'p-term', command: './build.sh', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' };
+  const TERMINAL_ALIVE = {
+    sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-A',
+    processes: [{ id: 'p-term', kind: 'pty', state: 'running', name: 'build.sh' }]
+  };
+
+  function terminalBlocks() {
+    return desktopStore.executionsForDesktop('d1').filter((e) =>
+      e.outputs.some((o: any) => o.type === 'pty' && o.attachSessionId === 'p-term'));
+  }
+
+  for (const order of ['history first', 'terminal first'] as const) {
+    it(`shows a running command's terminal once, inside the command, ${order}`, async () => {
+      mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+      restoreWslDesktopWithPtys([TERMINAL_RECORD]);
+      await Promise.resolve();
+      await Promise.resolve();
+      await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
+
+      if (order === 'history first') {
+        emit('sm:history', TERMINAL_HISTORY);
+        emit('sm:processes', TERMINAL_ALIVE);
+      } else {
+        emit('sm:processes', TERMINAL_ALIVE);
+        emit('sm:history', TERMINAL_HISTORY);
+      }
+
+      const executions = desktopStore.executionsForDesktop('d1');
+      expect(executions.map((e) => e.command)).toEqual(['./build.sh']);
+      const [block] = terminalBlocks();
+      expect(block.id).toBe('x-build');
+      expect(block.outputs).toEqual([expect.objectContaining({
+        type: 'pty', attachSessionId: 'p-term', sessionManagerId: 'sm-wsl'
+      })]);
+      // Routed to its own host, and the command's completion still lands on the block.
+      expect(mockAdoptProcess).toHaveBeenCalledWith('p-term', 'sm-wsl', './build.sh');
+      emit('sm:complete', { sessionId: 'sm-wsl', executionId: 'x-build', exitCode: 0 });
+      expect(desktopStore.executionsForDesktop('d1')[0].exitCode).toBe(0);
+    });
+  }
+
   it('keeps a command the daemon restart cut off finished, not running', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
     restoreWslDesktopWithPtys([]);
