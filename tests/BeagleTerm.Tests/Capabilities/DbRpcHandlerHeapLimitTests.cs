@@ -80,9 +80,10 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
 
     /// <summary>
     /// randomblob is built during the step itself, before any cell is read or measured, so the
-    /// reply budget cannot help: 256 x 1 MB is asked of SQLite in one step. Only the heap limit
-    /// stops it — proven by SQLite's own high-water mark, not by the message (the budget would
-    /// refuse the row with the same words AFTER the 256 MB had been allocated).
+    /// reply budget cannot help: 256 x 1 MB is asked of SQLite in one step. That is the largest
+    /// row the per-value and column limits allow, and it stays under the heap ceiling — whose
+    /// floor is sized for exactly this row — so the row is built, refused by the reply budget,
+    /// and SQLite's own high-water mark never passes the ceiling.
     /// </summary>
     [Fact]
     public async Task Query_RefusesARowWhoseEagerValuesTogetherPassTheHeapLimit()
@@ -98,6 +99,22 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
         AssertRefused(response, DbErrorMessages.RowTooLarge);
         Assert.InRange(raw.sqlite3_memory_highwater(0), 0, DbRpcHandler.SqliteHeapLimitBytes);
         await AssertStillUsable(handler, client, output, id);
+    }
+
+    [Theory]
+    [InlineData(0L, DbRpcHandler.MinSqliteHeapLimitBytes)]                  // unknown
+    [InlineData(1L << 30, DbRpcHandler.MinSqliteHeapLimitBytes)]            // 1 GiB host: the floor
+    [InlineData(4L << 30, 512L << 20)]                                       // 4 GiB: an eighth
+    [InlineData(16L << 30, 2L << 30)]                                        // 16 GiB: an eighth
+    [InlineData(64L << 30, DbRpcHandler.MaxSqliteHeapLimitBytes)]           // 64 GiB: the cap
+    public void HeapLimit_IsAnEighthOfAvailableMemory_Clamped(long available, long expected) =>
+        Assert.Equal(expected, DbRpcHandler.HeapLimitFor(available));
+
+    [Fact]
+    public void HeapLimitFloor_HoldsTheLargestRowTheOtherLimitsAllow()
+    {
+        long largestRow = (long)DbContractLimits.MaxColumns * DbContractLimits.MaxValueBytes;
+        Assert.True(DbRpcHandler.MinSqliteHeapLimitBytes > largestRow);
     }
 
     public void Dispose()

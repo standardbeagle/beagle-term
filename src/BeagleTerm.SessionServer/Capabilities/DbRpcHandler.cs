@@ -31,20 +31,26 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
 
     /// <summary>
     /// Process-wide ceiling on SQLite's heap (<c>sqlite3_hard_heap_limit64</c>), set once before
-    /// the first db.* open. It is the one bound on a ROW: SQLite holds every value of the current
-    /// row natively at once, <c>SQLITE_LIMIT_LENGTH</c> bounds each value only, and
+    /// the first db.* open. SQLite holds every value of the current row natively at once and
     /// <c>sqlite3_interrupt</c> cannot stop a single-row SELECT that is already building its
-    /// values — <c>SELECT zeroblob(16e6), …</c> x 256 asked for 4 GiB. Past the limit an
-    /// allocation fails with SQLITE_NOMEM and the query is refused; the daemon lives.
+    /// values; the per-value limit (<c>SQLITE_LIMIT_LENGTH</c>) and the column cap bound one row,
+    /// and this bounds everything SQLite holds at once — every row, sort and cache of every client.
+    /// Past it an allocation fails with SQLITE_NOMEM and the query is refused; the daemon lives.
     ///
     /// <para>
-    /// Why 128 MiB: comfortably above what browsing needs — <see cref="DbContractLimits.MaxResultBytes"/>
-    /// of reply plus a page cache per connection (<see cref="PageCacheKiB"/> x
-    /// <see cref="DbContractLimits.MaxConnectionsPerClient"/> = 8 MiB per client) plus sort space —
-    /// and small enough that a hostile query costs a remote host with 1 GiB of RAM an eighth of
-    /// it, briefly, instead of taking the daemon (and every PTY it owns) down with an OOM kill.
+    /// The ceiling scales with the machine: an eighth of the memory the runtime says is available
+    /// (<see cref="GCMemoryInfo.TotalAvailableMemoryBytes"/> — physical RAM, or the container's
+    /// limit), clamped to [<see cref="MinSqliteHeapLimitBytes"/>, <see cref="MaxSqliteHeapLimitBytes"/>].
+    /// The floor is the most one row can legitimately pin — <see cref="DbContractLimits.MaxColumns"/>
+    /// x <see cref="DbContractLimits.MaxValueBytes"/> = 256 MiB — plus the page caches
+    /// (<see cref="PageCacheKiB"/> x <see cref="DbContractLimits.MaxConnectionsPerClient"/> = 8 MiB
+    /// per client), reply budgets and sort space, so a single query the per-value and per-column
+    /// limits allow is never refused for memory. What the ceiling bounds is the SUM: several
+    /// browsers and clients querying at once share it, and on a 1 GiB remote host that sum is under a
+    /// third of RAM, briefly, instead of an OOM kill that takes every PTY with it. The cap keeps a
+    /// 64 GiB workstation from handing a hostile query 8 GiB. A fixed 128 MiB used to stand here; it
+    /// was below one legal row, and a test that filled an in-memory table hit it in under a second.
     /// </para>
-    ///
     /// <para>
     /// Process-wide is safe here because the daemon has no other SQLite user: the layout store
     /// (<c>SessionStore</c>) lives in the GUI process, and <c>TranscriptStore</c> is JSONL. If
@@ -52,7 +58,20 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     /// is why the tests that fill it run in a non-parallel collection.
     /// </para>
     /// </summary>
-    internal const long SqliteHeapLimitBytes = 128L * 1024 * 1024;
+    internal static long SqliteHeapLimitBytes { get; } =
+        HeapLimitFor(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+
+    /// <summary>One maximal row (256 columns x 1 MiB) plus browsing overhead.</summary>
+    internal const long MinSqliteHeapLimitBytes = 320L * 1024 * 1024;
+
+    /// <summary>No single daemon hands SQLite more than this, however large the machine.</summary>
+    internal const long MaxSqliteHeapLimitBytes = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>An eighth of <paramref name="availableBytes"/>, clamped; unknown (≤ 0) gets the floor.</summary>
+    internal static long HeapLimitFor(long availableBytes) =>
+        availableBytes <= 0
+            ? MinSqliteHeapLimitBytes
+            : Math.Clamp(availableBytes / 8, MinSqliteHeapLimitBytes, MaxSqliteHeapLimitBytes);
 
     /// <summary>Page cache per db.* connection, in KiB (<c>PRAGMA cache_size = -N</c>): browsing is read-mostly.</summary>
     private const int PageCacheKiB = 512;

@@ -18,8 +18,8 @@ public class DbServiceBoundsTests
     // constant, so the planner cannot drop the loop) passes no row, so nothing is inserted.
     // `INSERT INTO n {EndlessRows}` used to stand here and filled an in-memory table instead —
     // which counts against SQLite's heap, and that heap is process-wide: every DbRpcHandler
-    // connect in the same test host sets sqlite3_hard_heap_limit64 to 128 MB (and never lifts
-    // it). Under the full gate the insert reached that limit in under a second and failed with
+    // connect in the same test host sets sqlite3_hard_heap_limit64 (128 MB then; RAM-scaled now) and never lifts
+    // it. Under the full gate the insert reached that limit in under a second and failed with
     // "out of memory" before its 1s deadline could fire; alone, nothing had set the limit.
     private const string EndlessWriteOfNothing =
         "INSERT INTO n WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c WHERE x < 0";
