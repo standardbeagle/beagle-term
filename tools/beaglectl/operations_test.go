@@ -313,20 +313,6 @@ func TestRelayCommandPinsTheInstanceAndQuotesTheScript(t *testing.T) {
 	}
 }
 
-func TestNormalizeInstanceMatchesTheServer(t *testing.T) {
-	for in, want := range map[string]string{
-		"": "default", "  ": "default", "Dev": "dev", "my box!": "my-box", "..x..": "x",
-		"a_b.c-d": "a_b.c-d", strings.Repeat("a", 40): strings.Repeat("a", 24), "---": "default",
-		// C# counts UTF-16 units: a BMP letter is one dash, an astral one two.
-		"aéb": "a-b", "a😀b": "a--b", strings.Repeat("😀", 3) + "x": "x",
-		strings.Repeat("a", 23) + "😀b": strings.Repeat("a", 23) + "-",
-	} {
-		if got := normalizeInstance(in); got != want {
-			t.Errorf("normalizeInstance(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestTakeHostFlagLeavesTheStartedCommandAlone(t *testing.T) {
 	host, rest := takeHostFlag([]string{"--host", "wsl://", "--cwd", "/x", "--", "tool", "--host", "other"})
 	if host != "wsl://" {

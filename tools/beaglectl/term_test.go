@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func reply(req map[string]any, result string) []string {
@@ -84,69 +83,40 @@ func TestTermInputSendsBase64(t *testing.T) {
 	}
 }
 
-func activity(state string) string {
-	return `{"processes":[{"processId":"p1","state":"` + state + `"}]}`
-}
-
-func TestTermWaitReachesState(t *testing.T) {
-	var n int32
-	sock := serve(t, func(req map[string]any) []string {
-		if atomic.AddInt32(&n, 1) < 3 {
-			return reply(req, activity("working"))
-		}
-		return reply(req, activity("needs-input"))
-	})
-	c, _ := Connect(sock)
-	defer c.Close()
-	row, code, err := termWait(c, "p1", "blocked", -1, false, time.Millisecond)
+// termWait sends one process.waitActivity carrying the caller's facts and maps the daemon's verdict;
+// it decides nothing about states, presence or after-change itself.
+func TestTermWaitAsksTheDaemonOnceAndMapsItsAnswer(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"process.waitActivity": {
+		`{"outcome":"reached","process":{"processId":"p1","state":"needs-input"}}`,
+		`{"outcome":"timed-out","process":{"processId":"p1","state":"working"}}`,
+		`{"outcome":"reached","process":null}`,
+		`ERR:No live terminal p1 (unknown or already exited)|{"reason":"not-found"}`,
+		`ERR:Terminal p1 exited while waiting for idle|{"reason":"exited"}`,
+		`ERR:Needs 'processId' and 'until'`,
+	}}}
+	row, code, err := termWait(c, "p1", "blocked", 30, true)
 	if err != nil || code != 0 || row == nil || row.State != "needs-input" {
-		t.Fatalf("row=%v code=%d err=%v", row, code, err)
+		t.Fatalf("reached: row=%v code=%d err=%v", row, code, err)
 	}
-}
-
-func TestTermWaitTimesOut(t *testing.T) {
-	sock := serve(t, func(req map[string]any) []string { return reply(req, activity("working")) })
-	c, _ := Connect(sock)
-	defer c.Close()
-	_, code, err := termWait(c, "p1", "idle", 0.05, false, 5*time.Millisecond)
-	if err != nil || code != exitTimedOut {
-		t.Fatalf("code=%d err=%v", code, err)
+	p := c.last("process.waitActivity")
+	if p["processId"] != "p1" || p["until"] != "blocked" || p["afterChange"] != true || p["timeoutMs"] != float64(30000) {
+		t.Fatalf("params %v", p)
 	}
-}
-
-func TestTermWaitAfterChangeIgnoresTheStateItStartedIn(t *testing.T) {
-	var n int32
-	sock := serve(t, func(req map[string]any) []string {
-		switch atomic.AddInt32(&n, 1) {
-		case 1, 2:
-			return reply(req, activity("idle")) // still idle before the prompt registers
-		case 3:
-			return reply(req, activity("working"))
+	if row, code, err := termWait(c, "p1", "idle", -1, false); err != nil || code != exitTimedOut || row.State != "working" {
+		t.Fatalf("timed out: row=%v code=%d err=%v", row, code, err)
+	}
+	if p := c.last("process.waitActivity"); p["timeoutMs"] != nil || p["afterChange"] != nil {
+		t.Fatalf("no timeout and no after-change must send neither: %v", p)
+	}
+	if row, code, err := termWait(c, "p1", "exited", -1, false); err != nil || code != 0 || row != nil {
+		t.Fatalf("exited: row=%v code=%d err=%v", row, code, err)
+	}
+	for _, want := range []string{"No live terminal", "exited while waiting"} {
+		if _, code, err := termWait(c, "p1", "idle", -1, false); err == nil || code != exitNotFound || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: code=%d err=%v", want, code, err)
 		}
-		return reply(req, activity("idle"))
-	})
-	c, _ := Connect(sock)
-	defer c.Close()
-	_, code, err := termWait(c, "p1", "idle", 5, true, time.Millisecond)
-	if err != nil || code != 0 {
-		t.Fatalf("code=%d err=%v", code, err)
 	}
-	if atomic.LoadInt32(&n) < 4 {
-		t.Fatalf("returned after %d polls, before the terminal ever left idle", n)
-	}
-}
-
-func TestTermWaitExitedAndMissing(t *testing.T) {
-	sock := serve(t, func(req map[string]any) []string { return reply(req, `{"processes":[]}`) })
-	c, _ := Connect(sock)
-	defer c.Close()
-	if _, code, err := termWait(c, "p1", "exited", -1, false, time.Millisecond); err != nil || code != 0 {
-		t.Fatalf("exited: code=%d err=%v", code, err)
-	}
-	if _, code, err := termWait(c, "p1", "idle", -1, false, time.Millisecond); err == nil || code != exitNotFound {
-		t.Fatalf("missing: code=%d err=%v", code, err)
-	}
-	if _, code, err := termWait(c, "p1", "bogus", -1, false, time.Millisecond); err == nil || code != 1 {
+	if _, code, err := termWait(c, "p1", "bogus", -1, false); err == nil || code != 1 {
 		t.Fatalf("bad state: code=%d err=%v", code, err)
 	}
 }
@@ -169,5 +139,28 @@ func TestWindowCommandPayload(t *testing.T) {
 	}
 	if _, err := windowCommandPayload("split", nil); err == nil {
 		t.Fatal("split with no id and no --off must fail")
+	}
+}
+
+// After `--` every word is text: --host and --pretty there are typed, not obeyed, and flags before
+// it still work. They used to be stripped from the whole line, so the text lost them and the call
+// went to whatever host the typed words named.
+func TestTermSendTypesFlagsAfterTheSeparatorVerbatim(t *testing.T) {
+	t.Setenv("BEAGLE_HOST", "")
+	host, flags, literal, pretty := termArgs([]string{"p1", "--enter", "--force", "c-1", "--", "echo", "--host", "ssh://x", "--pretty", "--session", "s", "--"})
+	if host != "" || pretty {
+		t.Fatalf("flags after -- were obeyed: host %q pretty %v", host, pretty)
+	}
+	force, text := termSendText(flags[1:], literal)
+	if force != "c-1" || text != "echo --host ssh://x --pretty --session s --\r" {
+		t.Fatalf("force %q text %q", force, text)
+	}
+	// Before the separator they are still flags.
+	host, flags, literal, pretty = termArgs([]string{"p1", "--host", "wsl://d", "--pretty", "ls", "--enter"})
+	if host != "wsl://d" || !pretty || literal != nil {
+		t.Fatalf("host %q pretty %v literal %v", host, pretty, literal)
+	}
+	if _, text := termSendText(flags[1:], literal); text != "ls\r" {
+		t.Fatalf("text %q", text)
 	}
 }

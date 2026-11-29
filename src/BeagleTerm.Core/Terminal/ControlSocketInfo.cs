@@ -12,7 +12,7 @@ internal partial class ControlInfoJsonContext : JsonSerializerContext;
 /// <summary>
 /// Manages the discovery info file for the control socket.
 /// CLI tools read this file to find the socket path and auth key.
-/// File is written to ~/.local/state/beagle-term/control.json with 0600 permissions.
+/// File is written to ~/.local/state/beagle-term[/instances/&lt;name&gt;]/control.json with 0600 permissions.
 /// </summary>
 public static class ControlSocketInfo
 {
@@ -90,7 +90,7 @@ public static class ControlSocketInfo
     /// </summary>
     public static string GetInfoPath()
     {
-        // The 'state' path setting, else $XDG_STATE_HOME/beagle-term, else ~/.local/state/beagle-term.
+        // This instance's state directory (BeagleTermPaths.StateDirectoryFor): one control.json per instance.
         return Path.Combine(Utilities.BeagleTermPaths.StateDirectory(Utilities.PathSettings.Current), "control.json");
     }
 }

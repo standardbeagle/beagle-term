@@ -150,4 +150,91 @@ public class ProcessSurfaceRpcTests
             JsonRpcProtocol.SerializeRequest(1, "process.preview", new { processIds = new[] { "p1" } }))!;
         Assert.Null(DispatchOrdering.KeyFor(request, authenticated: true));
     }
+
+    // process.waitActivity: the daemon owns the wait - which words are states, that a terminal no
+    // longer live has exited, after-change - which beaglectl used to decide by polling listActivity.
+
+    private static Task<JsonElement> StartWait(ProcessRpcHandler h, ServerClient c, MemoryStream sink, object args)
+    {
+        h.ActivityWaitPoll = TimeSpan.FromMilliseconds(5);
+        return CallAsync(h, c, sink, "process.waitActivity", args);
+    }
+
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task WaitActivity_ReachesAStateGivenInAnAlias_AndReturnsTheRow()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.NeedsInput, null, DateTime.UtcNow);
+        var reply = await StartWait(h, c, sink, new { processId = "p1", until = "blocked" }).WaitAsync(Bound);
+        var result = reply.GetProperty("result");
+        Assert.Equal("reached", result.GetProperty("outcome").GetString());
+        Assert.Equal("needs-input", result.GetProperty("process").GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task WaitActivity_AnUnknownId_IsNotFound_AndABadStateIsRejected()
+    {
+        var (h, _, c, sink) = Rig();
+        var reply = await StartWait(h, c, sink, new { processId = "ghost", until = "idle" }).WaitAsync(Bound);
+        Assert.Equal("not-found", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        reply = await StartWait(h, c, sink, new { processId = "p1", until = "sideways" }).WaitAsync(Bound);
+        Assert.True(reply.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task WaitActivity_AfterChange_IgnoresTheStateItStartedIn()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var wait = StartWait(h, c, sink, new { processId = "p1", until = "idle", afterChange = true });
+        await Task.Delay(50);
+        Assert.False(wait.IsCompleted, "still idle from before the prompt: an after-change wait must not count it");
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        await Task.Delay(50);
+        Assert.False(wait.IsCompleted);
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var reply = await wait.WaitAsync(Bound);
+        Assert.Equal("reached", reply.GetProperty("result").GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task WaitActivity_ATerminalThatEnds_IsExitedForAnExitedWait_AndAnErrorForAnyOther()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        var wait = StartWait(h, c, sink, new { processId = "p1", until = "idle" });
+        await Task.Delay(30);
+        proc.Model.State = ProcessModelState.Exited;
+        var reply = await wait.WaitAsync(Bound);
+        Assert.Equal("exited", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        reply = await StartWait(h, c, sink, new { processId = "p1", until = "exited" }).WaitAsync(Bound);
+        var result = reply.GetProperty("result");
+        Assert.Equal("reached", result.GetProperty("outcome").GetString());
+        // No row once it has exited (the protocol leaves a null out).
+        Assert.True(!result.TryGetProperty("process", out var row) || row.ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task WaitActivity_IsBounded_AndTimesOutWithTheCurrentRow()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        var reply = await StartWait(h, c, sink, new { processId = "p1", until = "idle", timeoutMs = 40 }).WaitAsync(Bound);
+        var result = reply.GetProperty("result");
+        Assert.Equal("timed-out", result.GetProperty("outcome").GetString());
+        Assert.Equal("working", result.GetProperty("process").GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public void WaitActivity_IsUnordered_SoItNeverHoldsTheProcessesInputChain()
+    {
+        Assert.True(DispatchOrdering.HasPolicy("process.waitActivity"));
+        var request = JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(1, "process.waitActivity", new { processId = "p1", until = "idle" }))!;
+        Assert.Null(DispatchOrdering.KeyFor(request, authenticated: true));
+    }
 }

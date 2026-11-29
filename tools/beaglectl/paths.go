@@ -279,16 +279,38 @@ func buildSocketPath(name string, in socketInputs) (string, error) {
 		socketBaseDir(in, false), maxSocketPathBytes, pathsFileName)
 }
 
-// stateDir is BeagleTermPaths.StateDirectory: where control.json lives.
+// stateDir is BeagleTermPaths.StateDirectoryFor: where this instance's control.json lives.
 func stateDir(s pathSettings) string {
+	return instanceDirectory(stateRoot(s, os.Getenv("XDG_STATE_HOME"), homeDir()), os.Getenv("BEAGLETERM_INSTANCE"))
+}
+
+// stateRoot is BeagleTermPaths.StateRoot: the state directory before the instance is applied.
+func stateRoot(s pathSettings, xdgStateHome, home string) string {
 	if v, ok := s.get("state"); ok {
 		return v.Value
 	}
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		dir = filepath.Join(homeDir(), ".local", "state")
+	if xdgStateHome == "" {
+		xdgStateHome = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(dir, "beagle-term")
+	return filepath.Join(xdgStateHome, "beagle-term")
+}
+
+// instanceDirectory is BeagleTermPaths.InstanceDirectory: root for the default instance,
+// root/instances/<name> for a named one. Held to the shared vectors ("instances").
+func instanceDirectory(root, instance string) string {
+	if name := normalizeInstance(instance); name != "default" {
+		return filepath.Join(root, "instances", name)
+	}
+	return root
+}
+
+// serverDirNameFor is BeagleTermPaths.ServerDirNameFor: the daemon's directory under a host's home
+// (install directory, version markers, server.log). Held to the shared vectors ("instances").
+func serverDirNameFor(instance string) string {
+	if name := normalizeInstance(instance); name != "default" {
+		return ".beagle-term-" + name
+	}
+	return ".beagle-term"
 }
 
 // cmdPaths prints beaglectl's view of the locations: what it will look for, and why.

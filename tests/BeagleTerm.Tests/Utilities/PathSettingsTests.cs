@@ -40,6 +40,13 @@ public sealed class PathSettingsTests
         return data;
     }
 
+    public static TheoryData<string> InstanceCases()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Vectors().GetProperty("instances").EnumerateArray()) data.Add(c.GetProperty("name").GetString()!);
+        return data;
+    }
+
     private static JsonElement Case(string section, string name)
         => Vectors().GetProperty(section).EnumerateArray().Single(c => c.GetProperty("name").GetString() == name);
 
@@ -93,6 +100,45 @@ public sealed class PathSettingsTests
             return;
         }
         Assert.Equal(c.GetProperty("expected").GetString(), Slashes(SocketPathBuilder.Build(socketName, inputs)));
+    }
+
+    /// <summary>
+    /// An instance name normalises, names its server directory and its per-instance directories the
+    /// same way here, in beaglectl (paths_test.go) and on a host (RemoteHostLayoutShellTests).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(InstanceCases))]
+    public void Instance_MatchesTheSharedVectors(string name)
+    {
+        var c = Case("instances", name);
+        var input = c.GetProperty("input").GetString();
+        var root = Vectors().GetProperty("instanceRoot").GetString()!;
+
+        Assert.Equal(c.GetProperty("normalized").GetString(), BeagleTermPaths.Normalize(input));
+        // Normalized again on the far side (the daemon reads BEAGLETERM_INSTANCE): it must be a fixed point.
+        Assert.Equal(BeagleTermPaths.Normalize(input), BeagleTermPaths.Normalize(BeagleTermPaths.Normalize(input)));
+        Assert.Equal(c.GetProperty("serverDirName").GetString(), BeagleTermPaths.ServerDirNameFor(input));
+        Assert.Equal(c.GetProperty("instanceDirectory").GetString(), Slashes(BeagleTermPaths.InstanceDirectory(root, input)));
+        // state follows the same rule: control.json is one per instance.
+        var settings = PathSettings.Resolve(_ => null, FileName, $"state = {root}\n", "/home/u");
+        Assert.Equal(c.GetProperty("instanceDirectory").GetString(), Slashes(BeagleTermPaths.StateDirectoryFor(input, settings)));
+    }
+
+    /// <summary>
+    /// The control socket discovery file used to be one per user, so the last window to start
+    /// overwrote every other instance's and beaglectl drove the wrong window.
+    /// </summary>
+    [Fact]
+    public void StateDirectory_IsPerInstance_AndTheDefaultKeepsTheHistoricalPath()
+    {
+        var none = PathSettings.Resolve(_ => null, FileName, null, "/home/u");
+        Assert.Equal("/home/u/.local/state/beagle-term", Slashes(BeagleTermPaths.StateRoot(none, null, "/home/u")));
+        Assert.Equal("/xdg/beagle-term", Slashes(BeagleTermPaths.StateRoot(none, "/xdg", "/home/u")));
+
+        var moved = PathSettings.Resolve(_ => null, FileName, "state = /s\n", "/home/u");
+        Assert.Equal("/s", Slashes(BeagleTermPaths.StateDirectoryFor("default", moved)));
+        Assert.Equal("/s/instances/e2e", Slashes(BeagleTermPaths.StateDirectoryFor("e2e", moved)));
+        Assert.NotEqual(BeagleTermPaths.StateDirectoryFor("dev", none), BeagleTermPaths.StateDirectoryFor("default", none));
     }
 
     /// <summary>The fixture's own constant must be the code's, or every vector tests a different limit.</summary>

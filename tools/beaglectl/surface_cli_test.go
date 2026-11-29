@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 )
@@ -34,7 +33,9 @@ func (f *fakeCaller) Call(method string, params any) (json.RawMessage, error) {
 		f.answers[method] = q[1:]
 	}
 	if strings.HasPrefix(a, "ERR:") {
-		return nil, errors.New(strings.TrimPrefix(a, "ERR:"))
+		// "ERR:<message>[|<data json>]" is the daemon's error reply, as the real client returns it.
+		msg, data, _ := strings.Cut(strings.TrimPrefix(a, "ERR:"), "|")
+		return nil, &RPCError{Code: -32602, Message: msg, Data: json.RawMessage(data)}
 	}
 	return json.RawMessage(a), nil
 }

@@ -139,7 +139,7 @@ Usage:
   beaglectl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   beaglectl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   beaglectl term read <id> [--json]         The visible screen as plain text
-  beaglectl term send <id> <text> [--enter] Type text into a terminal
+  beaglectl term send <id> [--enter] [--] <text> Type text into a terminal (after -- it is all text)
   beaglectl term key <id> <key>...          Press keys: enter esc tab up down ctrl-c ...
   beaglectl term wait <id> --until <needs-input|working|idle|exited> [--timeout <s>] [--after-change]
                                 (0 reached, 124 timed out, 125 no such terminal)

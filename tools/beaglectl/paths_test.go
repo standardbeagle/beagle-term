@@ -41,6 +41,14 @@ type pathVectors struct {
 		} `json:"input"`
 		Expected *string `json:"expected"`
 	} `json:"sockets"`
+	InstanceRoot string `json:"instanceRoot"`
+	Instances    []struct {
+		Name              string `json:"name"`
+		Input             string `json:"input"`
+		Normalized        string `json:"normalized"`
+		ServerDirName     string `json:"serverDirName"`
+		InstanceDirectory string `json:"instanceDirectory"`
+	} `json:"instances"`
 }
 
 // The vectors BeagleTerm.Core's PathSettingsTests are held to: the two implementations agree or
@@ -176,5 +184,53 @@ func TestPathsFileRuntimeKeyMovesDiscovery(t *testing.T) {
 
 	if got := daemonRuntimeDir(); got != filepath.Join(home, "rt", "dev") {
 		t.Fatalf("got %s", got)
+	}
+}
+
+// Instance names normalise, name their server directory and their per-instance directories exactly
+// as BeagleTermPaths does; the relay goes to that server directory and state (control.json) is per
+// instance.
+func TestInstancesMatchTheSharedVectors(t *testing.T) {
+	v := loadPathVectors(t)
+	if len(v.Instances) == 0 {
+		t.Fatal("no instance vectors")
+	}
+	for _, c := range v.Instances {
+		t.Run(c.Name, func(t *testing.T) {
+			if got := normalizeInstance(c.Input); got != c.Normalized {
+				t.Errorf("normalizeInstance: %q, want %q", got, c.Normalized)
+			}
+			if got := normalizeInstance(normalizeInstance(c.Input)); got != normalizeInstance(c.Input) {
+				t.Errorf("normalizeInstance is not a fixed point: %q", got)
+			}
+			if got := serverDirNameFor(c.Input); got != c.ServerDirName {
+				t.Errorf("serverDirNameFor: %q, want %q", got, c.ServerDirName)
+			}
+			if got := slashes(instanceDirectory(v.InstanceRoot, c.Input)); got != c.InstanceDirectory {
+				t.Errorf("instanceDirectory: %q, want %q", got, c.InstanceDirectory)
+			}
+			// relayCommand hands relayScript the normalised name, as ConnectHost does.
+			if script := relayScript(normalizeInstance(c.Input)); !strings.Contains(script, "$HOME/"+c.ServerDirName+"/workspace-server ") {
+				t.Errorf("relay does not go to %s: %s", c.ServerDirName, script)
+			}
+		})
+	}
+}
+
+func TestStateDirectoryIsPerInstance(t *testing.T) {
+	s := resolvePathSettings(func(string) string { return "" }, "/none", nil, "/home/u")
+	root := stateRoot(s, "", "/home/u")
+	if slashes(root) != "/home/u/.local/state/beagle-term" {
+		t.Fatalf("root %q", root)
+	}
+	if got := slashes(stateRoot(s, "/xdg", "/home/u")); got != "/xdg/beagle-term" {
+		t.Fatalf("xdg root %q", got)
+	}
+	t.Setenv("BEAGLETERM_INSTANCE", "E2E")
+	t.Setenv("XDG_STATE_HOME", "/xdg")
+	t.Setenv("BEAGLE_PATHS_FILE", filepath.Join(t.TempDir(), "missing.conf"))
+	t.Setenv("BEAGLE_STATE_DIR", "")
+	if got := slashes(getInfoPath()); got != "/xdg/beagle-term/instances/e2e/control.json" {
+		t.Fatalf("control.json for a named instance: %q", got)
 	}
 }

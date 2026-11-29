@@ -208,6 +208,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.reportActivity", HandleReportActivity);
         Register("process.openUrl", HandleOpenUrl);
         Register("process.listActivity", HandleListActivity);
+        Register("process.waitActivity", HandleWaitActivity);
         Register("process.settleOutcome", HandleSettleOutcome);
         Register("process.preview", HandlePreview);
         RegisterPaneMethods();
@@ -539,25 +540,92 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             var verdict = managed.CurrentActivity(now);
             if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
-            var m = managed.Model;
-            rows.Add(new
-            {
-                processId = m.Id,
-                sessionManagerId = m.SessionManagerId,
-                // The OS process on the daemon's host, so a tool there can read its resources
-                // (beaglectl top). Meaningless to a caller on another machine.
-                pid = m.Pid,
-                command = m.Command,
-                name = m.Name,
-                state = verdict?.State ?? ActivityClassifier.Unknown,
-                startedAt = m.StartedAt.ToString("O"),
-                evidence = verdict?.Evidence,
-                background = ActivityPublisher.BackgroundPayload(verdict?.Background),
-                lastOutputAt = managed.LastOutputAt?.ToString("O"),
-            });
+            rows.Add(ActivityRow(managed, verdict));
         }
         await client.WriteResponseAsync(request.Id,
             new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+    }
+
+    /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
+    private static object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict)
+    {
+        var m = managed.Model;
+        return new
+        {
+            processId = m.Id,
+            sessionManagerId = m.SessionManagerId,
+            // The OS process on the daemon's host, so a tool there can read its resources
+            // (beaglectl top). Meaningless to a caller on another machine.
+            pid = m.Pid,
+            command = m.Command,
+            name = m.Name,
+            state = verdict?.State ?? ActivityClassifier.Unknown,
+            startedAt = m.StartedAt.ToString("O"),
+            evidence = verdict?.Evidence,
+            background = ActivityPublisher.BackgroundPayload(verdict?.Background),
+            lastOutputAt = managed.LastOutputAt?.ToString("O"),
+        };
+    }
+
+    /// <summary>The longest a single process.waitActivity waits; a caller wanting longer asks again.</summary>
+    internal static readonly TimeSpan MaxActivityWait = TimeSpan.FromHours(1);
+
+    /// <summary>How often a wait looks again. Internal so a test can shorten it.</summary>
+    internal TimeSpan ActivityWaitPoll { get; set; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Waits until one terminal reaches an activity state (<see cref="ActivityWait"/> decides), up to
+    /// <c>timeoutMs</c> (at most <see cref="MaxActivityWait"/>, which is also the default). Answers
+    /// <c>{outcome: "reached" | "timed-out", process}</c> (<c>process</c> absent once it has exited), or
+    /// an error with <c>reason</c> <c>not-found</c> (no live terminal by that id) or <c>exited</c> (it
+    /// ended before reaching the state). The daemon heartbeats <c>$/progress</c> for the whole wait, so
+    /// a client's silence deadline never fires on a long one, and the request is unordered: it must not
+    /// hold the process's own input chain while it waits.
+    /// </summary>
+    private async Task HandleWaitActivity(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var processId = request.GetStringParam("processId");
+        var until = ActivityWait.Canonical(request.GetStringParam("until"));
+        if (string.IsNullOrEmpty(processId) || until is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Needs 'processId' and 'until': needs-input, working, idle or exited (blocked/done are accepted for needs-input/idle)", ct);
+            return;
+        }
+        var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetInt64(out var ms) && ms >= 0
+            ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxActivityWait.TotalMilliseconds))
+            : MaxActivityWait;
+        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True });
+        var deadline = DateTime.UtcNow + timeout;
+
+        while (true)
+        {
+            var now = DateTime.UtcNow;
+            var live = TryGetLiveProcess(processId, out var managed);
+            var verdict = live ? managed.CurrentActivity(now) : null;
+            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown))
+            {
+                case ActivityWait.Step.Reached:
+                    await client.ReplyAsync(request, new { outcome = "reached", process = live ? ActivityRow(managed, verdict) : null }, ct);
+                    return;
+                case ActivityWait.Step.NotFound:
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        $"No live terminal {processId} (unknown or already exited)", new { reason = "not-found" }, ct);
+                    return;
+                case ActivityWait.Step.ExitedWhileWaiting:
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        $"Terminal {processId} exited while waiting for {until}", new { reason = "exited" }, ct);
+                    return;
+            }
+            if (now >= deadline)
+            {
+                await client.ReplyAsync(request, new { outcome = "timed-out", process = ActivityRow(managed, verdict) }, ct);
+                return;
+            }
+            var left = deadline - now;
+            await Task.Delay(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
+        }
     }
 
     /// <summary>
