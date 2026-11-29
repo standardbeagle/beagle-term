@@ -147,6 +147,13 @@
   let daemonRestarted = false;
 
   /**
+   * The CLI exited (a live `process:exited`). The chat stays as history over the daemon's kept
+   * transcript; closing it then discards that transcript (`process:transcript {forget}`) instead of
+   * killing a process that is no longer there. An exit never forgets the record by itself.
+   */
+  let cliExited = false;
+
+  /**
    * Shows the chat as a daemon-restart casualty: history with nothing behind it, a standing notice,
    * and the restart — `--resume` when the CLI's conversation id is known (AGENTS.md: "Restart is
    * the reporter's act"). Reached from `process:interrupted`, and from a remount of a chat it
@@ -206,9 +213,9 @@
         sess.updateStatus('Transcript unavailable', sess.lastResponse);
         recoveredNotice = {
           message: outcome.ok
-            ? 'This Claude session ended when the session daemon restarted, and its transcript was not kept. '
+            ? 'This Claude session has ended, and its transcript was not kept. '
               + 'Close this chat to discard it.'
-            : `This Claude session ended when the session daemon restarted; its transcript could not be read (${outcome.error.message}).`,
+            : `This Claude session has ended; its transcript could not be read (${outcome.error.message}).`,
           ...restartOffer()
         };
       });
@@ -238,7 +245,7 @@
       sess.pendingQuestion = null;
       sess.updateStatus('Recovered (read-only)', sess.lastResponse);
       recoveredNotice = {
-        message: 'Recovered transcript — this Claude session ended when the session daemon restarted. '
+        message: 'Recovered transcript — this Claude session has ended (it exited, or the session daemon restarted). '
           + (claudeSessionId
             ? 'Resume continues the same conversation in a new process.'
             : 'Close this chat to discard it, or start a new /claude to continue.'),
@@ -452,7 +459,8 @@
     // A recovered chat has no process to kill — its persisted stream is what closing discards.
     // Either way the record is forgotten by the close's ANSWER (agent-close), never alongside it.
     // So has one the daemon restart took (`daemonRestarted`): its process is gone with that daemon.
-    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted }); },
+    // An exited CLI (`cliExited`) likewise: nothing to kill, and its kept transcript is what Close discards.
+    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted || cliExited }); },
     forgetRecord(pid) { send('desktop:forgetAttachment', { id: pid }); },
     watchCreate(correlationId, outcome) {
       const unsubSpawned = on<{ correlationId?: string; processId: string }>('process:spawned', (payload) => {
@@ -1057,7 +1065,7 @@
         unsubProcessOutput = null;
         processId = null;
         // Already gone (it exited after the budget ran out): there is nothing left to kill.
-        if (!lifecycle.gone) void closeClaudeProcess(stuck, sessionManagerId);
+        if (!lifecycle.gone) void closeClaudeProcess(stuck, sessionManagerId, { recovered: cliExited });
         lifecycle.unbind();
       }
       sess.sessionId = null;
@@ -1172,9 +1180,9 @@
       // An exit ends the wait for its init; the exit itself is what gets reported.
       awaitingReady = false;
       settleReady();
-      // The CLI is gone, so there is nothing left to restore. Drop the desktop linkage now
-      // rather than leaving a record a future reload would try (and fail) to reattach.
-      send('desktop:forgetAttachment', { id: payload.processId });
+      // The CLI is gone but its conversation is not: the daemon keeps a pipes transcript past an
+      // exit, and restore reopens it read-only (sm:processes `keptTranscripts`). The record is KEPT;
+      // only the user's Close forgets it. Whether anything is left to reopen is the daemon's verdict.
 
       if (resumeUnconfirmed) {
         // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
@@ -1183,6 +1191,8 @@
         // transcript this chat replaced is still stored, untouched, until the fresh CLI is up.
         // Once only: `spawn(undefined)` clears the flag, so a fresh CLI that also exits is
         // reported as the exit it is.
+        // The refused spawn kept a (near-empty) transcript of its own; it is replaced, never reopened.
+        void closeClaudeProcess(payload.processId, sessionManagerId, { recovered: true });
         unsubProcessOutput?.();
         unsubProcessOutput = null;
         processId = null;
@@ -1204,7 +1214,9 @@
         return;
       }
 
-      lifecycle.markGone();
+      // Exited, NOT gone: the record and the kept transcript stay until the user closes the chat,
+      // and that close discards the transcript (there is no process left to kill).
+      cliExited = true;
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;

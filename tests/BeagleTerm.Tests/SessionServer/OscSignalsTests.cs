@@ -60,31 +60,114 @@ public class OscSignalsTests
     }
 
     [Fact]
-    public void Osc99_TitleIsTheDefault_AndBodyIsMarked()
+    public void Osc99_ParsesAPiece_WithItsIdPartAndDoneFlag()
     {
-        var title = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;i=1:d=0;Build"));
-        Assert.Equal("Build", title.Title);
-        Assert.Equal("", title.Body);
-        var body = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;i=1:p=body;all green"));
-        Assert.Equal("", body.Title);
-        Assert.Equal("all green", body.Body);
+        var title = Assert.IsType<OscSignals.NotifyPart>(OscSignals.Parse("99;i=1:d=0;Build"));
+        Assert.Equal(("1", "title", "Build", false), (title.Id, title.Part, title.Text, title.Done));
+        var body = Assert.IsType<OscSignals.NotifyPart>(OscSignals.Parse("99;i=1:p=body;all green"));
+        Assert.Equal(("1", "body", "all green", true), (body.Id, body.Part, body.Text, body.Done));
     }
 
     [Fact]
-    public void Osc99_Base64PayloadIsDecoded_AndBadBase64OrOtherPartsAreIgnored()
+    public void Osc99_Base64PayloadIsDecoded_AndBadBase64OrOtherPartsOrBadIdsAreIgnored()
     {
-        var n = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;e=1;" + Convert.ToBase64String("héllo"u8.ToArray())));
-        Assert.Equal("héllo", n.Title);
+        var n = Assert.IsType<OscSignals.NotifyPart>(OscSignals.Parse("99;e=1;" + Convert.ToBase64String("héllo"u8.ToArray())));
+        Assert.Equal("héllo", n.Text);
         Assert.Null(OscSignals.Parse("99;e=1;!!notbase64!!"));
         Assert.Null(OscSignals.Parse("99;p=icon;x"));
-        Assert.Null(OscSignals.Parse("99;i=1;"));
+        Assert.Null(OscSignals.Parse("99;i=" + new string('x', OscSignals.MaxNotifyIdChars + 1) + ";t"));
+        Assert.Null(OscSignals.Parse("99;i=a\u202Eb;t"));
+    }
+
+    /// <summary>
+    /// kitty's documented two-piece form: the title with d=0, then the body under the same id. Piece by
+    /// piece the body replaced the title; joined, the owner gets one notification with both.
+    /// </summary>
+    [Fact]
+    public void Osc99_PiecesUnderOneId_AreJoinedIntoOneNotification()
+    {
+        var asm = new Osc99Assembler();
+        var t0 = DateTime.UtcNow;
+        Assert.Null(asm.Feed(Part("99;i=7:d=0;Build "), t0));
+        Assert.Null(asm.Feed(Part("99;i=7:d=0;finished"), t0));
+        Assert.Null(asm.Feed(Part("99;i=7:p=body:d=0;all "), t0));
+        var n = asm.Feed(Part("99;i=7:p=body;green\u0007"), t0);
+        Assert.Equal(new OscSignals.Notify("Build finished", "all green"), n);
+        Assert.Equal(0, asm.PendingCount);
     }
 
     [Fact]
-    public void Osc99_StripsControlCharacters()
+    public void Osc99_ASinglePiece_IsDeliveredAsItIs_ControlsStripped_AndAnEmptyOneSaysNothing()
     {
-        var n = Assert.IsType<OscSignals.Notify>(OscSignals.Parse("99;;a\u0007b\u001bc"));
-        Assert.Equal("abc", n.Title);
+        var asm = new Osc99Assembler();
+        Assert.Equal(new OscSignals.Notify("abc", ""), asm.Feed(Part("99;;a\u0007b\u001bc"), DateTime.UtcNow));
+        Assert.Null(asm.Feed(Part("99;i=1;"), DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void Osc99_PendingState_IsBoundedByIdsBytesAndAge()
+    {
+        var t0 = DateTime.UtcNow;
+        // Ids: past the cap, the oldest is evicted (its pieces never complete).
+        var asm = new Osc99Assembler();
+        for (var i = 0; i < Osc99Assembler.MaxPendingIds + 5; i++) asm.Feed(Part($"99;i=n{i}:d=0;t{i}"), t0);
+        Assert.Equal(Osc99Assembler.MaxPendingIds, asm.PendingCount);
+        Assert.Equal(new OscSignals.Notify("", "b"), asm.Feed(Part("99;i=n0:p=body;b"), t0));
+        // Bytes: a part keeps at most MaxPartChars raw characters, and the result is cut as usual.
+        var big = new Osc99Assembler();
+        for (var i = 0; i < 50; i++) big.Feed(Part("99;i=b:p=body:d=0;" + new string('x', 1000)), t0);
+        var n = big.Feed(Part("99;i=b:p=body;end"), t0)!;
+        Assert.Equal(OscSignals.MaxTextChars, n.Body.Length);
+        // Age: a notification whose last piece never came is dropped, not held forever.
+        var aged = new Osc99Assembler();
+        aged.Feed(Part("99;i=a:d=0;old title"), t0);
+        Assert.Equal(new OscSignals.Notify("", "late"),
+            aged.Feed(Part("99;i=a:p=body;late"), t0 + Osc99Assembler.MaxAge + TimeSpan.FromSeconds(1)));
+    }
+
+    private static OscSignals.NotifyPart Part(string payload) => Assert.IsType<OscSignals.NotifyPart>(OscSignals.Parse(payload));
+
+    // ── OSC 1337 SetUserVar ──────────────────────────────────────────────────────────
+
+    private static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+
+    [Fact]
+    public void SetUserVar_DecodesAndSanitizesTheValue()
+    {
+        var v = Assert.IsType<OscSignals.UserVar>(OscSignals.Parse("1337;SetUserVar=git_branch=" + B64("main\u001b[31m\u202Eevil")));
+        Assert.Equal("git_branch", v.Name);
+        Assert.Equal("main[31mevil", v.Value);
+        var cut = Assert.IsType<OscSignals.UserVar>(OscSignals.Parse("1337;SetUserVar=x=" + B64(new string('y', 1000))));
+        Assert.Equal(OscSignals.MaxUserVarValue, cut.Value.Length);
+    }
+
+    [Theory]
+    [InlineData("1337;SetUserVar=1bad=eA==")]
+    [InlineData("1337;SetUserVar=a b=eA==")]
+    [InlineData("1337;SetUserVar==eA==")]
+    [InlineData("1337;SetUserVar=name=!!notbase64")]
+    [InlineData("1337;SetUserVar=name=/w==")]
+    [InlineData("1337;SetUserVar=noequals")]
+    public void SetUserVar_BadNamesOrValues_AreRefused(string payload) => Assert.Null(OscSignals.Parse(payload));
+
+    [Fact]
+    public void SetUserVar_ANameOverTheLengthCap_IsRefused() =>
+        Assert.Null(OscSignals.Parse("1337;SetUserVar=" + new string('n', OscSignals.MaxUserVarName + 1) + "=eA=="));
+
+    [Fact]
+    public void UserVarMap_IsBounded_RefusesNewNamesPastTheCap_AndUnsetsOnEmpty()
+    {
+        var map = new UserVarMap();
+        Assert.Null(map.Snapshot);
+        for (var i = 0; i < UserVarMap.MaxVars; i++) Assert.True(map.Apply(new OscSignals.UserVar($"v{i}", "x")));
+        Assert.False(map.Apply(new OscSignals.UserVar("one_more", "x")));
+        Assert.True(map.Apply(new OscSignals.UserVar("v0", "changed")));
+        var before = map.Snapshot;
+        Assert.False(map.Apply(new OscSignals.UserVar("v0", "changed")));
+        Assert.Same(before, map.Snapshot);
+        Assert.True(map.Apply(new OscSignals.UserVar("v1", "")));
+        Assert.Equal(UserVarMap.MaxVars - 1, map.Snapshot!.Count);
+        Assert.False(map.Snapshot.ContainsKey("one_more"));
     }
 
     [Theory]
@@ -282,6 +365,40 @@ public class OscSignalsTests
         Assert.Equal("compiling 3/10", p.GetProperty("status").GetString());
         Assert.Equal(30, p.GetProperty("progress").GetInt32());
         Assert.Equal("normal", p.GetProperty("progressState").GetString());
+    }
+
+    [Fact]
+    public async Task AKittyNotificationInPieces_ReachesTheOwnerAsOne()
+    {
+        var (pub, pty, sink, _) = Rig();
+        pty.Feed(Osc("99;i=build:d=0;Build done") + Osc("99;i=build:p=body;all 42 tests green"));
+
+        var sent = Assert.Single(await PollUntil(pub, sink, "process.notify", 1));
+        var p = sent.GetProperty("params");
+        Assert.Equal("Build done", p.GetProperty("title").GetString());
+        Assert.Equal("all 42 tests green", p.GetProperty("body").GetString());
+    }
+
+    /// <summary>
+    /// SetUserVar is parsed by the daemon and kept per process, so it rides the activity push (and the
+    /// process list) to every window — sanitized text, never something to act on.
+    /// </summary>
+    [Fact]
+    public async Task UserVars_RideTheActivityPush_AndTheProcessKeepsThem()
+    {
+        var (pub, pty, sink, proc) = Rig("bash");
+        pty.Feed(Osc("1337;SetUserVar=git_branch=" + B64("main")) + Osc("1337;SetUserVar=host=" + B64("box\u0007‮1")));
+
+        var sent = await PollUntil(pub, sink, "process.activity", 1);
+        var vars = sent[^1].GetProperty("params").GetProperty("userVars");
+        Assert.Equal("main", vars.GetProperty("git_branch").GetString());
+        Assert.Equal("box1", vars.GetProperty("host").GetString());
+        Assert.Equal("main", proc.UserVars()!["git_branch"]);
+
+        // An empty value unsets; the change is pushed again.
+        pty.Feed(Osc("1337;SetUserVar=git_branch="));
+        for (var i = 0; i < 200 && proc.UserVars()?.ContainsKey("git_branch") == true; i++) await Task.Delay(10);
+        Assert.False(proc.UserVars()!.ContainsKey("git_branch"));
     }
 
     [Fact]

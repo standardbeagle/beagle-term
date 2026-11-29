@@ -294,6 +294,22 @@ describe('AcpChat tool calls left open when the turn ends', () => {
   });
 });
 
+describe('AcpChat agent exit', () => {
+  it('an exit keeps the record (the journal reports the kept transcript); Close is what forgets', async () => {
+    const { session } = await liveChat('acp-x');
+    mockSend.mockClear();
+
+    deliver('acp:exited', { sessionId: 'acp-x' });
+    await settle();
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+
+    session.close();
+    await destroy();
+    await settle();
+    expect(sent('acp:close')[0]).toMatchObject({ sessionId: 'acp-x' });
+  });
+});
+
 describe('AcpChat closed while starting', () => {
   it('says so when the create then goes silent, instead of leaking the agent quietly', async () => {
     vi.useFakeTimers();

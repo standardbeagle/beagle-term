@@ -208,6 +208,8 @@ internal sealed class ActivityPublisher : IDisposable
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
                     title = surface.Title,
+                    // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
+                    userVars = surface.UserVars,
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {

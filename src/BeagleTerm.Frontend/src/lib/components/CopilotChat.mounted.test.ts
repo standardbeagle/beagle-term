@@ -152,6 +152,24 @@ describe('CopilotChat "Run locally instead"', () => {
   });
 });
 
+describe('CopilotChat agent exit', () => {
+  it('neither a live exit nor an exited attach forgets the record; Close is what forgets', async () => {
+    const { session } = await liveChat('cp-x');
+    mockSend.mockClear();
+
+    deliver('copilot:exited', { sessionId: 'cp-x' });
+    await settle();
+    deliver('copilot:attached', { sessionId: 'cp-x', exited: true, recovered: false, pendingPermissions: [] });
+    await settle();
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+
+    session.close();
+    await destroy();
+    await settle();
+    expect(sent('copilot:close').length + sent('copilot:kill').length).toBeGreaterThan(0);
+  });
+});
+
 describe('CopilotChat Stop', () => {
   it('stays available until the turn ends, and settles locally when the abort is not confirmed', async () => {
     vi.useFakeTimers();

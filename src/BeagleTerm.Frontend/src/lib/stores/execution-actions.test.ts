@@ -1612,6 +1612,17 @@ describe('clearing a transcript clears the daemon history of that process', () =
     unsubs.forEach((u) => u());
   });
 
+  it('names what the clearing tab owns (its shell), so the daemon can refuse a clear of a shared timeline', () => {
+    const { actions, unsubs } = setup();
+
+    actions.clear();
+
+    // A PowerShell tab owns its shell: it is named by the tab's id (its session key).
+    const sent = clearRequests()[0] as unknown as { processIds?: string[] };
+    expect(sent.processIds).toEqual(['p-front']);
+    unsubs.forEach((u) => u());
+  });
+
   it('a process with no session manager is cleared locally and sends nothing', () => {
     const { ctx, actions, unsubs } = setup({ frontManager: undefined });
 

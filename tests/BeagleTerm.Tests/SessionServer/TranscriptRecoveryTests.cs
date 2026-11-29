@@ -930,4 +930,35 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal(0, journal.RecoverFromStore());
         Assert.True(await journal.ForgetAsync("s1"));
     }
+
+    /// <summary>
+    /// The journal owns the verdict on an ended chat for every surface: an agent that EXITED with its
+    /// conversation persisted reports <c>transcriptKept</c>, so restore reopens it read-only instead
+    /// of each chat deciding on exit whether to forget it. Only Close (ForgetAsync) removes it.
+    /// </summary>
+    [Fact]
+    public async Task Journal_AnExitedChat_ReportsItsTranscriptKept_UntilClosed()
+    {
+        var journal = new AgentSessionJournal("acp", _store);
+        journal.Register("kept-1", "client-a", "agent", null);
+        journal.RecordAndResolveOwner("kept-1", "{\"method\":\"acp.update\"}");
+        Assert.False(journal.List().Single().TranscriptKept); // running: nothing has ended
+
+        journal.MarkExited("kept-1");
+        Assert.True(journal.List().Single().TranscriptKept);
+        await _store.FlushAsync();
+        Assert.True(_store.Exists("acp", "kept-1"));
+
+        Assert.True(await journal.ForgetAsync("kept-1"));
+        Assert.False(_store.Exists("acp", "kept-1"));
+    }
+
+    [Fact]
+    public void Journal_WithoutAStore_AnExitedChatKeepsNothing()
+    {
+        var journal = new AgentSessionJournal("copilot");
+        journal.Register("gone-1", "client-a", null, null);
+        journal.MarkExited("gone-1");
+        Assert.False(journal.List().Single().TranscriptKept);
+    }
 }

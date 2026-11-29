@@ -81,7 +81,11 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         return pid is not null && _processes.TryGetLiveProcess(pid, out var m) ? PeerOf(m) : null;
     }
 
-    private bool IsLiveAddress(string address) => Resolve(address) is { } p && p.Address == address;
+    /// <summary>
+    /// The address the live process <paramref name="address"/> names goes by now, or null when it names
+    /// none (exited). A detached or suspended process is live. See <see cref="ProcessMailboxes.Prune(Func{string, string?})"/>.
+    /// </summary>
+    internal string? CurrentAddress(string address) => Resolve(address)?.Address;
 
     private sealed record Refusal(string Message, object Data);
 
@@ -189,7 +193,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     private async Task HandleDirectory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        Mailboxes.Prune(IsLiveAddress);
+        Mailboxes.Prune(CurrentAddress);
         var desktops = _desktops?.Invoke() ?? new Dictionary<string, (string Id, string Name)>();
         var now = DateTime.UtcNow;
         var rows = Peers()
@@ -225,6 +229,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                         typed = p.Process.HasScreen && state is ActivityClassifier.Idle or ActivityClassifier.NeedsInput,
                     },
                     unread = Mailboxes.Count(p.Address),
+                    userVars = surface.UserVars,
                 };
             })
             .ToList();
@@ -236,7 +241,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
 
     private async Task HandleSend(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        Mailboxes.Prune(IsLiveAddress);
+        Mailboxes.Prune(CurrentAddress);
 
         var text = request.GetStringParam("text");
         if (text is null)
@@ -459,7 +464,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         var max = Math.Clamp(GetIntParam(request, "max") ?? DefaultRecvMax, 1, MaxRecvMax);
         var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
         var peek = request.GetParam("peek") is { ValueKind: JsonValueKind.True };
-        Mailboxes.Prune(IsLiveAddress);
+        Mailboxes.Prune(CurrentAddress);
         var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek, wait, ct);
         await client.WriteResponseAsync(request.Id, new
         {

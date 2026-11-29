@@ -9,6 +9,7 @@
 import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
+import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -29,6 +30,11 @@ export interface ProcessActivity {
   background?: BackgroundWork;
   /** Its last turn ended and nobody has read it yet — the daemon keeps it (`turn-outcomes.svelte.ts`). */
   outcome?: ActivityOutcome;
+  /**
+   * The user variables the program set (OSC 1337 SetUserVar), as the daemon keeps them: bounded,
+   * sanitized text to show, never act on (user-vars.ts).
+   */
+  userVars?: Record<string, string>;
 }
 
 export interface ActivityOutcome {
@@ -69,6 +75,7 @@ interface ActivityPayload {
   background?: Partial<BackgroundWork> | null;
   sessionManagerId?: string | null;
   outcome?: { at?: number | null; said?: string | null } | null;
+  userVars?: unknown;
 }
 
 function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
@@ -126,7 +133,8 @@ export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
-    && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at;
+    && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
+    && sameUserVars(a.userVars, b.userVars);
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -175,8 +183,9 @@ function createProcessActivityStore() {
     // program that has told us something itself (a status line, progress): the daemon cannot classify a
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
     const known = !!payload.state && KNOWN.has(payload.state);
+    const userVars = readUserVars(payload.userVars);
     const hasOwnWords = !!payload.status || typeof payload.progress === 'number' ||
-      (!!payload.progressState && payload.progressState !== 'clear');
+      (!!payload.progressState && payload.progressState !== 'clear') || !!userVars;
     if (!known && !hasOwnWords) {
       forget(id);
       return;
@@ -190,7 +199,8 @@ function createProcessActivityStore() {
       progressState: payload.progressState ?? undefined,
       title: payload.title ?? undefined,
       background: backgroundOf(payload.background),
-      outcome: outcomeOf(payload)
+      outcome: outcomeOf(payload),
+      userVars
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;

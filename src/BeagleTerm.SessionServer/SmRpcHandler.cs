@@ -1301,7 +1301,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>sm.clearHistory { sessionId }</c> — the server half of the terminal's "clear". The view
+    /// <c>sm.clearHistory { sessionId, processIds }</c> — the server half of the terminal's "clear". The view
     /// is rebuilt from this timeline on every reload (<c>sm.getHistory</c>), so a clear that only
     /// emptied the view came back whole. Drops completed executions and every entry outside one;
     /// keeps a running execution's entries. Answers <c>{ throughSeq, cleared }</c>.
@@ -1325,6 +1325,22 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
             sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+
+        // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
+        // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in,
+        // so several desktops can show processes of a manager whose timeline belongs to one tab. The
+        // caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying the
+        // shell's session key, or `allProcesses`), and a clear that does not name the shell is
+        // REFUSED rather than scoped: nothing in the timeline belongs to a pane (its output is its
+        // own process's screen), so there is no smaller part of it to clear, and wiping another tab's
+        // history is the one outcome that cannot be undone. Nothing is cleared; the caller is told why.
+        if (!StopRequest.From(request).NamesShell(sm))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "This history belongs to a shell the request did not name; nothing was cleared",
+                new { reason = "shell-not-named", sessionManagerId = sm.Id }, cancellationToken);
+            return;
+        }
 
         long throughSeq;
         int cleared;
@@ -1451,6 +1467,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                // OSC 1337 SetUserVar as the daemon keeps it (UserVarMap); absent when none.
+                userVars = managed.UserVars(),
             });
         }
 
@@ -1458,7 +1476,34 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // can tell "this session exited" from "the daemon that owned it restarted" without a
         // second, non-atomic health round trip.
         await client.WriteResponseAsync(request.Id,
-            new { processes, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+            new { processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request) },
+            cancellationToken);
+    }
+
+    internal const int MaxTranscriptsFor = 256;
+
+    /// <summary>
+    /// <c>transcriptsFor</c>: of the pipes process ids a client recorded, those whose transcript this
+    /// daemon still holds. A pipes chat (/claude) that EXITED keeps its transcript — only the user's
+    /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
+    /// instead of forgetting it, the same verdict the ACP and Copilot journals give
+    /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
+    /// </summary>
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request)
+    {
+        if (_transcripts is not { } store) return null;
+        if (request.Params is not { ValueKind: JsonValueKind.Object } p
+            || !p.TryGetProperty("transcriptsFor", out var asked)
+            || asked.ValueKind != JsonValueKind.Array) return null;
+        var kept = new List<string>();
+        var seen = 0;
+        foreach (var el in asked.EnumerateArray())
+        {
+            if (++seen > MaxTranscriptsFor) break;
+            if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
+            if (store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+        }
+        return kept;
     }
 
     /// <summary>

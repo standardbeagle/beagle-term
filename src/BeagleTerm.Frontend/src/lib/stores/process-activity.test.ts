@@ -145,6 +145,19 @@ describe('processActivity cells', () => {
     expect(processActivity.telemetryCell('p1')?.progress).toBe(20);
   });
 
+  it('carries the daemon\'s user variables, re-sanitized, and replaces telemetry only when they change', () => {
+    processActivity.apply({ processId: 'p1', state: 'unknown', userVars: { git_branch: 'main', 'bad name': 'x', host: 'a\u202Eb' } });
+    // A plain shell with only user variables is still kept, under an honest unknown.
+    expect(processActivity.get('p1')).toMatchObject({ state: 'unknown', userVars: { git_branch: 'main', host: 'ab' } });
+    const first = processActivity.telemetryCell('p1');
+
+    processActivity.apply({ processId: 'p1', state: 'unknown', userVars: { git_branch: 'main', host: 'ab' } });
+    expect(processActivity.telemetryCell('p1')).toBe(first);
+
+    processActivity.apply({ processId: 'p1', state: 'unknown', userVars: { git_branch: 'dev', host: 'ab' } });
+    expect(processActivity.telemetryCell('p1')?.userVars).toEqual({ git_branch: 'dev', host: 'ab' });
+  });
+
   it('both cells go when the process exits', () => {
     processActivity.apply({ processId: 'p1', state: 'working', status: 'x' });
     processActivity.exited('p1');

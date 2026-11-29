@@ -16,6 +16,7 @@
   import { isBlockedBy } from '$lib/utils/rail-nodes';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { formatUserVars } from '$lib/terminal/user-vars';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
@@ -213,7 +214,10 @@
       (waitingOnUser && daemonActivity?.evidence ? `\n${daemonActivity.evidence}` : '') +
       (process.state === 'exited' && process.exitCode !== undefined
         ? ` (exit ${process.exitCode})`
-        : '')
+        : '') +
+      // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
+      // plain text in the tooltip, bounded, never a link or an action.
+      formatUserVars(daemonActivity?.userVars, 8).map((line) => `\n${line}`).join('')
   );
 </script>
 

@@ -250,17 +250,25 @@ describe('ClaudeChat close', () => {
     expect(toasts[0][0]).toBe('Could not close the Claude chat');
   });
 
-  it('does not try to close a process that already exited', async () => {
+  it('an exit keeps the record; Close then discards the kept transcript instead of killing', async () => {
     const session = await liveChat('proc-1');
+    mockSend.mockClear();
     deliver('process:exited', { processId: 'proc-1', exitCode: 0 });
     await settle();
-    mockSend.mockClear();
+    // The daemon kept the conversation past the exit; only the user's Close forgets it.
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
 
     session.close();
     await destroy();
     await settle();
 
     expect(sent('process:kill')).toEqual([]);
+    const [forget] = sent('process:transcript');
+    expect(forget).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1', forget: true });
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    deliver('process:transcript:result', { correlationId: forget.correlationId, result: { found: true } });
+    await settle();
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'proc-1' }]);
     expect(toasts).toHaveLength(0);
   });
 

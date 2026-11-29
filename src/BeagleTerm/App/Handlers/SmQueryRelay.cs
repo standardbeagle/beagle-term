@@ -102,7 +102,11 @@ internal sealed class SmQueryRelay : IMessageHandler
         var sessionManagerId = ResolveSessionManagerId(ids);
         var scope = MethodScope("sm:clear-history", ids, sessionManagerId);
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearHistory", SessionParams(sessionManagerId), scope);
+        // The daemon clears a timeline only for a caller that names its shell (the stop rule's
+        // `processIds`); the page sends what it shows, this relays it sanitized, the daemon decides.
+        var rpcParams = SessionParams(sessionManagerId);
+        if (SmHandler.NamedProcessIds(payload) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearHistory", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -132,7 +136,13 @@ internal sealed class SmQueryRelay : IMessageHandler
         var sessionManagerId = ResolveSessionManagerId(ids);
         var scope = SmScope(ids, sessionManagerId);
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.listProcesses", SessionParams(sessionManagerId), scope);
+        var records = SessionReconciler.ReadRecords(payload);
+        var listParams = SessionParams(sessionManagerId);
+        // Restore also asks which recorded pipes chats ended with their transcript kept (an exit keeps
+        // it; only the user's Close forgets) — the daemon answers from its own store.
+        if (records is { Count: > 0 })
+            listParams["transcriptsFor"] = records.Select(r => r.Id).Distinct(StringComparer.Ordinal).Take(256).ToList();
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.listProcesses", listParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -165,7 +175,9 @@ internal sealed class SmQueryRelay : IMessageHandler
         // Restore's question — which of the processes it recorded survived, and what a missing one
         // MEANS — answered by the reconcile rule, per record (SessionReconciler.ForRecords). For a
         // list that does not name its daemon, the daemon this GUI last saw on the connection.
-        if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+        if (result.TryGetProperty("keptTranscripts", out var keptEl) && keptEl.ValueKind == JsonValueKind.Array)
+            fields["keptTranscripts"] = keptEl.Clone();
+        if (records is { Count: > 0 })
         {
             var lastSeen = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var config)
                 ? _registry.Daemons.For(config.ConnectionKey) : null;

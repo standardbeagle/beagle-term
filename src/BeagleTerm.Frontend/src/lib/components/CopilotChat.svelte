@@ -428,11 +428,9 @@
 
     const unsubExited = lifecycle.on<{ sessionId: string }>('copilot:exited', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      // A LIVE exit means the session is gone, so there is nothing left to restore: drop the
-      // desktop linkage now rather than leaving a record a future reload would try (and fail) to
-      // reattach. A REPLAYED exit is history — the closing `copilot:attached` says what is true
-      // now, and reconciles the linkage there.
-      if (!lifecycle.replaying) send('desktop:forgetAttachment', { id: payload.sessionId });
+      // An exit keeps the record: the journal decides whether the conversation is kept
+      // (`transcriptKept`, reopened read-only on restore) or gone (restore forgets it). Only the
+      // user's Close forgets here.
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -486,12 +484,9 @@
         });
         return;
       }
-      // Reconcile the linkage from the snapshot. An exited agent with no transcript to reopen is
-      // the same as a live exit (nothing left to restore); a recovered chat is KEPT — closing it
-      // is what retires the record, and forgetting here made it vanish on the next reload.
-      if (payload.exited && !payload.recovered) {
-        send('desktop:forgetAttachment', { id: payload.sessionId });
-      }
+      // The linkage is not reconciled here: an exited chat keeps its record (the journal reports
+      // whether its transcript was kept, and restore reopens or forgets on that). Closing is what
+      // retires the record; forgetting on exit made a finished chat vanish on the next reload.
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         if (payload.recovered) {

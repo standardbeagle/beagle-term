@@ -171,23 +171,60 @@ internal sealed class ProcessMailboxes
     /// Drops every mailbox whose address no longer names a live process, with what it held. A waiter
     /// on one is woken and returns empty rather than sleeping out its timeout (or recreating the box).
     /// </summary>
-    public int Prune(Func<string, bool> isLive)
+    public int Prune(Func<string, bool> isLive) => Prune(address => isLive(address) ? address : null).Dropped;
+
+    /// <summary>
+    /// The mailbox lifetime rule. <paramref name="currentAddress"/> answers, for a mailbox's address, the
+    /// address the live process it names goes by NOW, or null when no live process answers to it.
+    ///
+    /// <list type="bullet">
+    /// <item>Same address: kept. A detached process (no window attached, or suspended) is live — only an
+    /// exited one is not — so a mailbox is never dropped because nobody is looking at its terminal.</item>
+    /// <item>Another address: the process is alive under a new name (a message sent to its process id
+    /// before it became a pane, which then made its pane id its address). Its messages MOVE to that
+    /// mailbox, in order and ahead of anything that arrived there since; the count cap may be exceeded
+    /// by that one move rather than lose a message, and the total-size bound is unchanged.</item>
+    /// <item>Null: the process exited. Dropped, with what it held, and logged.</item>
+    /// </list>
+    /// Bounded by the mailbox count (<see cref="MaxMailboxes"/>); called lazily from the handler.
+    /// </summary>
+    public (int Dropped, int Moved) Prune(Func<string, string?> currentAddress)
     {
         List<TaskCompletionSource> wake = [];
         var dropped = 0;
+        var moved = 0;
+        long droppedMessages = 0;
         lock (_lock)
         {
             foreach (var (address, box) in _boxes.ToArray())
             {
-                if (isLive(address)) continue;
-                foreach (var m in box.Items) _totalChars -= m.Text.Length;
+                var now = currentAddress(address);
+                if (now == address) continue;
                 _boxes.Remove(address);
                 wake.Add(box.Arrived);
+                if (now is not null)
+                {
+                    if (box.Items.Count > 0)
+                    {
+                        if (!_boxes.TryGetValue(now, out var target)) _boxes[now] = target = new Box();
+                        target.Items.InsertRange(0, box.Items);
+                        var arrived = target.Arrived;
+                        target.Arrived = NewSignal();
+                        wake.Add(arrived);
+                    }
+                    moved++;
+                    continue;
+                }
+                foreach (var m in box.Items) _totalChars -= m.Text.Length;
+                droppedMessages += box.Items.Count;
                 dropped++;
             }
         }
         foreach (var w in wake) w.TrySetResult();
-        return dropped;
+        if (dropped > 0 || moved > 0)
+            ServerLog.Log($"Mailboxes: dropped {dropped} of exited processes ({droppedMessages} unread message(s)); " +
+                $"moved {moved} to the address their process goes by now");
+        return (dropped, moved);
     }
 
     /// <summary>Test seam: total text held.</summary>

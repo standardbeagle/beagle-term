@@ -538,6 +538,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return Path.Combine(_root, SafeKind(kind), hash + ".jsonl");
     }
 
+    /// <summary>
+    /// Whether a transcript is on disk for <paramref name="key"/> (live file or archive). A cheap stat,
+    /// read beside the writer: an operation still queued is not reflected, so this answers "kept",
+    /// never "proven gone" — a caller treats false as "nothing to reopen", not as evidence of a delete.
+    /// </summary>
+    public bool Exists(string kind, string key)
+    {
+        try
+        {
+            var path = PathFor(kind, key);
+            return File.Exists(path) || File.Exists(ArchivePathOf(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>The archive beside a live transcript path: <c>&lt;hash&gt;.archive</c>.</summary>
     internal static string ArchivePathOf(string livePath) => Path.ChangeExtension(livePath, ArchiveExtension);
 

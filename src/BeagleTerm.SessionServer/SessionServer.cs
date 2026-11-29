@@ -726,14 +726,28 @@ public sealed class SessionServer : IAsyncDisposable
         }
         foreach (var (_, sm) in _sessionManagers)
         {
-            bool live;
-            try { live = sm.HasLiveWork; }
+            string? keeps;
+            try { keeps = IdleKeeps(sm.UserOwned, sm.ReleaseWhenIdle, sm.HasLiveWork); }
             catch (ObjectDisposedException) { continue; }
-            if (live) { what = "a process or command in a session manager"; return true; }
+            if (keeps is not null) { what = keeps; return true; }
         }
         what = "";
         return false;
     }
+
+    /// <summary>
+    /// What a session manager holds that idle self-shutdown must not end, or null. The same rule the
+    /// abandonment sweep keeps (<see cref="SweepAbandonedSessionManagers"/>): live work always; and a
+    /// user's shell (<see cref="SessionManagerInstance.UserOwned"/>) even idle, because its variables,
+    /// functions, directory and environment are state nothing can rebuild and it is kept until it is
+    /// shut down. A shell its owner already stopped (<see cref="SessionManagerInstance.ReleaseWhenIdle"/>)
+    /// is not kept for itself. Exiting the daemon disposed every detached PowerShell tab's runspace
+    /// the sweep had been careful to keep.
+    /// </summary>
+    internal static string? IdleKeeps(bool userOwned, bool releaseWhenIdle, bool hasLiveWork) =>
+        hasLiveWork ? "a process or command in a session manager"
+        : userOwned && !releaseWhenIdle ? "a user's shell (kept until it is shut down)"
+        : null;
 
     /// <summary>Runs one idle check now. Test seam.</summary>
     internal void CheckIdleForTest() => CheckIdle();

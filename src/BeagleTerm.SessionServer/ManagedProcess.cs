@@ -415,11 +415,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private string? _status;
     private string? _title;
     private (string State, int? Percent)? _progress;
+    private readonly Osc99Assembler _osc99 = new();
+    private readonly UserVarMap _userVars = new();
+
+    /// <summary>Test seam: feeds one OSC payload as the screen would.</summary>
+    internal void OnOscForTest(string payload) => OnOsc(payload);
 
     /// <summary>
     /// Called from the screen feed, under the output lock: parse, record, return. Notifications queue
     /// (bounded; the oldest is dropped) for the publisher to deliver once, so a program that prints a
     /// thousand of them costs a queue of eight, never a thousand toasts and never a stalled read loop.
+    /// A kitty notification sent in pieces is joined first (<see cref="Osc99Assembler"/>), and user
+    /// variables are kept in a bounded map (<see cref="UserVarMap"/>) that rides the activity push.
     /// </summary>
     private void OnOsc(string payload)
     {
@@ -434,8 +441,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             switch (signal)
             {
                 case OscSignals.Notify n:
-                    if (_notifications.Count >= MaxPendingNotifications) _notifications.Dequeue();
-                    _notifications.Enqueue((n.Title, n.Body));
+                    EnqueueNotificationLocked(n);
+                    break;
+                case OscSignals.NotifyPart part:
+                    if (_osc99.Feed(part, DateTime.UtcNow) is { } joined) EnqueueNotificationLocked(joined);
+                    break;
+                case OscSignals.UserVar v:
+                    _userVars.Apply(v);
                     break;
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);
@@ -450,14 +462,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    private void EnqueueNotificationLocked(OscSignals.Notify n)
+    {
+        if (_notifications.Count >= MaxPendingNotifications) _notifications.Dequeue();
+        _notifications.Enqueue((n.Title, n.Body));
+    }
+
     /// <summary>Records a notification raised over RPC (the same queue the OSC path feeds).</summary>
     internal void Notify(string title, string body)
     {
         lock (_activityLock)
-        {
-            if (_notifications.Count >= MaxPendingNotifications) _notifications.Dequeue();
-            _notifications.Enqueue((OscSignals.Clean(title, OscSignals.MaxTitleChars), OscSignals.Clean(body, OscSignals.MaxTextChars)));
-        }
+            EnqueueNotificationLocked(new OscSignals.Notify(
+                OscSignals.Clean(title, OscSignals.MaxTitleChars), OscSignals.Clean(body, OscSignals.MaxTextChars)));
     }
 
     /// <summary>Sets the status line and progress over RPC. A null <paramref name="status"/> leaves it; empty clears.</summary>
@@ -475,12 +491,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The window title the program set (OSC 0/2), activity glyph removed — Claude Code titles its
     /// terminal with what the session is about. Null when it set none.
     /// </param>
-    internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null);
+    /// <param name="UserVars">
+    /// The user variables the program set (OSC 1337 SetUserVar), bounded and sanitized; null when none.
+    /// An immutable snapshot replaced only on change, so two surfaces of an unchanged map are equal.
+    /// </param>
+    internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null,
+        IReadOnlyDictionary<string, string>? UserVars = null);
 
-    /// <summary>The program's own status line, progress and title, as last stated.</summary>
+    /// <summary>The program's own status line, progress, title and user variables, as last stated.</summary>
     internal Surface CurrentSurface()
     {
-        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent, _title);
+        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot);
+    }
+
+    /// <summary>The user variables the program set; null when none. See <see cref="UserVarMap"/>.</summary>
+    internal IReadOnlyDictionary<string, string>? UserVars()
+    {
+        lock (_activityLock) return _userVars.Snapshot;
     }
 
     /// <summary>Notifications raised since the last call, oldest first. Each is returned exactly once.</summary>
