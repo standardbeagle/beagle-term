@@ -2,6 +2,7 @@ using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json.Nodes;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;

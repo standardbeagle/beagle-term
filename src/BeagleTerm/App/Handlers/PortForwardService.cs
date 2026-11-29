@@ -411,20 +411,40 @@ internal sealed class PortForwardService : IDisposable
     {
         using (local)
         {
+            Stream remote;
             try
             {
-                using var localStream = local.GetStream();
-                await using var remote = await _connection.OpenForwardedStreamAsync("localhost", remotePort, ct);
-                await TunnelRelay.RunAsync(
-                    localStream, remote,
-                    shutdownLocalWrite: () => { try { local.Client.Shutdown(SocketShutdown.Send); } catch { } },
-                    shutdownRemoteWrite: () => { if (remote is Tmds.Ssh.SshDataStream s) s.WriteEof(); },
-                    ct);
+                remote = await _connection.OpenForwardedStreamAsync("localhost", remotePort, ct);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
-                    DiagnosticLog.Log($"[port-forward] pump {_host}:{remotePort} closed: {ex.Message}");
+                // A connection that could not be carried at all is always logged: it is the only
+                // trace of a forward that accepts and then closes, which is what a refused SSH
+                // forwarding channel looked like — a browser's sign-in callback that just failed.
+                DiagnosticLog.Log($"[port-forward] could not reach {_host}:{remotePort}: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            await using (remote)
+            {
+                try
+                {
+                    using var localStream = local.GetStream();
+                    await TunnelRelay.RunAsync(
+                        localStream, remote,
+                        shutdownLocalWrite: () => { try { local.Client.Shutdown(SocketShutdown.Send); } catch { } },
+                        shutdownRemoteWrite: () => WorkspaceConnection.ShutdownForwardedWrite(remote),
+                        ct);
+                }
+                catch (Exception ex)
+                {
+                    if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
+                        DiagnosticLog.Log($"[port-forward] pump {_host}:{remotePort} closed: {ex.Message}");
+                }
             }
         }
     }

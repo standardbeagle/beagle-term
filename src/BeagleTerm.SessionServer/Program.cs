@@ -21,6 +21,7 @@ return mode switch
     Mode.Local => await RunLocalAsync(args),
     Mode.StopLocal => RunStopLocal(args),
     Mode.Attach => await RunAttachAsync(),
+    Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
@@ -40,6 +41,7 @@ static Mode ParseMode(string[] args)
         "--local" => Mode.Local,
         "--stop-local" => Mode.StopLocal,
         "--attach" => Mode.Attach,
+        BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
@@ -122,6 +124,7 @@ static int RunHelp()
     Console.Error.WriteLine("                        --all-instances: also stop daemons in OTHER instances' namespaces");
     Console.Error.WriteLine("                        --only-pids 1,2: stop only daemons recorded with these pids");
     Console.Error.WriteLine("  --attach              Connect to running daemon (bridge stdin/stdout)");
+    Console.Error.WriteLine("  --tcp-relay <port>    Relay stdin/stdout to localhost:<port> (a forward where sshd refuses TCP forwarding)");
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
     Console.Error.WriteLine("  --hash-dir <dir>      Print the deploy content hash of a payload directory");
@@ -512,6 +515,20 @@ static async Task<int> RunAttachAsync()
     return exitCode;
 }
 
+static async Task<int> RunTcpRelayAsync(string[] args)
+{
+    using var cts = new CancellationTokenSource();
+    using var sigterm = TryRegister(PosixSignal.SIGTERM, cts);
+    using var sighup = TryRegister(PosixSignal.SIGHUP, cts);
+    return await TcpStdioRelay.RunAsync(args, cts.Token);
+
+    static PosixSignalRegistration? TryRegister(PosixSignal signal, CancellationTokenSource cts)
+    {
+        try { return PosixSignalRegistration.Create(signal, _ => cts.Cancel()); }
+        catch (PlatformNotSupportedException) { return null; }
+    }
+}
+
 static async Task<int> RunScriptAsync(string[] args)
 {
     ConfigurePowerShellSdk();
@@ -622,6 +639,7 @@ static void WarmPowerShellInBackground()
 enum Mode
 {
     Paths,
+    TcpRelay,
     Daemon,
     Local,
     StopLocal,

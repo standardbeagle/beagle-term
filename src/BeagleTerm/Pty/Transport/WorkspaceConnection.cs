@@ -402,17 +402,127 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     public string? RemoteRid => _remoteRid;
 
     /// <summary>
-    /// Opens an SSH direct-tcpip channel to <paramref name="remoteHost"/>:<paramref name="remotePort"/>
-    /// and returns a duplex stream. Used by auto port-forwarding to tunnel a locally-bound socket
-    /// through to a service listening on the remote host's loopback. The remote host is typically
-    /// "localhost" (the service binds the remote's own loopback / wildcard).
+    /// Opens a duplex stream to <paramref name="remoteHost"/>:<paramref name="remotePort"/> as the
+    /// host sees it. Used by auto port-forwarding to tunnel a locally-bound socket through to a
+    /// service listening on the remote host's loopback ("localhost": the service binds the remote's
+    /// own loopback / wildcard). Half-close the result with <see cref="ShutdownForwardedWrite"/>.
+    ///
+    /// <para>
+    /// An SSH <c>direct-tcpip</c> channel first. A host whose sshd says <c>AllowTcpForwarding no</c>
+    /// refuses that channel while still running exec channels, and every forwarded port on it — a
+    /// dev server, a CLI's sign-in callback on localhost — used to fail with nothing logged. So a
+    /// refused channel falls back to running <c>workspace-server --tcp-relay</c> over an exec channel,
+    /// which reaches the same loopback port; once the relay has worked where the channel failed,
+    /// this connection goes straight to the relay. The sshd setting is the host owner's, and is
+    /// never changed.
+    /// </para>
     /// </summary>
     public async Task<Stream> OpenForwardedStreamAsync(string remoteHost, int remotePort,
         CancellationToken ct = default)
     {
         var client = _client ?? throw new InvalidOperationException(
             $"SSH client for {Host} is not connected; cannot open forwarded stream");
-        return await client.OpenTcpConnectionAsync(remoteHost, remotePort, ct);
+
+        // The relay reaches this host's loopback and nothing else, so only a loopback target can use it.
+        if (!IsLoopbackName(remoteHost))
+            return await client.OpenTcpConnectionAsync(remoteHost, remotePort, ct);
+        if (Volatile.Read(ref _tcpForwardingRefused) != 0)
+            return await OpenRelayStreamAsync(client, remotePort, ct);
+
+        SshException channelFailure;
+        try
+        {
+            return await client.OpenTcpConnectionAsync(remoteHost, remotePort, ct);
+        }
+        catch (SshException ex) when (ex is not SshConnectionException && !ct.IsCancellationRequested)
+        {
+            channelFailure = ex;
+        }
+
+        Stream relay;
+        try
+        {
+            relay = await OpenRelayStreamAsync(client, remotePort, ct);
+        }
+        catch (ForwardRelayException relayFailure) when (relayFailure.Unsupported)
+        {
+            // An older server on the host has no relay mode: the channel's own refusal is the answer.
+            throw new IOException(
+                $"{Host} refused a forwarding channel to port {remotePort} ({channelFailure.Message}), " +
+                "and its session server is too old to relay instead", channelFailure);
+        }
+
+        if (Interlocked.Exchange(ref _tcpForwardingRefused, 1) == 0)
+            Log($"{Host}: the SSH server refused a forwarding channel ({channelFailure.Message}); " +
+                "forwarding through the session server's relay instead (sshd AllowTcpForwarding is likely off)");
+        return relay;
+    }
+
+    /// <summary>Sends EOF on a stream <see cref="OpenForwardedStreamAsync"/> returned.</summary>
+    public static void ShutdownForwardedWrite(Stream forwarded)
+    {
+        switch (forwarded)
+        {
+            case SshDataStream channel: channel.WriteEof(); break;
+            case DuplexStream relay: relay.ShutdownWrite(); break;
+        }
+    }
+
+    private int _tcpForwardingRefused;
+
+    private static bool IsLoopbackName(string host)
+        => host is "localhost" or "127.0.0.1" or "::1" or "[::1]";
+
+    /// <summary>
+    /// Runs <c>--tcp-relay &lt;port&gt;</c> on the host over an exec channel and reads its greeting.
+    /// Throws <see cref="ForwardRelayException"/> naming what the relay said (or that it said
+    /// nothing, the mark of a server without the mode).
+    /// </summary>
+    private async Task<Stream> OpenRelayStreamAsync(SshClient client, int remotePort, CancellationToken ct)
+    {
+        var command = $"{RemoteHostLayout.Current.WithInstance(RemoteServerCommand)} " +
+                      $"{TcpRelayHandshake.Mode} {remotePort.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        RemoteProcess? process = await client.ExecuteAsync(command, ct);
+        Stream? stdout = null;
+        try
+        {
+            // Only WriteAsync(ReadOnlyMemory<byte>) and WriteEof may be used beside ReadAsStream
+            // (Tmds.Ssh's read/write access modes; see StartBridgeAsync).
+            stdout = process!.ReadAsStream(StderrHandler.Ignore);
+            string? greeting;
+            using (var greetingTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                greetingTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+                greeting = await TcpRelayHandshake.ReadLineAsync(stdout, greetingTimeout.Token);
+            }
+
+            if (greeting == TcpRelayHandshake.Connected)
+            {
+                var opened = process!;
+                var stream = new DuplexStream(stdout,
+                    (bytes, token) => opened.WriteAsync(bytes, token),
+                    () => opened.WriteEof(),
+                    opened);
+                stdout = null;
+                process = null;
+                return stream;
+            }
+
+            if (greeting is not null && greeting.StartsWith(TcpRelayHandshake.FailedPrefix, StringComparison.Ordinal))
+                throw new ForwardRelayException(greeting[TcpRelayHandshake.FailedPrefix.Length..], unsupported: false);
+            throw new ForwardRelayException($"the session server on {Host} cannot relay a forward", unsupported: true);
+        }
+        finally
+        {
+            stdout?.Dispose();
+            process?.Dispose();
+        }
+    }
+
+    /// <summary>The <c>--tcp-relay</c> fallback did not connect; <see cref="Unsupported"/> when the host's server lacks the mode.</summary>
+    public sealed class ForwardRelayException(string message, bool unsupported) : IOException(message)
+    {
+        public bool Unsupported { get; } = unsupported;
     }
 
     public WorkspaceConnection(WorkspaceTransportConfig config)
