@@ -506,6 +506,20 @@ function createWidgetPanelStore() {
     void refill(desktopId, panel);
   }
 
+  /**
+   * Re-derive a live panel's contents now (`window.call panel refresh`). The same refill restore
+   * and Reconnect use. Answers why not: a frozen panel stays frozen (Disconnect is the user's
+   * decision), and a kind whose binding cannot re-derive its contents has nothing to refresh with.
+   */
+  function refresh(desktopId: string, panelId: string): 'ok' | 'not-found' | 'frozen' | 'not-refillable' {
+    const panel = find(desktopId, panelId);
+    if (!panel) return 'not-found';
+    if (!panel.connected) return 'frozen';
+    if (!panelKinds.refillRequest(panel.kind, panel.args)) return 'not-refillable';
+    void refill(desktopId, panel);
+    return 'ok';
+  }
+
   /** Remove the panel and release its client. Disposal is what stops a late reply landing. */
   function close(desktopId: string, panelId: string): void {
     const panel = find(desktopId, panelId);
@@ -548,6 +562,7 @@ function createWidgetPanelStore() {
     applyData,
     disconnect,
     reconnect,
+    refresh,
     close,
     closeDesktop,
     reset

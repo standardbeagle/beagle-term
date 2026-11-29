@@ -27,6 +27,19 @@ export interface EditorFileIdentity {
   mixedNewlines?: boolean;
 }
 
+/**
+ * What a mounted FileEditor lets code outside it do to its buffer (`window.call editor write|save`
+ * from a CLI or an agent). The buffer and the save logic live in the component; this is the only
+ * way in, so a remote save runs the very checks a Ctrl+S does (unverified draft, conflict,
+ * read-only). Registered with the overlay manager while the editor is mounted.
+ */
+export interface EditorController {
+  /** Replace the whole buffer, unsaved. Refused when it cannot be edited (not loaded, read-only). */
+  replace(text: string): { ok: true } | { ok: false; reason: 'busy' | 'refused'; detail: string };
+  /** Save as Ctrl+S would, and say how it went. A conflict overwrites nothing. */
+  save(): Promise<{ ok: true } | { ok: false; reason: 'busy' | 'refused' | 'failed'; detail: string }>;
+}
+
 /** `file:read:result` as the editor consumes it. Every field past `content` is optional: an
  * older backend sends none of them, and the editor then behaves as it always did. */
 export interface FileReadReply {

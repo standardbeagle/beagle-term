@@ -15,7 +15,7 @@
   import {
     ABSENT_VERSION, conflictFromReply, conflictMessage, describeEncoding, diffLines,
     readOnlyMessage, restoredDraftConflict,
-    type EditorConflict, type EditorFileIdentity, type FileReadReply, type FileWriteReply
+    type EditorConflict, type EditorController, type EditorFileIdentity, type FileReadReply, type FileWriteReply
   } from '$lib/utils/editor-file';
 
   // Language imports
@@ -43,10 +43,16 @@
     onIdentity?: (identity: EditorFileIdentity) => void;
     /** Put the cursor on this 1-based line once the file is open; a new `seq` is a new jump. */
     jump?: { line: number; column?: number; seq: number } | null;
+    /**
+     * Hands the overlay manager this editor's controller while it is mounted (`window.call editor
+     * write|save`); returns the unregister.
+     */
+    controller?: (c: EditorController) => () => void;
   }
 
   let {
-    filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity, jump
+    filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity, jump,
+    controller
   }: Props = $props();
 
   let editorContainer: HTMLDivElement;
@@ -553,8 +559,34 @@
     onClose?.();
   }
 
+  /**
+   * The remote way in: the same buffer and the same saveFile a keystroke reaches, so a CLI's save
+   * is checked exactly as Ctrl+S is (unverified draft, conflict, read-only) and never overwrites.
+   */
+  const remote: EditorController = {
+    replace(text) {
+      if (!editorView || isLoading) return { ok: false, reason: 'busy', detail: 'the file is still loading' };
+      if (readOnly) return { ok: false, reason: 'refused', detail: 'the file cannot be edited as text' };
+      // The update listener records the buffer and reports it (onBufferChange), as typing does.
+      editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
+      return { ok: true };
+    },
+    async save() {
+      if (!editorView || isLoading) return { ok: false, reason: 'busy', detail: 'the file is still loading' };
+      if (isSaving) return { ok: false, reason: 'busy', detail: 'a save is already running' };
+      if (readOnly) return { ok: false, reason: 'refused', detail: 'the file cannot be saved as text' };
+      if (conflict) return { ok: false, reason: 'refused', detail: 'the file changed on disk; resolve it in the window' };
+      await saveFile();
+      if (lifetime.signal.aborted) return { ok: false, reason: 'failed', detail: 'the editor closed during the save' };
+      if (conflict) return { ok: false, reason: 'refused', detail: 'the file changed on disk; resolve it in the window' };
+      if (error || buffer.dirty) return { ok: false, reason: 'failed', detail: 'the save did not complete; see the editor' };
+      return { ok: true };
+    }
+  };
+
   onMount(() => {
     mounted = true;
+    return controller?.(remote);
   });
 
   onDestroy(() => {
