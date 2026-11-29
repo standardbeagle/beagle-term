@@ -20,7 +20,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
-import { identityPayload, type EditorFileIdentity } from '$lib/utils/editor-file';
+import { identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 
 /**
@@ -147,6 +147,15 @@ export interface OverlayManager {
    * the attachment so a reload saves to the same absolute path against the same baseline.
    */
   updateEditorIdentity(overlay: DesktopOverlayState, identity: EditorFileIdentity): void;
+
+  /**
+   * A mounted editor hands over its controller (FileEditor's `controller` prop); returns the
+   * unregister. A live handle, not state: nothing renders from it.
+   */
+  registerEditorController(overlay: DesktopOverlayState, controller: EditorController): () => void;
+
+  /** The mounted editor's controller on this desktop, or undefined while none is mounted. */
+  editorController(overlay: DesktopOverlayState): EditorController | undefined;
 }
 
 /**
@@ -811,6 +820,15 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     recordOverlay(desktopId, 'editor', path, draft);
   }
 
+  const editorControllers = new WeakMap<DesktopOverlayState, EditorController>();
+
+  function registerEditorController(overlay: DesktopOverlayState, controller: EditorController): () => void {
+    editorControllers.set(overlay, controller);
+    return () => {
+      if (editorControllers.get(overlay) === controller) editorControllers.delete(overlay);
+    };
+  }
+
   const manager: OverlayManager = {
     getOrCreateOverlay,
     get activeOverlay() { return _activeOverlay; },
@@ -827,7 +845,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     closeDatabase,
     releaseIframe,
     updateEditorBuffer,
-    updateEditorIdentity
+    updateEditorIdentity,
+    registerEditorController,
+    editorController: (overlay) => editorControllers.get(overlay)
   };
 
   setContext(OVERLAY_MANAGER_KEY, manager);

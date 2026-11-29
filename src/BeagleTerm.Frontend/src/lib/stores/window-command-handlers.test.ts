@@ -1,0 +1,361 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { AgentChatSlot } from './desktop-overlay.svelte';
+import type { EditorController } from '$lib/utils/editor-file';
+import {
+  createWindowCommandDomains, locateProcess, pickByIdOrPath, sessionOnHost, targetDesktop,
+  type WindowCommandDeps, type WindowOverlay, type WindowPanel
+} from './window-command-handlers';
+import { runWindowCall, WindowCommandError, type WindowCallContext } from './window-calls';
+
+// --- Fakes ---------------------------------------------------------------------------------------
+
+type Host = string;
+const proc = (id: string, host: Host, over: Partial<DesktopProcess> = {}): DesktopProcess & { host: Host } =>
+  ({ id, type: 'powershell', name: id, command: id, state: 'running', startedAt: '', sessionManagerId: `sm-${id}`, sessionId: `ps-${id}`, host, ...over }) as DesktopProcess & { host: Host };
+const desk = (id: string, name: string, processes: DesktopProcess[], fg: string | null = null): Desktop =>
+  ({ id, name, processes, foregroundProcessId: fg ?? processes[0]?.id ?? null, outputStream: [], createdAt: '' }) as unknown as Desktop;
+
+function fakeOverlay(): WindowOverlay & { chats: AgentChatSlot[] } {
+  const chats: AgentChatSlot[] = [];
+  return {
+    editingFilePath: null, editorOwnerProcessId: null, editorContent: null, editorDirty: false, editorIdentity: null,
+    viewerFilePath: null, viewerOwnerProcessId: null,
+    chats,
+    allChats: () => chats,
+    closeChat: vi.fn((_k, id: string) => { const i = chats.findIndex((c) => c.id === id); if (i >= 0) chats.splice(i, 1); }),
+    selectChat: vi.fn()
+  } as unknown as WindowOverlay & { chats: AgentChatSlot[] };
+}
+
+function setup() {
+  const desktops = [
+    desk('d1', 'Main', [proc('a', 'local'), proc('w', 'wsl:Ubuntu'), proc('agent1', 'local', { type: 'agent', sessionManagerId: undefined })]),
+    desk('d2', 'Remote', [proc('s', 'me@box:22', { daemonProcessId: 'proc-s' })]),
+    desk('d3', 'main', [])
+  ];
+  const overlays = new Map<string, ReturnType<typeof fakeOverlay>>();
+  const ensure = (id: string) => overlays.get(id) ?? (overlays.set(id, fakeOverlay()), overlays.get(id)!);
+  const panels = new Map<string, WindowPanel[]>();
+  const controllers = new Map<WindowOverlay, EditorController>();
+  let dockVisible = false;
+  let slotCounter = 0;
+  const deps: WindowCommandDeps = {
+    desktops: () => desktops,
+    activeDesktopId: () => 'd1',
+    hostOf: (p) => (p as DesktopProcess & { host: Host }).host,
+    sessionManagerOfDaemonProcess: (id) => (id === 'inline-1' ? 'sm-w' : undefined),
+    repoOf: (p) => (p.id === 'a' ? '/repo/a' : null),
+    overlayOf: (id) => overlays.get(id),
+    ensureOverlay: ensure,
+    overlays: {
+      openEditor: vi.fn((o, path, opts) => {
+        const ov = o as ReturnType<typeof fakeOverlay>;
+        ov.editingFilePath = path;
+        ov.editorOwnerProcessId = opts.ownerProcessId;
+      }),
+      closeEditor: vi.fn((o) => { (o as ReturnType<typeof fakeOverlay>).editingFilePath = null; }),
+      updateEditorBuffer: vi.fn((o, content, dirty) => {
+        const ov = o as ReturnType<typeof fakeOverlay>;
+        ov.editorContent = content;
+        ov.editorDirty = dirty;
+      }),
+      editorController: (o) => controllers.get(o),
+      openViewer: vi.fn((o, path, opts) => {
+        const ov = o as ReturnType<typeof fakeOverlay>;
+        ov.viewerFilePath = path;
+        ov.viewerOwnerProcessId = opts.ownerProcessId;
+      }),
+      closeViewer: vi.fn((o) => { (o as ReturnType<typeof fakeOverlay>).viewerFilePath = null; }),
+      handlePtyRequest: vi.fn((o, event) => {
+        const kind = event.type === 'pilot' ? 'copilot' : event.type;
+        (o as ReturnType<typeof fakeOverlay>).chats.push({
+          id: `slot-${++slotCounter}`, kind, ownerProcessId: 'a', processId: `agentproc-${slotCounter}`,
+          session: { sessionId: null }, restarting: false
+        } as unknown as AgentChatSlot);
+      })
+    },
+    panels: {
+      panelsFor: (d) => panels.get(d) ?? [],
+      open: vi.fn((d, kind, target) => {
+        const p: WindowPanel = { id: `panel-${kind}`, kind, target, connected: true, data: { x: 1 } };
+        panels.set(d, [...(panels.get(d) ?? []), p]);
+        return p;
+      }),
+      refresh: vi.fn((d, id) => {
+        const p = (panels.get(d) ?? []).find((x) => x.id === id);
+        return !p ? 'not-found' : p.connected ? 'ok' : 'frozen';
+      }),
+      close: vi.fn((d, id) => { panels.set(d, (panels.get(d) ?? []).filter((p) => p.id !== id)); })
+    },
+    panelKinds: {
+      kinds: [{ kind: 'gitStatus', title: 'git status' }, { kind: 'gitBlame', title: 'git blame' }],
+      opensBare: (k) => k === 'gitStatus'
+    },
+    browsers: { panelsFor: (d) => (d === 'd1' ? [{ id: 'browser-1', url: 'http://x', title: 'X' }] : []) },
+    dock: {
+      dockedFor: (d) => (d === 'd2' ? ['s'] : []),
+      get visible() { return dockVisible; },
+      open: vi.fn(() => { dockVisible = true; }),
+      toggleVisible: vi.fn(() => { dockVisible = !dockVisible; })
+    },
+    chatState: () => 'ready',
+    focus: vi.fn(() => true)
+  };
+  const domains = createWindowCommandDomains(deps);
+  const call = (domain: string, cmd: string, args: Record<string, unknown> = {}, ctx: Partial<WindowCallContext> = {}) =>
+    runWindowCall(domains, { correlationId: 'c', domain, cmd, args, host: ctx.host ?? 'local', callerProcessId: ctx.callerProcessId ?? null });
+  return { deps, desktops, overlays, ensure, panels, controllers, call };
+}
+
+const ctx = (over: Partial<WindowCallContext> = {}): WindowCallContext => ({ host: 'local', callerProcessId: null, ...over });
+
+// --- Resolution ----------------------------------------------------------------------------------
+
+describe('target resolution', () => {
+  it('locates a process by id, daemon id, or the terminal an inline PTY runs under', () => {
+    const { deps } = setup();
+    expect(locateProcess(deps, 'a')?.process.id).toBe('a');
+    expect(locateProcess(deps, 'proc-s')?.desktop.id).toBe('d2');
+    expect(locateProcess(deps, 'inline-1')?.process.id).toBe('w');
+    expect(locateProcess(deps, '')).toBeUndefined();
+    expect(locateProcess(deps, null)).toBeUndefined();
+    expect(locateProcess(deps, 'zzz')).toBeUndefined();
+  });
+
+  it('picks the desktop: resolved id, exact id, unique name; else the caller, else the active one', () => {
+    const { deps } = setup();
+    expect(targetDesktop(deps, { desktopId: 'd2' }, ctx()).id).toBe('d2');
+    expect(targetDesktop(deps, { desktop: 'Remote' }, ctx()).id).toBe('d2');
+    expect(targetDesktop(deps, { desktop: 'remote' }, ctx()).id).toBe('d2');
+    expect(() => targetDesktop(deps, { desktop: 'MAIN' }, ctx())).toThrow(expect.objectContaining({ reason: 'ambiguous' }));
+    expect(() => targetDesktop(deps, { desktop: 'nope' }, ctx())).toThrow(expect.objectContaining({ reason: 'not-found' }));
+    expect(targetDesktop(deps, {}, ctx({ callerProcessId: 'proc-s' })).id).toBe('d2');
+    expect(targetDesktop(deps, {}, ctx()).id).toBe('d1');
+  });
+
+  it('opens paths through a session on the calling host', () => {
+    const { deps, desktops } = setup();
+    const [d1, d2] = desktops;
+    expect(sessionOnHost(deps, d1, {}, ctx()).id).toBe('a');
+    expect(sessionOnHost(deps, d1, {}, ctx({ host: 'wsl:Ubuntu' })).id).toBe('w');
+    // The caller's own terminal wins when it is on the host and the desktop.
+    expect(sessionOnHost(deps, d1, {}, ctx({ host: 'wsl:Ubuntu', callerProcessId: 'inline-1' })).id).toBe('w');
+    // A caller on another desktop does not pull the binding off the target desktop.
+    expect(sessionOnHost(deps, d1, {}, ctx({ host: 'local', callerProcessId: 'proc-s' })).id).toBe('a');
+    expect(() => sessionOnHost(deps, d2, {}, ctx())).toThrow(expect.objectContaining({ reason: 'not-found', detail: 'no session on that host' }));
+    expect(() => sessionOnHost(deps, d1, { process: 'w' }, ctx())).toThrow(expect.objectContaining({ reason: 'not-found' }));
+    expect(sessionOnHost(deps, d1, { process: 'w' }, ctx({ host: 'wsl:Ubuntu' })).id).toBe('w');
+  });
+
+  it('looks up by exact id, exact path, then a unique suffix', () => {
+    const items = [
+      { id: 'editor:d1', paths: ['/home/a/src/x.ts'] },
+      { id: 'editor:d2', paths: ['/home/b/src/x.ts'] },
+      { id: 'editor:d3', paths: ['/srv/y.ts'] }
+    ];
+    expect(pickByIdOrPath(items, 'editor:d2', 'editor').id).toBe('editor:d2');
+    expect(pickByIdOrPath(items, '/srv/y.ts', 'editor').id).toBe('editor:d3');
+    expect(pickByIdOrPath(items, 'y.ts', 'editor').id).toBe('editor:d3');
+    expect(pickByIdOrPath(items, 'a/src/x.ts', 'editor').id).toBe('editor:d1');
+    expect(() => pickByIdOrPath(items, 'src/x.ts', 'editor')).toThrow(WindowCommandError);
+    expect(() => pickByIdOrPath(items, 'src/x.ts', 'editor')).toThrow(expect.objectContaining({ reason: 'ambiguous' }));
+    expect(() => pickByIdOrPath(items, '.ts', 'editor')).toThrow(expect.objectContaining({ reason: 'not-found' }));
+  });
+});
+
+// --- Editor --------------------------------------------------------------------------------------
+
+describe('editor', () => {
+  it('opens on the calling host, beside the caller, and lists it', async () => {
+    const t = setup();
+    expect(await t.call('editor', 'open', { path: '/etc/hosts', line: 3 }, { host: 'wsl:Ubuntu' }))
+      .toEqual({ correlationId: 'c', ok: true, result: { id: 'editor:d1', path: '/etc/hosts', desktop: 'd1' } });
+    expect(t.deps.overlays.openEditor).toHaveBeenCalledWith(t.overlays.get('d1'), '/etc/hosts', { ownerProcessId: 'w', line: 3, column: undefined });
+    expect(await t.call('editor', 'list')).toMatchObject({
+      result: { editors: [{ id: 'editor:d1', path: '/etc/hosts', desktop: 'd1', dirty: false, host: 'wsl:Ubuntu' }] }
+    });
+  });
+
+  it('needs a path, and a session on the host', async () => {
+    const t = setup();
+    expect(await t.call('editor', 'open', {})).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('editor', 'open', { path: '/x', desktop: 'Remote' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
+  it('refuses to open another file over unsaved changes, and reopens the same one', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    const ov = t.overlays.get('d1')!;
+    ov.editorDirty = true;
+    expect(await t.call('editor', 'open', { path: '/b.txt' })).toMatchObject({ ok: false, reason: 'dirty' });
+    expect(await t.call('editor', 'open', { path: '/a.txt' }, { host: 'wsl:Ubuntu' })).toMatchObject({ ok: false, reason: 'dirty' });
+    expect(await t.call('editor', 'open', { path: '/a.txt' })).toMatchObject({ ok: true });
+  });
+
+  it('reads the buffer, and says so when nothing is loaded yet', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    expect(await t.call('editor', 'read', { path: 'a.txt' })).toMatchObject({ ok: false, reason: 'busy' });
+    t.overlays.get('d1')!.editorContent = 'hello';
+    expect(await t.call('editor', 'read', { id: 'editor:d1' })).toMatchObject({
+      ok: true, result: { id: 'editor:d1', path: '/a.txt', dirty: false, text: 'hello' }
+    });
+    expect(await t.call('editor', 'read', {})).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('editor', 'read', { path: 'zzz' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
+  it('writes through the mounted editor, else into the draft', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    const ov = t.overlays.get('d1')!;
+    expect(await t.call('editor', 'write', { id: 'editor:d1', text: 'draft' })).toMatchObject({ ok: true, result: { id: 'editor:d1', dirty: true } });
+    expect(t.deps.overlays.updateEditorBuffer).toHaveBeenCalledWith(ov, 'draft', true);
+    const replace = vi.fn(() => ({ ok: true as const }));
+    t.controllers.set(ov, { replace, save: vi.fn() });
+    expect(await t.call('editor', 'write', { id: 'editor:d1', text: 'live' })).toMatchObject({ ok: true });
+    expect(replace).toHaveBeenCalledWith('live');
+    t.controllers.set(ov, { replace: () => ({ ok: false, reason: 'refused', detail: 'read-only' }), save: vi.fn() });
+    expect(await t.call('editor', 'write', { id: 'editor:d1', text: 'x' })).toMatchObject({ ok: false, reason: 'refused', detail: 'read-only' });
+    expect(await t.call('editor', 'write', { id: 'editor:d1' })).toMatchObject({ ok: false, reason: 'invalid' });
+  });
+
+  it('saves only through the mounted editor, passing its outcome on', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    const ov = t.overlays.get('d1')!;
+    expect(await t.call('editor', 'save', { id: 'editor:d1' })).toMatchObject({ ok: false, reason: 'refused' });
+    t.controllers.set(ov, { replace: vi.fn(), save: async () => ({ ok: true }) });
+    expect(await t.call('editor', 'save', { id: 'editor:d1' })).toEqual({ correlationId: 'c', ok: true, result: { id: 'editor:d1', saved: true } });
+    t.controllers.set(ov, { replace: vi.fn(), save: async () => ({ ok: false, reason: 'refused', detail: 'conflict' }) });
+    expect(await t.call('editor', 'save', { id: 'editor:d1' })).toMatchObject({ ok: false, reason: 'refused', detail: 'conflict' });
+  });
+
+  it('never closes over unsaved text: dirty, and discard is refused', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    const ov = t.overlays.get('d1')!;
+    ov.editorDirty = true;
+    expect(await t.call('editor', 'close', { id: 'editor:d1' })).toMatchObject({ ok: false, reason: 'dirty' });
+    expect(await t.call('editor', 'close', { id: 'editor:d1', discard: true })).toMatchObject({ ok: false, reason: 'refused', detail: 'close it in the window' });
+    expect(t.deps.overlays.closeEditor).not.toHaveBeenCalled();
+    ov.editorDirty = false;
+    expect(await t.call('editor', 'close', { path: '/a.txt' })).toMatchObject({ ok: true, result: { id: 'editor:d1', closed: true } });
+    expect(t.deps.overlays.closeEditor).toHaveBeenCalledWith(ov);
+  });
+});
+
+// --- Viewer --------------------------------------------------------------------------------------
+
+describe('viewer', () => {
+  it('opens on the host, lists and closes', async () => {
+    const t = setup();
+    expect(await t.call('viewer', 'open', { path: '/r.md' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: true, result: { id: 'viewer:d2', path: '/r.md', desktop: 'd2' } });
+    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's' });
+    expect(await t.call('viewer', 'list')).toMatchObject({ result: { viewers: [{ id: 'viewer:d2', path: '/r.md', desktop: 'd2' }] } });
+    expect(await t.call('viewer', 'close', { path: 'r.md' })).toMatchObject({ ok: true, result: { id: 'viewer:d2', closed: true } });
+    expect(await t.call('viewer', 'close', { id: 'viewer:d2' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+});
+
+// --- Panel ---------------------------------------------------------------------------------------
+
+describe('panel', () => {
+  it('lists the kinds', async () => {
+    const t = setup();
+    expect(await t.call('panel', 'kinds')).toMatchObject({
+      result: { kinds: [{ kind: 'gitStatus', label: 'git status', needsRepo: true, opens: true }, { kind: 'gitBlame', opens: false }] }
+    });
+  });
+
+  it('opens on the session repo by default, and on a named repo', async () => {
+    const t = setup();
+    expect(await t.call('panel', 'open', { kind: 'gitStatus' })).toMatchObject({
+      ok: true, result: { id: 'panel-gitStatus', kind: 'gitStatus', repo: '/repo/a', desktop: 'd1' }
+    });
+    expect(t.deps.panels.open).toHaveBeenCalledWith('d1', 'gitStatus', { sessionManagerId: 'sm-a', repoPath: '/repo/a' }, null, 'a');
+    expect(await t.call('panel', 'open', { kind: 'gitStatus' }, { host: 'wsl:Ubuntu' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('panel', 'open', { kind: 'gitStatus', repo: '/w' }, { host: 'wsl:Ubuntu' })).toMatchObject({ ok: true, result: { repo: '/w' } });
+  });
+
+  it('refuses unknown kinds and kinds that need arguments', async () => {
+    const t = setup();
+    expect(await t.call('panel', 'open', { kind: 'nope' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('panel', 'open', { kind: 'gitBlame' })).toMatchObject({ ok: false, reason: 'unsupported' });
+  });
+
+  it('lists, reads, refreshes and closes', async () => {
+    const t = setup();
+    await t.call('panel', 'open', { kind: 'gitStatus' });
+    expect(await t.call('panel', 'list')).toMatchObject({ result: { panels: [{ id: 'panel-gitStatus', kind: 'gitStatus', repo: '/repo/a', desktop: 'd1', frozen: false }] } });
+    expect(await t.call('panel', 'read', { id: 'panel-gitStatus' })).toMatchObject({ result: { data: { x: 1 } } });
+    expect(await t.call('panel', 'refresh', { id: 'panel-gitStatus' })).toMatchObject({ ok: true, result: { refreshed: true } });
+    t.panels.get('d1')![0].connected = false;
+    expect(await t.call('panel', 'refresh', { id: 'panel-gitStatus' })).toMatchObject({ ok: false, reason: 'refused' });
+    expect(await t.call('panel', 'close', { id: 'panel-gitStatus' })).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await t.call('panel', 'read', { id: 'panel-gitStatus' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+});
+
+// --- Chat ----------------------------------------------------------------------------------------
+
+describe('chat', () => {
+  it('opens through the same path as typing the command, on the host session', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'copilot' }, { host: 'wsl:Ubuntu' })).toMatchObject({
+      ok: true, result: { id: 'slot-1', kind: 'copilot', desktop: 'd1' }
+    });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'), {
+      type: 'pilot', args: [], command: undefined, sessionManagerId: 'sm-w'
+    });
+    expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
+  });
+
+  it('lists and closes', async () => {
+    const t = setup();
+    await t.call('chat', 'open', { kind: 'claude' });
+    expect(await t.call('chat', 'list')).toMatchObject({ result: { chats: [{ id: 'slot-1', kind: 'claude', desktop: 'd1', owner: 'a', state: 'ready' }] } });
+    expect(await t.call('chat', 'close', { id: 'slot-1' })).toMatchObject({ ok: true, result: { id: 'slot-1', closed: true } });
+    expect(t.overlays.get('d1')!.closeChat).toHaveBeenCalledWith('claude', 'slot-1');
+    expect(await t.call('chat', 'close', { id: 'slot-1' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+});
+
+// --- Overlay and dock ----------------------------------------------------------------------------
+
+describe('overlay and dock', () => {
+  it('lists everything over a desktop and focuses one', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    await t.call('chat', 'open', { kind: 'acp' });
+    const r = await t.call('overlay', 'list');
+    expect(r.ok && (r.result as { overlays: { type: string }[] }).overlays.map((o) => o.type).sort())
+      .toEqual(['browser', 'chat', 'dock', 'editor']);
+    expect(await t.call('overlay', 'list', { desktop: 'd2' })).toMatchObject({ result: { overlays: [{ id: 's', type: 'dock', label: 's', desktop: 'd2' }] } });
+    expect(await t.call('overlay', 'focus', { id: 'slot-1' })).toMatchObject({ ok: true, result: { id: 'slot-1', focused: true } });
+    expect(t.deps.focus).toHaveBeenCalledWith('d1', 'agentproc-1');
+    expect(t.overlays.get('d1')!.selectChat).toHaveBeenCalledWith('acp', 'slot-1');
+    expect(await t.call('overlay', 'focus', { id: 'nope' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
+  it('does not select a chat when the window only lit the tab', async () => {
+    const t = setup();
+    await t.call('chat', 'open', { kind: 'acp' });
+    (t.deps.focus as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    expect(await t.call('overlay', 'focus', { id: 'slot-1' })).toMatchObject({ ok: true, result: { focused: false } });
+    expect(t.overlays.get('d1')!.selectChat).not.toHaveBeenCalled();
+  });
+
+  it('lists the dock and shows and hides it', async () => {
+    const t = setup();
+    expect(await t.call('dock', 'list')).toMatchObject({
+      result: { docked: [{ processId: 's', daemonProcessId: 'proc-s', desktop: 'd2', label: 's' }], visible: false }
+    });
+    expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });
+    expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });
+    expect(await t.call('dock', 'hide')).toMatchObject({ result: { visible: false } });
+    expect(await t.call('dock', 'hide')).toMatchObject({ result: { visible: false } });
+    expect(t.deps.dock.toggleVisible).toHaveBeenCalledTimes(1);
+  });
+});

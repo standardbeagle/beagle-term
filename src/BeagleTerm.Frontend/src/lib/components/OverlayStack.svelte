@@ -533,6 +533,7 @@
         onClose={() => overlayManager.closeEditor(overlay)}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
         onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}
+        controller={(c) => overlayManager.registerEditorController(overlay, c)}
       />
       {/key}
     {:catch error}

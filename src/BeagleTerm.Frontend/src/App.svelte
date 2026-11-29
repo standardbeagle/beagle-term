@@ -85,6 +85,7 @@
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { on, send as sendMessage } from '$lib/stores/messages';
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
+  import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
@@ -681,7 +682,10 @@
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
       ...authPromptStore.subscribe(),
       // What other clients (a CLI on any host, another window) did to the desktops (desktop-sync.ts).
-      startDesktopSync()
+      startDesktopSync(),
+      // What a CLI or agent on any host asks of the window's editor, viewer, panels, chats and
+      // dock (`window:call`, window-call-wiring.ts).
+      startWindowCalls(overlayManager)
     ];
 
     // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
