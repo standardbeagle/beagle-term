@@ -87,6 +87,9 @@ public sealed class MessageRouter : IDisposable
 
     private readonly IDisposable _retirement;
 
+    /// <summary>The window.call hub; the host gives it the window's capturer (<see cref="WindowHub.Capturer"/>).</summary>
+    internal WindowHub Windows => _browserHub.Windows;
+
     /// <summary>
     /// Sizes of the GUI backend's per-session tables, reported by <c>perf:snapshot</c>. Each of
     /// these used to grow for the life of the window; a number that climbs across a run is the

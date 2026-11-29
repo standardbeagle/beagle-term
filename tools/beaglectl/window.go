@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The window verbs: what the BeagleTerm window shows over and beside a desktop — editors, viewers,
@@ -40,19 +43,23 @@ type windowVerb struct {
 var windowPathFields = map[string]bool{"path": true, "repo": true}
 
 var windowFields = map[string]map[string]any{
-	"path":    str("A file on this host. A relative path is taken against the caller's working directory."),
-	"id":      str("The id a list or open call returned."),
-	"line":    num("Line to put the cursor on (1-based)."),
-	"column":  num("Column to put the cursor on (1-based)."),
-	"desktop": str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
-	"text":    str("The editor's new contents (replaces the buffer; it is left unsaved)."),
-	"kind":    str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp, copilot or claude)."),
-	"repo":    str("Repository directory on this host. Omit for the caller terminal's working directory."),
-	"process": str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
-	"discard": flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
+	"path":     str("A file on this host. A relative path is taken against the caller's working directory."),
+	"id":       str("The id a list or open call returned."),
+	"line":     num("Line to put the cursor on (1-based)."),
+	"column":   num("Column to put the cursor on (1-based)."),
+	"desktop":  str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
+	"text":     str("The editor's new contents (replaces the buffer; it is left unsaved)."),
+	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp, copilot or claude)."),
+	"repo":     str("Repository directory on this host. Omit for the caller terminal's working directory."),
+	"process":  str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
+	"discard":  flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
+	"maxWidth": num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
 }
 
-var windowDomains = []string{"editor", "viewer", "panel", "chat", "overlay", "dock"}
+// windowFlagAliases are CLI spellings of a field (--max-width for maxWidth).
+var windowFlagAliases = map[string]string{"max-width": "maxWidth"}
+
+var windowDomains = []string{"editor", "viewer", "panel", "chat", "overlay", "dock", "window"}
 
 var windowVerbs = []windowVerb{
 	{domain: "editor", name: "open", desc: "Open a file of this host in an editor overlay in the BeagleTerm window (focuses it if already open). Returns its id.", primary: "path", fields: []string{"path", "line", "column", "desktop"}, require: []string{"path"}},
@@ -83,6 +90,8 @@ var windowVerbs = []windowVerb{
 	{domain: "dock", name: "list", desc: "List the terminals docked in a desktop's drawer, and whether the drawer is showing.", fields: []string{"desktop"}, ro: true},
 	{domain: "dock", name: "show", desc: "Show the dock drawer."},
 	{domain: "dock", name: "hide", desc: "Hide the dock drawer."},
+
+	{domain: "window", name: "screenshot", desc: "A PNG of the BeagleTerm window (that window only, never the screen) for diagnosing what it shows. With desktop, the window shows that desktop for the capture and switches back. The user sees a toast saying who took it.", fields: []string{"maxWidth", "desktop"}, ro: true},
 }
 
 func isWindowDomain(d string) bool {
@@ -250,6 +259,9 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 			continue
 		}
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+		if alias, ok := windowFlagAliases[name]; ok {
+			name = alias
+		}
 		next := func() (string, error) {
 			if hasValue {
 				return value, nil
@@ -336,6 +348,7 @@ func windowUsage(domain string) string {
 //	beaglectl panel open gitStatus
 //	beaglectl overlay list
 //	beaglectl dock hide
+//	beaglectl window screenshot --out ui.png   (also: beaglectl screenshot)
 func cmdWindow(domain string, args []string) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		if len(args) == 0 {
@@ -366,6 +379,11 @@ func cmdWindow(domain string, args []string) {
 		s, err := readWindowText(os.Stdin)
 		return s, err == nil, err
 	}
+	shot := v.domain == "window" && v.name == "screenshot"
+	out := ""
+	if shot {
+		out, rest = takeOutFlag(rest)
+	}
 	raw, timeoutMs, err := parseWindowCLI(v, rest, cwd, stdin)
 	if err != nil {
 		fatal(err.Error())
@@ -388,5 +406,76 @@ func cmdWindow(domain string, args []string) {
 		fmt.Fprintf(os.Stderr, "beaglectl: %s\n", msg)
 		os.Exit(code)
 	}
+	if shot {
+		line, err := writeScreenshot(reply, out, time.Now())
+		if err != nil {
+			fatal(err.Error())
+		}
+		fmt.Println(line)
+		return
+	}
 	outputJSON(json.RawMessage(reply), pretty)
+}
+
+// takeOutFlag removes `--out <file>` / `--out=<file>` (or -o) from a screenshot's arguments; it is
+// where the CLI writes the picture, not an argument the window sees.
+func takeOutFlag(args []string) (string, []string) {
+	out := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case (a == "--out" || a == "-o") && i+1 < len(args):
+			i++
+			out = args[i]
+		case strings.HasPrefix(a, "--out="):
+			out = strings.TrimPrefix(a, "--out=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return out, rest
+}
+
+// screenshotReply is the window's answer to `window screenshot`.
+type screenshotReply struct {
+	PNG     string `json:"png"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Desktop string `json:"desktop,omitempty"`
+}
+
+var pngMagic = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+// decodeScreenshot reads the window's answer into PNG bytes, refusing anything that is not one.
+func decodeScreenshot(reply json.RawMessage) ([]byte, screenshotReply, error) {
+	var r screenshotReply
+	if err := json.Unmarshal(reply, &r); err != nil || r.PNG == "" {
+		return nil, r, errors.New("the window's answer carried no picture")
+	}
+	png, err := base64.StdEncoding.DecodeString(r.PNG)
+	if err != nil || !bytes.HasPrefix(png, pngMagic) {
+		return nil, r, errors.New("the window's answer is not a PNG")
+	}
+	return png, r, nil
+}
+
+// writeScreenshot writes the picture to out (default ./beagleterm-<time>.png) and returns the line
+// to print: the path, its size in pixels and bytes. The file is the user's only (0600): the window
+// can show any host's terminals.
+func writeScreenshot(reply json.RawMessage, out string, now time.Time) (string, error) {
+	png, r, err := decodeScreenshot(reply)
+	if err != nil {
+		return "", err
+	}
+	if out == "" {
+		out = "beagleterm-" + now.Format("20060102-150405") + ".png"
+	}
+	if err := os.WriteFile(out, png, 0o600); err != nil {
+		return "", fmt.Errorf("could not write %s: %v", out, err)
+	}
+	if abs, err := filepath.Abs(out); err == nil {
+		out = abs
+	}
+	return fmt.Sprintf("%s (%dx%d, %d bytes)", out, r.Width, r.Height, len(png)), nil
 }

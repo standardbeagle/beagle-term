@@ -43,6 +43,9 @@ type mcpTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 	Annotations map[string]any `json:"annotations,omitempty"`
 	handler     func(s *mcpServer, args map[string]any) (string, error)
+	// content, when set, answers instead of handler with whole MCP content blocks — for a tool that
+	// can return more than text (ui's window screenshot is an image block the agent can see).
+	content func(s *mcpServer, args map[string]any) ([]map[string]any, error)
 }
 
 func cmdMCP(args []string) {
@@ -156,6 +159,13 @@ func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
 	}
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
+	}
+	if t.content != nil {
+		blocks, err := t.content(s, p.Arguments)
+		if err != nil {
+			return toolError(describeErr(err))
+		}
+		return map[string]any{"content": blocks}
 	}
 	text, err := t.handler(s, p.Arguments)
 	if err != nil {

@@ -17,10 +17,13 @@ public static class WindowCallContract
     public const int MaxCmdChars = 64;
     public const int MaxDetailChars = 200;
 
-    /// <summary>The window's surfaces a caller may address.</summary>
+    /// <summary>
+    /// The window's surfaces a caller may address. <c>window</c> is the window itself
+    /// (<c>screenshot</c>), answered by the GUI backend rather than the page.
+    /// </summary>
     public static readonly IReadOnlySet<string> Domains = new HashSet<string>(StringComparer.Ordinal)
     {
-        "editor", "viewer", "panel", "overlay", "chat", "dock", "browser",
+        "editor", "viewer", "panel", "overlay", "chat", "dock", "browser", "window",
     };
 
     /// <summary>Every reason a window call can fail with, and the fixed text it is reported with.</summary>

@@ -497,7 +497,22 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     }
   };
 
-  return { editor, viewer, panel, chat, overlay, dock };
+  // The window itself. `screenshot` is answered in the GUI backend (WindowHub), which never forwards
+  // it here; `show` is the one thing it asks of the page around a capture of another desktop —
+  // switch to it (by the focus rule above), and say which desktop was showing so it can switch back.
+  const window: WindowDomain = {
+    show(args) {
+      const desktopId = required(args, 'desktopId');
+      if (!deps.desktops().some((d) => d.id === desktopId)) {
+        throw new WindowCommandError('not-found', `no desktop is ${short(desktopId)}`);
+      }
+      const previous = deps.activeDesktopId();
+      const shown = previous === desktopId || deps.focus(desktopId);
+      return { shown, previous };
+    }
+  };
+
+  return { editor, viewer, panel, chat, overlay, dock, window };
 }
 
 /** OverlayManager satisfies the handlers' `overlays` dep; this keeps the two in step at compile time. */

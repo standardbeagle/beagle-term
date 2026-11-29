@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Notifications;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App;
 
@@ -23,7 +25,9 @@ namespace BeagleTerm.App;
 /// a verb, its arguments, the caller's process id and the host the request came from, sent as
 /// <c>window:call</c> and answered by <c>window:callResult</c> (<c>window:command</c> is a different, older message). The <c>browser</c> domain is the
 /// existing browser-panel path (<c>browser:command</c> / <c>browser:result</c>), so browser verbs work
-/// from every host's daemon too.
+/// from every host's daemon too. The <c>window</c> domain is the window ITSELF, answered here in the
+/// backend: <c>screenshot</c> captures this window (only this window — <see cref="IWindowCapturer"/>)
+/// as a PNG for diagnosing what the user sees.
 /// </para>
 /// </summary>
 internal sealed class WindowHub : IDisposable
@@ -48,6 +52,25 @@ internal sealed class WindowHub : IDisposable
     /// where the reference is passed through as typed.
     /// </summary>
     public Func<string, CancellationToken, Task<(string? Id, string? Reason)>>? ResolveDesktop { get; set; }
+
+    /// <summary>
+    /// Captures this window for <c>window screenshot</c>. Set by the host on Windows; null elsewhere
+    /// (and in tests that do not inject a fake), where the verb answers <c>unsupported</c>.
+    /// </summary>
+    public IWindowCapturer? Capturer { get; set; }
+
+    /// <summary>How long a desktop switch gets to paint before the capture (tests set zero).</summary>
+    internal TimeSpan DesktopSettle { get; set; } = TimeSpan.FromMilliseconds(300);
+
+    internal const int DefaultShotWidth = 1600;
+    internal const int MinShotWidth = 200;
+    internal const int MaxShotWidth = 4096;
+    /// <summary>
+    /// The PNG's base64 cap. Under the daemon's 8 MB cap on a window's answer
+    /// (<c>WindowCallRpcHandler.MaxResultBytes</c>), which would otherwise turn a big picture into a
+    /// bare <c>failed</c>; the image is downscaled until it fits.
+    /// </summary>
+    internal const int MaxShotBase64Chars = 7 * 1024 * 1024;
 
     /// <summary>Calls waiting on the page (tests and diagnostics).</summary>
     public int PendingCount => _pending.Count;
@@ -116,6 +139,9 @@ internal sealed class WindowHub : IDisposable
                 return new Answer(false, null, "failed", WindowCallContract.ScrubDetail("failed", error));
             }
 
+            if (domain == "window")
+                return await WindowAsync(cmd, args, callerProcessId, host, budget, ct).ConfigureAwait(false);
+
             // A typed desktop reference is resolved HERE, once, for every entry point (a daemon's
             // window.call and the control socket's window method): the page acts on desktopId and
             // never re-implements the rule over its own tabs.
@@ -149,6 +175,141 @@ internal sealed class WindowHub : IDisposable
         catch (ControlCommandException ex)
         {
             return new Answer(false, null, WindowCallContract.ReasonOrFailed(ex.Reason), null);
+        }
+    }
+
+    // -- The window itself --------------------------------------------------------------------------
+
+    /// <summary>
+    /// <c>window screenshot {maxWidth?, desktop?}</c> → <c>{png, width, height, bytes, desktop?}</c>:
+    /// the window as a base64 PNG, at most <c>maxWidth</c> wide (default 1600, clamped 200–4096) and
+    /// within <see cref="MaxShotBase64Chars"/>. With <c>desktop</c> the window shows that desktop for
+    /// the capture and then goes back to the one it showed. Every capture is logged (who, how big —
+    /// never the pixels) and told to the user as a toast.
+    /// </summary>
+    private async Task<Answer> WindowAsync(string cmd, JsonElement? args, string? callerProcessId, string? host,
+        TimeSpan budget, CancellationToken ct)
+    {
+        if (cmd != "screenshot" || Capturer is not { } capturer) return new Answer(false, null, "unsupported", null);
+
+        var maxWidth = DefaultShotWidth;
+        string? desktopRef = null;
+        if (args is { ValueKind: JsonValueKind.Object } a)
+        {
+            if (a.TryGetProperty("maxWidth", out var mw) && mw.ValueKind != JsonValueKind.Null)
+            {
+                if (mw.ValueKind != JsonValueKind.Number || !mw.TryGetDouble(out var n) || double.IsNaN(n))
+                    return new Answer(false, null, "invalid", "maxWidth must be a number");
+                maxWidth = (int)Math.Clamp(n, MinShotWidth, MaxShotWidth);
+            }
+            if (a.TryGetProperty("desktop", out var d) && d.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(d.GetString()))
+                desktopRef = d.GetString();
+        }
+
+        string? desktopId = null, previous = null;
+        if (desktopRef is not null)
+        {
+            if (ResolveDesktop is { } resolve)
+            {
+                var (id, why) = await resolve(desktopRef, ct).ConfigureAwait(false);
+                if (id is null) return new Answer(false, null, WindowCallContract.ReasonOrFailed(why ?? "not-found"), null);
+                desktopId = id;
+            }
+            else desktopId = desktopRef;
+
+            // The page switches tabs, by the overlays' own rule: only while the window has focus.
+            var shown = await ShowDesktopAsync(desktopId, callerProcessId, host, budget, ct).ConfigureAwait(false);
+            if (!IsOk(shown))
+            {
+                var said = shown.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+                return new Answer(false, null, WindowCallContract.ReasonOrFailed(said), null);
+            }
+            if (ResultOf(shown) is not { ValueKind: JsonValueKind.Object } res
+                || !res.TryGetProperty("shown", out var switched) || switched.ValueKind != JsonValueKind.True)
+                return new Answer(false, null, "failed",
+                    "The window is not focused, so it did not switch to that desktop; focus it or omit desktop");
+            previous = res.TryGetProperty("previous", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+            if (DesktopSettle > TimeSpan.Zero) await Task.Delay(DesktopSettle, ct).ConfigureAwait(false);
+        }
+
+        PngImage image;
+        try
+        {
+            image = await capturer.CaptureAsync(ct).WaitAsync(budget, ct).ConfigureAwait(false);
+        }
+        catch (WindowCaptureException ex)
+        {
+            return new Answer(false, null, "failed", WindowCallContract.ScrubDetail("failed", ex.Message));
+        }
+        finally
+        {
+            if (previous is not null && previous != desktopId)
+            {
+                try { await ShowDesktopAsync(previous, callerProcessId, host, budget, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is TimeoutException or ControlCommandException)
+                {
+                    DiagnosticLog.Log($"[WindowHub] could not switch back after a screenshot: {ex.GetType().Name}");
+                }
+            }
+        }
+
+        var (png, width, height) = EncodeBounded(image, maxWidth);
+        if (png is null) return new Answer(false, null, "failed", "The screenshot is too large to send");
+
+        var who = callerProcessId is null ? null : $"terminal {callerProcessId}";
+        var where = string.IsNullOrEmpty(host) || host == "local" ? "this computer" : host;
+        // Who asked and how big — never the image.
+        DiagnosticLog.Log($"[WindowHub] screenshot {width}x{height} ({png.Length} bytes PNG, captured {image.Width}x{image.Height})"
+            + $" taken by {who ?? "a caller with no terminal"} on {where}{(desktopId is null ? "" : $", desktop {desktopId}")}");
+        try
+        {
+            _sender.Send("notification:new", new Notification
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                SourceId = callerProcessId ?? "window",
+                Source = NotificationSource.PtySession,
+                Severity = NotificationSeverity.Info,
+                Demand = NotificationDemand.Outcome,
+                GroupKey = "window-screenshot",
+                Title = "Screenshot taken",
+                Message = who is null ? $"Screenshot taken from {where}" : $"Screenshot taken by {who} on {where}",
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WindowHub] screenshot toast not sent: {ex.GetType().Name}");
+        }
+
+        return new Answer(true, JsonSerializer.SerializeToElement(new
+        {
+            png = Convert.ToBase64String(png), width, height, bytes = png.Length, desktop = desktopId,
+        }), null, null);
+    }
+
+    /// <summary>The page's <c>window show {desktopId}</c>: <c>{shown, previous}</c>.</summary>
+    private Task<JsonElement> ShowDesktopAsync(string desktopId, string? callerProcessId, string? host, TimeSpan budget,
+        CancellationToken ct) =>
+        RoundTripAsync("window:call", correlationId => new
+        {
+            correlationId, domain = "window", cmd = "show", args = new { desktopId }, callerProcessId, host,
+        }, budget, ct);
+
+    /// <summary>
+    /// The image as a PNG no wider than <paramref name="maxWidth"/> whose base64 fits
+    /// <paramref name="maxBase64Chars"/>, shrinking further (by 0.7 a step, down to
+    /// <see cref="MinShotWidth"/>) until it does. Null when even that does not fit.
+    /// </summary>
+    internal static (byte[]? Png, int Width, int Height) EncodeBounded(PngImage image, int maxWidth,
+        int maxBase64Chars = MaxShotBase64Chars)
+    {
+        var width = Math.Min(maxWidth, image.Width);
+        while (true)
+        {
+            var scaled = image.DownscaleToWidth(width);
+            var png = scaled.EncodePng();
+            if ((png.Length + 2L) / 3 * 4 <= maxBase64Chars) return (png, scaled.Width, scaled.Height);
+            if (width <= MinShotWidth) return (null, 0, 0);
+            width = Math.Max(MinShotWidth, (int)(width * 0.7));
         }
     }
 

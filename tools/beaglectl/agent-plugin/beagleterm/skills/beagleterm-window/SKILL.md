@@ -1,6 +1,6 @@
 ---
 name: beagleterm-window
-description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, and the dock drawer - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, or want to tidy what is open over a desktop.
+description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, the dock drawer, and a screenshot of the window itself - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock|screenshot or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, want to tidy what is open over a desktop, or need to SEE the window to diagnose a UI problem.
 ---
 
 # Editors, viewers, panels, chats and the dock
@@ -59,6 +59,21 @@ Git views and other widget panels, bound to a repository on this host:
 To move a terminal into or out of the dock use `beaglectl desktop dock|undock` (beagleterm-desktops).
 Browser panels have their own verbs: `beaglectl browser …` (beagleterm-browser).
 
+## Screenshot of the window
+
+To see what the user sees — a layout bug, a dialog, a widget that renders wrong:
+
+    beaglectl screenshot                              # ./beagleterm-<time>.png, at most 1600 px wide
+    beaglectl screenshot --out ui.png --max-width 1200
+    beaglectl screenshot --desktop work               # shows that desktop for the capture, then switches back
+
+It prints the file's path, size in pixels and bytes (`beaglectl window screenshot` is the same verb).
+Only the BeagleTerm window is captured, never the rest of the screen; the user sees a toast saying
+who took it, and the capture is logged. `--desktop` needs the window to have focus (it will not
+switch tabs behind the user's back) and fails otherwise; omit it to capture what is showing. The
+window must not be minimized. Only a Windows GUI can capture today; elsewhere the reason is
+`unsupported`.
+
 ## Errors
 
 A refusal prints the daemon's message and its reason, and exits nonzero (125 for `not-found`):
@@ -75,8 +90,9 @@ The `beagleterm` MCP server has ONE tool for all of this and for browser panels,
     ui {domain: "editor", cmd: "write", args: {id: "<id>", text: "..."}}
     ui {domain: "panel", cmd: "read", args: {id: "<id>"}}
     ui {domain: "dock", cmd: "hide"}
+    ui {domain: "window", cmd: "screenshot", args: {maxWidth: 1200}}   # answered as an image you can see
 
-`domain` is editor, viewer, panel, chat, overlay, dock or browser; `cmd` is a verb above; `args`
+`domain` is editor, viewer, panel, chat, overlay, dock, window or browser; `cmd` is a verb above; `args`
 are the flags above without `--`. Ask `help` instead of guessing: an unknown cmd is refused with
 that domain's verb list. Optional `timeoutMs` and `host` sit beside `args`. Relative paths are taken
 against the MCP server's working directory.

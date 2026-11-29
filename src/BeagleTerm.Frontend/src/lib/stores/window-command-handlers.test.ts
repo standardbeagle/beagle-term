@@ -358,3 +358,28 @@ describe('overlay and dock', () => {
     expect(t.deps.dock.toggleVisible).toHaveBeenCalledTimes(1);
   });
 });
+
+// --- The window itself (the backend's screenshot asks the page to show a desktop) ----------------
+
+describe('window', () => {
+  it('shows a desktop by the focus rule and says which one was showing', async () => {
+    const t = setup();
+    expect(await t.call('window', 'show', { desktopId: 'd2' })).toMatchObject({ ok: true, result: { shown: true, previous: 'd1' } });
+    expect(t.deps.focus).toHaveBeenCalledWith('d2');
+  });
+
+  it('needs no switch for the desktop already showing, and reports a switch the focus rule refused', async () => {
+    const t = setup();
+    (t.deps.focus as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    expect(await t.call('window', 'show', { desktopId: 'd1' })).toMatchObject({ result: { shown: true, previous: 'd1' } });
+    expect(t.deps.focus).not.toHaveBeenCalled();
+    expect(await t.call('window', 'show', { desktopId: 'd2' })).toMatchObject({ result: { shown: false, previous: 'd1' } });
+  });
+
+  it('refuses an unknown desktop, and screenshot (the backend answers it)', async () => {
+    const t = setup();
+    expect(await t.call('window', 'show', { desktopId: 'nope' })).toMatchObject({ ok: false, reason: 'not-found' });
+    expect(await t.call('window', 'show', {})).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('window', 'screenshot', {})).toMatchObject({ ok: false, reason: 'unsupported' });
+  });
+});

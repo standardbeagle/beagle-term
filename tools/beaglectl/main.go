@@ -84,6 +84,10 @@ func main() {
 		cmdWindow(cmd, args)
 	case "dock":
 		cmdWindow(cmd, args)
+	case "window":
+		cmdWindow(cmd, args)
+	case "screenshot":
+		cmdWindow("window", append([]string{"screenshot"}, args...))
 	case "mcp":
 		cmdMCP(args)
 	case "tmux":
@@ -145,6 +149,10 @@ Usage:
   beaglectl chat open|list|close [<acp|copilot|claude|id>]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
   beaglectl dock list|show|hide             The dock drawer
+  beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]
+                                A PNG of the BeagleTerm window (that window only, never the screen) for
+                                diagnosing what it shows; default ./beagleterm-<time>.png, 1600 px wide.
+                                The user sees a toast saying who took it. Same as "window screenshot"
                                 (these take --desktop <id|name>, --timeout <s> and --host; "<domain> help"
                                 lists the verbs. They go through this host's daemon to the window holding
                                 your terminal, so they work from WSL/SSH terminals too)

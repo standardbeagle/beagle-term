@@ -16,7 +16,7 @@ import (
 // the same tables the CLI uses (windowVerbs, browserVerbs), so the help cannot drift from what runs.
 
 const uiDescription = "Drive the BeagleTerm window from any host: editors, viewers, widget panels, agent chats, " +
-	"overlays, dock, browser panels. Call {domain:\"help\"} first for each domain's cmds and args. " +
+	"overlays, dock, browser panels, window screenshot. Call {domain:\"help\"} first for each domain's cmds and args. " +
 	"Paths are files on this host (relative = cwd). close cmds act on the user's window."
 
 var uiDomains = append(append([]string{}, windowDomains...), "browser")
@@ -37,7 +37,37 @@ func uiMCPTool() mcpTool {
 			"required": []string{"domain"},
 		},
 		handler: uiHandle,
+		content: uiContent,
 	}
+}
+
+// uiContent is the ui tool's MCP answer: uiHandle's text, except for window screenshot, whose PNG
+// goes back as an image content block so the agent sees the window rather than a base64 string.
+func uiContent(s *mcpServer, a map[string]any) ([]map[string]any, error) {
+	text, err := uiHandle(s, a)
+	if err != nil {
+		return nil, err
+	}
+	if strArg(a, "domain") != "window" || strings.ReplaceAll(strArg(a, "cmd"), "-", "_") != "screenshot" {
+		return []map[string]any{{"type": "text", "text": text}}, nil
+	}
+	return screenshotContent(json.RawMessage(text))
+}
+
+// screenshotContent is the image block plus one line saying what it is.
+func screenshotContent(reply json.RawMessage) ([]map[string]any, error) {
+	png, r, err := decodeScreenshot(reply)
+	if err != nil {
+		return nil, err
+	}
+	caption := fmt.Sprintf("BeagleTerm window, %dx%d PNG (%d bytes)", r.Width, r.Height, len(png))
+	if r.Desktop != "" {
+		caption += ", desktop " + r.Desktop
+	}
+	return []map[string]any{
+		{"type": "text", "text": caption},
+		{"type": "image", "mimeType": "image/png", "data": r.PNG},
+	}, nil
 }
 
 // uiHelp is the protocol's own description: one line per domain, `cmd(args)`, where `*` marks a
@@ -78,6 +108,7 @@ var uiNotes = map[string]string{
 	"panel":   "kind: one of kinds",
 	"chat":    "kind: acp|copilot|claude",
 	"browser": "click needs ref or selector; panel: id from list/open, omit for newest",
+	"window":  "screenshot returns the window as an image",
 }
 
 func uiVerbSig(name string, fields, require []string, target, panel, ro, destroy bool) string {

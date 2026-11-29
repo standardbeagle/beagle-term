@@ -63,6 +63,10 @@ public sealed class AppHost : IDisposable
         _window.RegisterMaximizedHandler((_, _) => ReportMinimized(false));
 
         _router = new MessageRouter(_transport, _sessionManager, _attention);
+        // `window screenshot`: this window only, from the cached HWND (never the blocking getter).
+        // Elsewhere there is no capturer and the verb answers unsupported.
+        if (OperatingSystem.IsWindows())
+            _router.Windows.Capturer = new WindowsWindowCapturer(() => _hwnd);
 
         if (!string.IsNullOrEmpty(devUrl))
         {
