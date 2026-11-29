@@ -552,7 +552,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
         store.Begin(TranscriptKind, Model.Id, header);
         _transcripts = store;
+        _pump.Stored = MirrorToTranscript;
     }
+
+    /// <summary>
+    /// One stored chunk into the transcript as a base64 line. Enqueue only — the store's writer
+    /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
+    /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
+    /// </summary>
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
+        _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
     /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
     internal void DeleteTranscript()
@@ -967,10 +976,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
                 // loop's own buffer and outside the ring's lock.
                 FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
-                // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
-                // slow disk can never stall delivery. The line is the chunk's base64, encoded
-                // straight from the read buffer (the ring holds raw bytes).
-                _transcripts?.AppendBase64(TranscriptKind, Model.Id, buffer.AsSpan(0, bytesRead));
+                // The transcript is fed by the pump (Stored), with the bytes the ring kept.
                 await _pump.DeliverAsync();
             }
         }
