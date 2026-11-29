@@ -12,10 +12,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  */
 
 // Hoisted: `vi.mock` factories run before module-level consts are initialised.
-const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+const { handlers, mockSend, connectionListeners, brokenFlush } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  connectionListeners: new Set<(change: { status: string; reconnected: boolean }) => void>()
+  connectionListeners: new Set<(change: { status: string; reconnected: boolean }) => void>(),
+  /** While set, every flush throws — what a page effect that throws outside any boundary does. */
+  brokenFlush: { on: false }
 }));
 
 vi.mock('$lib/stores/messages', () => ({
@@ -35,7 +37,14 @@ vi.mock('$lib/stores/messages', () => ({
 
 vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
-  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+  return {
+    ...actual,
+    flushSync: (fn?: () => void) => {
+      const r = fn?.();
+      if (brokenFlush.on) throw new Error('effect_failed: an effect threw during the flush');
+      return r;
+    }
+  };
 });
 
 const mockGetSessionManager = vi.fn(() => ({
@@ -123,6 +132,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  brokenFlush.on = false;
   vi.useRealTimers();
 });
 
@@ -450,6 +460,37 @@ describe('a link that comes back re-runs the connects', () => {
     emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
     await settle();
     expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+  });
+
+  /**
+   * "Replace all" on the user's tablet: the daemon answered six `sm:connect`s and only one tab then
+   * asked for its session. A flush that throws (a page effect failing outside any boundary) was
+   * rethrown into the connect's continuation before `openSession`, so the other tabs stayed bound
+   * to managers the backend had just retired and every keystroke in them went nowhere.
+   */
+  it('a reconnected tab still opens its session when drawing the rebind throws', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    const opensBefore = sent('createSession').length;
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-2' });
+
+    brokenFlush.on = true;
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    await settle();
+    brokenFlush.on = false;
+
+    expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
+    const opens = sent('createSession');
+    expect(opens.length).toBe(opensBefore + 1);
+    expect(opens.at(-1)).toMatchObject({ sessionManagerId: 'sm-2' });
+    // And the tab is bound to the new manager, whatever failed to draw.
+    const proc = desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'proc-1')!;
+    expect(proc.sessionManagerId).toBe('sm-2');
   });
 
   it('rebinds when a connected link goes straight back to connecting', async () => {

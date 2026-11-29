@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+const { handlers, mockSend, connectionListeners, brokenFlush } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  connectionListeners: new Set<(change: unknown) => void>()
+  connectionListeners: new Set<(change: unknown) => void>(),
+  /** While set, every flush throws — what a page effect that throws outside any boundary does. */
+  brokenFlush: { on: false }
 }));
 
 vi.mock('$lib/stores/messages', () => ({
@@ -22,7 +24,14 @@ vi.mock('$lib/stores/messages', () => ({
 
 vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
-  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+  return {
+    ...actual,
+    flushSync: (fn?: () => void) => {
+      const r = fn?.();
+      if (brokenFlush.on) throw new Error('effect_failed: an effect threw during the flush');
+      return r;
+    }
+  };
 });
 
 function emit(type: string, payload: unknown) {
@@ -67,6 +76,22 @@ describe('sessionManagerStore', () => {
   });
 
   describe('createSessionManager', () => {
+    // A connected manager is connected whatever the page then fails to draw: rejecting here made
+    // the caller treat it as a failed connect and never open the session it had just been given.
+    it('resolves with the manager when drawing the connect throws', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'workspace://d@e', undefined, EPHEMERAL_SESSION);
+      const [, payload] = mockSend.mock.calls[0];
+      brokenFlush.on = true;
+      try {
+        emit('sm:connected', { correlationId: payload.correlationId, sessionManagerId: 'sm-draw',
+          cwd: '/', env: {}, shell: 'pwsh' });
+        await expect(promise).resolves.toMatchObject({ sessionManagerId: 'sm-draw' });
+      } finally {
+        brokenFlush.on = false;
+      }
+      expect(sessionManagerStore.getSessionManager('sm-draw')).toBeTruthy();
+    });
+
     // These two never answer the connect. Its 45s silence deadline is a real timer, so the
     // rejection used to land unhandled in whichever file the reused vitest worker ran 45s later
     // (two "Unhandled Rejection: sm:connect: no reply" errors, every test green, exit 1).
