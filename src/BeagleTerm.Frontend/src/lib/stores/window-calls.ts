@@ -11,7 +11,6 @@
  *
  * Pure over a small transport, so routing, error mapping and the correlation echo are unit-tested.
  */
-import { connectionKeyFromUri } from '$lib/utils/connection';
 
 /** The fixed reasons a verb may fail with. The daemon maps each to fixed text (RpcErrorScrub). */
 export const WINDOW_REASONS = [
@@ -69,14 +68,11 @@ function clip(text: string, max: number): string {
 
 /**
  * The host key a call came from; `local` is a key like any other (connection.svelte.ts). The GUI
- * backend stamps a call with the host's URI (`workspace://user@host`, the form desktop owners use),
- * while terminals are keyed by connection key (`user@host:22`), so a URI is read through the same
- * mapping the terminals' keys come from. Comparing the two raw made every editor/viewer/panel/chat
- * call from an SSH host fail as `not-found`.
+ * backend sends the host's connection key (`DaemonDesktopBackend.WindowHostKey`), the key the
+ * terminals' `hostOf` yields, so the two compare directly.
  */
 export function normaliseHost(host: string | null | undefined): string {
-  if (!host) return 'local';
-  return host.includes('://') ? (connectionKeyFromUri(host) ?? host) : host;
+  return host ? host : 'local';
 }
 
 function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {

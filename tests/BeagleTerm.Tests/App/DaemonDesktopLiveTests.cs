@@ -341,7 +341,8 @@ public sealed class DaemonDesktopLiveTests
         remote.Raise("window.callRequested", """{"callId":"c1","domain":"editor","cmd":"open","args":{"path":"/srv/app/main.go"},"callerProcessId":"proc-7","timeoutMs":30000}""");
         await Until(() => page.Find("window:call") is not null);
         var cmd = page.Find("window:call")!.Value;
-        Assert.Equal("workspace://me@buildhost2:22", cmd.GetProperty("host").GetString());
+        // The page keys terminals by connection key, not by the owner URI the bridge is keyed by.
+        Assert.Equal("me@buildhost2:22", cmd.GetProperty("host").GetString());
         Assert.Equal("editor", cmd.GetProperty("domain").GetString());
         Assert.Equal("open", cmd.GetProperty("cmd").GetString());
         Assert.Equal("proc-7", cmd.GetProperty("callerProcessId").GetString());
@@ -408,4 +409,13 @@ public sealed class DaemonDesktopLiveTests
         await Until(() => remote.Calls.Any(c => c.Method == "window.callResult"));
         Assert.Equal("no-window", remote.Calls.Single(c => c.Method == "window.callResult").Args.GetProperty("reason").GetString());
     }
+
+    [Theory]
+    [InlineData("workspace://me@203.0.113.7:2222", "me@203.0.113.7:2222")]
+    [InlineData("workspace://me@203.0.113.7", "me@203.0.113.7:22")]
+    [InlineData("wsl://Ubuntu", "Ubuntu")]
+    [InlineData(null, null)]
+    [InlineData("local", "local")]
+    public void AWindowCallsHost_IsTheConnectionKeyTerminalsAreKeyedBy(string? host, string? expected)
+        => Assert.Equal(expected, DaemonDesktopBackend.WindowHostKey(host));
 }

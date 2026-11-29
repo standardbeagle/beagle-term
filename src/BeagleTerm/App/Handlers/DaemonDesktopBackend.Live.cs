@@ -319,6 +319,19 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     /// scrubbed detail. Not resolved here: the page owns overlays, and the caller's process id is
     /// passed through for it to place them.
     /// </summary>
+    /// <summary>
+    /// The calling host as the page keys terminals: their <c>ConnectionKey</c> (<c>user@host:22</c>,
+    /// a distro), never the owner URI this backend keys a bridge by (<c>workspace://user@host</c>).
+    /// The page matched the two raw, so every editor/viewer/panel/chat verb from an SSH host found no
+    /// terminal on that host and answered <c>not-found</c>. <see cref="TransportConfig"/> owns the mapping.
+    /// </summary>
+    internal static string? WindowHostKey(string? host)
+    {
+        if (string.IsNullOrEmpty(host) || host == LocalKey) return host;
+        try { return TransportConfig.Parse(host)?.ConnectionKey ?? host; }
+        catch (Exception) { return host; }
+    }
+
     private async Task PerformWindowCallAsync(string? host, ISessionBridge from, JsonElement p)
     {
         var callId = p.TryGetProperty("callId", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
@@ -336,7 +349,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a : null;
                 TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.ValueKind == JsonValueKind.Number
                     && t.TryGetDouble(out var ms) && ms > 0 ? TimeSpan.FromMilliseconds(ms) : null;
-                answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), host, timeout, CancellationToken.None)
+                answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), WindowHostKey(host), timeout, CancellationToken.None)
                     .ConfigureAwait(false);
             }
         }
