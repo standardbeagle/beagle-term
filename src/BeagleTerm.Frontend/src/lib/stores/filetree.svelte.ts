@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
+import { onSessionManagerGone } from './session-manager-gone';
 import { silenceDeadline } from './rpc';
 
 /**
@@ -270,10 +271,7 @@ function createFileTreeStore() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId?: string; retained?: boolean }>('sm:disconnected', (payload) => {
-        const smId = payload.sessionManagerId;
-        // Retained: the daemon kept the manager (SessionManagerStopRule) — its bridge still answers.
-        if (!smId || payload.retained) return;
+      onSessionManagerGone((smId) => {
         // VPN drop / detach: settle every in-flight list/stat for this session so nodes waiting on
         // them clear their loading state instead of spinning forever (the reply will never come on
         // this bridge). Watch state is intentionally preserved — capabilities:listed re-issues the
