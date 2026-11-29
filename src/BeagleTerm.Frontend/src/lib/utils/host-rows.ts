@@ -10,7 +10,7 @@ import { connectionStore, processConnectionKey, LOCAL_CONNECTION_KEY } from '$li
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore, type HostStatus } from '$lib/stores/host-desktops.svelte';
-import { connectionKeyFromUri } from '$lib/utils/connection';
+import { managerConnectionKey } from '$lib/utils/connection';
 import { hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
 
 export interface HostRowFacts {
@@ -101,7 +101,7 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
   for (const key of connectionStore.connectionStates.keys()) keys.add(key);
   for (const sm of sessionManagerStore.sessionManagers.values()) {
     if (sm.connectionKind === 'local') continue;
-    const key = sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
+    const key = managerConnectionKey(sm);
     if (!key) continue;
     keys.add(key);
     if (sm.hostLabel && !labels.has(key)) labels.set(key, sm.hostLabel);

@@ -22,7 +22,7 @@ import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
-import { connectionKeyFromUri } from '$lib/utils/connection';
+import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
 
@@ -93,7 +93,7 @@ export function connectedHosts(
   const byDaemon = new Map<string, ConnectedHost>();
   for (const sm of managers) {
     if (!sm.connectionKind || sm.connectionKind === 'local' || !sm.connectionUri || sm.state !== 'connected') continue;
-    const key = sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri) ?? sm.connectionUri;
+    const key = managerConnectionKey(sm) ?? sm.connectionUri;
     const state = hostState?.(key);
     if (state !== undefined && state !== 'connected') continue;
     const known = byDaemon.get(key);
