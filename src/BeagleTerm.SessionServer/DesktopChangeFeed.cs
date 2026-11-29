@@ -50,6 +50,9 @@ internal sealed class DesktopChangeFeed
     /// <summary>The last revision published (0 before the first write).</summary>
     public long Rev => Interlocked.Read(ref _rev);
 
+    /// <summary>Subscribers registered now (tests).</summary>
+    internal int SubscriberCount => _subscribers.Count;
+
     /// <summary>True when at least one window is subscribed.</summary>
     public bool HasWindow => _subscribers.Values.Any(s => s.Window);
 

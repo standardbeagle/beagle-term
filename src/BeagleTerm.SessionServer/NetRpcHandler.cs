@@ -72,6 +72,8 @@ internal sealed class NetRpcHandler : RpcHandlerBase
                 return Poller.Start(this, client);
             }, LazyThreadSafetyMode.ExecutionAndPublication));
         _ = lazy.Value;
+        if (LateRegistration.UndoIfClientGone(client, () => StopPoller(client.Id)))
+            return Task.CompletedTask;
         return request.IsNotification
             ? Task.CompletedTask
             : client.WriteResponseAsync(request.Id, new { watching = true }, cancellationToken);
