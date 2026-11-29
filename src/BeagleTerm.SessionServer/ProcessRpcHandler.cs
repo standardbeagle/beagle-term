@@ -1358,22 +1358,22 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
-    private void OnProcessExited(string sessionManagerId, string processId, int exitCode)
+    /// <summary>
+    /// What a process that has exited leaves behind, retired in ONE place for both ways out of the
+    /// index: <see cref="OnProcessExited"/> and the backstop <see cref="PruneExitedProcesses"/> (a
+    /// process disposed wholesale when its manager is swept or stopped never reaches the first).
+    /// The backstop used to keep its own shorter copy, which forgot the tmux pane — so a swept
+    /// terminal stayed in <c>list-panes</c> / <c>list-windows</c> and <c>%N</c> / <c>@N</c> kept
+    /// resolving to it — and the report-to link, so the parent that asked to be told never was.
+    /// </summary>
+    private void RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
     {
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
-
-        // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
-        // and once it is unresolvable there is nothing left to read it from. A pipes process has no
-        // screen, so its tail is null (its stream is the transcript, served by process.transcript).
         var linked = _reportTo.TryRemove(processId, out var link);
         if (_operations is not null || linked)
         {
-            string? tail = null;
-            _processIndex.TryGetValue(processId, out var exiting);
-            if (exiting is not null)
-            {
-                tail = exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars);
-            }
+            var tail = readTail && exiting is not null
+                ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
+                : null;
             _operations?.Complete(processId, exitCode, tail);
 
             if (linked)
@@ -1392,10 +1392,22 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
-        // Prune the index so the exited (soon-disposed) process is no longer resolvable.
-        if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
         _panes.Forget(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
+    }
+
+    private void OnProcessExited(string sessionManagerId, string processId, int exitCode)
+    {
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
+
+        // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
+        // and once it is unresolvable there is nothing left to read it from. A pipes process has no
+        // screen, so its tail is null (its stream is the transcript, served by process.transcript).
+        _processIndex.TryGetValue(processId, out var exiting);
+        RetireExited(processId, exiting, exitCode, readTail: true);
+
+        // Prune the index so the exited (soon-disposed) process is no longer resolvable.
+        if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
         var notification = JsonRpcProtocol.SerializeNotification("process.exited", new
@@ -1489,12 +1501,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 continue;
             _processOwners.TryRemove(processId, out _);
             RaiseProcessGone(processId);
-            // The backstop must also retire what OnProcessExited would have: a process disposed
-            // wholesale (its manager swept or stopped) never reaches it, so its operation record
-            // stayed Running — which Reap never takes — and its suspension entry stayed forever.
-            // Complete is a no-op for a record already finished by the normal path.
-            _operations?.Complete(processId, managed.Model.ExitCode ?? -1, null);
-            lock (_suspensionSent) _suspensionSent.Remove(processId);
+            // The backstop must also retire what OnProcessExited would have (operation record,
+            // suspension entry, pane, report-to link). Each step is a no-op for a process the
+            // normal path already retired. No tail: a disposed process's screen is gone.
+            RetireExited(processId, managed, managed.Model.ExitCode ?? -1, readTail: false);
             pruned++;
         }
         return pruned;
