@@ -6,6 +6,7 @@ import { isRemoteSessionManager } from '$lib/utils/source';
 import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
+import { cellPixelFields } from '$lib/terminal/cell-pixels';
 
 interface ProcessCreatedPayload {
   correlationId: string;
@@ -320,7 +321,7 @@ function createProcessStore() {
       pendingSpawnDeadlines.delete(correlationId);
       pendingSpawns.delete(correlationId);
     }));
-    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd });
+    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd, ...cellPixelFields() });
     return correlationId;
   }
 
@@ -454,6 +455,7 @@ function createProcessStore() {
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
     if (takeover) payload.takeover = takeover;
+    Object.assign(payload, cellPixelFields());
     // Minted per attach, as for a spawn: the daemon's refusal echoes it, so the terminal that
     // asked can tell its own failed attach from another window's attach of the same process.
     const correlationId = crypto.randomUUID();
@@ -478,6 +480,7 @@ function createProcessStore() {
     if (smId) payload.sessionManagerId = smId;
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
+    Object.assign(payload, cellPixelFields());
     const correlationId = crypto.randomUUID();
     payload.correlationId = correlationId;
     send('process:attach', payload);
@@ -670,7 +673,10 @@ function createProcessStore() {
 
   function resizeProcess(processId: string, cols: number, rows: number): void {
     const smId = processes.get(processId)?.sessionManagerId;
-    send('process:resize', smId ? { processId, cols, rows, sessionManagerId: smId } : { processId, cols, rows });
+    // The cell size rides along when known (terminal/cell-pixels.ts): the daemon sizes inline images
+    // and the PTY's pixel size with it.
+    const cell = cellPixelFields();
+    send('process:resize', smId ? { processId, cols, rows, sessionManagerId: smId, ...cell } : { processId, cols, rows, ...cell });
   }
 
   /**

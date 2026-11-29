@@ -437,8 +437,11 @@ public class InputHandler
             CodePoint = prevCell.CodePoint,  // Keep the original base code point
         };
 
-        // The mark belongs to the cell's grapheme, so it keeps the cell's link.
+        // The mark belongs to the cell's grapheme, so it keeps the cell's link (and any inline-image
+        // tile: xterm.js adds a combining mark without touching the cell's extended attributes).
+        var keptTile = line.GetImageTile(prevX);
         line.SetCell(prevX, ref updatedCell, line.GetHyperlink(prevX));
+        if (keptTile != 0) line.SetImageTile(prevX, keptTile);
 
         // Handle width changes
         if (newWidth != prevCell.Width)
@@ -488,6 +491,14 @@ public class InputHandler
     /// </summary>
     public void HandleCsi(string identifier, Params parameters)
     {
+        // DECSTR (soft reset) is not implemented by this emulator; the image addon resets its own
+        // state on it (sixel scrolling back on, every image dropped), so the image state does.
+        if (identifier == "!p")
+        {
+            _terminal.Images.Reset();
+            return;
+        }
+
         bool isPrivate = identifier.IsPrivateMode();
         var command = identifier.ToCsiCommand();
 
@@ -2006,6 +2017,13 @@ public class InputHandler
         if (isPrivate)
         {
             // DEC Private Modes (DECSET)
+            // 80: @xterm/addon-image's sixel scrolling switch (local, not in the fork). Set turns
+            // scrolling OFF: images go to the top-left and the cursor stays put.
+            if (mode == Images.TerminalImages.SixelScrollingMode)
+            {
+                _terminal.Images.SixelScrolling = false;
+                return;
+            }
             // Convert int to TerminalMode enum
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
@@ -2201,6 +2219,11 @@ public class InputHandler
         if (isPrivate)
         {
             // DEC Private Modes (DECRST)
+            if (mode == Images.TerminalImages.SixelScrollingMode)
+            {
+                _terminal.Images.SixelScrolling = true;
+                return;
+            }
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
                 System.Diagnostics.Debug.WriteLine($"Unknown private reset terminal mode: {mode}");

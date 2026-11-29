@@ -243,18 +243,22 @@ internal sealed class ManagedSession : IExitedPtyHolder
         _connection.WriterStream.Flush();
     }
 
-    public void Resize(int cols, int rows)
+    public void Resize(int cols, int rows, CellPixelSize? cell = null)
     {
         if (!IsRunning)
             throw new InvalidOperationException("Session process has exited");
         if (!TerminalGeometry.IsValid(cols, rows))
             throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
 
-        _connection.Resize(cols, rows);
+        // The cell size, when sent, is kept for later resizes that do not repeat it (see ManagedProcess.Resize).
+        if (cell is not null) _cell = cell;
+        PtyWinsize.Apply(_connection, cols, rows, _cell);
 
         // Wrapped lines reflow rather than clip, so this preserves text.
-        _pump.ResizeScreen(cols, rows);
+        _pump.ResizeScreen(cols, rows, cell);
     }
+
+    private CellPixelSize? _cell;
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {

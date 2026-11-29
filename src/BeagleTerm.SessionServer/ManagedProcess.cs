@@ -626,17 +626,43 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _connection.WriterStream.Flush();
     }
 
-    public void Resize(int cols, int rows)
+    /// <summary>
+    /// Resizes the PTY and the screen. <paramref name="cell"/>, when the window sent one, is the
+    /// cell size in CSS pixels: it becomes the PTY's pixel size on Unix and the screen's image
+    /// measure (<see cref="CellPixelSize"/>), and is kept for later resizes that do not repeat it.
+    /// </summary>
+    public void Resize(int cols, int rows, CellPixelSize? cell = null)
     {
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
         if (!TerminalGeometry.IsValid(cols, rows))
             throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
 
-        _connection.Resize(cols, rows);
+        if (cell is not null) _cell = cell;
+        PtyWinsize.Apply(_connection, cols, rows, _cell);
         Model.Cols = cols;
         Model.Rows = rows;
-        _pump.ResizeScreen(cols, rows);
+        _pump.ResizeScreen(cols, rows, cell);
+    }
+
+    /// <summary>The last cell size a window reported for this terminal, or null.</summary>
+    private CellPixelSize? _cell;
+
+    /// <summary>
+    /// A cell size arriving without a geometry (a spawn, which sized the PTY already): the PTY's
+    /// pixel size and the screen's image measure follow it.
+    /// </summary>
+    public void ApplyCellSize(CellPixelSize cell)
+    {
+        if (Model.State == ProcessModelState.Exited) return;
+        try
+        {
+            Resize(Model.Cols, Model.Rows, cell);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException)
+        {
+            // Exited, or a geometry the model never validated: the spawn's own size stands.
+        }
     }
 
     /// <summary>
@@ -871,7 +897,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// order it the same way.
     /// </para>
     /// </summary>
-    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null)
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
     {
         if (Model.State == ProcessModelState.Exited)
             return false;
@@ -907,7 +933,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             try
             {
-                Resize(cols!.Value, rows!.Value);
+                Resize(cols!.Value, rows!.Value, cell);
             }
             catch { /* Process may have exited between state check and resize */ }
         }

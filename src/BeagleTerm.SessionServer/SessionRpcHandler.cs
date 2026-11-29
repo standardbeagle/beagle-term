@@ -569,7 +569,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         try
         {
-            session.Resize(cols.Value, rows.Value);
+            session.Resize(cols.Value, rows.Value, CellPixelSize.FromRequest(request));
         }
         catch (Exception ex)
         {

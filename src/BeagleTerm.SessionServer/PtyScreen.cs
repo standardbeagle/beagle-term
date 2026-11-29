@@ -126,6 +126,23 @@ internal sealed class PtyScreen
     }
 
     /// <summary>
+    /// The window's cell size in CSS pixels, which an inline image's extent in cells is measured
+    /// with (<see cref="XTerm.Images.TerminalImages"/>). Until one is set an image moves nothing on
+    /// this screen, as before.
+    /// </summary>
+    public void SetCellSize(CellPixelSize cell)
+    {
+        try
+        {
+            _terminal.Images.SetCellSize(cell.Width, cell.Height);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen cell size failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// The last <paramref name="maxLines"/> non-blank lines of the buffer as plain text, newest last,
     /// cut to <paramref name="maxChars"/> from the end. Null when it cannot be produced.
     /// </summary>

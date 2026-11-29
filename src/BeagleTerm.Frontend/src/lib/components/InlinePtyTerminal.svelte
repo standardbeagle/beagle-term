@@ -42,6 +42,7 @@
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
+  import { noteCellSize } from '$lib/terminal/cell-pixels';
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
@@ -579,6 +580,9 @@
     const dims = calculateDimensions(pty.terminal, rect.width, rect.height, cellWidth, cellHeight);
     cellWidth = dims.cellWidth;
     cellHeight = dims.cellHeight;
+    // A measured renderer size is the window's cell size (terminal/cell-pixels.ts): the daemon sizes
+    // inline images with it. Zero (an estimate) is ignored there.
+    noteCellSize(cellWidth, cellHeight);
     cellsEstimated = !dims.measured;
     pty.terminal.resize(dims.cols, dims.rows);
     return { cols: dims.cols, rows: dims.rows };
@@ -649,6 +653,9 @@
     const dims = calculateDimensions(pty.terminal, rect.width, rect.height, cellWidth, cellHeight);
     cellWidth = dims.cellWidth;
     cellHeight = dims.cellHeight;
+    // A measured renderer size is the window's cell size (terminal/cell-pixels.ts): the daemon sizes
+    // inline images with it. Zero (an estimate) is ignored there.
+    noteCellSize(cellWidth, cellHeight);
     // Reject clearly-bogus transient layout ticks; a wide monitor legitimately
     // exceeds the old 200-col ceiling, so only fence off nonsense values.
     if (dims.cols < 10 || dims.rows < 2 || dims.cols > 1000 || dims.rows > 1000) return;

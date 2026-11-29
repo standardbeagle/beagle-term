@@ -90,12 +90,41 @@ public class EscapeSequenceParser
     public event EventHandler<OscEventArgs>? Osc;
 
     /// <summary>
-    /// DCS parsing is not implemented yet. This event is retained for source compatibility.
+    /// Never raised: a DCS payload is streamed to <see cref="DcsHandler"/> instead, and only when
+    /// it asks for it. Retained for source compatibility.
     /// </summary>
 #pragma warning disable CS0067
-    [Obsolete("DCS parsing is not implemented yet; this event is retained for source compatibility.")]
+    [Obsolete("Never raised; DCS payloads go to DcsHandler. Retained for source compatibility.")]
     public event EventHandler<DcsEventArgs>? Dcs;
 #pragma warning restore CS0067
+
+    /// <summary>
+    /// Offered every complete DCS introducer (its intermediates, parameters and final byte). When
+    /// its <see cref="IDcsHandler.Hook"/> accepts, the payload is streamed to it character by
+    /// character and ended with <see cref="IDcsHandler.Unhook"/>; otherwise the payload is skipped
+    /// as before. The handler owns any bound on what it keeps; the parser keeps nothing.
+    /// </summary>
+    public IDcsHandler? DcsHandler { get; set; }
+
+    /// <summary>
+    /// The prefix of an OSC payload that is streamed to <see cref="InlineImageHandler"/> instead of
+    /// being accumulated: iTerm2's inline image protocol, whose payload is a whole base64 file and
+    /// may legitimately exceed <see cref="MaxOscPayloadChars"/>.
+    /// </summary>
+    public const string InlineImageOscPrefix = "1337;File=";
+
+    /// <summary>
+    /// Receives OSC payloads that begin with <see cref="InlineImageOscPrefix"/> (everything after
+    /// the prefix, streamed) in place of an <see cref="Osc"/> event. Null keeps them on the
+    /// ordinary OSC path and its cap.
+    /// </summary>
+    public IOscStreamHandler? InlineImageHandler { get; set; }
+
+    /// <summary>The DCS handler that accepted the sequence in progress, or null (payload skipped).</summary>
+    private IDcsHandler? _dcsActive;
+
+    /// <summary>The OSC in progress is being streamed to <see cref="InlineImageHandler"/>.</summary>
+    private bool _oscStreaming;
 
     public EscapeSequenceParser()
     {
@@ -237,6 +266,7 @@ public class EscapeSequenceParser
                     else if (code == Can || code == Sub)
                     {
                         // Aborted: nothing is dispatched.
+                        EndOscStream(success: false);
                         Transition(ParserState.Ground);
                     }
                     else if (code >= 0x20)
@@ -257,15 +287,33 @@ public class EscapeSequenceParser
 
                 case ParserState.DcsEntry:
                 case ParserState.DcsParam:
+                case ParserState.DcsIntermediate:
                 case ParserState.DcsIgnore:
                 case ParserState.DcsPassthrough:
-                    // DCS is not parsed (EMULATOR-GAPS.md); its payload is discarded, never kept.
                     // ESC goes to Escape, not Ground, so the '\' of an ESC \ terminator is consumed
-                    // as part of the ST rather than printed.
+                    // as part of the ST rather than printed. ESC and ST end an accepted payload
+                    // successfully; CAN / SUB abort it (xterm.js: unhook(false)).
                     if (code == 0x1B)
+                    {
+                        EndDcs(success: true);
                         Transition(ParserState.Escape);
-                    else if (code == StC1 || code == Can || code == Sub)
+                    }
+                    else if (code == StC1)
+                    {
+                        EndDcs(success: true);
                         Transition(ParserState.Ground);
+                    }
+                    else if (code == Can || code == Sub)
+                    {
+                        EndDcs(success: false);
+                        Transition(ParserState.Ground);
+                    }
+                    else if (currentState == ParserState.DcsPassthrough && code < 0x20)
+                    {
+                        // Other C0 controls inside a payload are data to its handler (xterm.js
+                        // DCS_PUT); a sixel decoder ignores them.
+                        _dcsActive?.Put(code);
+                    }
                     return;
             }
         }
@@ -389,8 +437,63 @@ public class EscapeSequenceParser
                 OscPut(code);
                 break;
 
-            // DcsEntry..DcsPassthrough and SosPmApcString: every printable is discarded; their
-            // terminators are all controls, handled above.
+            case ParserState.DcsEntry:
+                if (code >= 0x3C && code <= 0x3F) // private marker (< = > ?)
+                {
+                    Collect(code);
+                }
+                else if (code >= 0x30 && code < 0x3C) // 0-9, :, ;
+                {
+                    Param(code);
+                    Transition(ParserState.DcsParam);
+                }
+                else if (code >= 0x20 && code < 0x30)
+                {
+                    Collect(code);
+                    Transition(ParserState.DcsIntermediate);
+                }
+                else if (code >= 0x40 && code < 0x7F)
+                {
+                    HookDcs(code);
+                }
+                break;
+
+            case ParserState.DcsParam:
+                if (code >= 0x30 && code < 0x3C)
+                {
+                    Param(code);
+                }
+                else if (code >= 0x3C && code <= 0x3F)
+                {
+                    Transition(ParserState.DcsIgnore); // a private marker after a parameter
+                }
+                else if (code >= 0x20 && code < 0x30)
+                {
+                    Collect(code);
+                    Transition(ParserState.DcsIntermediate);
+                }
+                else if (code >= 0x40 && code < 0x7F)
+                {
+                    HookDcs(code);
+                }
+                break;
+
+            case ParserState.DcsIntermediate:
+                if (code >= 0x20 && code < 0x30)
+                    Collect(code);
+                else if (code >= 0x30 && code < 0x40)
+                    Transition(ParserState.DcsIgnore);
+                else if (code >= 0x40 && code < 0x7F)
+                    HookDcs(code);
+                break;
+
+            case ParserState.DcsPassthrough:
+                // Skipped (nobody accepted it) unless a handler did; the handler bounds what it keeps.
+                _dcsActive?.Put(code);
+                break;
+
+            // DcsIgnore and SosPmApcString: every printable is discarded; their terminators are all
+            // controls, handled above.
         }
     }
 
@@ -432,6 +535,46 @@ public class EscapeSequenceParser
                 ClearOsc();
                 break;
         }
+    }
+
+    /// <summary>
+    /// The DCS introducer is complete: offer it to <see cref="DcsHandler"/> and stream the payload
+    /// to it if it accepts. Either way the state is passthrough until a terminator.
+    /// </summary>
+    private void HookDcs(int finalChar)
+    {
+        _dcsActive = null;
+        var handler = DcsHandler;
+        if (handler is not null && !_collectOverflow)
+        {
+            try
+            {
+                if (handler.Hook(_collect.ToString(), _params, finalChar))
+                    _dcsActive = handler;
+            }
+            catch
+            {
+                _dcsActive = null; // a handler fault must not break the parse
+            }
+        }
+        Transition(ParserState.DcsPassthrough);
+    }
+
+    private void EndDcs(bool success)
+    {
+        var active = _dcsActive;
+        _dcsActive = null;
+        if (active is null) return;
+        try { active.Unhook(success); }
+        catch { /* a handler fault must not break the parse */ }
+    }
+
+    private void EndOscStream(bool success)
+    {
+        if (!_oscStreaming) return;
+        _oscStreaming = false;
+        try { InlineImageHandler?.End(success); }
+        catch { /* a handler fault must not break the parse */ }
     }
 
     private void ClearSequence()
@@ -629,6 +772,12 @@ public class EscapeSequenceParser
 
     private void OscPut(int code)
     {
+        if (_oscStreaming)
+        {
+            InlineImageHandler?.Put(code);
+            return;
+        }
+
         if (_oscOverflow)
             return;
 
@@ -652,10 +801,33 @@ public class EscapeSequenceParser
             new System.Text.Rune(code).EncodeToUtf16(pair);
             _osc.Append(pair);
         }
+
+        // An inline image (OSC 1337;File=...) is a whole base64 file: hand it to its handler from
+        // here on instead of growing the builder toward a cap it is likely to exceed.
+        if (_osc.Length == InlineImageOscPrefix.Length && InlineImageHandler is not null && OscIsInlineImage())
+        {
+            ClearOsc();
+            _oscStreaming = true;
+            try { InlineImageHandler.Start(); }
+            catch { _oscStreaming = false; _oscOverflow = true; }
+        }
+    }
+
+    private bool OscIsInlineImage()
+    {
+        for (var i = 0; i < InlineImageOscPrefix.Length; i++)
+            if (_osc[i] != InlineImageOscPrefix[i]) return false;
+        return true;
     }
 
     private void DispatchOsc()
     {
+        if (_oscStreaming)
+        {
+            EndOscStream(success: true);
+            ClearOsc();
+            return;
+        }
         if (!_oscOverflow)
             OnOsc(_osc.ToString());
         ClearOsc();
@@ -675,6 +847,8 @@ public class EscapeSequenceParser
     public void Reset()
     {
         _state = ParserState.Ground;
+        EndDcs(success: false);
+        EndOscStream(success: false);
         ClearSequence();
         ClearOsc();
         _dcs.Clear();

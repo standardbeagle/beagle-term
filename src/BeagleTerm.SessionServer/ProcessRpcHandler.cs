@@ -355,6 +355,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
+            // The window's cell size: the PTY's pixel size and the screen's image measure.
+            if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             if (extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var reportTo) && reportTo.Length > 0)
             {
                 var line = args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command;
@@ -1156,7 +1158,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         try
         {
-            managed.Resize(cols.Value, rows.Value);
+            managed.Resize(cols.Value, rows.Value, CellPixelSize.FromRequest(request));
         }
         catch (InvalidOperationException ex)
         {
@@ -1404,7 +1406,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // on this reply and drops notifications for processes it has not heard of — so a replay
         // that overtook the reply was discarded silently and a restored panel came back empty.
         // Matches session.attach and acp.attach, which have always ordered it this way.
-        if (!managed.TryClaim(client, cols, rows, takeover))
+        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request)))
         {
             if (!request.IsNotification)
             {
