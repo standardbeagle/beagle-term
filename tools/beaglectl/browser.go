@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// The browser panel verbs. One table drives both `beaglectl browser <verb>` and the MCP browser_*
-// tools, so the two cannot drift. A verb is a command to a panel inside the running BeagleTerm window,
+// The browser panel verbs. One table drives both `beaglectl browser <verb>` and the MCP `ui` tool's
+// browser domain, so the two cannot drift. A verb is a command to a panel inside the running BeagleTerm window,
 // sent over the GUI control socket (not the daemon: the panels live in the window).
 type browserVerb struct {
 	name    string
@@ -24,7 +24,7 @@ type browserVerb struct {
 
 var browserFields = map[string]map[string]any{
 	"url":        str("Address to show. Only http and https."),
-	"ref":        str("Element ref from browser_snapshot (preferred over a selector)."),
+	"ref":        str("Element ref from a snapshot (preferred over a selector)."),
 	"selector":   str("CSS selector, when there is no ref."),
 	"text":       str("Text to type, or text to wait for."),
 	"value":      str("Option value to choose."),
@@ -149,64 +149,29 @@ func browserCallControl(verb string, panelID string, args map[string]any) (json.
 	return client.Call("browser", params)
 }
 
-func browserSchema(v browserVerb) map[string]any {
-	props := map[string]any{}
+// browserArgs keeps the verb's own fields from a, checks what it requires, and returns the panel id.
+// The MCP `ui` tool validates browser verbs through it.
+func browserArgs(v *browserVerb, a map[string]any) (map[string]any, string, error) {
+	args := map[string]any{}
 	for _, f := range v.fields {
-		props[f] = browserFields[f]
-	}
-	if v.panel {
-		props["panel"] = str("Panel id from browser_list or browser_open. Omit for the newest panel.")
-	}
-	s := map[string]any{"type": "object", "properties": props}
-	if len(v.require) > 0 {
-		s["required"] = v.require
-	}
-	return s
-}
-
-func browserMCPTools() []mcpTool {
-	var tools []mcpTool
-	for _, v := range browserVerbs {
-		v := v
-		t := mcpTool{
-			Name:        "browser_" + v.name,
-			Description: v.desc,
-			InputSchema: browserSchema(v),
-			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				args := map[string]any{}
-				for _, f := range v.fields {
-					if val, ok := a[f]; ok {
-						args[f] = val
-					}
-				}
-				for _, r := range v.require {
-					if _, ok := args[r]; !ok {
-						return "", fmt.Errorf("%s is required", r)
-					}
-				}
-				if v.name == "click" || v.name == "scroll" {
-					// click needs a target; scroll may use to/x/y instead.
-					if v.name == "click" && strArg(args, "ref") == "" && strArg(args, "selector") == "" {
-						return "", fmt.Errorf("ref or selector is required")
-					}
-				}
-				r, err := browserCall(v.name, strArg(a, "panel"), args)
-				if err != nil {
-					msg, _ := describeWindowError(err)
-					return "", errors.New(msg)
-				}
-				return string(r), nil
-			},
+		if val, ok := a[f]; ok {
+			args[f] = val
 		}
-		if v.ro {
-			t.Annotations = readOnly
-		}
-		if v.name == "close" {
-			t.Annotations = destructive
-		}
-		tools = append(tools, t)
 	}
-	return tools
+	for _, r := range v.require {
+		if _, ok := args[r]; !ok {
+			return nil, "", fmt.Errorf("browser %s needs %s", v.name, r)
+		}
+	}
+	// click needs a target; scroll may use to/x/y instead.
+	if v.name == "click" && strArg(args, "ref") == "" && strArg(args, "selector") == "" {
+		return nil, "", fmt.Errorf("browser click needs ref or selector")
+	}
+	panel := strArg(a, "panel")
+	if panel == "" {
+		panel = strArg(a, "panelId")
+	}
+	return args, panel, nil
 }
 
 // cmdBrowser implements `beaglectl browser <verb> [value] [--field value …] [--panel id] [--pretty]`.

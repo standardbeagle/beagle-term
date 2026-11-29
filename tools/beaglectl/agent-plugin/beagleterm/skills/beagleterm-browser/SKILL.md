@@ -52,5 +52,11 @@ selectors.
 
 ## As MCP tools
 
-The `beagleterm` MCP server exposes the panel verbs as `browser_*` tools (`browser_open`,
-`browser_snapshot`, `browser_click`, `browser_type`, `browser_console`, `browser_network` …).
+The `beagleterm` MCP server exposes the panel verbs through its one `ui` tool, domain `browser`:
+
+    ui {domain: "browser", cmd: "help"}                      # the verbs and their args
+    ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"}}
+    ui {domain: "browser", cmd: "snapshot"}
+    ui {domain: "browser", cmd: "click", args: {ref: "e7", panel: "<id>"}}
+
+`args` are the CLI flags without `--`; `panel` picks a panel (omit for the newest).

@@ -60,41 +60,14 @@ func TestWindowVerbTable_IsConsistent(t *testing.T) {
 	}
 }
 
-// One table drives both surfaces: every verb is an MCP tool with the verb's annotations, and every
-// window domain is a command main.go dispatches.
-func TestWindowVerbs_AreMCPToolsAndCommands(t *testing.T) {
-	tools := map[string]mcpTool{}
-	for _, tl := range mcpTools() {
-		if _, dup := tools[tl.Name]; dup {
-			t.Fatalf("duplicate tool %s", tl.Name)
-		}
-		tools[tl.Name] = tl
-	}
-	for _, v := range windowVerbs {
-		tl, ok := tools[v.domain+"_"+v.name]
-		if !ok {
-			t.Errorf("no MCP tool for %s %s", v.domain, v.name)
-			continue
-		}
-		if v.ro && tl.Annotations["readOnlyHint"] != true {
-			t.Errorf("%s should be read-only", tl.Name)
-		}
-		if v.destroy && tl.Annotations["destructiveHint"] != true {
-			t.Errorf("%s should be destructive", tl.Name)
-		}
-		props := tl.InputSchema["properties"].(map[string]any)
-		for _, f := range v.fields {
-			if props[f] == nil {
-				t.Errorf("%s: schema lacks %s", tl.Name, f)
-			}
-		}
-	}
+// Every window domain is a command main.go dispatches.
+func TestWindowDomains_AreCommands(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range windowDomains {
-		if !strings.Contains(string(src), `"`+d+`"`) {
+		if !strings.Contains(string(src), `case "`+d+`"`) {
 			t.Errorf("main.go does not dispatch %q", d)
 		}
 	}
@@ -261,46 +234,6 @@ func TestWindowCall_SendsTheVerbWithTheCallerToken(t *testing.T) {
 	}
 	if a := p["args"].(map[string]any); a["path"] != "/w/a.go" || a["line"] != float64(3) {
 		t.Fatalf("args = %v", a)
-	}
-}
-
-func TestMCP_WindowToolSendsArgsAndPrintsTheDaemonsRefusal(t *testing.T) {
-	var mu sync.Mutex
-	var params []map[string]any
-	sock := serveMany(t, func(req map[string]any) []string {
-		p := req["params"].(map[string]any)
-		mu.Lock()
-		params = append(params, p)
-		mu.Unlock()
-		b, _ := json.Marshal(req["id"])
-		if p["cmd"] == "close" {
-			return []string{`{"jsonrpc":"2.0","id":` + string(b) + `,"error":{"code":-32000,"message":"The editor has unsaved changes","data":{"reason":"dirty"}}}`}
-		}
-		return reply(req, `{"editors":[]}`)
-	})
-	r := runMCP(t, sock,
-		call(1, "editor_list", `{"desktop":"work"}`),
-		call(2, "editor_close", `{"id":"ed-1"}`),
-		call(3, "editor_open", `{}`))
-	if text, isErr := toolText(t, r["1"]); isErr || text != `{"editors":[]}` {
-		t.Fatalf("editor_list: %q err=%v", text, isErr)
-	}
-	text, isErr := toolText(t, r["2"])
-	if !isErr || text != "The editor has unsaved changes (dirty)" {
-		t.Fatalf("editor_close: want the daemon's message and reason, got %q", text)
-	}
-	if text, isErr := toolText(t, r["3"]); !isErr || !strings.Contains(text, "path") {
-		t.Fatalf("editor_open without a path must be refused before calling, got %q", text)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(params) != 2 {
-		t.Fatalf("daemon calls = %d (the refused open must not reach it)", len(params))
-	}
-	for _, p := range params {
-		if p["domain"] != "editor" {
-			t.Fatalf("params = %v", p)
-		}
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 
 // The window verbs: what the BeagleTerm window shows over and beside a desktop — editors, viewers,
 // widget panels, agent chats, the dock — driven from any host's terminal. One table drives both
-// `beaglectl <domain> <verb>` and the MCP `<domain>_<verb>` tools, so the two cannot drift.
+// `beaglectl <domain> <verb>` and the MCP `ui` tool (ui.go), so the two cannot drift.
 //
 // Every verb is one daemon RPC, `window.call {domain, cmd, args}`: THIS host's daemon hands it to the
 // window holding the caller's terminal (or the newest window) and relays the window's answer. That is
@@ -389,52 +389,4 @@ func cmdWindow(domain string, args []string) {
 		os.Exit(code)
 	}
 	outputJSON(json.RawMessage(reply), pretty)
-}
-
-func windowSchema(v windowVerb) map[string]any {
-	props := map[string]map[string]any{}
-	for _, f := range v.fields {
-		props[f] = windowFields[f]
-	}
-	props["timeoutMs"] = num("How long to wait for the window to answer, in milliseconds (1000-120000; default 30000).")
-	return schema(props, v.require...)
-}
-
-func windowMCPTools() []mcpTool {
-	var tools []mcpTool
-	for _, v := range windowVerbs {
-		v := v
-		desc := v.desc + " Needs the BeagleTerm window open; works from any host's terminal."
-		t := mcpTool{
-			Name:        v.domain + "_" + v.name,
-			Description: desc,
-			InputSchema: windowSchema(v),
-			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				cwd := ""
-				if strArg(a, "host") == "" && os.Getenv("BEAGLE_HOST") == "" {
-					cwd, _ = os.Getwd()
-				}
-				args, err := windowArgs(&v, a, cwd)
-				if err != nil {
-					return "", err
-				}
-				return s.withClient(a, func(c *Client) (string, error) {
-					r, err := windowCall(c, v.domain, v.name, args, numArg(a, "timeoutMs", 0))
-					if err != nil {
-						msg, _ := describeWindowError(err)
-						return "", errors.New(msg)
-					}
-					return string(r), nil
-				})
-			},
-		}
-		if v.ro {
-			t.Annotations = readOnly
-		}
-		if v.destroy {
-			t.Annotations = destructive
-		}
-		tools = append(tools, t)
-	}
-	return tools
 }

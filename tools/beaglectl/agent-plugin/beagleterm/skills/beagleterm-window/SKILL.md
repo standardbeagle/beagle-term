@@ -1,6 +1,6 @@
 ---
 name: beagleterm-window
-description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, and the dock drawer - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock or the editor_*, viewer_*, panel_*, chat_*, overlay_* and dock_* MCP tools. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, or want to tidy what is open over a desktop.
+description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, and the dock drawer - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, or want to tidy what is open over a desktop.
 ---
 
 # Editors, viewers, panels, chats and the dock
@@ -68,9 +68,15 @@ waits longer, up to 120), `not-found`, `ambiguous` (use an id from `list`), `dir
 
 ## As MCP tools
 
-The `beagleterm` MCP server has one tool per verb: `editor_open`, `editor_list`, `editor_read`,
-`editor_write`, `editor_save`, `editor_close`, `viewer_open`, `viewer_list`, `viewer_close`,
-`panel_kinds`, `panel_open`, `panel_list`, `panel_read`, `panel_refresh`, `panel_close`,
-`chat_open`, `chat_list`, `chat_close`, `overlay_list`, `overlay_focus`, `dock_list`, `dock_show`
-and `dock_hide`. Their arguments are the flags above (`path`, `id`, `line`, `desktop`, `text` …);
-relative paths are taken against the MCP server's working directory.
+The `beagleterm` MCP server has ONE tool for all of this and for browser panels, `ui`:
+
+    ui {domain: "help"}                                    # every domain's cmds and args
+    ui {domain: "editor", cmd: "open", args: {path: "src/main.go", line: 40}}
+    ui {domain: "editor", cmd: "write", args: {id: "<id>", text: "..."}}
+    ui {domain: "panel", cmd: "read", args: {id: "<id>"}}
+    ui {domain: "dock", cmd: "hide"}
+
+`domain` is editor, viewer, panel, chat, overlay, dock or browser; `cmd` is a verb above; `args`
+are the flags above without `--`. Ask `help` instead of guessing: an unknown cmd is refused with
+that domain's verb list. Optional `timeoutMs` and `host` sit beside `args`. Relative paths are taken
+against the MCP server's working directory.
