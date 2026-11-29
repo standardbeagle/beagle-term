@@ -316,6 +316,37 @@ public class FileSystemServiceTests : IDisposable
         Assert.Contains("line4", results[0].ContextAfter);
     }
 
+    /// <summary>Overlapping context and a match on the last line: what the whole-file read reported.</summary>
+    [Fact]
+    public void ContentSearch_Streamed_KeepsContextAroundAdjacentAndTrailingMatches()
+    {
+        var path = CreateFile("ctx.txt", "a\nhit1\nhit2\nb\nc\nd\nhit3");
+
+        var m = FileSystemService.SearchFileContent(path, "hit", CancellationToken.None);
+
+        Assert.Equal([2, 3, 7], m.Select(x => x.LineNumber));
+        Assert.Equal(["a"], m[0].Before);
+        Assert.Equal(["hit2", "b"], m[0].After);
+        Assert.Equal(["a", "hit1"], m[1].Before);
+        Assert.Equal(["b", "c"], m[1].After);
+        Assert.Equal(["c", "d"], m[2].Before);
+        Assert.Empty(m[2].After);
+    }
+
+    /// <summary>
+    /// A file past the cap is not read at all. Sparse, so the test costs no disk; read whole, its
+    /// zeros were one line of hundreds of megabytes of chars.
+    /// </summary>
+    [Fact]
+    public void ContentSearch_SkipsAFileOverTheCap()
+    {
+        var path = CreateFile("huge.bin", "needle\n");
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write))
+            fs.SetLength(FileSystemService.MaxContentSearchFileBytes + 1);
+
+        Assert.Empty(FileSystemService.SearchFileContent(path, "needle", CancellationToken.None));
+    }
+
     [Fact]
     public async Task FindFiles_BySizeRange()
     {

@@ -1,3 +1,5 @@
+using BeagleTerm.Pty.Transport;
+
 namespace BeagleTerm.Store;
 
 /// <summary>
@@ -164,19 +166,35 @@ public sealed class ConnectionProfileService
     /// </summary>
     public int SyncSshConfigProfiles(string? sshConfigPath = null)
     {
-        sshConfigPath ??= DefaultSshConfigPath();
+        // The transport's own default (BEAGLETERM_SSH_CONFIG honoured): an import that read a
+        // different file pulled the developer's real hosts into the E2E instance's database.
+        sshConfigPath ??= TransportConfig.DefaultSshConfigPath();
         if (!File.Exists(sshConfigPath))
             return 0;
 
-        var lines = File.ReadAllLines(sshConfigPath);
-        var configHosts = ParseSshConfigHosts(lines);
+        // The transport's own reader (includes expanded, each alias once), so an imported
+        // profile names exactly what a connect to that alias resolves.
+        var configHosts = TransportConfig.ListSshHosts(sshConfigPath);
         var existingProfiles = _store.GetAllConnectionProfiles();
 
-        var sshConfigProfiles = existingProfiles
-            .Where(p => p.SshConfigHost is not null)
-            .ToDictionary(p => p.SshConfigHost!, StringComparer.OrdinalIgnoreCase);
-
         int changes = 0;
+
+        // One profile per alias. An earlier import listed an alias once per Host line naming it
+        // and so stored duplicates, which made ToDictionary throw here on every sync after: the
+        // import was dead for good. Keep the first and retire the rest.
+        var sshConfigProfiles = new Dictionary<string, ConnectionProfile>(StringComparer.OrdinalIgnoreCase);
+        foreach (var profile in existingProfiles.Where(p => p.SshConfigHost is not null))
+        {
+            if (sshConfigProfiles.TryAdd(profile.SshConfigHost!, profile))
+                continue;
+            _store.DeleteConnectionProfile(profile.Id);
+            changes++;
+            ProfileChanged?.Invoke(this, new ProfileChangedEventArgs
+            {
+                ProfileId = profile.Id,
+                Kind = ProfileChangeKind.Deleted,
+            });
+        }
         var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (alias, hostConfig) in configHosts)
@@ -353,285 +371,5 @@ public sealed class ConnectionProfileService
             || a.Username != b.Username
             || a.AuthMethod != b.AuthMethod
             || a.IdentityFiles != b.IdentityFiles;
-    }
-
-    /// <summary>
-    /// Parses SSH config content into (alias, config) pairs.
-    /// Skips wildcard and negated patterns.
-    /// </summary>
-    internal static List<(string Alias, SshHostConfig Config)> ParseSshConfigHosts(
-        string[] lines)
-    {
-        var results = new List<(string, SshHostConfig)>();
-        var blocks = ParseBlocks(lines);
-
-        foreach (var block in blocks)
-        {
-            foreach (var pattern in block.Patterns)
-            {
-                if (pattern.Contains('*') || pattern.Contains('?') || pattern.StartsWith('!'))
-                    continue;
-
-                var config = ApplyMatchingBlocks(pattern, blocks);
-                if (config is not null)
-                    results.Add((pattern, config));
-            }
-        }
-
-        return results;
-    }
-
-    private static SshConfigBlock[] ParseBlocks(string[] lines)
-    {
-        var blocks = new List<SshConfigBlock>();
-        var currentPatterns = new[] { "*" };
-        var currentDirectives = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var rawLine in lines)
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line[0] == '#')
-                continue;
-
-            var (key, value) = ParseDirective(line);
-            if (key is null)
-                continue;
-
-            if (key.Equals("Match", StringComparison.OrdinalIgnoreCase))
-            {
-                if (currentDirectives.Count > 0)
-                    blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
-                currentPatterns = [];
-                currentDirectives = new(StringComparer.OrdinalIgnoreCase);
-                continue;
-            }
-
-            if (key.Equals("Host", StringComparison.OrdinalIgnoreCase))
-            {
-                if (currentDirectives.Count > 0)
-                    blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
-
-                currentPatterns = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                currentDirectives = new(StringComparer.OrdinalIgnoreCase);
-                continue;
-            }
-
-            if (!currentDirectives.TryGetValue(key, out var existing))
-            {
-                existing = [];
-                currentDirectives[key] = existing;
-            }
-            existing.Add(value);
-        }
-
-        if (currentDirectives.Count > 0)
-            blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
-
-        return blocks.ToArray();
-    }
-
-    private static SshHostConfig? ApplyMatchingBlocks(string alias, SshConfigBlock[] blocks)
-    {
-        string? hostName = null;
-        string? user = null;
-        int? port = null;
-        List<string>? identityFiles = null;
-        bool anyMatch = false;
-
-        foreach (var block in blocks)
-        {
-            if (!BlockMatchesAlias(block.Patterns, alias))
-                continue;
-
-            anyMatch = true;
-
-            if (hostName is null && block.TryGetFirst("HostName", out var hn))
-                hostName = hn;
-
-            if (user is null && block.TryGetFirst("User", out var u))
-                user = u;
-
-            if (port is null && block.TryGetFirst("Port", out var portStr)
-                && int.TryParse(portStr, out var p))
-                port = p;
-
-            if (block.TryGetAll("IdentityFile", out var files))
-            {
-                identityFiles ??= [];
-                foreach (var f in files)
-                    identityFiles.Add(ExpandTilde(f));
-            }
-        }
-
-        if (!anyMatch)
-            return null;
-
-        return new SshHostConfig
-        {
-            HostName = hostName,
-            User = user,
-            Port = port,
-            IdentityFiles = identityFiles?.Count > 0 ? identityFiles : null,
-        };
-    }
-
-    private static bool BlockMatchesAlias(string[] patterns, string alias)
-    {
-        if (patterns.Length == 0)
-            return false;
-
-        bool hasPositiveMatch = false;
-        foreach (var pattern in patterns)
-        {
-            if (pattern.StartsWith('!'))
-            {
-                if (MatchPattern(pattern[1..], alias))
-                    return false;
-            }
-            else
-            {
-                if (MatchPattern(pattern, alias))
-                    hasPositiveMatch = true;
-            }
-        }
-        return hasPositiveMatch;
-    }
-
-    private static bool MatchPattern(string pattern, string hostname)
-    {
-        int pi = 0, ti = 0;
-        int starPi = -1, starTi = -1;
-        var text = hostname.AsSpan();
-        var pat = pattern.AsSpan();
-
-        while (ti < text.Length)
-        {
-            if (pi < pat.Length && pat[pi] == '*')
-            {
-                starPi = pi;
-                starTi = ti;
-                pi++;
-            }
-            else if (pi < pat.Length && (pat[pi] == '?' || pat[pi] == text[ti]))
-            {
-                pi++;
-                ti++;
-            }
-            else if (starPi >= 0)
-            {
-                pi = starPi + 1;
-                starTi++;
-                ti = starTi;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        while (pi < pat.Length && pat[pi] == '*')
-            pi++;
-
-        return pi == pat.Length;
-    }
-
-    private static string ExpandTilde(string path)
-    {
-        if (path.StartsWith("~/") || path == "~")
-        {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return path.Length == 1 ? home : Path.Combine(home, path[2..]);
-        }
-        return path;
-    }
-
-    private static (string? Key, string Value) ParseDirective(string line)
-    {
-        int sepIndex = -1;
-        for (int i = 0; i < line.Length; i++)
-        {
-            if (line[i] == '=' || line[i] == ' ' || line[i] == '\t')
-            {
-                sepIndex = i;
-                break;
-            }
-        }
-
-        if (sepIndex < 1)
-            return (null, "");
-
-        var key = line[..sepIndex];
-        var rest = line[(sepIndex + 1)..].TrimStart();
-
-        if (line[sepIndex] != '=' && rest.StartsWith('='))
-            rest = rest[1..].TrimStart();
-
-        return (key, rest);
-    }
-
-    /// <summary>
-    /// The SSH config the import reads. Honours <c>BEAGLETERM_SSH_CONFIG</c> exactly as the
-    /// transport does (<c>TransportConfig.DefaultSshConfigPath</c>): the E2E backend points that
-    /// at <c>tests/playwright/.ssh-test-state/</c>, and an import that ignored it pulled the
-    /// developer's real <c>~/.ssh/config</c> hosts into the E2E instance's database as read-only
-    /// profiles — undeletable through the app, and enough to turn every "+" click into a picker.
-    /// </summary>
-    private static string DefaultSshConfigPath()
-    {
-        var testConfig = Environment.GetEnvironmentVariable("BEAGLETERM_SSH_CONFIG");
-        if (!string.IsNullOrWhiteSpace(testConfig))
-            return Path.GetFullPath(testConfig);
-
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(home, ".ssh", "config");
-    }
-}
-
-/// <summary>
-/// Resolved SSH config for a host alias (used by ConnectionProfileService).
-/// Mirrors the record in TransportConfig.cs for service-layer independence.
-/// </summary>
-internal sealed record SshHostConfig
-{
-    public string? HostName { get; init; }
-    public string? User { get; init; }
-    public int? Port { get; init; }
-    public IReadOnlyList<string>? IdentityFiles { get; init; }
-}
-
-/// <summary>
-/// A parsed block from an SSH config file: Host patterns + directives.
-/// </summary>
-internal sealed class SshConfigBlock
-{
-    public string[] Patterns { get; }
-    private readonly Dictionary<string, List<string>> _directives;
-
-    public SshConfigBlock(string[] patterns, Dictionary<string, List<string>> directives)
-    {
-        Patterns = patterns;
-        _directives = new Dictionary<string, List<string>>(directives, StringComparer.OrdinalIgnoreCase);
-    }
-
-    public bool TryGetFirst(string key, out string value)
-    {
-        if (_directives.TryGetValue(key, out var list) && list.Count > 0)
-        {
-            value = list[0];
-            return true;
-        }
-        value = "";
-        return false;
-    }
-
-    public bool TryGetAll(string key, out List<string> values)
-    {
-        if (_directives.TryGetValue(key, out var list) && list.Count > 0)
-        {
-            values = list;
-            return true;
-        }
-        values = [];
-        return false;
     }
 }

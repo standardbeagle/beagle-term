@@ -134,7 +134,7 @@ internal sealed class CommandTerminal : IPtyConnection
     private static void Signal(int pid, int sig)
     {
         // The program leads its own session and process group (setsid): the group takes the signal, children included.
-        if (kill(-pid, sig) != 0) kill(pid, sig);
+        BeagleTerm.Utilities.UnixSignal.SendToGroupOrProcess(pid, sig);
     }
 
     public Stream ReaderStream => _reader;
@@ -178,7 +178,7 @@ internal sealed class CommandTerminal : IPtyConnection
     private struct WinSize { public ushort Rows, Cols, XPixel, YPixel; }
 
     private const int O_RDWR = 2, O_NOCTTY = 0x100, O_CLOEXEC = 0x80000, F_DUPFD_CLOEXEC = 1030;
-    private const int SIGKILL = 9, SIGTERM = 15;
+    private const int SIGKILL = BeagleTerm.Utilities.UnixSignal.SIGKILL, SIGTERM = BeagleTerm.Utilities.UnixSignal.SIGTERM;
     private const ulong TIOCSWINSZ = 0x5414;
 
     [DllImport("libc", SetLastError = true)] private static extern int posix_openpt(int flags);
@@ -188,6 +188,5 @@ internal sealed class CommandTerminal : IPtyConnection
     [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPStr)] string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int fcntl(int fd, int cmd, int arg);
-    [DllImport("libc", SetLastError = true)] private static extern int kill(int pid, int sig);
     [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, ulong request, ref WinSize size);
 }

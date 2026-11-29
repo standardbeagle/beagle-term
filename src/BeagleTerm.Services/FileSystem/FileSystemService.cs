@@ -424,32 +424,60 @@ public sealed class FileSystemService
         return descending ? ordered.Reverse() : ordered;
     }
 
-    private static List<ContentMatch> SearchFileContent(string filePath, string searchText, CancellationToken ct)
+    /// <summary>
+    /// Files larger than this are not searched for content. A content search walks a whole tree,
+    /// and it read each file whole (<c>File.ReadAllLines</c>) — one multi-gigabyte log or disk
+    /// image under the search root was the whole file in memory, twice (bytes, then strings).
+    /// </summary>
+    internal const long MaxContentSearchFileBytes = 16L * 1024 * 1024;
+
+    internal static List<ContentMatch> SearchFileContent(string filePath, string searchText, CancellationToken ct)
     {
         var matches = new List<ContentMatch>();
 
         try
         {
-            var lines = File.ReadAllLines(filePath);
+            if (new FileInfo(filePath).Length > MaxContentSearchFileBytes)
+                return matches;
 
-            for (var i = 0; i < lines.Length; i++)
+            // Streamed: a rolling window holds the lines before a match, and a match stays open
+            // until the lines after it have been read.
+            var before = new Queue<string>(ContentContextLines);
+            var open = new List<(ContentMatch Match, List<string> After)>();
+            var lineNumber = 0;
+            foreach (var line in File.ReadLines(filePath))
             {
                 ct.ThrowIfCancellationRequested();
+                lineNumber++;
 
-                if (!lines[i].Contains(searchText, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var beforeStart = Math.Max(0, i - ContentContextLines);
-                var afterEnd = Math.Min(lines.Length - 1, i + ContentContextLines);
-
-                matches.Add(new ContentMatch
+                for (var k = open.Count - 1; k >= 0; k--)
                 {
-                    Line = lines[i],
-                    LineNumber = i + 1,
-                    Before = lines[beforeStart..i],
-                    After = lines[(i + 1)..(afterEnd + 1)],
-                });
+                    open[k].After.Add(line);
+                    if (open[k].After.Count == ContentContextLines)
+                    {
+                        matches.Add(open[k].Match with { After = [.. open[k].After] });
+                        open.RemoveAt(k);
+                    }
+                }
+
+                if (matches.Count + open.Count < MaxSearchResults
+                    && line.Contains(searchText, StringComparison.OrdinalIgnoreCase))
+                {
+                    var match = new ContentMatch { Line = line, LineNumber = lineNumber, Before = [.. before], After = [] };
+                    if (ContentContextLines == 0) matches.Add(match);
+                    else open.Add((match, new List<string>(ContentContextLines)));
+                }
+
+                if (ContentContextLines > 0)
+                {
+                    if (before.Count == ContentContextLines) before.Dequeue();
+                    before.Enqueue(line);
+                }
             }
+
+            foreach (var (match, after) in open)
+                matches.Add(match with { After = [.. after] });
+            matches.Sort((a, b) => a.LineNumber.CompareTo(b.LineNumber));
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
@@ -584,7 +612,7 @@ public sealed class FileSystemService
     /// <summary>
     /// Internal record for content search matches
     /// </summary>
-    private readonly record struct ContentMatch
+    internal readonly record struct ContentMatch
     {
         public required string Line { get; init; }
         public required int LineNumber { get; init; }

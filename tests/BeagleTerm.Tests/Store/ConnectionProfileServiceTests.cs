@@ -492,6 +492,55 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Equal("devbox", all[0].Name);
     }
 
+    /// <summary>
+    /// An alias named by two Host lines (a common split: one block for the address, another for
+    /// options) was imported once per line. The duplicate profiles then made every later sync
+    /// throw on its by-alias dictionary, so the import never ran again.
+    /// </summary>
+    [Fact]
+    public void SyncSshConfigProfiles_AnAliasOnTwoHostLines_IsOneProfile_AndSyncsAgain()
+    {
+        var configPath = WriteSshConfig("""
+            Host devbox
+                HostName dev.example.com
+
+            Host devbox staging
+                User alice
+            """);
+
+        _service.SyncSshConfigProfiles(configPath);
+        var again = Record.Exception(() => _service.SyncSshConfigProfiles(configPath));
+
+        Assert.Null(again);
+        var devbox = Assert.Single(_service.GetAll(), p => p.SshConfigHost == "devbox");
+        Assert.Equal("dev.example.com", devbox.Hostname);
+        Assert.Equal("alice", devbox.Username);
+    }
+
+    /// <summary>A database that already holds such duplicates (from an earlier build) heals instead of throwing.</summary>
+    [Fact]
+    public void SyncSshConfigProfiles_DuplicateProfilesAlreadyStored_AreReducedToOne()
+    {
+        var configPath = WriteSshConfig("""
+            Host devbox
+                HostName dev.example.com
+            """);
+        var now = DateTime.UtcNow;
+        for (var i = 0; i < 2; i++)
+        {
+            _store.UpsertConnectionProfile(new ConnectionProfile
+            {
+                Id = Guid.NewGuid().ToString("N"), Name = "devbox", TransportKind = "ssh",
+                Hostname = "dev.example.com", Port = 22, AuthMethod = "agent",
+                SshConfigHost = "devbox", CreatedAt = now, UpdatedAt = now,
+            });
+        }
+
+        _service.SyncSshConfigProfiles(configPath);
+
+        Assert.Single(_service.GetAll(), p => p.SshConfigHost == "devbox");
+    }
+
     [Fact]
     public void SyncSshConfigProfiles_NoChangesReturnsZero()
     {

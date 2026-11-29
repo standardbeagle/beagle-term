@@ -1133,8 +1133,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     // handlers — the new bridge dies while BridgeReconnected subscribers are re-attaching — used
     // to find that finishing task, conclude a loop was already running, and start none: a lost
     // wakeup, and that key never reconnected again. StartReconnect treats a finishing loop as
-    // absent.
-    private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
+    // absent. The value is the finishing loop's own CTS, so a loop removes ITS mark only: by key,
+    // a loop's exit removed the mark of the successor that replaced it, and a drop during the
+    // successor's success handlers found it "live" and deferred to it — the same lost wakeup.
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _finishingReconnects = new();
+
+    /// <summary>Removes this loop's finishing mark, never a successor's. True when it was still there.</summary>
+    private bool TakeFinishingMark(string key, CancellationTokenSource loop)
+        => ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_finishingReconnects)
+            .Remove(new KeyValuePair<string, CancellationTokenSource>(key, loop));
 
     /// <summary>
     /// The outcome of each live reconnect loop's NEXT attempt, per key: null when it published a
@@ -1341,7 +1348,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
                 // From here this loop only raises events. A drop inside those handlers must be
                 // able to start a NEW loop rather than finding this one and deferring to it.
-                _finishingReconnects[key] = 0;
+                _finishingReconnects[key] = cts;
 
                 // A drop between the publish and the line above found this loop live and deferred
                 // to it — so it must not now report Connected and exit. Who carries on is settled
@@ -1349,7 +1356,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // again; gone means a drop after it was set started a successor, which owns the key.
                 if (!IsUsable(reconnected))
                 {
-                    if (_finishingReconnects.TryRemove(key, out _)) continue;
+                    if (TakeFinishingMark(key, cts)) continue;
                     return;
                 }
 
@@ -1363,7 +1370,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 if (ct.IsCancellationRequested
                     && (IsDisposed || IsReconnectSuperseded(key, cts) || IsReconnectAbandoned(key, cts)))
                 {
-                    _finishingReconnects.TryRemove(key, out _);
+                    TakeFinishingMark(key, cts);
                     break;
                 }
 
@@ -1422,7 +1429,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         }
         finally
         {
-            _finishingReconnects.TryRemove(key, out _);
+            TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
             // successor loop may already have registered its own.
             if (next is not null)
@@ -1458,8 +1465,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         }
         Connections.Clear();
 
-        foreach (var (_, semaphore) in _connectLocks)
-            semaphore.Dispose();
+        // The connect locks are dropped, not disposed: a cancelled attempt can still hold one, and
+        // its finally's Release on a disposed semaphore threw ObjectDisposedException out of the
+        // very cleanup that ends it. A SemaphoreSlim whose wait handle was never asked for holds
+        // nothing to release.
         _connectLocks.Clear();
 
         _disposeCts.Dispose();

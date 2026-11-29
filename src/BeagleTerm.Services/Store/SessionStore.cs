@@ -637,27 +637,54 @@ public sealed partial class SessionStore : IDisposable
 
     // -- Connection History ---------------------------------------------------
 
+    /// <summary>
+    /// How many connection-history rows are kept. The history is incidental data (a "recent
+    /// connections" list), so it is bounded: <see cref="AddHistoryEntry"/> — the one production
+    /// writer — appended a row per connect forever, and the table grew for the life of the install.
+    /// </summary>
+    internal const int MaxConnectionHistoryEntries = 200;
+
     public void AddHistoryEntry(ConnectionHistoryEntry entry)
+        => InWriteTransaction(transaction =>
+        {
+            InsertHistoryRow(entry, transaction);
+            EvictHistoryBeyond(MaxConnectionHistoryEntries, transaction);
+            return 0;
+        });
+
+    private void InsertHistoryRow(ConnectionHistoryEntry entry, SqliteTransaction transaction)
     {
-        const string sql = """
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
             INSERT INTO connection_history
                 (connection_profile_id, source_kind, source_uri, cwd, command, used_at)
             VALUES
                 (@connectionProfileId, @sourceKind, @sourceUri, @cwd, @command, @usedAt)
             """;
+        cmd.Parameters.AddWithValue("@connectionProfileId", (object?)entry.ConnectionProfileId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
+        cmd.Parameters.AddWithValue("@sourceUri", (object?)entry.SourceUri ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@cwd", (object?)entry.Cwd ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@usedAt", entry.UsedAt.ToString("o"));
+        cmd.ExecuteNonQuery();
+    }
 
-        lock (_connectionLock)
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = sql;
-            cmd.Parameters.AddWithValue("@connectionProfileId", (object?)entry.ConnectionProfileId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
-            cmd.Parameters.AddWithValue("@sourceUri", (object?)entry.SourceUri ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@cwd", (object?)entry.Cwd ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@usedAt", entry.UsedAt.ToString("o"));
-            cmd.ExecuteNonQuery();
-        }
+    /// <summary>LRU eviction: keeps the <paramref name="maxEntries"/> most recent rows.</summary>
+    private void EvictHistoryBeyond(int maxEntries, SqliteTransaction transaction)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            DELETE FROM connection_history
+            WHERE id NOT IN (
+                SELECT id FROM connection_history
+                ORDER BY used_at DESC, id DESC LIMIT @maxEntries
+            )
+            """;
+        cmd.Parameters.AddWithValue("@maxEntries", maxEntries);
+        cmd.ExecuteNonQuery();
     }
 
     public List<ConnectionHistoryEntry> GetRecentHistory(int limit = 50)
@@ -812,39 +839,8 @@ public sealed partial class SessionStore : IDisposable
                     delCmd.ExecuteNonQuery();
                 }
 
-                // Insert new entry
-                using (var insCmd = _connection.CreateCommand())
-                {
-                    insCmd.Transaction = transaction;
-                    insCmd.CommandText = """
-                        INSERT INTO connection_history
-                            (connection_profile_id, source_kind, source_uri, cwd, command, used_at)
-                        VALUES
-                            (@connectionProfileId, @sourceKind, @sourceUri, @cwd, @command, @usedAt)
-                        """;
-                    insCmd.Parameters.AddWithValue("@connectionProfileId", (object?)entry.ConnectionProfileId ?? DBNull.Value);
-                    insCmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
-                    insCmd.Parameters.AddWithValue("@sourceUri", (object?)entry.SourceUri ?? DBNull.Value);
-                    insCmd.Parameters.AddWithValue("@cwd", (object?)entry.Cwd ?? DBNull.Value);
-                    insCmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
-                    insCmd.Parameters.AddWithValue("@usedAt", entry.UsedAt.ToString("o"));
-                    insCmd.ExecuteNonQuery();
-                }
-
-                // LRU eviction: keep only the most recent entries
-                using (var evictCmd = _connection.CreateCommand())
-                {
-                    evictCmd.Transaction = transaction;
-                    evictCmd.CommandText = """
-                        DELETE FROM connection_history
-                        WHERE id NOT IN (
-                            SELECT id FROM connection_history
-                            ORDER BY used_at DESC LIMIT @maxEntries
-                        )
-                        """;
-                    evictCmd.Parameters.AddWithValue("@maxEntries", maxEntries);
-                    evictCmd.ExecuteNonQuery();
-                }
+                InsertHistoryRow(entry, transaction);
+                EvictHistoryBeyond(maxEntries, transaction);
 
                 transaction.Commit();
             }

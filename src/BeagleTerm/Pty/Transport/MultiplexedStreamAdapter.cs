@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using Docker.DotNet;
 
 namespace BeagleTerm.Pty.Transport;
@@ -130,9 +131,14 @@ public sealed class MultiplexedStreamAdapter : Stream
                                    || (ex is OperationCanceledException
                                        && !ct.IsCancellationRequested && !_closed.IsCancellationRequested))
         {
-            // Observe the abandoned call so a late fault is not an unobserved task exception.
-            _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             throw new IOException($"Docker stream {what} made no progress for {timeoutMs}ms");
+        }
+        finally
+        {
+            // Observe an abandoned call on EVERY way out — a timeout, the caller's cancel, this
+            // adapter closing. Only the timeout used to, so a call abandoned by a cancel or close
+            // that faulted later surfaced as an unobserved task exception.
+            if (!task.IsCompletedSuccessfully) task.ObserveFault();
         }
     }
 

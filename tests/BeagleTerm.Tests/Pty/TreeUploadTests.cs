@@ -562,6 +562,62 @@ public sealed class TreeUploadTests : IDisposable
         Assert.Equal(["proj"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// A folder whose path ends in a separator lands as the folder, under rsync as under cp. rsync
+    /// read the trailing slash as "copy the contents", scattering the folder's files into the
+    /// destination. Run for real with a stand-in <c>wslpath</c> that echoes its argument.
+    /// </summary>
+    [SkippableFact]
+    public async Task WslScript_AFolderWithATrailingSlash_LandsAsTheFolder()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "needs a POSIX sh");
+        Skip.IfNot(File.Exists("/usr/bin/rsync") || File.Exists("/bin/rsync"), "the rsync arm needs rsync");
+
+        var bin = Path.Combine(_root, "bin");
+        Directory.CreateDirectory(bin);
+        var shim = Path.Combine(bin, "wslpath");
+        await File.WriteAllTextAsync(shim, "#!/bin/sh\nprintf '%s\\n' \"$2\"\n");
+        File.SetUnixFileMode(shim, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var source = Path.Combine(_root, "proj");
+        Directory.CreateDirectory(source);
+        await File.WriteAllTextAsync(Path.Combine(source, "a.txt"), "a");
+        var dest = Path.Combine(_root, "dest");
+
+        var script = "PATH=" + PosixShell.Quote(bin) + ":$PATH; "
+            + WslTreeUploadScript.Build([source + "/"], dest);
+        Assert.Equal(0, await RunShAsync(script, ReadOnlyMemory<byte>.Empty));
+
+        Assert.Equal(["proj"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
+        Assert.Equal("a", await File.ReadAllTextAsync(Path.Combine(dest, "proj", "a.txt")));
+    }
+
+    /// <summary>
+    /// A drop whose second item has vanished: the streamer fails, and what it had written must
+    /// not unpack as a whole archive. Disposing the tar and gzip writers on the way out appended
+    /// the end-of-archive blocks and the gzip trailer, so the host's tar exited 0 on the first item
+    /// alone and the placement committed a partial drop as if it were the whole of it.
+    /// </summary>
+    [SkippableFact]
+    public async Task Streamer_FailingMidTree_NeverEmitsAnArchiveTheHostWouldCommit()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "needs a POSIX sh and tar");
+
+        var source = Path.Combine(_root, "src");
+        var dest = Path.Combine(_root, "dest");
+        Directory.CreateDirectory(Path.Combine(source, "first"));
+        Directory.CreateDirectory(dest);
+        var noise = new byte[1024 * 1024];
+        new Random(7).NextBytes(noise); // incompressible, so gzip has emitted bytes before the failure
+        await File.WriteAllBytesAsync(Path.Combine(source, "first", "data.bin"), noise);
+
+        using var archive = new MemoryStream();
+        await Assert.ThrowsAsync<FileNotFoundException>(() => TarTreeStreamer.WriteAsync(
+            [Path.Combine(source, "first"), Path.Combine(source, "gone")], archive, null, default));
+
+        Assert.NotEqual(0, await RunShAsync(SshTreeUploadCommand.BuildScript(dest), archive.ToArray()));
+        Assert.Empty(Directory.GetFileSystemEntries(dest));
+    }
+
     [Fact]
     public void Commit_ReplacesALinkOfTheSameName_NeverMovesIntoItsTarget()
     {

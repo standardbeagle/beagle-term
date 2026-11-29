@@ -371,4 +371,27 @@ public class ProcessServiceTests
         Assert.Null(entry.Children);
         Assert.Equal(0, entry.TreeDepth);
     }
+
+    /// <summary>
+    /// A graceful stop on Unix delivers SIGTERM. It called CloseMainWindow — nothing, without a
+    /// window — waited out its timeout and SIGKILLed, so no program ever got to shut down.
+    /// The process here exits 7 from its TERM trap; a SIGKILL ends it with 137.
+    /// </summary>
+    [SkippableFact]
+    public async Task StopProcess_Graceful_OnUnix_SendsSigterm()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "SIGTERM is Unix");
+        var psi = new ProcessStartInfo("sh") { UseShellExecute = false, RedirectStandardOutput = true };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("trap 'exit 7' TERM; echo ready; while :; do sleep 0.1; done");
+        using var proc = Process.Start(psi)!;
+        Assert.Equal("ready", await proc.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var stopped = await _sut.StopProcessAsync(proc.Id, graceful: true, timeoutSeconds: 10)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(stopped);
+        await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(7, proc.ExitCode);
+    }
 }

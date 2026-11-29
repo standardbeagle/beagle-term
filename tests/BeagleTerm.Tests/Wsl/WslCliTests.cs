@@ -99,4 +99,50 @@ public class WslCliTests
         Assert.Empty(WslCli.ParseDistroList(ReadOnlySpan<byte>.Empty));
         Assert.Equal(string.Empty, WslCli.DecodeOutput(ReadOnlySpan<byte>.Empty));
     }
+
+    /// <summary>
+    /// The runner reads stderr as well as stdout. <see cref="WslCli.RunAsync"/> read stdout only,
+    /// so a command that wrote more than a pipe's worth to stderr blocked on the write, never
+    /// closed stdout, and came back as a timeout.
+    /// </summary>
+    [SkippableFact]
+    public async Task Runner_DrainsStderr_SoAChattyCommandStillFinishes()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "needs a POSIX sh");
+
+        var stdout = await WslCli.RunStdoutOrNullAsync("sh",
+            ["-c", "head -c 300000 /dev/zero | tr '\\0' e >&2; echo out"], 30_000, default);
+
+        Assert.Equal("out", stdout?.Trim());
+    }
+
+    /// <summary>A run that outlives its timeout is killed, never abandoned (an orphaned wsl.exe holds a WSL instance up).</summary>
+    [SkippableFact]
+    public async Task Runner_KillsWhatOutlivesItsTimeout()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "reads /proc");
+
+        var pidFile = Path.Combine(Path.GetTempPath(), $"wslcli-{Guid.NewGuid():N}.pid");
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WslCli.RunCapturedAsync("sh",
+                ["-c", $"echo $$ > '{pidFile}'; exec sleep 60"], TimeSpan.FromMilliseconds(500), default));
+
+            var pid = int.Parse((await File.ReadAllTextAsync(pidFile)).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            for (var i = 0; i < 100 && IsRunning(pid); i++)
+                await Task.Delay(50);
+            Assert.False(IsRunning(pid), $"pid {pid} still running");
+        }
+        finally
+        {
+            File.Delete(pidFile);
+        }
+
+        static bool IsRunning(int pid)
+        {
+            try { return !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ", StringComparison.Ordinal); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+    }
 }

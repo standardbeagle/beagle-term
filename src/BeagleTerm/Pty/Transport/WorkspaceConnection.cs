@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 using Tmds.Ssh;
@@ -67,26 +68,44 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             {
                 // Drain stdout/stderr concurrently with the upload: a tar that complains enough to
                 // fill its stderr pipe would otherwise stall, and the upload with it.
-                var drain = process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, deadline.Token);
-
-                TreeUploadResult result;
-                await using (var stdin = process.StandardInputStream)
+                var drain = DrainAsync(process, deadline.Token);
+                try
                 {
-                    result = await TarTreeStreamer.WriteAsync(localPaths, stdin, progress, deadline.Token,
-                        onBytesWritten: deadline.Touch);
-                }
+                    TreeUploadResult result;
+                    var stdin = process.StandardInputStream;
+                    try
+                    {
+                        result = await TarTreeStreamer.WriteAsync(localPaths, stdin, progress, deadline.Token,
+                            onBytesWritten: deadline.Touch);
+                    }
+                    catch
+                    {
+                        // A local failure (an item vanished, a read error, a cancel) closes the
+                        // CHANNEL rather than sending EOF: the host must see the stream cut, never
+                        // an ending it could take for a whole tree. Its trap discards the staging.
+                        process.Dispose();
+                        throw;
+                    }
+                    await stdin.DisposeAsync(); // EOF: the tree is complete
 
-                // Everything is sent. What remains is the host unpacking the tail and placing the
-                // tree, which sends nothing back to measure activity by: a budget for that phase.
-                deadline.Rearm(TreeUploadPlacementTimeout);
-                var (_, stderr) = await drain;
-                var exitCode = await process.GetExitCodeAsync(deadline.Token);
-                if (exitCode != 0)
-                {
-                    throw new InvalidOperationException(
-                        $"upload to {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+                    // Everything is sent. What remains is the host unpacking the tail and placing the
+                    // tree, which sends nothing back to measure activity by: a budget for that phase.
+                    deadline.Rearm(TreeUploadPlacementTimeout);
+                    var (_, stderr) = await drain;
+                    var exitCode = await process.GetExitCodeAsync(deadline.Token);
+                    if (exitCode != 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"upload to {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+                    }
+                    return result;
                 }
-                return result;
+                catch
+                {
+                    // The drain was left unawaited on every failure, and a closed channel faults it.
+                    drain.ObserveFault();
+                    throw;
+                }
             }
         }
         catch (Exception ex) when (deadline.Expired)
@@ -97,6 +116,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
                 inner: ex, stage: "upload", host: Host);
         }
     }
+
+    private static async Task<(string Stdout, string Stderr)> DrainAsync(RemoteProcess process, CancellationToken ct)
+        => await process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, ct);
 
     /// <summary>
     /// How long the tree upload may go without the host accepting a byte. Generous because the
@@ -714,6 +736,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     // The remote home the probe reported; the payload is uploaded and extracted under it.
     private string _remoteHome = "~";
 
+    /// <summary>
+    /// Where the payload tarball goes on the host: under the home the probe reported, which must
+    /// be absolute. The probe reports "" when it read no HOME, and the path became
+    /// <c>/&lt;file&gt;</c> — an upload into the filesystem root, failing as a permissions error that
+    /// named the wrong problem (or, as root, littering <c>/</c>). The path is quoted on the host,
+    /// so a <c>~</c> would be a literal directory named "~", not the home either.
+    /// </summary>
+    internal static string RemoteUploadPath(string home, string fileName)
+    {
+        if (string.IsNullOrEmpty(home) || home[0] != '/')
+            throw new InvalidOperationException(
+                $"the host reported no usable home directory ('{home}'), so the server payload has nowhere to go");
+        return home.TrimEnd('/') + "/" + fileName;
+    }
+
     private static BootstrapProbe ToBootstrapProbe(SshProbeResult probe) => new(
         MapArchToRid(probe.Arch), probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
         probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
@@ -805,7 +842,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         var server = step.Server;
         var layout = RemoteHostLayout.Current;
         var token = step.Lock.Token;
-        var remoteTar = $"{_remoteHome}/{layout.UploadFileName(token)}";
+        var remoteTar = RemoteUploadPath(_remoteHome, layout.UploadFileName(token));
         var tarWord = PosixShell.Quote(remoteTar);
 
         StagedDeploy.SweepLocalTempTars(LocalTempTarPrefix, LogDeploy);

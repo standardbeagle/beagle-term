@@ -84,7 +84,7 @@ internal static class ShelllessSuspend
                 if (!due || sends >= MaxSends) continue;
 
                 // The session leader's pid is its group's id: resume the whole group, as fg would.
-                if (kill(-pid, LinuxSigCont) != 0) kill(pid, LinuxSigCont);
+                BeagleTerm.Utilities.UnixSignal.SendToGroupOrProcess(pid, LinuxSigCont);
                 sentAt = now;
                 sends++;
             }
@@ -126,7 +126,6 @@ internal static class ShelllessSuspend
     private const uint ICANON = 0x2;
     private const int O_RDONLY = 0, O_NOCTTY = 0x100, O_NONBLOCK = 0x800, O_CLOEXEC = 0x80000;
 
-    [DllImport("libc", SetLastError = true)] private static extern int kill(int pid, int sig);
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int tcgetattr(int fd, byte[] termios);

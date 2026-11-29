@@ -63,24 +63,22 @@ public sealed class GitDagService : GitServiceBase
 
         var commit = commits[0];
 
-        // Get per-file stats via --numstat (machine-parseable: insertions\tdeletions\tpath)
-        var statResult = await RunGitAsync(["show", "--numstat", "--format=", hash, "--"], dir, ct).ConfigureAwait(false);
+        // Per-file stats via --numstat -z: verbatim paths, and a rename as old and new path
+        // rather than git's display form (GitStatusService.ParseNumstatEntriesZ).
+        var statResult = await RunGitAsync(["show", "--numstat", "-z", "--format=", hash, "--"], dir, ct).ConfigureAwait(false);
         var fileStats = new List<GitCommitFileStat>();
 
         if (statResult.ExitCode == 0)
         {
-            foreach (var line in statResult.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var e in GitStatusService.ParseNumstatEntriesZ(statResult.Stdout))
             {
-                var parts = line.Split('\t');
-                if (parts.Length < 3) continue;
-
-                var isBinary = parts[0] == "-" && parts[1] == "-";
                 fileStats.Add(new GitCommitFileStat
                 {
-                    Path = parts[2],
-                    Insertions = isBinary ? 0 : int.TryParse(parts[0], out var ins) ? ins : 0,
-                    Deletions = isBinary ? 0 : int.TryParse(parts[1], out var del) ? del : 0,
-                    IsBinary = isBinary,
+                    Path = e.Path,
+                    OldPath = e.OldPath,
+                    Insertions = e.Insertions,
+                    Deletions = e.Deletions,
+                    IsBinary = e.Binary,
                 });
             }
         }

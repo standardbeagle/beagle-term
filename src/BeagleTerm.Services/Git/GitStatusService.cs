@@ -16,12 +16,19 @@ public sealed partial class GitStatusService : GitServiceBase
     public GitStatusService(ProcessRunnerDelegate processRunner) : base(processRunner) { }
 
     /// <summary>
-    /// Parses git status --porcelain=v2 --branch into a typed result.
+    /// Parses <c>git status --porcelain=v2 --branch -z</c> into a typed result.
     /// </summary>
+    /// <remarks>
+    /// <c>-z</c>, because without it git C-quotes any path with a quote, a backslash, a control
+    /// character or (under the default <c>core.quotePath</c>) a non-ASCII byte: <c>é.txt</c>
+    /// arrived as <c>"\303\251.txt"</c>, quotes included, and staging that "path" back failed.
+    /// With it every record is NUL-terminated and verbatim, and a rename carries its original
+    /// path as the NEXT record rather than after a tab.
+    /// </remarks>
     public async Task<GitStatusResult> GetStatus(
         string dir, CancellationToken ct = default)
     {
-        var result = await RunGitAsync(["status", "--porcelain=v2", "--branch"], dir, ct)
+        var result = await RunGitAsync(["status", "--porcelain=v2", "--branch", "-z"], dir, ct)
             .ConfigureAwait(false);
 
         if (result.ExitCode != 0)
@@ -38,8 +45,10 @@ public sealed partial class GitStatusService : GitServiceBase
         var untracked = new List<GitFileStatus>();
         var hasConflicts = false;
 
-        foreach (var line in result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        var records = SplitZ(result.Stdout).ToList();
+        for (var i = 0; i < records.Count; i++)
         {
+            var line = records[i];
             if (line.StartsWith("# branch.head ", StringComparison.Ordinal))
             {
                 branch = line["# branch.head ".Length..];
@@ -59,9 +68,14 @@ public sealed partial class GitStatusService : GitServiceBase
                     behind = Math.Abs(behind);
                 }
             }
-            else if (line.StartsWith("1 ", StringComparison.Ordinal) || line.StartsWith("2 ", StringComparison.Ordinal))
+            else if (line.StartsWith("1 ", StringComparison.Ordinal))
             {
-                ParsePorcelainV2Entry(line, staged, unstaged);
+                ParsePorcelainV2Entry(line, origPath: null, staged, unstaged);
+            }
+            else if (line.StartsWith("2 ", StringComparison.Ordinal))
+            {
+                if (i + 1 >= records.Count) break; // a capped listing ended inside the record
+                ParsePorcelainV2Entry(line, origPath: records[++i], staged, unstaged);
             }
             else if (line.StartsWith("u ", StringComparison.Ordinal))
             {
@@ -355,21 +369,38 @@ public sealed partial class GitStatusService : GitServiceBase
     }
 
     /// <summary>
-    /// <c>--numstat -z</c> by path: <c>ins\tdel\tpath\0</c>, or <c>ins\tdel\t\0old\0new\0</c> for a
+    /// <c>--numstat -z</c> by path:  <c>ins\tdel\tpath\0</c>, or <c>ins\tdel\t\0old\0new\0</c> for a
     /// rename (keyed by the new path). <c>-</c> counts are a binary file.
     /// </summary>
     internal static Dictionary<string, (int Insertions, int Deletions, bool Binary)> ParseNumstatZ(string output)
     {
         var byPath = new Dictionary<string, (int, int, bool)>(StringComparer.Ordinal);
+        foreach (var e in ParseNumstatEntriesZ(output))
+            byPath[e.Path] = (e.Insertions, e.Deletions, e.Binary);
+        return byPath;
+    }
+
+    /// <summary>
+    /// <c>--numstat -z</c> records in git's order, each with the path it had before a rename. The
+    /// one reader of that format: the commit detail parsed plain <c>--numstat</c> on its own, so a
+    /// rename's path was git's display form (<c>src/{a =&gt; b}.cs</c>) and a quoted name kept its
+    /// quotes and octal escapes.
+    /// </summary>
+    internal static List<(string Path, string? OldPath, int Insertions, int Deletions, bool Binary)> ParseNumstatEntriesZ(string output)
+    {
+        var entries = new List<(string, string?, int, int, bool)>();
         var tokens = output.Split('\0');
         for (var i = 0; i < tokens.Length - 1; i++)
         {
-            var parts = tokens[i].Split('\t', 3);
+            // A leading newline is the (empty) --format= header's line end, not part of the record.
+            var parts = tokens[i].TrimStart('\n').Split('\t', 3);
             if (parts.Length < 3) continue;
             string path;
+            string? oldPath = null;
             if (parts[2].Length == 0)
             {
                 if (i + 2 >= tokens.Length - 1) break; // capped inside a rename record
+                oldPath = tokens[i + 1];
                 path = tokens[i + 2];
                 i += 2;
             }
@@ -380,9 +411,9 @@ public sealed partial class GitStatusService : GitServiceBase
             var binary = parts[0] == "-" || parts[1] == "-";
             int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ins);
             int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var del);
-            byPath[path] = (ins, del, binary);
+            entries.Add((path, oldPath, ins, del, binary));
         }
-        return byPath;
+        return entries;
     }
 
     /// <summary>
@@ -422,42 +453,25 @@ public sealed partial class GitStatusService : GitServiceBase
 
     // -- Private parsing methods --
 
+    /// <summary>
+    /// One <c>-z</c> entry. Ordinary: <c>1 XY sub mH mI mW hH hI path</c>. Rename or copy:
+    /// <c>2 XY sub mH mI mW hH hI Xscore path</c>, whose original path is the following record.
+    /// The rename form has ten fields, not nine: split as nine, its "path" was <c>R100 new</c>.
+    /// </summary>
     internal static void ParsePorcelainV2Entry(
-        string line, List<GitFileStatus> staged, List<GitFileStatus> unstaged)
+        string record, string? origPath, List<GitFileStatus> staged, List<GitFileStatus> unstaged)
     {
-        // Porcelain v2 ordinary entry: 1 XY sub mH mI mW hH hI path
-        // Porcelain v2 rename/copy:    2 XY sub mH mI mW hH hI Xscore path\torigPath
-        var parts = line.Split(' ', 9);
-        if (parts.Length < 9)
+        var isRenameOrCopy = record[0] == '2';
+        var fields = isRenameOrCopy ? 10 : 9;
+        var parts = record.Split(' ', fields);
+        if (parts.Length < fields)
             return;
 
         var xy = parts[1];
-        var isRenameOrCopy = parts[0] == "2";
-
         char stagedCode = xy[0];
         char unstagedCode = xy[1];
-
-        string path;
-        string? oldPath = null;
-
-        if (isRenameOrCopy)
-        {
-            var pathPart = parts[8];
-            var tabIndex = pathPart.IndexOf('\t');
-            if (tabIndex >= 0)
-            {
-                path = pathPart[..tabIndex];
-                oldPath = pathPart[(tabIndex + 1)..];
-            }
-            else
-            {
-                path = pathPart;
-            }
-        }
-        else
-        {
-            path = parts[8];
-        }
+        var path = parts[fields - 1];
+        var oldPath = isRenameOrCopy ? origPath : null;
 
         if (stagedCode != '.')
         {

@@ -1774,26 +1774,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
             throw BridgeVerifyFailure($"Bridge health probe failed on {Host}: {response.Error}");
         }
 
-        // A reply with no object result, or an object with no string `status`, is not a daemon
-        // saying "not ready" — it is a daemon speaking a health shape this client does not know.
-        // Read it defensively: GetProperty on a missing key throws, and that exception used to
-        // escape unclassified.
-        if (response.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } result
-            || !result.TryGetProperty("status", out var statusElement)
-            || statusElement.ValueKind != System.Text.Json.JsonValueKind.String)
+        // Read through the one health reader (DaemonHealthReply): a reply with no object result,
+        // or no string `status`, is a daemon speaking a health shape this client does not know —
+        // Unknown, not "not ready". A non-string `reason` used to throw out of GetString().
+        var health = DaemonHealthReply.Read(response.Result);
+        switch (health.Verdict)
         {
-            LastVerifyFailureKind = BridgeVerifyFailureKind.Unknown;
-            throw BridgeVerifyFailure(
-                $"Bridge health reply on {Host} carried no status (got: {response.Result?.ToString() ?? "null"})");
-        }
-
-        var status = statusElement.GetString();
-        if (status != "ok")
-        {
-            var reason = result.TryGetProperty("reason", out var r) ? r.GetString() : "unknown";
-            LastVerifyFailureKind = BridgeVerifyFailureKind.Rejected;
-            throw BridgeVerifyFailure(
-                $"Bridge is not ready on {Host} (status: {status}, reason: {reason})");
+            case DaemonHealthVerdict.Malformed:
+                LastVerifyFailureKind = BridgeVerifyFailureKind.Unknown;
+                throw BridgeVerifyFailure($"Bridge health reply on {Host} carried no status (got: {health.Raw})");
+            case DaemonHealthVerdict.NotReady:
+                LastVerifyFailureKind = BridgeVerifyFailureKind.Rejected;
+                throw BridgeVerifyFailure(
+                    $"Bridge is not ready on {Host} (status: {health.Status}, reason: {health.Reason})");
         }
 
         LogBridge($"Bridge health probe passed on {Host}");

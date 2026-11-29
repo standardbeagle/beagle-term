@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 
 namespace BeagleTerm.SessionServer;
 
@@ -114,7 +113,6 @@ internal static class JobControlParent
     /// Continues a stopped parent, which then <c>fg</c>s the job: the terminal goes back to it and it
     /// is continued. Only a stopped child of this daemon is signalled (see <see cref="IsStopped(int)"/>).
     /// </summary>
-    internal static bool Resume(int pid) => IsStopped(pid) && kill(pid, LinuxSigCont) == 0;
+    internal static bool Resume(int pid) => IsStopped(pid) && BeagleTerm.Utilities.UnixSignal.Send(pid, LinuxSigCont);
 
-    [DllImport("libc", SetLastError = true)] private static extern int kill(int pid, int sig);
 }

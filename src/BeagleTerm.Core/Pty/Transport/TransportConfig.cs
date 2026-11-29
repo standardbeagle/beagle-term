@@ -165,30 +165,17 @@ public abstract record TransportConfig
 
     /// <summary>
     /// Lists SSH Host entries from ~/.ssh/config suitable for UI display.
-    /// Returns (alias, resolved config) pairs. Skips wildcard and negated patterns.
+    /// Returns (alias, resolved config) pairs, each alias once. Skips wildcard and negated patterns.
     /// </summary>
-    internal static IEnumerable<(string Alias, SshHostConfig Config)> ListSshHosts(
+    internal static IReadOnlyList<(string Alias, SshHostConfig Config)> ListSshHosts(
         string? sshConfigPath = null)
     {
         sshConfigPath ??= DefaultSshConfigPath();
         if (!File.Exists(sshConfigPath))
-            yield break;
+            return [];
 
-        var lines = File.ReadAllLines(sshConfigPath);
-        var blocks = SshConfigReader.ParseBlocks(lines);
-
-        foreach (var block in blocks)
-        {
-            foreach (var pattern in block.Patterns)
-            {
-                if (pattern.Contains('*') || pattern.Contains('?') || pattern.StartsWith('!'))
-                    continue;
-
-                var config = SshConfigReader.ApplyMatchingBlocks(pattern, blocks);
-                if (config is not null)
-                    yield return (pattern, config);
-            }
-        }
+        return SshConfigReader.ListHosts(File.ReadAllLines(sshConfigPath),
+            Path.GetDirectoryName(Path.GetFullPath(sshConfigPath)) ?? ".");
     }
 
     /// <summary>
@@ -493,6 +480,36 @@ internal static class SshConfigReader
             Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", 0);
         var blocks = ParseBlocks(lines);
         return ApplyMatchingBlocks(alias, blocks);
+    }
+
+    /// <summary>
+    /// Every concrete alias the config names, resolved, each ONCE (OpenSSH matches host names
+    /// case-insensitively). The one listing: the profile import kept a second parser of its own
+    /// that skipped Includes (so an alias it listed could resolve differently at connect) and
+    /// yielded an alias once per Host line naming it — the duplicate profiles that then made
+    /// the next sync throw on its by-alias dictionary.
+    /// </summary>
+    internal static IReadOnlyList<(string Alias, SshHostConfig Config)> ListHosts(
+        IEnumerable<string> lines, string baseDir)
+    {
+        var blocks = ParseBlocks(ExpandIncludes(lines, baseDir, 0));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hosts = new List<(string, SshHostConfig)>();
+        foreach (var block in blocks)
+        {
+            foreach (var pattern in block.Patterns)
+            {
+                if (pattern.Contains('*') || pattern.Contains('?') || pattern.StartsWith('!'))
+                    continue;
+                if (!seen.Add(pattern))
+                    continue;
+
+                var config = ApplyMatchingBlocks(pattern, blocks);
+                if (config is not null)
+                    hosts.Add((pattern, config));
+            }
+        }
+        return hosts;
     }
 
     private const int MaxIncludeDepth = 16;

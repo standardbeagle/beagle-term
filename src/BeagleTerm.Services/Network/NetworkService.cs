@@ -360,7 +360,7 @@ public sealed class NetworkService
     }
 
 
-    private static List<ConnectionEntry> ParseSsConnections(string output)
+    internal static List<ConnectionEntry> ParseSsConnections(string output)
     {
         var entries = new List<ConnectionEntry>();
         var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -414,18 +414,9 @@ public sealed class NetworkService
             int? pid = null;
             string? processName = null;
 
-            // Process info is in the last field if present: users:(("name",pid=NNN,...))
-            for (var i = offset + 5; i < parts.Length; i++)
-            {
-                if (!parts[i].StartsWith("users:", StringComparison.Ordinal))
-                    continue;
-
-                pid = ExtractPidFromUsers(parts[i]);
-                if (pid.HasValue)
-                    processName = GetProcessName(pid.Value);
-
-                break;
-            }
+            pid = ExtractPidFromUsers(line);
+            if (pid.HasValue)
+                processName = GetProcessName(pid.Value);
 
             entries.Add(new ConnectionEntry
             {
@@ -443,7 +434,7 @@ public sealed class NetworkService
         return entries;
     }
 
-    private static List<ListenerEntry> ParseSsListeners(string output, bool isTcp)
+    internal static List<ListenerEntry> ParseSsListeners(string output, bool isTcp)
     {
         var entries = new List<ListenerEntry>();
         var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -487,17 +478,9 @@ public sealed class NetworkService
             int? pid = null;
             string? processName = null;
 
-            for (var i = offset + 4; i < parts.Length; i++)
-            {
-                if (!parts[i].StartsWith("users:", StringComparison.Ordinal))
-                    continue;
-
-                pid = ExtractPidFromUsers(parts[i]);
-                if (pid.HasValue)
-                    processName = GetProcessName(pid.Value);
-
-                break;
-            }
+            pid = ExtractPidFromUsers(line);
+            if (pid.HasValue)
+                processName = GetProcessName(pid.Value);
 
             entries.Add(new ListenerEntry
             {
@@ -594,23 +577,33 @@ public sealed class NetworkService
         };
     }
 
-    private static int? ExtractPidFromUsers(string usersField)
+    /// <summary>
+    /// The pid in an <c>ss -p</c> line's process column: <c>users:(("name",pid=NNN,fd=N))</c>.
+    /// Read from the whole line, not from one space-split token: a process name with a space in
+    /// it (<c>"Web Content"</c>, <c>"tmux: server"</c>) split the column, the token that started
+    /// with <c>users:</c> ended before <c>pid=</c>, and the connection lost its process. The pid
+    /// is the one after the first name's closing quote, so a name containing <c>pid=</c> is not
+    /// read as one.
+    /// </summary>
+    internal static int? ExtractPidFromUsers(string line)
     {
-        // Format: users:(("process",pid=NNN,fd=N))
-        var pidIdx = usersField.IndexOf("pid=", StringComparison.Ordinal);
+        var users = line.IndexOf("users:((", StringComparison.Ordinal);
+        if (users < 0)
+            return null;
+
+        var pidIdx = line.IndexOf("\",pid=", users, StringComparison.Ordinal);
         if (pidIdx < 0)
             return null;
 
-        var start = pidIdx + 4;
+        var start = pidIdx + 6;
         var end = start;
-        while (end < usersField.Length && char.IsAsciiDigit(usersField[end]))
+        while (end < line.Length && char.IsAsciiDigit(line[end]))
             end++;
 
         if (end == start)
             return null;
 
-        var pidSpan = usersField.AsSpan(start, end - start);
-        return int.TryParse(pidSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid)
+        return int.TryParse(line.AsSpan(start, end - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid)
             ? pid
             : null;
     }
