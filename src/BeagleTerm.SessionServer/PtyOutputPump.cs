@@ -91,6 +91,14 @@ internal sealed class PtyOutputPump
     // drain holds everything: a paint is only correct if the client has seen nothing yet, and a
     // replay must not overtake the attach reply. Guarded by _lock.
     private bool _paintPending;
+
+    /// <summary>
+    /// Resumes owed: one per held claim (and per <see cref="ResumeForwardingAsync"/>), each run
+    /// after its own claim's reply. Only the resume that brings this to zero paints and releases
+    /// the hold — an earlier claim's late resume would otherwise paint a NEWER holder and release
+    /// its hold before that holder's reply was written, so live output overtook the reply.
+    /// </summary>
+    private int _resumesOwed;
     // Pipes only: the highest ring seq confirmed sent to the CURRENT claim's reader, and the claim
     // it belongs to (a send in flight across a claim must not move the new claim's watermark).
     private long _deliveredThroughSeq = -1;
@@ -225,6 +233,7 @@ internal sealed class PtyOutputPump
             _client = client;
             _forwarding = true;
             _paintPending = holdForPaint;
+            if (holdForPaint) _resumesOwed++;
             ClearOutputAcksLocked(); // a new holder has a new terminal and no backlog yet
         }
         return true;
@@ -386,6 +395,7 @@ internal sealed class PtyOutputPump
         {
             _forwarding = true;
             _paintPending = _hasScreen && _client is not null;
+            _resumesOwed++;
         }
         return ResumeAsync();
     }
@@ -402,6 +412,19 @@ internal sealed class PtyOutputPump
         // Under the SAME gate the drain uses: a paint not ordered against the drain can land
         // behind live output it was meant to precede — a duplicate and a reordering at once.
         await _deliverGate.WaitAsync();
+        bool settles;
+        lock (_lock)
+        {
+            _resumesOwed = Math.Max(0, _resumesOwed - 1);
+            settles = _resumesOwed == 0;
+        }
+        if (!settles)
+        {
+            // A later claim is still owed its own resume, after its own reply: this one is stale.
+            // It must neither paint that holder nor release its hold.
+            _deliverGate.Release();
+            return;
+        }
         try
         {
             ServerClient? client = null;
