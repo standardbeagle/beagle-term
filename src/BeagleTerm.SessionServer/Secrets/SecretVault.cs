@@ -86,39 +86,70 @@ internal sealed class SecretVault
     /// </summary>
     public SecretMetadata Put(string name, string value, string? envName = null, string? description = null,
         string? delivery = null, IReadOnlyList<string>? scopes = null)
+        => PutAll([new PutItem(name, value, envName, description, delivery, scopes)])[0];
+
+    /// <summary>One secret for <see cref="PutAll"/>.</summary>
+    public sealed record PutItem(string Name, string Value, string? EnvName = null, string? Description = null,
+        string? Delivery = null, IReadOnlyList<string>? Scopes = null);
+
+    /// <summary>
+    /// Stores every item or none: each is validated before anything changes, the changes are made
+    /// on copies, and one save commits them. A failure anywhere (a rule, the seal, the write) leaves
+    /// the vault — in memory and on disk — as it was. A per-item loop of <see cref="Put"/> left the
+    /// secrets before a failure stored and the rest not, which a caller told "failed" cannot see.
+    /// </summary>
+    public IReadOnlyList<SecretMetadata> PutAll(IReadOnlyList<PutItem> items)
     {
-        if (!SecretRules.IsValidName(name)) throw new ArgumentException("name must be a valid environment variable name");
-        if (SecretRules.ValueProblem(value) is { } problem) throw new ArgumentException(problem);
-        Validate(envName, description, delivery, scopes);
+        foreach (var i in items)
+        {
+            if (!SecretRules.IsValidName(i.Name)) throw new ArgumentException("name must be a valid environment variable name");
+            if (SecretRules.ValueProblem(i.Value) is { } problem) throw new ArgumentException(problem);
+            Validate(i.EnvName, i.Description, i.Delivery, i.Scopes);
+        }
 
         lock (_gate)
         {
-            var now = _time.GetUtcNow();
-            if (_entries.TryGetValue(name, out var existing))
+            var before = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal);
+            try
             {
-                existing.Seal(_key, value);
-                existing.UpdatedAt = now;
-                existing.RotatedAt = now;
-                Apply(existing, envName, description, delivery, scopes);
-            }
-            else
-            {
-                var entry = new Entry
+                var now = _time.GetUtcNow();
+                foreach (var i in items)
                 {
-                    Name = name,
-                    EnvName = envName ?? name,
-                    Description = string.IsNullOrWhiteSpace(description) ? null : description,
-                    Delivery = delivery ?? SecretDelivery.Auto,
-                    Scopes = (scopes ?? [SecretPolicy.Local]).Distinct(StringComparer.Ordinal).ToList(),
-                    CreatedAt = now,
-                    UpdatedAt = now,
-                };
-                entry.Seal(_key, value);
-                _entries[name] = entry;
+                    Entry entry;
+                    if (_entries.TryGetValue(i.Name, out var existing))
+                    {
+                        // A copy, never the stored object: rollback restores the originals.
+                        entry = existing.Copy();
+                        entry.Seal(_key, i.Value);
+                        entry.UpdatedAt = now;
+                        entry.RotatedAt = now;
+                        Apply(entry, i.EnvName, i.Description, i.Delivery, i.Scopes);
+                    }
+                    else
+                    {
+                        entry = new Entry
+                        {
+                            Name = i.Name,
+                            EnvName = i.EnvName ?? i.Name,
+                            Description = string.IsNullOrWhiteSpace(i.Description) ? null : i.Description,
+                            Delivery = i.Delivery ?? SecretDelivery.Auto,
+                            Scopes = (i.Scopes ?? [SecretPolicy.Local]).Distinct(StringComparer.Ordinal).ToList(),
+                            CreatedAt = now,
+                            UpdatedAt = now,
+                        };
+                        entry.Seal(_key, i.Value);
+                    }
+                    _entries[i.Name] = entry;
+                }
+                SaveLocked();
             }
-            SaveLocked();
-            var result = _entries[name].ToMetadata();
-            return result;
+            catch
+            {
+                _entries.Clear();
+                foreach (var kv in before) _entries[kv.Key] = kv.Value;
+                throw;
+            }
+            return items.Select(i => _entries[i.Name].ToMetadata()).ToList();
         }
     }
 
@@ -248,6 +279,15 @@ internal sealed class SecretVault
         public string Cipher { get; set; } = "";
         public string Tag { get; set; } = "";
         public int ValueLength { get; set; }
+
+        /// <summary>A copy that shares nothing mutable with this entry.</summary>
+        public Entry Copy()
+        {
+            var c = (Entry)MemberwiseClone();
+            c.Scopes = [.. Scopes];
+            c.LastUsed = new Dictionary<string, DateTimeOffset>(LastUsed, StringComparer.OrdinalIgnoreCase);
+            return c;
+        }
 
         public void Seal(byte[] key, string value)
         {

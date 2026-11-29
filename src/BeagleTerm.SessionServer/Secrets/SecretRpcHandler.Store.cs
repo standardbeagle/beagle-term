@@ -78,7 +78,10 @@ internal sealed partial class SecretRpcHandler
             }
             try
             {
-                foreach (var i in items) vault.Put(i.Name, i.Value, i.EnvName, i.Description, i.Delivery, i.Scopes);
+                // All or nothing: a refusal on the third item must not leave the first two stored
+                // behind an error that says nothing was.
+                vault.PutAll(items.Select(i => new SecretVault.PutItem(i.Name, i.Value, i.EnvName, i.Description,
+                    i.Delivery, i.Scopes)).ToList());
             }
             catch (ArgumentException ex)
             {
@@ -152,6 +155,8 @@ internal sealed partial class SecretRpcHandler
             {
                 "exists" => "Already in the vault (pass replace to overwrite)",
                 "failed" => "The window could not store the secrets",
+                "window-gone" => "The BeagleTerm window that took the request went away before it answered; " +
+                    "check the vault before retrying",
                 _ => "Declined in the BeagleTerm window; nothing was stored",
             };
             var names = answer is { } n && n.TryGetProperty("names", out var ns) ? ns : default(JsonElement?);
@@ -166,6 +171,22 @@ internal sealed partial class SecretRpcHandler
                 try { await w.WriteLineAsync(closed, CancellationToken.None); }
                 catch (Exception ex) when (ex is not OutOfMemoryException) { /* a window that went away has nothing to take down */ }
             }
+        }
+    }
+
+    /// <summary>
+    /// A client went away. A request it TOOK can now never be answered, and its caller used to wait
+    /// out <see cref="StoreAnswerTimeout"/> (minutes) for a window that was gone; it is told at once.
+    /// The window may have stored some or all of it before it went, so the answer says to check
+    /// rather than claiming nothing was stored. A request that nobody took stays open for the other
+    /// windows.
+    /// </summary>
+    public void CleanupClient(string clientId)
+    {
+        foreach (var pending in _pendingStores.Values)
+        {
+            if (Volatile.Read(ref pending.TakenBy) != clientId) continue;
+            pending.Answer.TrySetResult(JsonSerializer.SerializeToElement(new { reason = "window-gone" }));
         }
     }
 
