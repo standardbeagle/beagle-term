@@ -62,6 +62,11 @@ internal interface IDesktopBackend
     Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned);
     /// <summary>Test reset: forget every desktop.</summary>
     Task ClearAsync();
+    /// <summary>
+    /// The live terminals on <paramref name="host"/>'s daemon that no desktop shows (<c>process.unplaced</c>):
+    /// the daemon decides, given the ids this window shows (<paramref name="placed"/>).
+    /// </summary>
+    Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed);
 }
 
 /// <summary>
@@ -131,6 +136,8 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned)
     { layout.SetPlacement(processId, placement, size, pinned); return Task.CompletedTask; }
     public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
+    public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
+        throw new DesktopHostException("This store holds no processes", unsupported: true);
 }
 
 /// <summary>
@@ -493,6 +500,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         _processHost[processId] = to;
         _processDesktop[processId] = toDesktopId;
     }
+
+    public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
+        CallAsync(host, "process.unplaced", new { placed }, host is null ? null : _listBudget);
 
     public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned) =>
         CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.setPlacement",

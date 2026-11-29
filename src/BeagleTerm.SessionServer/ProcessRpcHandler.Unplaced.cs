@@ -1,0 +1,120 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// <c>process.unplaced</c>: the live terminals of this daemon that no desktop shows.
+///
+/// <para>
+/// "Background work never fully leaves the UI" (docs/design/process-model §2.5) needs someone to
+/// say which work has nowhere to be drawn: a tmux split made while no window held the leader, a
+/// terminal started from <c>beaglectl</c> or a script, a pane whose desktop was shut down by
+/// another client. Only this daemon sees all of its processes and all of its own desktops' rows,
+/// so the rule is decided here (<see cref="UnplacedRule"/>); a window passes the one fact the
+/// daemon cannot see — the process ids it is showing on desktops other hosts own (<c>placed</c>) —
+/// and draws the answer in its dock.
+/// </para>
+///
+/// <para>
+/// A failed read of the desktop rows is an error, never an empty set: "could not read what the
+/// desktops record" must not come back as "nothing is recorded", which would list every terminal.
+/// </para>
+/// </summary>
+internal sealed partial class ProcessRpcHandler
+{
+    /// <summary>
+    /// The daemon process ids this daemon's desktops record (process rows and terminal attachments,
+    /// detached desktops included); null when the store could not be read.
+    /// </summary>
+    internal Func<IReadOnlySet<string>?>? RecordedOnDesktops { get; set; }
+
+    /// <summary>A command's own terminal (<see cref="AdoptCommandTerminal"/>): shown inside its command, never placed alone.</summary>
+    private readonly ConcurrentDictionary<string, byte> _commandTerminals = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How long a new terminal is given for its window to record it: a spawn's row is written after
+    /// the reply, so a poll that lands between the two would list a terminal that is on screen.
+    /// </summary>
+    internal TimeSpan UnplacedGrace { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>The most ids a window may name; a window shows far fewer terminals than this.</summary>
+    internal const int MaxPlacedIds = 4096;
+
+    private void RegisterUnplacedMethods() => Register("process.unplaced", HandleUnplaced);
+
+    private async Task HandleUnplaced(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var placed = StringArray(request, "placed");
+        if (placed.Length > MaxPlacedIds)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"At most {MaxPlacedIds} placed ids", cancellationToken);
+            return;
+        }
+
+        IReadOnlySet<string>? recorded;
+        try { recorded = RecordedOnDesktops is null ? new HashSet<string>() : RecordedOnDesktops(); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"process.unplaced: desktop read failed: {ex.GetType().Name}");
+            recorded = null;
+        }
+        if (recorded is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                "The desktops could not be read", cancellationToken);
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var rows = new List<object>();
+        foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, _commandTerminals.ContainsKey, now, UnplacedGrace))
+        {
+            var m = managed.Model;
+            var verdict = managed.CurrentActivity(now);
+            rows.Add(new
+            {
+                processId = m.Id,
+                sessionManagerId = m.SessionManagerId,
+                command = m.Command,
+                args = m.Args,
+                name = m.Name,
+                // A pipes process (/claude) has no screen to attach a terminal to.
+                usePty = managed.HasScreen,
+                state = verdict?.State ?? ActivityClassifier.Unknown,
+                evidence = verdict?.Evidence,
+                startedAt = m.StartedAt.ToString("O"),
+                lastOutputAt = managed.LastOutputAt?.ToString("O"),
+                title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,
+            });
+        }
+        await client.WriteResponseAsync(request.Id,
+            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+    }
+}
+
+/// <summary>Which live processes have nowhere to be drawn. Pure, so the rule is tested without a daemon.</summary>
+internal static class UnplacedRule
+{
+    public static IEnumerable<ManagedProcess> Select(IEnumerable<ManagedProcess> live, IReadOnlySet<string> recorded,
+        IReadOnlyCollection<string> placedByWindow, Func<string, bool> isCommandTerminal, DateTime utcNow, TimeSpan grace)
+    {
+        var placed = placedByWindow.Count == 0 ? null : new HashSet<string>(placedByWindow, StringComparer.Ordinal);
+        foreach (var managed in live)
+        {
+            var id = managed.Model.Id;
+            if (IsPlaced(id, managed.Model.StartedAt, recorded, placed, isCommandTerminal, utcNow, grace)) continue;
+            yield return managed;
+        }
+    }
+
+    public static bool IsPlaced(string id, DateTime startedAtUtc, IReadOnlySet<string> recorded,
+        IReadOnlySet<string>? placedByWindow, Func<string, bool> isCommandTerminal, DateTime utcNow, TimeSpan grace) =>
+        recorded.Contains(id)
+        || placedByWindow?.Contains(id) == true
+        || isCommandTerminal(id)
+        || utcNow - startedAtUtc < grace;
+}

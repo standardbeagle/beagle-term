@@ -230,6 +230,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
@@ -306,6 +307,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {

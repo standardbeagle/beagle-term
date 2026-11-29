@@ -38,6 +38,12 @@
   import { clearActionFor } from '$lib/stores/process-clear';
   import { processTitle } from '$lib/stores/process-title';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import StateRing from './StateRing.svelte';
+  import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { send } from '$lib/stores/messages';
+  import { processActivityState } from '$lib/utils/process-activity-state';
+  import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 
   // The desktop's chats, for the cards of its agent processes.
   const overlayManager = getOverlayManager();
@@ -84,6 +90,52 @@
     desktopStore.killProcess(desktop.id, proc.id);
   }
 
+  // Terminals running on a connected host that no desktop shows (unplaced.svelte.ts). Listed under
+  // the ACTIVE desktop's dock, because they belong to none: "never fully leaves the UI".
+  $effect(() => unplacedStore.start());
+  const unplacedHosts = $derived(unplacedStore.hosts);
+  const unplacedCount = $derived(unplacedStore.count);
+
+  /** The window's session manager for a terminal, when it is connected to it. */
+  function managerOf(p: UnplacedProcess) {
+    return sessionManagerStore.getSessionManager(p.sessionManagerId);
+  }
+
+  /**
+   * Whether the window can reach a terminal to show or end it. A request names its session
+   * manager, and one the window does not know is routed to this computer's daemon — right for a
+   * terminal here (a `beaglectl op start` one, in the CLI's own session), never for another host's.
+   */
+  function canReach(p: UnplacedProcess, host: UnplacedHost) {
+    return host.uri === null || !!managerOf(p);
+  }
+
+  function unplacedRing(p: UnplacedProcess) {
+    const daemon = (['needs-input', 'working', 'idle'].includes(p.state) ? p.state : 'unknown') as DaemonActivity;
+    return processActivityState({ isAgent: false, exited: false, daemon, suspended: false, executing: false });
+  }
+
+  function showHere(p: UnplacedProcess, host: UnplacedHost) {
+    if (!canReach(p, host)) return;
+    const sm = managerOf(p);
+    // On its own host, the way a session's own terminals are (process-state.svelte.ts).
+    const source: DesktopProcess['source'] = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
+      ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const shown = desktopStore.adoptTerminal(desktop.id, {
+      processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command,
+      args: p.args ?? [], title: p.title ?? null
+    }, source);
+    if (shown) unplacedStore.forget(p.processId);
+  }
+
+  function endUnplaced(p: UnplacedProcess, host: UnplacedHost) {
+    if (!canReach(p, host)) return;
+    const where = host.label ?? (host.uri ? host.key : 'this computer');
+    if (!confirm(`End "${unplacedLabel(p)}" on ${where}? This stops what it is running.`)) return;
+    send('process:kill', { processId: p.processId, sessionManagerId: p.sessionManagerId });
+    unplacedStore.forget(p.processId);
+  }
+
   const taskCount = $derived(taskStore.tasksFor(desktop.id).length);
   const dockedIds = $derived(dockStore.dockedFor(desktop.id));
 
@@ -110,7 +162,7 @@
    *  docked process, so it is a card above, not a background item. */
   const backgroundCount = $derived(processTotal + jobTotal);
   /** Notifications are not counted: they have the bell, and they are not running work. */
-  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount);
+  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount);
 
   // The store decides visibility from this, and the status bar reads it for its indicator.
   $effect(() => {
@@ -232,6 +284,31 @@
         />
       {/each}
 
+      {#if unplacedCount > 0}
+        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Unplaced terminals"
+          data-testid="dock-unplaced">
+          <div class="unplaced-title" title="Running, but no desktop shows them">Unplaced</div>
+          {#each unplacedHosts as host (host.key)}
+            {#each host.processes as p (p.processId)}
+              {@const reachable = canReach(p, host)}
+              <div class="unplaced-row" data-testid="unplaced-row" data-process-id={p.processId}>
+                <StateRing state={unplacedRing(p)} announce={false} />
+                <div class="unplaced-text">
+                  <span class="unplaced-name" title={[p.command, ...(p.args ?? [])].join(' ')}>{unplacedLabel(p)}</span>
+                  {#if host.uri}<span class="unplaced-host">{host.label ?? host.key}</span>{/if}
+                </div>
+                {#if p.usePty}
+                  <button type="button" class="dock-action" disabled={!reachable} onclick={() => showHere(p, host)}
+                    title={reachable ? 'Show it as a pane on this desktop' : 'Open a terminal on its host first'}>Show</button>
+                {/if}
+                <button type="button" class="dock-action" disabled={!reachable} onclick={() => endUnplaced(p, host)}
+                  title={reachable ? 'End it' : 'Open a terminal on its host first'}>End</button>
+              </div>
+            {/each}
+          {/each}
+        </section>
+      {/if}
+
       <!-- Background work: mounted always (the lists subscribe in onMount), folded away when
            the rail is collapsed to its card column. -->
       <div class="dock-section" class:folded={dockStore.collapsed}>
@@ -351,6 +428,56 @@
     font-size: 10px;
     padding: 1px 6px;
     opacity: 0.8;
+  }
+
+  .dock-action:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .dock-unplaced {
+    border-top: 1px solid var(--border-color);
+    padding: 6px 4px;
+  }
+
+  .dock-unplaced.folded .unplaced-title,
+  .dock-unplaced.folded .unplaced-text,
+  .dock-unplaced.folded .dock-action {
+    display: none;
+  }
+
+  .unplaced-title {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--fg-muted);
+    padding: 0 4px 4px;
+  }
+
+  .unplaced-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+  }
+
+  .unplaced-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .unplaced-name {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .unplaced-host {
+    font-size: 10px;
+    color: var(--fg-muted);
   }
 
   .dock-action:hover {

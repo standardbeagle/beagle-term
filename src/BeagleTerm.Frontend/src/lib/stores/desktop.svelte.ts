@@ -1790,6 +1790,8 @@ function createDesktopStore() {
     focusSplitPane,
     closeSplit,
     splitPairFor,
+    /** Shows a running terminal no desktop shows as a pane on `desktopId` (the dock's Unplaced section). */
+    adoptTerminal: tmuxPanes.adopt,
     /** The live pane layout drawn for a desktop, or null (desktop-panes.ts). */
     visiblePaneLayout: (desktopId: string) => panes.visibleLayout(desktopId),
     /** A drag on a pane border; saved once, on release. */

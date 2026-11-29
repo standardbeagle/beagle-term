@@ -881,4 +881,73 @@ public class PaneRpcTests
         Assert.Equal("lead", panes.SessionLeaderOf("win"));
         Assert.Equal("other", panes.SessionLeaderOf("other"));
     }
+
+    // -- process.unplaced: what the dock's Unplaced section is answered from --------------------
+
+    private static string[] UnplacedIds(JsonElement reply) =>
+        reply.GetProperty("result").GetProperty("processes").EnumerateArray()
+            .Select(p => p.GetProperty("processId").GetString()!).Order().ToArray();
+
+    [Fact]
+    public async Task Unplaced_ListsALiveTerminalNoDesktopRecords_WithItsCommandLine()
+    {
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig), argv = new[] { "cat" } });
+
+        var reply = await CallAsync(rig, "process.unplaced", new { });
+        Assert.Equal(["t1"], UnplacedIds(reply));
+        var row = reply.GetProperty("result").GetProperty("processes")[0];
+        Assert.Equal(["-c", "cat"], row.GetProperty("args").EnumerateArray().Select(a => a.GetString()!).ToArray());
+        Assert.Equal("sm-7", row.GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task Unplaced_LeavesOutWhatTheWindowSaysItShows()
+    {
+        // A terminal on a desktop another host owns: this daemon's rows cannot know it is shown.
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) });
+
+        Assert.Empty(UnplacedIds(await CallAsync(rig, "process.unplaced", new { placed = new[] { "t1" } })));
+    }
+
+    [Fact]
+    public async Task Unplaced_GivesANewTerminalTimeForItsWindowToRecordIt()
+    {
+        var rig = NewRig();
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) });
+
+        Assert.Empty(UnplacedIds(await CallAsync(rig, "process.unplaced", new { })));
+    }
+
+    [Fact]
+    public async Task Unplaced_IsAnError_WhenTheDesktopsCannotBeRead()
+    {
+        // "Could not read the records" must never come back as "nothing is recorded": that would list
+        // every terminal on the host as shown nowhere.
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => null;
+
+        var reply = await CallAsync(rig, "process.unplaced", new { });
+        Assert.True(reply.TryGetProperty("error", out _));
+        Assert.False(reply.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public void UnplacedRule_ACommandsOwnTerminal_IsShownInsideItsCommand()
+    {
+        var now = DateTime.UtcNow;
+        var old = now - TimeSpan.FromMinutes(1);
+        var none = new HashSet<string>();
+        Assert.False(UnplacedRule.IsPlaced("x", old, none, null, _ => false, now, TimeSpan.FromSeconds(10)));
+        Assert.True(UnplacedRule.IsPlaced("x", old, none, null, id => id == "x", now, TimeSpan.FromSeconds(10)));
+        Assert.True(UnplacedRule.IsPlaced("x", old, new HashSet<string> { "x" }, null, _ => false, now, TimeSpan.FromSeconds(10)));
+        Assert.True(UnplacedRule.IsPlaced("x", now, none, null, _ => false, now, TimeSpan.FromSeconds(10)));
+    }
 }

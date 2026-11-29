@@ -379,3 +379,36 @@ describe('tmux panes: windowOpened (new-window, break-pane)', () => {
     expect(headless.deps.createDesktop).not.toHaveBeenCalled();
   });
 });
+
+describe('tmux panes: adopt (the dock\'s Unplaced section)', () => {
+  it('shows a running terminal as a pane beside the one in front, on its host, and focuses it', () => {
+    const { panes, deps, find } = setup([desktop('d1', [proc('lead', { type: 'pty' })]), desktop('d2', [proc('other')])]);
+    const source = { kind: 'workspace', uri: 'workspace://beagle@buildhost3' } as DesktopProcess['source'];
+
+    expect(panes.adopt('d1', pane('d-stats', { title: 'stats: buildhost3', command: 'ssh', args: ['buildhost3', 'top'] }), source)).toBe(true);
+
+    const tile = find('d1').processes.find((p) => p.id === 'tile-1')!;
+    expect(tile).toMatchObject({
+      type: 'pty', name: 'stats: buildhost3', daemonProcessId: 'd-stats', command: 'ssh', args: ['buildhost3', 'top'],
+      source: { kind: 'workspace', uri: 'workspace://beagle@buildhost3' }
+    });
+    expect(find('d1').foregroundProcessId).toBe('tile-1');
+    expect(describeLayout(find('d1').paneLayout!.root)).toBe('[lead,tile-1]');
+    expect(deps.createDesktopPtyTerminal).toHaveBeenCalledWith('tile-1', { command: 'ssh', args: ['buildhost3', 'top'] },
+      { sessionManagerId: 'sm-1', attachSessionId: 'd-stats', cwd: '/repo' });
+    expect(find('d2').processes.map((p) => p.id)).toEqual(['other']);
+  });
+
+  it('focuses a terminal that is already on a tab instead of showing it twice', () => {
+    const { panes, ctx, find } = setup([desktop('d1', [proc('lead'), proc('t', { type: 'pty', daemonProcessId: 'd-x' })])]);
+    expect(panes.adopt('d1', pane('d-x'))).toBe(true);
+    expect(find('d1').processes).toHaveLength(2);
+    expect(ctx.setForeground).toHaveBeenLastCalledWith('d1', 't');
+  });
+
+  it('refuses a terminal with no session manager to attach through', () => {
+    const { panes, find } = setup([desktop('d1', [proc('lead')])]);
+    expect(panes.adopt('d1', pane('d-y', { sessionManagerId: undefined }))).toBe(false);
+    expect(find('d1').processes).toHaveLength(1);
+  });
+});

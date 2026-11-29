@@ -80,6 +80,7 @@ internal sealed class LayoutHandler : IMessageHandler
         // NOT on the layout queue: it reads ANOTHER daemon, and a host that is slow to answer must
         // not hold up a restore or a layout write behind it (the queue is one global FIFO).
         register("desktop:list", HandleList);
+        register("process:unplaced", HandleUnplaced);
 
         register("desktop:create", p => Command("desktop:create", p, HandleCreate));
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
@@ -265,6 +266,39 @@ internal sealed class LayoutHandler : IMessageHandler
             payload["desktops"] = Array.Empty<object>();
         }
         _sender.ReplyAs("desktop:listed", ids, payload);
+    }
+
+    /// <summary>
+    /// The terminals a host's daemon has that no desktop shows, for the dock's Unplaced section. The
+    /// daemon decides (<c>process.unplaced</c>); this relays the ids the window shows on screen.
+    /// </summary>
+    private async Task HandleUnplaced(JsonElement p)
+    {
+        var ids = RequestIds.From(p);
+        var host = Str(p, "host");
+        var placed = new List<string>();
+        if (p.TryGetProperty("placed", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 and <= 128 } id) placed.Add(id);
+        if (host is { Length: > 512 } || placed.Count > 4096)
+        {
+            _sender.ReplyError("process:unplaced", ids, "Invalid request");
+            return;
+        }
+        var payload = new Dictionary<string, object?> { ["host"] = host };
+        try
+        {
+            var result = await _layout.UnplacedAsync(host, placed).ConfigureAwait(false);
+            payload["status"] = "ok";
+            payload["processes"] = result.TryGetProperty("processes", out var rows) ? rows : default(JsonElement?);
+            payload["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var inst) ? inst.GetString() : null;
+        }
+        catch (DesktopHostException ex)
+        {
+            payload["status"] = ex.Unsupported ? "unsupported" : "unreachable";
+            payload["processes"] = Array.Empty<object>();
+        }
+        _sender.ReplyAs("process:unplaced:result", ids, payload);
     }
 
     // -- Desktop commands -----------------------------------------------------

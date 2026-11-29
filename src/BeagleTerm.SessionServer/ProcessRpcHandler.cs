@@ -160,6 +160,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var managed = sm.AdoptCommandTerminal(terminal, command, OnProcessExited);
         if (managed is null) return null;
         if (onLastScreen is not null) WhenExitedReadLastScreen(managed.Id, onLastScreen);
+        _commandTerminals[managed.Id] = 0;
         _processIndex.TryAdd(managed.Id, managed);
         if (sm.ClientId is { Length: > 0 } owner) _processOwners[managed.Id] = owner;
         WireIndexed(managed);
@@ -244,6 +245,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.settleOutcome", HandleSettleOutcome);
         Register("process.preview", HandlePreview);
         RegisterPaneMethods();
+        RegisterUnplacedMethods();
     }
 
     /// <summary>The daemon's repository identities, as <see cref="SmRpcHandler.Repos"/>; shared when wired.</summary>
@@ -1540,6 +1542,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
+        _commandTerminals.TryRemove(processId, out _);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
         var notification = JsonRpcProtocol.SerializeNotification("process.exited", new

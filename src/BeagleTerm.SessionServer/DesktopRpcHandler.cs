@@ -245,6 +245,27 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <c>process.*</c> id). For <c>msg.directory</c>; a store that cannot be read answers empty,
     /// because "on which desktop" is a label there, never a reason to fail the listing.
     /// </summary>
+    /// <summary>
+    /// Every daemon process id this daemon's desktops record, detached desktops included — what
+    /// <c>process.unplaced</c> subtracts. Null when the store could not be read: an unreadable record
+    /// is not an empty one.
+    /// </summary>
+    internal IReadOnlySet<string>? RecordedDaemonProcesses()
+    {
+        try
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var d in _layout.ListDesktops().Desktops)
+                ids.UnionWith(DesktopStopNames.Named(d));
+            return ids;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for process.unplaced failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
     internal IReadOnlyDictionary<string, (string Id, string Name)> DesktopsByDaemonProcess()
     {
         var map = new Dictionary<string, (string Id, string Name)>(StringComparer.Ordinal);

@@ -413,5 +413,28 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     ];
   }
 
-  return { opened, respawned, closed, titled, layout, windowOpened, subscribe };
+  /**
+   * Shows a running terminal no desktop shows (the dock's Unplaced section) as a pane on
+   * `desktopId`, beside the pane in front, and brings it forward. `source` puts the tile on the
+   * terminal's host. True when the page changed; a terminal already on a tab is focused there.
+   */
+  function adopt(desktopId: string, pane: TmuxPaneWire, source?: DesktopProcess['source']): boolean {
+    if (!pane?.processId || !pane.sessionManagerId) return false;
+    const existing = tileOf(pane.processId);
+    if (existing) {
+      ctx.setForeground(existing.desktopId, existing.process.id);
+      return true;
+    }
+    const d = ctx.getDesktops().find((x) => x.id === desktopId);
+    if (!d) return false;
+    const beside = d.foregroundProcessId ?? null;
+    const tile = tileFor(pane, undefined, pane.sessionManagerId);
+    if (source) tile.source = { ...source };
+    showTile(desktopId, tile, pane);
+    deps.panes.addPane(desktopId, tile.id, beside, splitOptions(undefined));
+    ctx.setForeground(desktopId, tile.id);
+    return true;
+  }
+
+  return { opened, respawned, closed, titled, layout, windowOpened, adopt, subscribe };
 }
