@@ -209,7 +209,14 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         using var req = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/");
         req.Headers.Host = "evil.example";
         using var res = await _http.SendAsync(req);
-        Assert.Equal(421, (int)res.StatusCode);
+        var body = await res.Content.ReadAsStringAsync();
+
+        // On Windows http.sys hands the request to the proxy, whose Host check answers 421. .NET's
+        // managed HttpListener (Linux, macOS) routes by Host against the registered prefix, finds
+        // none for a foreign Host and answers 404 itself, before the proxy runs. A wildcard prefix
+        // would let the proxy see it, but the managed listener binds that to every interface.
+        Assert.Equal(OperatingSystem.IsWindows() ? 421 : 404, (int)res.StatusCode);
+        Assert.DoesNotContain("<body>hi</body>", body);
     }
 
     [Fact]

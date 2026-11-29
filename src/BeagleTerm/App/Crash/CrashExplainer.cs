@@ -201,6 +201,8 @@ internal static class CrashExplainer
     private static string ShortName(string name)
     {
         var simple = name.Split(',')[0].Trim();
-        return Path.GetFileName(simple);
+        // Either separator, on any host: Path.GetFileName on Unix keeps a Windows path whole, and
+        // what this guards is a user's directory names reaching the crash screen.
+        return simple[(simple.LastIndexOfAny(['/', '\\']) + 1)..];
     }
 }

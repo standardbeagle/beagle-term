@@ -43,8 +43,12 @@ public static class AcpAgentRegistry
         if (string.IsNullOrWhiteSpace(command))
             return [];
 
-        // Match on the file name so an absolute path or a .cmd/.exe shim still resolves.
-        var name = Path.GetFileNameWithoutExtension(command.Trim());
+        // Match on the file name so an absolute path or a .cmd/.exe shim still resolves. Either
+        // separator ends a directory, on any host: this is a name match, not a file lookup, and
+        // Path.GetFileName on Unix treats '\' as an ordinary character, so a Windows path
+        // (C:\tools\opencode.cmd) matched nothing when the resolver ran on a Linux host.
+        var trimmed = command.Trim();
+        var name = Path.GetFileNameWithoutExtension(trimmed[(trimmed.LastIndexOfAny(['/', '\\']) + 1)..]);
         return ActivationArgs.TryGetValue(name, out var args) ? args : [];
     }
 
