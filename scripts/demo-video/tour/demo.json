@@ -1,0 +1,113 @@
+{
+  "name": "tour",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "brand": {
+    "image": "../assets/sb-logo-light.png",
+    "position": "top-right",
+    "width": 220,
+    "opacity": 0.85
+  },
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {
+    "upstream": "../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.6,
+      "kicker": "BeagleTerm",
+      "title": "A terminal that keeps your work",
+      "sub": "PowerShell objects, real terminals, images and an agent-drivable window. Closing the window doesn't stop any of it."
+    },
+    {
+      "id": "card-terminals",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "1 · Terminals",
+      "title": "Objects when you want them, a real TTY when you need one",
+      "sub": ""
+    },
+    {
+      "id": "terminals",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/terminals.mjs",
+      "keep": [["mark:ready-0.3", "end"]]
+    },
+    {
+      "id": "card-images",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "2 · Images",
+      "title": "Sixel and iTerm2 images, inline",
+      "sub": "They're still there after a reload, because the server keeps the screen."
+    },
+    {
+      "id": "images",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/images.mjs",
+      "keep": [["mark:ready-0.3", "end"]]
+    },
+    {
+      "id": "card-automation",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "3 · Automation",
+      "title": "Scripts and agents drive the window",
+      "sub": "beaglectl opens editors, viewers, git panels and the dock from any terminal."
+    },
+    {
+      "id": "automation",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/automation.mjs",
+      "keep": [["mark:ready-0.3", "end"]]
+    },
+    {
+      "id": "card-reload",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "4 · Persistence",
+      "title": "Reload mid-command. Nothing stops.",
+      "sub": "Sessions live in a session server, the way tmux works."
+    },
+    {
+      "id": "reload",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/reload.mjs",
+      "keep": [["mark:ready-0.3", "end"]]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.6,
+      "kicker": "BeagleTerm",
+      "title": "Your terminal, kept",
+      "sub": "Local, WSL and SSH hosts · desktops that survive restarts · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {"id": "n1", "at": "terminals+0.4", "text": "PowerShell output arrives as live tables, not text to scrape."},
+      {"id": "n2", "at": "terminals+11", "text": "Full-screen programs like htop run inline, in a real terminal."},
+      {"id": "n3", "at": "images+0.4", "text": "Sixel and iTerm2 images draw right in the block."},
+      {"id": "n4", "at": "images+7.5", "text": "Reload the page, and they come straight back."},
+      {"id": "n5", "at": "automation+0.4", "text": "beaglectl lets any script or agent drive the window: a git panel,"},
+      {"id": "n6", "at": "automation+9", "text": "an editor someone else is writing into, a viewer, even a folder."},
+      {"id": "n7", "at": "reload+0.4", "text": "Reload in the middle of a command,"},
+      {"id": "n8", "at": "reload+8", "text": "and the command never noticed. The server holds the session, not the window."}
+    ]
+  }
+}

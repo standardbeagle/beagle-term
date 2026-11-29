@@ -1,0 +1,9 @@
+# Built tools and recorded output: never committed
+.bin/
+out/
+*/out/
+*.webm
+*.webp
+*.mp4
+*.gif
+__pycache__/

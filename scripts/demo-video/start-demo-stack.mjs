@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+// The BeagleTerm stack a promo video records: an ISOLATED backend (+ the local session-server
+// daemon it spawns) and the Vite frontend, all inside one throwaway directory.
+//
+//   node scripts/demo-video/start-demo-stack.mjs --prepare   # build once: .NET, frontend deps, beaglectl
+//   node scripts/demo-video/start-demo-stack.mjs             # run until SIGTERM/SIGINT (the demo engine's upstream)
+//
+// Isolation is total, not best-effort. Everything the app, the daemon and the terminals it spawns
+// would write lives under one mkdtemp root: HOME (so ~/.config/beagleterm, sessions.db, ~/.psbashrc,
+// the transcripts and every default path), every XDG dir, TMPDIR, the BeagleTerm path settings
+// (BEAGLE_PATHS_FILE + each BEAGLE_*_DIR), a named instance (BEAGLETERM_INSTANCE=demo, its own socket
+// namespace), a run-unique UID (SocketPathBuilder's fallback namespace) and an empty SSH config +
+// known_hosts. It never connects to a remote host, so no host's ~/.beagle-term is touched.
+//
+// Teardown (SIGTERM from the engine, SIGINT, the parent dying, or the backend exiting) stops the
+// daemon gracefully (`SessionServer.dll --stop-local` under the same env, i.e. THIS instance only),
+// kills the two process groups it started, then reaps every process still carrying this run's
+// BEAGLE_DEMO_RUN marker in its environment — the daemon, its PTYs and their children — by reading
+// /proc/<pid>/environ. No pkill pattern is involved, so nothing outside this run can match.
+//
+// Env knobs: BEAGLE_DEMO_BACKEND_PORT (5380), BEAGLE_DEMO_FRONTEND_PORT (5373),
+// BEAGLE_DEMO_KEEP=1 (leave the temp root for inspection), BEAGLE_DEMO_ROOT_FILE (write the root path here).
+import {spawn, spawnSync} from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, '..', '..');
+const binDir = path.join(here, '.bin');
+const backendPort = process.env.BEAGLE_DEMO_BACKEND_PORT || '5380';
+const frontendPort = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
+const appDll = path.join(repo, 'src/BeagleTerm/bin/Debug/net10.0/BeagleTerm.dll');
+const serverDll = path.join(repo, 'src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll');
+const frontendDir = path.join(repo, 'src/BeagleTerm.Frontend');
+const log = (...a) => console.log('[demo-stack]', ...a);
+
+const run = (cmd, args, opts = {}) => {
+  log('$', cmd, args.join(' '));
+  const r = spawnSync(cmd, args, {stdio: 'inherit', cwd: repo, ...opts});
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed (${r.status ?? r.signal})`);
+};
+
+// --- --prepare: everything slow, done once before recording ---------------------------------
+if (process.argv.includes('--prepare')) {
+  const dotnetFlags = ['-c', 'Debug', '-p:SkipFrontend=true', '-p:SkipSessionServer=true', '--nologo', '-v:q'];
+  run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]);
+  run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...dotnetFlags]);
+  run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
+  fs.mkdirSync(binDir, {recursive: true});
+  run('go', ['build', '-o', path.join(binDir, 'beaglectl'), '.'], {cwd: path.join(repo, 'tools/beaglectl')});
+  const py = findPillowPython();
+  log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
+  log('prepared');
+  process.exit(0);
+}
+
+function findPillowPython() {
+  for (const cand of ['python3', '/usr/bin/python3']) {
+    const r = spawnSync(cand, ['-c', 'import PIL, sys; print(sys.executable)'], {encoding: 'utf8'});
+    if (r.status === 0) return r.stdout.trim();
+  }
+  return null;
+}
+
+for (const f of [appDll, serverDll, path.join(binDir, 'beaglectl'), path.join(frontendDir, 'node_modules/.bin/vite')]) {
+  if (!fs.existsSync(f)) {
+    console.error(`[demo-stack] missing ${f} — run: node scripts/demo-video/start-demo-stack.mjs --prepare`);
+    process.exit(1);
+  }
+}
+
+// --- the throwaway world ------------------------------------------------------------------
+const runId = crypto.randomBytes(6).toString('hex');
+// A fixed, readable root when it is free (paths show on camera), a unique one when it is not.
+const root = (() => {
+  const fixed = path.join(os.tmpdir(), 'beagleterm-demo');
+  try { fs.mkdirSync(fixed); return fixed; } catch { return fs.mkdtempSync(path.join(os.tmpdir(), 'beagleterm-demo-')); }
+})();
+const d = (...p) => { const x = path.join(root, ...p); fs.mkdirSync(x, {recursive: true}); return x; };
+const home = d('home');
+const runtime = d('run');
+fs.chmodSync(runtime, 0o700);
+const dirs = {
+  runtime: d('run', 'beagle'), data: d('data'), state: d('state'), logs: d('logs'), crash: d('crash'),
+  transcripts: d('transcripts'), plugins: d('plugins'),
+};
+fs.chmodSync(dirs.runtime, 0o700);
+const historyFile = path.join(root, 'history.txt');
+const pathsFile = path.join(root, 'paths.conf');
+fs.writeFileSync(pathsFile, Object.entries({...dirs, history: historyFile}).map(([k, v]) => `${k} = ${v}`).join('\n') + '\n');
+const sshConfig = path.join(root, 'ssh_config');
+const knownHosts = path.join(root, 'known_hosts');
+fs.writeFileSync(sshConfig, '');
+fs.writeFileSync(knownHosts, '');
+if (process.env.BEAGLE_DEMO_ROOT_FILE) fs.writeFileSync(process.env.BEAGLE_DEMO_ROOT_FILE, root + '\n');
+
+// The terminals' PATH gets the beaglectl built from this tree and a `show-images` helper.
+const demoBin = d('bin');
+fs.copyFileSync(path.join(binDir, 'beaglectl'), path.join(demoBin, 'beaglectl'));
+fs.chmodSync(path.join(demoBin, 'beaglectl'), 0o755);
+const py = findPillowPython() || 'python3';
+fs.writeFileSync(path.join(demoBin, 'show-images'),
+  `#!/bin/sh\nexec ${JSON.stringify(py)} ${JSON.stringify(path.join(here, 'lib', 'imgdemo.py'))} "$@"\n`);
+fs.chmodSync(path.join(demoBin, 'show-images'), 0o755);
+// `write-notes`: an "agent" filling the editor the user is looking at, a line at a time, through
+// beaglectl, then saving it. Stands in for any tool that drives the window.
+fs.writeFileSync(path.join(demoBin, 'write-notes'), `#!/bin/bash
+set -e
+f=\${1:-notes.md}
+beaglectl editor open "$f" >/dev/null
+sleep 1.2
+text="# Release notes"$'\\n'
+for line in "" "## 0.2.0" "" "- Server port is now 3000" "- New /api/items route" "- Sessions survive a reload"; do
+  text+="$line"$'\\n'
+  printf '%s' "$text" | beaglectl editor write "$f" >/dev/null
+  sleep 0.7
+done
+beaglectl editor save "$f" >/dev/null
+echo "wrote and saved $f"
+`);
+fs.chmodSync(path.join(demoBin, 'write-notes'), 0o755);
+
+const env = {
+  PATH: `${demoBin}:${process.env.PATH}`,
+  LANG: process.env.LANG || 'C.UTF-8',
+  TERM: 'xterm-256color',
+  USER: process.env.USER || 'demo',
+  LOGNAME: process.env.USER || 'demo',
+  SHELL: '/bin/bash',
+  HOME: home,
+  XDG_CONFIG_HOME: d('home', '.config'),
+  XDG_DATA_HOME: d('home', '.local', 'share'),
+  XDG_STATE_HOME: d('home', '.local', 'state'),
+  XDG_CACHE_HOME: d('home', '.cache'),
+  XDG_RUNTIME_DIR: runtime,
+  TMPDIR: d('tmp'), TMP: path.join(root, 'tmp'), TEMP: path.join(root, 'tmp'),
+  BEAGLETERM_INSTANCE: 'demo',
+  // The backend accepts WebSocket upgrades only from a loopback origin on the frontend's port.
+  BEAGLE_FRONTEND_PORT: frontendPort,
+  BEAGLE_PATHS_FILE: pathsFile,
+  BEAGLE_RUNTIME_DIR: dirs.runtime,
+  BEAGLE_DATA_DIR: dirs.data,
+  BEAGLE_STATE_DIR: dirs.state,
+  BEAGLE_LOG_DIR: dirs.logs,
+  BEAGLE_CRASH_DIR: dirs.crash,
+  BEAGLE_TRANSCRIPT_DIR: dirs.transcripts,
+  BEAGLE_HISTORY_FILE: historyFile,
+  BEAGLE_PLUGINS_DIR: dirs.plugins,
+  BEAGLE_DEBUG_LOG_DIR: dirs.logs,
+  BEAGLETERM_SSH_CONFIG: sshConfig,
+  BEAGLETERM_SSH_KNOWN_HOSTS: knownHosts,
+  UID: `demo-${runId}`,
+  BEAGLE_DEMO_RUN: runId,
+  // A /claude typed during a take talks to the deterministic mock, never the real CLI.
+  BEAGLE_CLAUDE_PATH: `node ${path.join(repo, 'tests/playwright/fixtures/mock-claude.js')}`,
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+  DOTNET_NOLOGO: '1',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+if (process.env.DOTNET_ROOT) env.DOTNET_ROOT = process.env.DOTNET_ROOT;
+
+seedWorkspace(home, env);
+
+let stopping = false;
+
+// --- start --------------------------------------------------------------------------------
+const children = [];
+const start = (tag, cmd, args, opts) => {
+  const p = spawn(cmd, args, {env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, ...opts});
+  const pipe = (s, t) => s.on('data', (b) => { for (const l of String(b).split('\n')) if (l.trim()) console.log(`  [${t}] ${l}`); });
+  pipe(p.stdout, tag);
+  pipe(p.stderr, tag + '!');
+  p.on('exit', (code, sig) => {
+    log(`${tag} exited (${code ?? sig})`);
+    if (!stopping) shutdown(1);
+  });
+  children.push(p);
+  return p;
+};
+
+log(`root ${root} (instance demo, run ${runId})`);
+start('backend', 'dotnet', ['exec', appDll, '--dev-server', '--port', backendPort], {cwd: repo});
+start('vite', path.join(frontendDir, 'node_modules/.bin/vite'),
+  ['--host', '127.0.0.1', '--port', frontendPort, '--strictPort'],
+  {cwd: frontendDir, env: {...env, BACKEND_PORT: backendPort}});
+
+// Warm the local daemon in the background: the first /health/session-capacity spawns it and
+// answers 200 once its bridge is up. The engine's waitFor is the frontend URL (it has a 20s cap);
+// the segments wait for a ready session themselves.
+(async () => {
+  const deadline = Date.now() + 120_000;
+  while (!stopping && Date.now() < deadline) {
+    const ok = await new Promise((res) => {
+      http.get(`http://127.0.0.1:${backendPort}/health/session-capacity`, (r) => { r.resume(); res(r.statusCode === 200); })
+        .on('error', () => res(false));
+    });
+    if (ok) { log('backend + local daemon ready'); return; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!stopping) log('WARNING: backend never reported a ready local daemon');
+})();
+
+// --- stop ---------------------------------------------------------------------------------
+async function shutdown(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  log('stopping');
+  // 1. The daemon, gracefully, by its own instance — the same env names the same socket.
+  spawnSync('dotnet', ['exec', serverDll, '--stop-local'], {env, stdio: 'ignore', timeout: 15_000});
+  // 2. Our two process groups.
+  for (const c of children) { try { process.kill(-c.pid, 'SIGTERM'); } catch { /* gone */ } }
+  await new Promise((r) => setTimeout(r, 2500));
+  for (const c of children) { try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ } }
+  // 3. Anything else this run started (the detached daemon, PTYs, their children).
+  for (let pass = 0; pass < 3; pass++) {
+    const left = marked();
+    if (!left.length) break;
+    for (const pid of left) { try { process.kill(pid, pass === 0 ? 'SIGTERM' : 'SIGKILL'); } catch { /* gone */ } }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const survivors = marked();
+  if (survivors.length) log('WARNING: could not stop', survivors.join(' '));
+  if (process.env.BEAGLE_DEMO_KEEP === '1') log('kept', root);
+  else fs.rmSync(root, {recursive: true, force: true});
+  log('stopped');
+  process.exit(code);
+}
+
+function marked() {
+  const needle = `BEAGLE_DEMO_RUN=${runId}\0`;
+  const pids = [];
+  for (const e of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(e) || +e === process.pid) continue;
+    try {
+      if (fs.readFileSync(`/proc/${e}/environ`, 'latin1').includes(needle)) pids.push(+e);
+    } catch { /* not ours, or gone */ }
+  }
+  return pids;
+}
+
+for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => shutdown(0));
+// The engine kills us with SIGTERM; if it dies without doing so, notice the reparent.
+const parent = process.ppid;
+setInterval(() => { if (process.ppid !== parent) shutdown(0); }, 2000).unref();
+
+// --- the demo's working tree --------------------------------------------------------------
+function seedWorkspace(homeDir, e) {
+  fs.writeFileSync(path.join(homeDir, '.gitconfig'),
+    '[user]\n\tname = Demo\n\temail = demo@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n');
+  const proj = path.join(homeDir, 'beagle-demo');
+  fs.mkdirSync(path.join(proj, 'src'), {recursive: true});
+  const git = (...a) => {
+    const r = spawnSync('git', a, {cwd: proj, env: e, encoding: 'utf8'});
+    if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+  };
+  const w = (f, s) => fs.writeFileSync(path.join(proj, f), s);
+  git('init', '-q');
+  w('README.md', '# beagle-demo\n\nA tiny project for the BeagleTerm tour.\n');
+  w('src/server.ts', "export function start(port = 8080) {\n  console.log(`listening on ${port}`);\n}\n");
+  w('package.json', '{\n  "name": "beagle-demo",\n  "version": "0.1.0"\n}\n');
+  git('add', '.');
+  git('commit', '-qm', 'Initial commit');
+  w('src/routes.ts', "export const routes = ['/health', '/api/items'];\n");
+  git('add', '.');
+  git('commit', '-qm', 'Add routes');
+  // Working-tree changes for the git status panel: one modified, one staged, one untracked.
+  w('README.md', '# beagle-demo\n\nA tiny project for the BeagleTerm tour.\n\nRun `npm start` to serve it.\n');
+  w('src/server.ts', "export function start(port = 3000) {\n  console.log(`listening on ${port}`);\n}\n");
+  git('add', 'src/server.ts');
+  w('notes.md', '# Release notes\n\n- \n');
+  // A long-running build for the reload beat. A program (not `bash -c`) gets a PTY, and a PTY is
+  // repainted from the daemon's screen on reattach.
+  w('build.sh', '#!/bin/sh\nn=600\ni=1\nwhile [ $i -le $n ]; do\n'
+    + '  printf "[%3d/%d] compiling src/module-%03d.ts\\n" $i $n $i\n  i=$((i + 1))\n  sleep 0.2\ndone\necho "build done"\n');
+  fs.chmodSync(path.join(proj, 'build.sh'), 0o755);
+  fs.copyFileSync(path.join(repo, 'assets/icon/beagle-term-256.png'), path.join(proj, 'logo.png'));
+  // htop shows process NAMES only: the recording host's command lines are nobody's business.
+  fs.mkdirSync(path.join(homeDir, '.config', 'htop'), {recursive: true});
+  fs.writeFileSync(path.join(homeDir, '.config', 'htop', 'htoprc'),
+    'config_reader_min_version=3\nhide_kernel_threads=1\nhide_userland_threads=1\nshow_program_path=0\nscreen_tabs=0\n'
+    + 'screen:Main=PID STATE PERCENT_CPU PERCENT_MEM M_RESIDENT TIME COMM\n'
+    + '.sort_key=PERCENT_CPU\n.sort_direction=-1\n.tree_view=0\n');
+}

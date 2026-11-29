@@ -1,0 +1,210 @@
+// Helpers a BeagleTerm promo segment uses to drive the real UI on camera.
+//
+// A segment is `export default async (d) => {...}` (agnt demo engine); `d.page` is a Playwright
+// page already pointed at the demo stack. Everything here takes the page and moves at a human
+// pace: keystrokes are typed one at a time, the pointer travels to what it clicks, and a cursor
+// dot is drawn because headless Chromium renders none.
+//
+// The readiness rules are the E2E fixture's (tests/playwright/fixtures/index.ts): a session is
+// ready when the active desktop's command textarea says "Enter command"; a command has finished
+// when it says so again after the new execution block appeared. They are copied, not imported,
+// so a demo never loads the test tree.
+
+export const ACTIVE = '.desktop-content:not(.hidden) ';
+export const sel = {
+  textarea: `${ACTIVE}.command-input textarea`,
+  block: `${ACTIVE}.execution-block`,
+  pendingBlock: `${ACTIVE}.execution-block[data-execution-id^="pending-"]`,
+  activePty: `${ACTIVE}.inline-pty:not(.exited) .xterm`,
+  anyPty: `${ACTIVE}.inline-pty .xterm`,
+  tabs: 'nav.sidebar #rail-panel-sessions .tab-bar .tab',
+  newDesktop: '.tab-new',
+};
+
+const sleep = (page, ms) => page.waitForTimeout(ms);
+
+// --- the visible pointer -------------------------------------------------------------------
+// A dot that follows real mouse events and pulses on click. Installed as an init script so it
+// survives the reloads the tour does on purpose.
+const CURSOR_SCRIPT = `(() => {
+  if (window.__demoCursor) return; window.__demoCursor = true;
+  const mount = () => {
+    if (!document.body) return requestAnimationFrame(mount);
+    const s = document.createElement('style');
+    s.textContent = '#__demo_cursor{position:fixed;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;' +
+      'border-radius:50%;background:rgba(255,255,255,.22);border:2px solid rgba(255,255,255,.9);' +
+      'box-shadow:0 0 0 1px rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.5);pointer-events:none;z-index:2147483647;' +
+      'transition:transform .12s ease,background .12s ease;opacity:0}' +
+      '#__demo_cursor.down{transform:scale(.7);background:rgba(79,140,255,.55)}';
+    document.head.appendChild(s);
+    const c = document.createElement('div'); c.id = '__demo_cursor'; document.body.appendChild(c);
+    const at = (e) => { c.style.opacity = '1'; c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px'; };
+    addEventListener('mousemove', at, true);
+    addEventListener('mousedown', (e) => { at(e); c.classList.add('down'); }, true);
+    addEventListener('mouseup', () => c.classList.remove('down'), true);
+    if (window.__demoCursorAt) at(window.__demoCursorAt);
+  };
+  mount();
+})();`;
+
+let lastPointer = {x: 720, y: 450};
+
+export async function installCursor(page) {
+  await page.context().addInitScript(CURSOR_SCRIPT);
+  await page.evaluate(CURSOR_SCRIPT);
+  await page.mouse.move(lastPointer.x, lastPointer.y);
+}
+
+/** Glide the pointer to a point in `steps` moves (~16ms apart), like a hand would. */
+export async function glide(page, x, y, {steps = 22} = {}) {
+  const from = lastPointer;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; // ease in-out
+    await page.mouse.move(from.x + (x - from.x) * e, from.y + (y - from.y) * e);
+    await sleep(page, 14);
+  }
+  lastPointer = {x, y};
+}
+
+/** Move to an element's centre (or `position` within it) and click it. */
+export async function clickOn(page, locator, {position, pause = 220} = {}) {
+  const loc = typeof locator === 'string' ? page.locator(locator) : locator;
+  await loc.waitFor({state: 'visible', timeout: 15_000});
+  const box = await loc.boundingBox();
+  const x = box.x + (position ? position.x : box.width / 2);
+  const y = box.y + (position ? position.y : box.height / 2);
+  await glide(page, x, y);
+  await sleep(page, pause);
+  await page.mouse.down();
+  await sleep(page, 90);
+  await page.mouse.up();
+  await sleep(page, 160);
+}
+
+// --- sessions ------------------------------------------------------------------------------
+
+/** Wait until the active desktop has a session ready for a command. */
+export async function waitReady(page, timeout = 90_000) {
+  await page.locator(sel.textarea).and(page.locator('[placeholder*="Enter command"]'))
+    .waitFor({state: 'visible', timeout});
+}
+
+/**
+ * Open the app (a reload, or the first visit) and wait for a ready session. If the auto-session
+ * did not fire (a connection picker instead of a command bar), navigate once more, as the E2E
+ * fixture does.
+ */
+export async function openApp(page, url, {timeout = 90_000, ready = true, colorScheme = 'dark'} = {}) {
+  // The app follows the OS appearance, and the recording browser reports light unless told.
+  await page.emulateMedia({colorScheme});
+  await page.goto(url, {waitUntil: 'load'});
+  if (!ready) {
+    // The restored desktop is mid-command (its bar says "Running..."): the app is up when the bar is.
+    await page.locator(sel.textarea).waitFor({state: 'visible', timeout});
+    return;
+  }
+  try {
+    await waitReady(page, Math.min(timeout, 30_000));
+  } catch {
+    await page.goto(url, {waitUntil: 'load'});
+    await waitReady(page, timeout);
+  }
+}
+
+/** Reload the page in place and wait for the session to come back. */
+// It drops the query: `?auto-session` ADDS a new shell to the active desktop on every load, so a
+// reload with it would bury the restored terminal under a fresh empty one.
+// `ready: false` when the active desktop is mid-command: its bar says "Running...", not
+// "Enter command", so wait for what the segment shows instead.
+export async function reload(page, {timeout = 90_000, ready = true} = {}) {
+  await page.goto(page.url().split('?')[0], {waitUntil: 'load'});
+  if (!ready) {
+    await page.locator(sel.textarea).waitFor({state: 'visible', timeout});
+    return;
+  }
+  await waitReady(page, timeout);
+}
+
+/**
+ * Type a command into the command bar at a visible pace and run it.
+ *   wait: 'done'    — until the session is idle again (default)
+ *         'started' — until the daemon has started it (a PTY program you will drive next)
+ *         false     — return right after Enter
+ */
+export async function runCommand(page, command, {delay = 55, wait = 'done', timeout = 60_000, jitter = 25} = {}) {
+  const ta = page.locator(sel.textarea);
+  await ta.click();
+  const blocksBefore = await page.locator(sel.block).count();
+  const pendingBefore = await page.locator(sel.pendingBlock).count();
+  for (const ch of command) {
+    await page.keyboard.type(ch);
+    await sleep(page, delay + Math.round((Math.random() - 0.5) * 2 * jitter));
+  }
+  await sleep(page, 350);
+  await page.keyboard.press('Enter');
+  if (!wait) return;
+  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n,
+    [sel.block, blocksBefore], {timeout: 15_000});
+  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length <= n,
+    [sel.pendingBlock, pendingBefore], {timeout});
+  if (wait === 'done') {
+    await page.locator(sel.textarea).and(page.locator('[placeholder*="Enter command"]'))
+      .waitFor({state: 'visible', timeout});
+  }
+}
+
+/** Wait for a running inline PTY in the active desktop. */
+export async function waitForPty(page, timeout = 30_000) {
+  await page.locator(sel.activePty).last().waitFor({state: 'visible', timeout});
+}
+
+/** Type into whatever has keyboard focus, at a visible pace (a PTY, an editor). */
+export async function typeSlow(page, text, {delay = 60} = {}) {
+  for (const ch of text) {
+    await page.keyboard.type(ch);
+    await sleep(page, delay);
+  }
+}
+
+// --- desktops ------------------------------------------------------------------------------
+
+export async function desktopCount(page) {
+  return page.locator(sel.tabs).count();
+}
+
+/** "+ New" a local desktop (choosing Local Terminal when profiles open a picker), wait for it. */
+export async function newDesktop(page, {timeout = 60_000} = {}) {
+  const before = await desktopCount(page);
+  await clickOn(page, sel.newDesktop);
+  const popover = page.locator('.picker-popover');
+  if (await popover.isVisible({timeout: 1200}).catch(() => false)) {
+    await clickOn(page, popover.locator('.picker-item', {hasText: 'Local Terminal'}).first());
+  }
+  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n, [sel.tabs, before], {timeout: 10_000});
+  const tab = page.locator(sel.tabs).nth(before);
+  if (!/\bactive\b/.test((await tab.getAttribute('class')) || '')) await clickOn(page, tab);
+  const ac = page.locator('.autocomplete-input');
+  if (await ac.isVisible({timeout: 2000}).catch(() => false)) {
+    await ac.fill('local');
+    await ac.press('Enter');
+  }
+  await waitReady(page, timeout);
+}
+
+export async function selectDesktop(page, index) {
+  await clickOn(page, page.locator(sel.tabs).nth(index));
+  await waitReady(page);
+}
+
+/** Click the visible button whose label is exactly `label` (an overlay's Close, Save). */
+export async function clickButton(page, label, {last = true} = {}) {
+  const b = page.locator('button:visible').filter({hasText: new RegExp(`^\\s*${label}\\s*$`)});
+  await clickOn(page, last ? b.last() : b.first());
+}
+
+/** Wait until some element's text matches `re` (a rendered result, a restored overlay). */
+export async function waitText(page, selector, re, timeout = 30_000) {
+  await page.waitForFunction(([s, src]) => [...document.querySelectorAll(s)]
+    .some((e) => new RegExp(src).test(e.innerText || e.textContent || '')), [selector, re.source], {timeout});
+}
