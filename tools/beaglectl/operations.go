@@ -68,22 +68,7 @@ func cmdOp(args []string) {
 
 		result, err := client.Call(method, params)
 		if err != nil {
-			var rpcErr *RPCError
-			if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
-				fmt.Fprintf(os.Stderr, "beaglectl: %s\n", rpcErr.Message)
-				os.Exit(exitNotFound)
-			}
-			if heldByUser(err) {
-				fatal(userHeldText(err, force))
-			}
-			if holder := holderOf(err); holder != "" {
-				// The daemon refuses to let one client stop work another is attached to, unless the
-				// caller names that holder. Say who it is so the override is a decision, not a guess.
-				fmt.Fprintf(os.Stderr, "beaglectl: %v\nbeaglectl: held by client %s; to stop it anyway: beaglectl op %s %s --force %s\n",
-					err, holder, sub, remaining[0], holder)
-				os.Exit(1)
-			}
-			fatal(err.Error())
+			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}
 		outputJSON(json.RawMessage(result), pretty)
 		os.Exit(opExitStatus(sub, result))
@@ -178,16 +163,45 @@ func userHeldText(err error, force string) string {
 	if errors.As(err, &rpcErr) {
 		switch rpcErr.Reason() {
 		case "user-declined":
-			return fmt.Sprintf("%v. The user said no in the window; do not ask again unless they tell you to.", err)
+			return errText(err) + ". The user said no in the window; do not ask again unless they tell you to."
 		case "user-no-answer":
-			return fmt.Sprintf("%v. Nobody answered in the window; ask the user before trying again.", err)
+			return errText(err) + ". Nobody answered in the window; ask the user before trying again."
 		}
 	}
 	if force != "" {
-		return err.Error()
+		return errText(err)
 	}
-	return fmt.Sprintf("%v. The user's window holds this terminal. Ask the user first; if they agree, "+
-		"repeating it with force \"user\" shows them an Allow/Deny question in the window.", err)
+	return errText(err) + ". The user's window holds this terminal. Ask the user first; if they agree, " +
+		"repeating it with force \"user\" shows them an Allow/Deny question in the window."
+}
+
+// refusalText words a daemon error for the caller and picks the exit status: the one formatter behind
+// the CLI (refusedOrFatal: term, op) and the MCP tools (describeErr). overrideHint renders the
+// override in the caller's own terms (a command line, or an MCP argument); it is offered only for an
+// agent's hold and only when no force was given - a refusal that names a holder after a force means
+// the hold changed hands, and repeating the hint would invite forcing past someone new unread.
+func refusalText(err error, force string, overrideHint func(holder string) string) (string, int) {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
+		return rpcErr.Message, exitNotFound
+	}
+	if heldByUser(err) {
+		return userHeldText(err, force), 1
+	}
+	if holder := holderOf(err); holder != "" && force == "" {
+		return fmt.Sprintf("%s. Held by client %s, another agent's work: tell the user before overriding; to do it anyway: %s",
+			errText(err), holder, overrideHint(holder)), 1
+	}
+	return errText(err), 1
+}
+
+// errText is a daemon error's own message, without the transport's "rpc error N:" prefix.
+func errText(err error) string {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Message
+	}
+	return err.Error()
 }
 
 // holderOf returns data.holderClientId from a refusal, or "".

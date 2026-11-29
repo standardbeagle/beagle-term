@@ -170,21 +170,11 @@ func toolError(msg string) map[string]any {
 
 // describeErr turns a daemon error into something an agent can act on.
 func describeErr(err error) string {
-	if heldByUser(err) {
-		return userHeldText(err, "")
+	text, code := refusalText(err, "", func(holder string) string { return fmt.Sprintf("repeat the call with force=%q", holder) })
+	if code == exitNotFound {
+		text += " (it may have exited; use terminal_list to see what is running)"
 	}
-	if holder := holderOf(err); holder != "" {
-		return fmt.Sprintf("%v. Another client (%s) holds this terminal. Do not override without telling the user; "+
-			"to proceed anyway repeat the call with force=%q.", err, holder, holder)
-	}
-	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) {
-		if rpcErr.Reason() == "not-found" {
-			return rpcErr.Message + " (it may have exited; use terminal_list to see what is running)"
-		}
-		return rpcErr.Message
-	}
-	return err.Error()
+	return text
 }
 
 func (s *mcpServer) write(v any) {

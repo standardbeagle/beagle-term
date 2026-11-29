@@ -374,3 +374,26 @@ func TestFlagValueReadsBothSpellings(t *testing.T) {
 		t.Fatalf("flag with no value must read as absent, got %q", got)
 	}
 }
+
+// One formatter for every refusal, CLI and MCP alike: the override is offered only for an agent's hold
+// and only before a force was given; a user-held refusal never carries a ready-made override; an
+// unknown target exits 125.
+func TestRefusalTextIsOneRuleForEverySurface(t *testing.T) {
+	hint := func(h string) string { return "OVERRIDE(" + h + ")" }
+	agent := &RPCError{Code: -32001, Message: "Refused", Data: json.RawMessage(`{"holderClientId":"c-9"}`)}
+	if text, code := refusalText(agent, "", hint); code != 1 || !strings.Contains(text, "OVERRIDE(c-9)") || strings.Contains(text, "rpc error") {
+		t.Fatalf("agent hold: %d %q", code, text)
+	}
+	// Forced, and still held (by someone new): the hint is not repeated.
+	if text, _ := refusalText(agent, "c-1", hint); strings.Contains(text, "OVERRIDE") {
+		t.Fatalf("a forced call must not be offered another override: %q", text)
+	}
+	user := &RPCError{Message: "The user's window holds this terminal", Data: json.RawMessage(`{"heldBy":"user"}`)}
+	if text, code := refusalText(user, "", hint); code != 1 || strings.Contains(text, "OVERRIDE") || !strings.Contains(text, "Ask the user") {
+		t.Fatalf("user hold: %d %q", code, text)
+	}
+	gone := &RPCError{Message: "No such operation", Data: json.RawMessage(`{"reason":"not-found"}`)}
+	if text, code := refusalText(gone, "", hint); code != exitNotFound || text != "No such operation" {
+		t.Fatalf("not found: %d %q", code, text)
+	}
+}
