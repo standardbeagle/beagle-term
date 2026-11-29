@@ -3,11 +3,15 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // Client is a JSON-RPC 2.0 client over Unix domain socket.
@@ -23,6 +27,27 @@ type Client struct {
 	// terminal, on a remote host's connection, and for a daemon other than the one that started this
 	// terminal. A secret: never printed, never logged, never part of an error.
 	token string
+	// silence is how long Call waits for ANY line from the daemon before giving up (0: forever).
+	silence time.Duration
+}
+
+// SilenceEnv overrides the read deadline in seconds; 0 turns it off.
+const SilenceEnv = "BEAGLE_RPC_SILENCE_SECONDS"
+
+// defaultSilence bounds a daemon or relay that has stopped answering. Deadlines are on silence, not
+// duration: the daemon heartbeats $/progress for every in-flight request (first after 1s, then every
+// 2s), so a long operation.wait or msg.recv --wait keeps resetting it, and only a dead daemon, a hung
+// relay or a wedged SSH session runs it out. Before this a lost reply hung beaglectl - and an agent
+// calling it - forever.
+const defaultSilence = 60 * time.Second
+
+func silenceFromEnv(getenv func(string) string) time.Duration {
+	if v := strings.TrimSpace(getenv(SilenceEnv)); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 0 {
+			return time.Duration(n * float64(time.Second))
+		}
+	}
+	return defaultSilence
 }
 
 // ProcessTokenEnv is where a BeagleTerm terminal finds the secret that proves which terminal it is.
@@ -69,9 +94,10 @@ func Connect(socketPath string) (*Client, error) {
 		return nil, fmt.Errorf("connect to %s: %w", socketPath, err)
 	}
 	return &Client{
-		closer: conn,
-		reader: bufio.NewReader(conn),
-		writer: bufio.NewWriter(conn),
+		closer:  conn,
+		reader:  bufio.NewReader(conn),
+		writer:  bufio.NewWriter(conn),
+		silence: silenceFromEnv(os.Getenv),
 	}, nil
 }
 
@@ -117,8 +143,12 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	// every in-flight request (that is what keeps a long operation.wait alive), and server-pushed
 	// notifications can arrive between a request and its answer; neither carries our id.
 	for {
-		line, err := c.reader.ReadBytes('\n')
+		line, err := c.readLine()
 		if err != nil {
+			if errors.Is(err, errSilent) {
+				return nil, fmt.Errorf("no answer to %s: the daemon sent nothing for %s (it heartbeats every 2s while working; %s=0 waits forever)",
+					method, c.silence, SilenceEnv)
+			}
 			if c.hint != nil {
 				if h := c.hint(); h != "" {
 					return nil, fmt.Errorf("read response: %w (%s)", err, h)
@@ -158,6 +188,28 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 
 		return resp.Result, nil
 	}
+}
+
+var errSilent = errors.New("daemon silent")
+
+// readLine reads one line, giving up after c.silence with no byte from the daemon. A timer closes the
+// connection rather than setting a read deadline, because a relay's stdout pipe has no deadline on
+// every platform; a connection that went silent mid-request cannot be reused anyway.
+func (c *Client) readLine() ([]byte, error) {
+	if c.silence <= 0 {
+		return c.reader.ReadBytes('\n')
+	}
+	var expired atomic.Bool
+	t := time.AfterFunc(c.silence, func() {
+		expired.Store(true)
+		_ = c.closer.Close()
+	})
+	line, err := c.reader.ReadBytes('\n')
+	t.Stop()
+	if err != nil && expired.Load() {
+		return nil, errSilent
+	}
+	return line, err
 }
 
 // RPCError is a JSON-RPC error reply. Data carries the daemon's machine-readable detail, e.g.
