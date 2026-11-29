@@ -147,17 +147,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
     /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
     /// </summary>
+    /// <remarks>
+    /// Called OUTSIDE <c>_activityLock</c>, and takes it only to claim and to publish: the scan is
+    /// the one costly step (a full process-table snapshot), and the emulator's OSC callback takes
+    /// that lock while the pump's lock is held — a scan under it stalled every PTY read.
+    /// </remarks>
     private string? EffectiveProgram(DateTime utcNow)
     {
         if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return Model.Command;
         var pid = _connection.Pid;
         if (pid <= 0) return Model.Command;
-        if (utcNow - _agentLookedUpAt >= AgentLookupInterval)
+        lock (_activityLock)
         {
-            _agentLookedUpAt = utcNow;
-            _foundAgent = AgentProcessDetector.Find(pid, ProcessTable());
+            if (utcNow - _agentLookedUpAt < AgentLookupInterval) return _foundAgent ?? Model.Command;
+            _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
         }
-        return _foundAgent ?? Model.Command;
+        var found = AgentProcessDetector.Find(pid, ProcessTable());
+        lock (_activityLock) _foundAgent = found;
+        return found ?? Model.Command;
     }
 
     internal const int MaxReportedEvidenceChars = 200;
@@ -202,13 +209,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // takes the two in the opposite order and deadlocks the reader against the poller, so the
         // tail is read between two short critical sections, never inside one.
         var ticks = last?.Ticks ?? 0;
-        string? program;
+        var program = EffectiveProgram(utcNow);
         bool stale;
-        lock (_activityLock)
-        {
-            program = EffectiveProgram(utcNow);
-            stale = ticks != _activityForTicks || program != _activityForProgram;
-        }
+        lock (_activityLock) stale = ticks != _activityForTicks || program != _activityForProgram;
 
         ActivityClassifier.Verdict match;
         if (stale)
