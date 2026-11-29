@@ -339,7 +339,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
     deps.dock(desktopId, processId);
 
-    if (desktop.foregroundProcessId === processId) {
+    // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop.svelte
+    // onPlacement), and that choice must not be overridden here.
+    if (ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId === processId) {
       // Never null: docking a tab's only process used to empty the front, and the input then
       // read "Connecting..." for good with nothing connecting (successorForegroundProcessId).
       const nextId = successorForegroundProcessId(desktop.processes, processId);

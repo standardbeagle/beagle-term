@@ -371,3 +371,44 @@ describe('dockStore visibility', () => {
     expect(setCalls('dock.migrated')).toHaveLength(0);
   });
 });
+
+/**
+ * The dock is a drawer for background processes that never fully leaves the window: put away while
+ * processes are docked, it is the collapsed strip of their rings, not gone.
+ */
+describe('dockStore strip', () => {
+  it('put away with docked processes, it stays on screen collapsed', () => {
+    dockStore.setContentCount(2, 'd1', 1);
+    expect(dockStore.visible).toBe(true);
+    expect(dockStore.collapsed).toBe(false);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(true);
+    expect(dockStore.collapsed).toBe(true);
+    // The strip's expand control, or the toggle again, brings the full rail back.
+    dockStore.toggleCollapsed();
+    expect(dockStore.collapsed).toBe(false);
+    dockStore.toggleVisible();
+    expect(dockStore.collapsed).toBe(true);
+    dockStore.toggleVisible();
+    expect(dockStore.collapsed).toBe(false);
+  });
+
+  it('with no docked process, put away is hidden as before', () => {
+    dockStore.setContentCount(2, 'd1', 0);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('tells listeners where a process went, and who moved it', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    const seen: string[] = [];
+    const off = dockStore.onPlacement((d, p, kind, origin) => seen.push(`${d}/${p}/${kind}/${origin}`));
+    dockStore.dock('d1', 'p1');
+    dockStore.undock('d1', 'p1');
+    dockStore.applyPlacement('d1', 'p2', 'drawer');
+    off();
+    dockStore.dock('d1', 'p3');
+    expect(seen).toEqual(['d1/p1/drawer/local', 'd1/p1/pane/local', 'd1/p2/drawer/applied']);
+  });
+});

@@ -32,6 +32,31 @@ export function isTerminalEscapeChord(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Alt+Arrow: move the keyboard to the neighbouring live pane (Terminal.svelte). While a desktop shows
+ * a pane layout this is the app's even inside a focused terminal — the only way to walk between
+ * terminal panes without the mouse — so a program in a pane does not get Alt+Arrow. Outside a pane
+ * layout it is the program's, as before.
+ */
+export function isPaneNavChord(event: KeyboardEvent): boolean {
+  return event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey
+    && (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown');
+}
+
+/** Marks the container of a shown pane layout (Terminal.svelte's `.panes`). */
+export const PANE_NAV_ATTR = 'data-pane-nav';
+
+/** The event was pressed inside a shown pane layout of two or more panes. */
+export function inPaneLayout(event: Pick<KeyboardEvent, 'target'>): boolean {
+  const t = event.target as Element | null;
+  return !!t && typeof t.closest === 'function' && t.closest(`[${PANE_NAV_ATTR}]`) !== null;
+}
+
+/** Alt+Arrow inside a pane layout: the app's pane navigation, whatever has focus. */
+export function isPaneNavEvent(event: KeyboardEvent): boolean {
+  return isPaneNavChord(event) && inPaneLayout(event);
+}
+
+/**
  * True when focus is inside an xterm instance.
  *
  * xterm puts its `xterm` class on the container it is opened into and takes focus on a hidden
@@ -57,7 +82,7 @@ export function isTerminalFocused(doc: Document = document): boolean {
  * focus would otherwise eat the keystroke's meaning even though xterm also received it.
  */
 export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = document): boolean {
-  return isTerminalFocused(doc) && !isTerminalEscapeChord(event);
+  return isTerminalFocused(doc) && !isTerminalEscapeChord(event) && !isPaneNavEvent(event);
 }
 
 /**
@@ -76,7 +101,7 @@ export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = docu
  *    them here meant that neither the app nor the program received them.
  */
 export function terminalTakesKey(event: KeyboardEvent): boolean {
-  return !isTerminalEscapeChord(event);
+  return !isTerminalEscapeChord(event) && !isPaneNavEvent(event);
 }
 
 /** Paste into a terminal: Ctrl+V, Ctrl+Shift+V, Shift+Insert. AltGr (Ctrl+Alt) and Meta are not. */
@@ -112,7 +137,7 @@ export type UnclaimedTerminalKey = 'paste' | 'copy' | 'swallow' | 'pass';
 const LONE_MODIFIERS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn']);
 
 export function unclaimedTerminalKey(event: KeyboardEvent, isWindows: boolean = isWindowsPlatform()): UnclaimedTerminalKey {
-  if (isTerminalEscapeChord(event)) return 'pass';
+  if (isTerminalEscapeChord(event) || isPaneNavEvent(event)) return 'pass';
   if (isTerminalPasteChord(event)) return 'paste';
   if (isTerminalCopyChord(event)) return 'copy';
   if (event.isComposing || event.key === 'Process' || event.key === 'Dead' || LONE_MODIFIERS.has(event.key)) return 'pass';

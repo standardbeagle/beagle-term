@@ -17,8 +17,8 @@
  */
 import type { Desktop } from '$lib/types/desktop';
 import {
-  applyPreset, hasPane, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, prunePanes, removePane,
-  replacePane, resizePane, setPaneShare, splitPane, swapPanes, toggleZoom,
+  applyPreset, hasPane, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, pinSplit, prunePanes, removePane,
+  replacePane, resizePane, setPaneShare, splitPane, swapPanes, toggleZoom, unpinSplit,
   type Direction, type LayoutPreset, type PaneLayout, type SplitDir, type SplitOptions
 } from '$lib/utils/pane-layout';
 
@@ -30,6 +30,11 @@ export interface DesktopPanesDeps {
   updateDesktop(id: string, updater: (d: Desktop) => Desktop): void;
   send(type: string, payload: Record<string, unknown>): void;
   storage?: Pick<Storage, 'getItem' | 'removeItem'> | null;
+  /**
+   * A docked process is never a pane (dock.svelte.ts): it is pruned from what is drawn even before
+   * the tree that still names it is next written.
+   */
+  isDocked?(desktopId: string, processId: string): boolean;
 }
 
 const LEGACY_SPLIT_KEY = 'beagle.split.';
@@ -62,7 +67,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   function layoutOf(d: Desktop): PaneLayout | null {
     const stored = d.paneLayout !== undefined ? d.paneLayout : legacyLayout(d);
     const ids = new Set(d.processes.map((p) => p.id));
-    return prunePanes(stored, (id) => ids.has(id));
+    return prunePanes(stored, (id) => ids.has(id) && !deps.isDocked?.(d.id, id));
   }
 
   /** The layout to draw: two or more panes, the foreground among them. */
@@ -131,7 +136,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   /** A process left the desktop: its pane goes, and its space to its neighbours. */
   function forgetProcess(desktopId: string, processId: string) {
     const d = find(desktopId);
-    if (!d || d.paneLayout === undefined || !hasPane(d.paneLayout, processId)) return;
+    if (!d || !d.paneLayout || !hasPane(d.paneLayout, processId)) return;
     setLayout(desktopId, removePane(d.paneLayout, processId));
   }
 
@@ -150,6 +155,11 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   /** A drag on a border; `save` once, on release. */
   const dragBorder = (desktopId: string, path: number[], index: number, position: number, save: boolean) =>
     change(desktopId, (l) => moveBorder(l, path, index, position), save);
+  /** A drag begins: the split keeps what is on screen (`sizes`) and stops following focus. */
+  const pinSplitAt = (desktopId: string, path: number[], sizes: readonly number[]) =>
+    change(desktopId, (l) => pinSplit(l, path, sizes), false);
+  /** The split goes back to following focus and activity (double-click on its border). */
+  const unpinSplitAt = (desktopId: string, path: number[]) => change(desktopId, (l) => unpinSplit(l, path));
   const neighborOf = (desktopId: string, id: string, direction: Direction): string | null => {
     const layout = visibleLayout(desktopId);
     return layout ? neighbor(layout, id, direction) : null;
@@ -217,7 +227,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
 
   return {
     layoutOf, visibleLayout, visiblePanes, setLayout, addPane, forgetProcess, replaceProcess,
-    selectLayout, swap, zoom, resize, setShare, dragBorder, neighborOf, restore,
+    selectLayout, swap, zoom, resize, setShare, dragBorder, pinSplitAt, unpinSplitAt, neighborOf, restore,
     splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio
   };
 }

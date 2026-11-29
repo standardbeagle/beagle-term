@@ -114,7 +114,7 @@
 
   // The store decides visibility from this, and the status bar reads it for its indicator.
   $effect(() => {
-    dockStore.setContentCount(contentCount, desktop.id);
+    dockStore.setContentCount(contentCount, desktop.id, dockedProcesses.length);
   });
 
   function stopAll() {

@@ -50,6 +50,13 @@ export const DOCK_MIN_WIDTH = 180;
 export const DOCK_MAX_WIDTH = 500;
 export const DOCK_COLLAPSED_WIDTH = 40;
 
+/**
+ * A process moved between the dock and the panes. `local` is this window's own act (a dock card's
+ * Restore, a block's Dock); `applied` came from the daemon (restore rows, another window).
+ */
+export type PlacementListener = (desktopId: string, processId: string, kind: 'drawer' | 'pane',
+  origin: 'local' | 'applied') => void;
+
 function createDockStore() {
   /** desktopId -> ordered process ids. Order is the order they were docked. */
   let byDesktop = $state<Map<string, string[]>>(new Map());
@@ -70,6 +77,18 @@ function createDockStore() {
   let openedEmpty = $state(false);
   /** Which desktop `contentCount` was last reported for (plain: only compared, never rendered). */
   let countScope: string | undefined;
+  /**
+   * How many PROCESSES are docked on the active desktop. While there are any the rail never leaves
+   * the window entirely: put away, it is a strip of their rings (the collapsed rail).
+   */
+  let dockedCount = $state(0);
+  const placementListeners = new Set<PlacementListener>();
+
+  function notifyPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
+    for (const listener of placementListeners) {
+      try { listener(desktopId, processId, kind, origin); } catch (e) { console.warn('[dock] placement listener failed', e); }
+    }
+  }
 
   /** Aborts the in-flight pref reads on cleanup, so a late reply cannot land in a reset store. */
   let lifetime: AbortController | null = null;
@@ -109,6 +128,7 @@ function createDockStore() {
     if (current.includes(processId)) return;
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer' });
+    notifyPlacement(desktopId, processId, 'drawer', 'local');
   }
 
   /**
@@ -138,6 +158,7 @@ function createDockStore() {
       else next.delete(desktopId);
     }
     setDocked(next);
+    notifyPlacement(desktopId, processId, kind, 'applied');
   }
 
   /**
@@ -166,9 +187,14 @@ function createDockStore() {
     else console.warn('[dock] some docked processes could not be moved to their desktops; will retry next start');
   }
 
-  /** The rail is on screen. */
+  /** The rail is on screen: shown, or put away while processes are docked (then as a strip). */
   function isVisible(): boolean {
-    return !hidden && (contentCount > 0 || openedEmpty);
+    return (!hidden && (contentCount > 0 || openedEmpty)) || dockedCount > 0;
+  }
+
+  /** Put away with processes docked: drawn as the strip of their rings, not hidden. */
+  function isStrip(): boolean {
+    return hidden && dockedCount > 0;
   }
 
   /**
@@ -176,7 +202,8 @@ function createDockStore() {
    * More than before means new work arrived (a task, a job, a docked process): it brings a
    * put-away rail back, whichever path added it. Less never does.
    */
-  function setContentCount(next: number, scope?: string): void {
+  function setContentCount(next: number, scope?: string, docked = 0): void {
+    dockedCount = docked;
     // The count is the ACTIVE desktop's: switching to a fuller desktop raises it without
     // anything new arriving, and must not undo the user putting the rail away.
     const sameScope = scope === countScope;
@@ -203,7 +230,7 @@ function createDockStore() {
 
   /** The status bar's toggle: put the rail away if it is showing, otherwise open it. */
   function toggleVisible(): void {
-    if (isVisible()) {
+    if (isVisible() && !isStrip()) {
       hidden = true;
       openedEmpty = false;
       flushSync();
@@ -221,6 +248,7 @@ function createDockStore() {
     else next.delete(desktopId);
     setDocked(next);
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'pane' });
+    notifyPlacement(desktopId, processId, 'pane', 'local');
   }
 
   function toggle(desktopId: string, processId: string): void {
@@ -274,6 +302,11 @@ function createDockStore() {
   }
 
   function toggleCollapsed(): void {
+    // The strip expands into the rail, whatever the stored collapse said.
+    if (isStrip()) {
+      open();
+      return;
+    }
     setCollapsed(!collapsed);
   }
 
@@ -349,6 +382,7 @@ function createDockStore() {
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
+    dockedCount = 0;
     countScope = undefined;
     hidden = false;
     openedEmpty = false;
@@ -358,8 +392,9 @@ function createDockStore() {
     get width() {
       return width;
     },
+    /** Drawn collapsed: by choice, or as the strip a put-away rail with docked processes becomes. */
     get collapsed() {
-      return collapsed;
+      return collapsed || isStrip();
     },
     get visible() {
       return isVisible();
@@ -368,6 +403,11 @@ function createDockStore() {
       return contentCount;
     },
     setContentCount,
+    /** Listen for processes moving between the dock and the panes; returns the unsubscribe. */
+    onPlacement(listener: PlacementListener): () => void {
+      placementListeners.add(listener);
+      return () => placementListeners.delete(listener);
+    },
     reveal,
     open,
     toggleVisible,
