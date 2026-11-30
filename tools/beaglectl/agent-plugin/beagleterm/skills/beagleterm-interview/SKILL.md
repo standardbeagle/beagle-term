@@ -53,7 +53,7 @@ It waits up to 600 seconds and returns `status` with `answers` (each with its `l
 | `dismissed` | The user closed the page; carry on in the terminal |
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,
-`max`, `step`, `labels`), `rank` (order the options; the user drags them, and may add items you
+`max`, `step`, `labels`), `rank` (order the options; the user drags them by the handle on the left of each row, and may add items you
 did not list: they come back as `added` labels and in `order` as `added-N`). An option is a label or
 `{id, label, detail?, recommended?, preview?, previewMarkdown?}`.
 

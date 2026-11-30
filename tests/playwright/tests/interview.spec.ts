@@ -229,10 +229,10 @@ test.describe('interview', () => {
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
       await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
 
-      // A rank is reordered by dragging its grip (pointer events: a finger works too), and takes an
+      // A rank is reordered by its drag handle on the left (pointer events: a finger works too), and takes an
       // item the agent did not list.
       const rank = frame.locator('ol.rank');
-      const grip = async (n: number) => (await rank.locator('li').nth(n).locator('.grip').boundingBox())!;
+      const grip = async (n: number) => (await rank.locator('li').nth(n).getByTestId('drag-handle').boundingBox())!;
       const from = await grip(1);
       const to = await grip(0);
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

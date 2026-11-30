@@ -66,7 +66,11 @@
   .rank li { display: flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; background: var(--card); }
   .rank li .pos { color: var(--muted); width: 1.5em; }
   .rank li .grow { flex: 1; }
-  .rank li .grip { cursor: grab; touch-action: none; user-select: none; color: var(--muted); padding: 0 4px; font-size: 1.1em; }
+  .rank li { padding-left: 0; }
+  .rank li .grip { cursor: grab; touch-action: none; user-select: none; color: var(--muted); align-self: stretch;
+    display: flex; align-items: center; justify-content: center; min-width: 28px; margin: -4px 0; border-right: 1px solid var(--line);
+    border-radius: 4px 0 0 4px; font-size: 1.15em; line-height: 1; }
+  .rank li .grip:hover { background: var(--line); color: inherit; }
   .rank li.dragging { opacity: .85; border-style: dashed; cursor: grabbing; }
   .rank li .added { color: var(--muted); font-size: .85em; }
   .rank-add { display: flex; gap: 6px; margin-top: 6px; }
@@ -278,7 +282,7 @@
       const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; changed(); };
       const remove = (id) => { d.order = d.order.filter((x) => x !== id); d.added = d.added.filter((x) => x.id !== id); changed(); };
       const list = el('ol', { class: 'rank' });
-      // Drag by the grip, with pointer events so a finger works as well as a mouse; the arrows stay
+      // Drag by the handle on the left, with pointer events so a finger works as well as a mouse; the arrows stay
       // for the keyboard. The row moves in place while dragged, and the order is read off the list.
       const drag = (e, li, grip) => {
         if (locked || e.button > 0) return;
@@ -298,7 +302,8 @@
         grip.addEventListener('pointermove', onMove); grip.addEventListener('pointerup', onUp); grip.addEventListener('pointercancel', onUp);
       };
       d.order.forEach((id, i) => {
-        const grip = el('span', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, '⠿');
+        // The drag handle, on the left of the row: the whole strip is the target, not just the glyph.
+        const grip = el('span', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true', 'data-testid': 'drag-handle' }, '⋮⋮');
         const isAdded = addedLabel(id) !== undefined;
         const li = el('li', { 'data-id': id },
           grip, el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id), isAdded ? el('span', { class: 'added' }, ' (added)') : null),

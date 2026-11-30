@@ -153,7 +153,7 @@ frontend treats that host as having no surfaces.
   user (`ManagedProcess.BeginUserWait`, with a short grace between long-poll chunks; an answer ends it
   at once), so the window lights the desktop's tab and notifies as it does for any prompt. The page
   draws above the asking terminal, above every live terminal inside a console tile, and above the
-  transcript of a /claude chat (whose pipes process is the owner). A rank question drags by a grip
+  transcript of a /claude chat (whose pipes process is the owner). A rank question drags by the drag handle on the left of each row
   (pointer events, touch included) and takes the user's own items (`added`, ids `added-N`). The question formats are choice, multi, text, confirm, scale and
   rank, with a recommendation and a confidence, a note box on every question, "something else" and
   "you decide", and an option `preview` of static HTML put in a shadow root (a frame may not hold
