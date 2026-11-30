@@ -130,7 +130,7 @@ func TestEverySkillHasAValidFrontMatterNamedForItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"beaglectl", "beagleterm-agent-teams", "beagleterm-browser", "beagleterm-desktops", "beagleterm-messaging",
+	want := []string{"beaglectl", "beagleterm-agent-teams", "beagleterm-browser", "beagleterm-desktops", "beagleterm-interview", "beagleterm-messaging",
 		"beagleterm-operations", "beagleterm-secrets", "beagleterm-surfaces", "beagleterm-terminals", "beagleterm-widgets", "beagleterm-window"}
 	var got []string
 	for _, s := range skills {
@@ -193,7 +193,7 @@ func TestSkillsTeachOnlyCommandsAndToolsThatExist(t *testing.T) {
 	// Commands are taught in code: indented code lines and `inline code`, never prose.
 	codeSpan := regexp.MustCompile("`([^`]+)`")
 	verbRe := regexp.MustCompile(`(?:^|\s)beaglectl ([a-z][a-z-]*)`)
-	toolRe := regexp.MustCompile("`((?:terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|editor|viewer|panel|chat|overlay|dock|events)_[a-z_]+)`")
+	toolRe := regexp.MustCompile("`((?:terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|interview|editor|viewer|panel|chat|overlay|dock|events)_[a-z_]+)`")
 	skills, err := pluginSkills()
 	if err != nil {
 		t.Fatal(err)

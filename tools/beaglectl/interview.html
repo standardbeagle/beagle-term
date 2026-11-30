@@ -1,0 +1,422 @@
+<style>
+  :root {
+    --bg: light-dark(#ffffff, #1b1d21);
+    --fg: light-dark(#1d2025, #e4e6ea);
+    --muted: light-dark(#5d6470, #9aa1ad);
+    --line: light-dark(#d9dde3, #343841);
+    --card: light-dark(#f6f7f9, #23262c);
+    --accent: light-dark(#2f6fde, #6ea2ff);
+    --accent-soft: light-dark(#e6efff, #22324f);
+    --good: light-dark(#1f8a4c, #5cc98a);
+    --warn: light-dark(#a86400, #e0a54a);
+    --bad: light-dark(#b8323a, #ef7a80);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, sans-serif; }
+  .app { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+  header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; }
+  .round { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .md p { margin: 0 0 6px; } .md p:last-child { margin-bottom: 0; }
+  .md ul, .md ol { margin: 0 0 6px; padding-left: 20px; }
+  .md h2, .md h3, .md h4 { margin: 8px 0 4px; font-size: 13px; }
+  .md code { font: 12px ui-monospace, monospace; background: var(--card); padding: 0 3px; border-radius: 3px; }
+  .md pre { background: var(--card); padding: 6px 8px; border-radius: 4px; overflow: auto; margin: 0 0 6px; }
+  .md pre code { background: none; padding: 0; }
+  .intro { color: var(--fg); }
+  .q { border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: var(--bg); }
+  .q:focus-within { border-color: var(--accent); }
+  .q:focus { outline: none; }
+  .q.done { border-left: 3px solid var(--good); }
+  .qhead { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .qnum { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .qtitle { font-weight: 600; }
+  .pill { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.high { color: var(--good); border-color: var(--good); }
+  .pill.medium { color: var(--warn); border-color: var(--warn); }
+  .pill.low { color: var(--bad); border-color: var(--bad); }
+  .why { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .body { margin-top: 4px; }
+  .opts { display: grid; gap: 6px; margin-top: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+  .opts.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+  .opt { text-align: left; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 6px;
+    padding: 7px 9px; cursor: pointer; font: inherit; display: flex; flex-direction: column; gap: 3px; }
+  .opt:hover { border-color: var(--accent); }
+  .opt[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+  .opt .row { display: flex; gap: 6px; align-items: baseline; }
+  .opt .key { color: var(--muted); font: 11px ui-monospace, monospace; }
+  .opt .label { font-weight: 600; }
+  .opt .detail { color: var(--muted); font-size: 12px; }
+  .rec { font-size: 11px; color: var(--accent); font-weight: 600; }
+  .preview { margin-top: 4px; border: 1px dashed var(--line); border-radius: 4px; padding: 6px; background: var(--bg); overflow: auto; max-height: 260px; }
+  input[type=text], textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; }
+  textarea { resize: vertical; min-height: 34px; }
+  input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  .note { margin-top: 6px; }
+  .other { margin-top: 6px; }
+  .links { display: flex; gap: 10px; margin-top: 6px; font-size: 12px; }
+  .link { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+  .link[aria-pressed="true"] { font-weight: 700; }
+  .scale { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .scale input { flex: 1; }
+  .scale .val { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .scale-labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+  .rank { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .rank li { display: flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; background: var(--card); }
+  .rank li .pos { color: var(--muted); width: 1.5em; }
+  .rank li .grow { flex: 1; }
+  .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 5px; padding: 5px 11px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.small { padding: 1px 6px; font-size: 12px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; position: sticky; bottom: 0; background: var(--bg); padding-top: 6px; border-top: 1px solid var(--line); }
+  .hint { color: var(--muted); font-size: 11px; }
+  .banner { border-radius: 6px; padding: 8px 10px; background: var(--accent-soft); display: flex; gap: 8px; align-items: center; }
+  .dots::after { content: ''; animation: dots 1.4s steps(4) infinite; }
+  @keyframes dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
+  details.log { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  details.log summary { cursor: pointer; color: var(--muted); }
+  .log ol { margin: 6px 0 0; padding-left: 20px; }
+  .log li { margin-bottom: 4px; }
+  .log .a { font-weight: 600; }
+  .log .n { color: var(--muted); }
+  .item { display: flex; gap: 6px; align-items: flex-start; margin-top: 6px; }
+  .item textarea { flex: 1; }
+  .item .pill { margin-top: 6px; white-space: nowrap; }
+  .item.changed textarea { border-color: var(--warn); }
+  .copybox { width: 100%; min-height: 90px; font: 12px ui-monospace, monospace; }
+  .muted { color: var(--muted); }
+</style>
+<div class="app" id="app"><p class="muted">Waiting for the first question…</p></div>
+<script>
+(() => {
+  const app = document.getElementById('app');
+  let data = null;
+  let sentRound = 0;            // the round whose answers were sent and not yet followed up
+  const drafts = {};            // round -> { questionId -> answer draft }
+  const summaryDrafts = {};     // round -> { itemId -> text }
+  let copyText = null;
+
+  // ---- helpers ------------------------------------------------------------------------------
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function inline(s) {
+    return esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '<u>$1</u>');
+  }
+  // A small markdown: paragraphs, headings, lists, fenced code, bold, italic, inline code.
+  function md(src) {
+    const lines = String(src ?? '').replace(/\r/g, '').split('\n');
+    let out = '', list = null, para = [];
+    const flushPara = () => { if (para.length) { out += '<p>' + inline(para.join(' ')) + '</p>'; para = []; } };
+    const flushList = () => { if (list) { out += '</' + list + '>'; list = null; } };
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (/^(```|~~~)/.test(l)) {
+        flushPara(); flushList();
+        const fence = l.slice(0, 3), code = [];
+        for (i++; i < lines.length && !lines[i].startsWith(fence); i++) code.push(lines[i]);
+        out += '<pre><code>' + esc(code.join('\n')) + '</code></pre>';
+        continue;
+      }
+      let m;
+      if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) { flushPara(); flushList(); const n = Math.min(4, m[1].length + 1); out += `<h${n}>${inline(m[2])}</h${n}>`; continue; }
+      if ((m = /^\s*([-*]|\d+[.)])\s+(.*)$/.exec(l))) {
+        flushPara();
+        const kind = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (list !== kind) { flushList(); out += '<' + kind + '>'; list = kind; }
+        out += '<li>' + inline(m[2]) + '</li>';
+        continue;
+      }
+      if (!l.trim()) { flushPara(); flushList(); continue; }
+      flushList();
+      para.push(l.trim());
+    }
+    flushPara(); flushList();
+    return out;
+  }
+  function el(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'html') e.innerHTML = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return e;
+  }
+  const sid = () => {
+    const b = new Uint8Array(8); crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  };
+  function send(actionId, values) {
+    try { window.beagle.action(actionId, Object.assign({ round: data.round, sid: sid() }, values || {})); return true; }
+    catch (err) { console.error(err); return false; }
+  }
+
+  // ---- answers ------------------------------------------------------------------------------
+  const questions = () => Array.isArray(data?.questions) ? data.questions : [];
+  function draftFor(q) {
+    const r = drafts[data.round] ||= {};
+    if (!r[q.id]) {
+      const d = {};
+      if (q.kind === 'scale') d.value = q.value ?? q.recommended ?? q.min ?? 0;
+      if (q.kind === 'rank') d.order = Array.isArray(q.recommended) ? q.recommended.slice() : (q.options || []).map((o) => o.id);
+      if (q.kind === 'multi') d.choices = [];
+      r[q.id] = d;
+    }
+    return r[q.id];
+  }
+  function answered(q, d) {
+    if (d.delegated) return true;
+    switch (q.kind) {
+      case 'choice': case 'confirm': return d.choice !== undefined && (d.choice !== 'other' || !!(d.other || '').trim());
+      case 'multi': return d.choices.length > 0 || !!(d.other || '').trim();
+      case 'text': return !!(d.text || '').trim();
+      case 'scale': case 'rank': return true;
+    }
+    return false;
+  }
+  function useRecommendation(q, d) {
+    const r = q.recommended;
+    delete d.delegated;
+    if (q.kind === 'choice' || q.kind === 'confirm') { if (r !== undefined) d.choice = r; }
+    else if (q.kind === 'multi') { if (Array.isArray(r)) d.choices = r.slice(); }
+    else if (q.kind === 'text') { if (typeof r === 'string') d.text = r; }
+    else if (q.kind === 'scale') { if (typeof r === 'number') d.value = r; }
+    else if (q.kind === 'rank') { if (Array.isArray(r)) d.order = r.slice(); }
+  }
+  function hasRecommendation(q) { return q.recommended !== undefined && q.recommended !== null && !(Array.isArray(q.recommended) && !q.recommended.length); }
+
+  function collect() {
+    const out = {};
+    for (const q of questions()) {
+      const d = draftFor(q), a = {};
+      if (d.delegated) a.delegated = true;
+      else if (q.kind === 'choice' || q.kind === 'confirm') { a.choice = d.choice; if (d.choice === 'other') a.other = (d.other || '').trim(); }
+      else if (q.kind === 'multi') { a.choices = d.choices.slice(); if ((d.other || '').trim()) a.other = d.other.trim(); }
+      else if (q.kind === 'text') a.text = (d.text || '').trim();
+      else if (q.kind === 'scale') a.value = Number(d.value);
+      else if (q.kind === 'rank') a.order = d.order.slice();
+      if ((d.note || '').trim()) a.note = d.note.trim();
+      out[q.id] = a;
+    }
+    return out;
+  }
+
+  // ---- rendering ----------------------------------------------------------------------------
+  function pill(conf) { return conf ? el('span', { class: 'pill ' + conf, title: 'How sure the agent is of its recommendation' }, conf) : null; }
+
+  function optionCard(q, o, i, d, rerender) {
+    const multi = q.kind === 'multi';
+    const pressed = multi ? d.choices.includes(o.id) : d.choice === o.id;
+    const isRec = multi ? Array.isArray(q.recommended) && q.recommended.includes(o.id) : q.recommended === o.id;
+    const card = el('button', { class: 'opt', type: 'button', 'aria-pressed': String(!!pressed), 'data-key': i < 9 ? String(i + 1) : null,
+      onclick: () => {
+        delete d.delegated;
+        if (multi) d.choices = pressed ? d.choices.filter((x) => x !== o.id) : d.choices.concat(o.id);
+        else d.choice = pressed && q.kind !== 'confirm' ? undefined : o.id;
+        rerender();
+      } },
+      el('span', { class: 'row' }, i < 9 ? el('span', { class: 'key' }, String(i + 1)) : null, el('span', { class: 'label' }, o.label), isRec ? el('span', { class: 'rec' }, 'recommended') : null),
+      o.detail ? el('span', { class: 'detail md', html: md(o.detail) }) : null);
+    if (o.preview || o.previewMarkdown) {
+      const box = el('div', { class: 'preview' });
+      if (o.preview) {
+        // The option's own markup, isolated from this page's styles; a shadow root runs no scripts it is given.
+        const root = box.attachShadow({ mode: 'open' });
+        root.innerHTML = String(o.preview);
+      } else box.innerHTML = '<div class="md">' + md(o.previewMarkdown) + '</div>';
+      card.append(box);
+    }
+    return card;
+  }
+
+  function questionCard(q, n, locked) {
+    const d = draftFor(q);
+    const card = el('section', { class: 'q', tabindex: '-1' });
+    const rerender = () => { const fresh = questionCard(q, n, locked); card.replaceWith(fresh); updateFooter(); };
+    if (answered(q, d)) card.classList.add('done');
+    card.append(el('div', { class: 'qhead' }, el('span', { class: 'qnum' }, n + '.'), el('span', { class: 'qtitle' }, q.title), pill(q.confidence)));
+    if (q.why) card.append(el('div', { class: 'why' }, 'Why it matters: ', q.why));
+    if (q.body) card.append(el('div', { class: 'body md', html: md(q.body) }));
+
+    if (q.kind === 'choice' || q.kind === 'multi' || q.kind === 'confirm') {
+      const opts = q.options || [];
+      const wide = opts.some((o) => o.preview || o.previewMarkdown);
+      card.append(el('div', { class: 'opts' + (wide ? ' wide' : '') }, opts.map((o, i) => optionCard(q, o, i, d, rerender))));
+      if (q.allowOther !== false && q.kind !== 'confirm') {
+        const other = el('input', { type: 'text', class: 'other', placeholder: 'Something else (your own words)', value: d.other || '',
+          oninput: (e) => { d.other = e.target.value; delete d.delegated; if (q.kind === 'choice') d.choice = e.target.value.trim() ? 'other' : (d.choice === 'other' ? undefined : d.choice); card.classList.toggle('done', answered(q, d)); updateFooter(); } });
+        card.append(other);
+      }
+    } else if (q.kind === 'text') {
+      card.append(el('textarea', { rows: q.multiline === false ? 1 : 3, placeholder: q.placeholder || 'Your answer', class: 'note',
+        oninput: (e) => { d.text = e.target.value; delete d.delegated; card.classList.toggle('done', answered(q, d)); updateFooter(); } }, d.text || ''));
+    } else if (q.kind === 'scale') {
+      const min = q.min ?? 0, max = q.max ?? 10, step = q.step ?? 1;
+      const val = el('span', { class: 'val' }, String(d.value));
+      card.append(el('div', { class: 'scale' },
+        el('input', { type: 'range', min, max, step, value: d.value, oninput: (e) => { d.value = Number(e.target.value); delete d.delegated; val.textContent = String(d.value); } }), val));
+      if (q.labels && (q.labels.min || q.labels.max))
+        card.append(el('div', { class: 'scale-labels' }, el('span', {}, q.labels.min || ''), el('span', {}, q.labels.max || '')));
+    } else if (q.kind === 'rank') {
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? id;
+      const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; delete d.delegated; rerender(); };
+      card.append(el('ol', { class: 'rank' }, d.order.map((id, i) => el('li', {},
+        el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id)),
+        el('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
+        el('button', { class: 'btn small', type: 'button', disabled: i === d.order.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓')))));
+    }
+
+    if (q.kind !== 'text')
+      card.append(el('textarea', { rows: 1, class: 'note', placeholder: 'Add a note or say it differently (optional)',
+        oninput: (e) => { d.note = e.target.value; } }, d.note || ''));
+    const links = el('div', { class: 'links' });
+    if (hasRecommendation(q)) links.append(el('button', { class: 'link', type: 'button', onclick: () => { useRecommendation(q, d); rerender(); } }, 'Use the recommendation'));
+    links.append(el('button', { class: 'link', type: 'button', 'aria-pressed': String(!!d.delegated), title: 'Let the agent choose',
+      onclick: () => { d.delegated = !d.delegated; rerender(); } }, 'You decide'));
+    card.append(links);
+    if (locked) for (const c of card.querySelectorAll('button, input, textarea')) c.disabled = true;
+    card.addEventListener('keydown', (e) => {
+      if (locked || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+      const b = card.querySelector(`.opt[data-key="${e.key}"]`);
+      if (b) { e.preventDefault(); b.click(); }
+    });
+    return card;
+  }
+
+  function decisionLog() {
+    const h = Array.isArray(data?.history) ? data.history : [];
+    if (!h.length) return null;
+    const open = data.status === 'done' || data.status === 'summary';
+    const canRevisit = data.status === 'asking' && sentRound !== data.round;
+    return el('details', { class: 'log', open },
+      el('summary', {}, `Decisions so far (${h.length})`),
+      el('ol', {}, h.map((e) => el('li', {},
+        el('span', {}, e.title, ' — '), el('span', { class: 'a' }, e.answer || '—'),
+        e.accepted ? el('span', { class: 'n' }, ' (recommended)') : null,
+        e.note ? el('div', { class: 'n' }, e.note) : null,
+        canRevisit ? el('button', { class: 'link', type: 'button', onclick: () => { if (send('revisit', { question: e.id })) { sentRound = data.round; render(); } } }, ' revisit') : null))),
+      el('div', { class: 'links' }, el('button', { class: 'link', type: 'button', onclick: copyLog }, 'Copy as Markdown')),
+      copyText !== null ? el('textarea', { class: 'copybox', readonly: true, onfocus: (e) => e.target.select() }, copyText) : null);
+  }
+  function logMarkdown() {
+    const h = Array.isArray(data?.history) ? data.history : [];
+    return `# ${data.title || 'Interview'}\n\n` + h.map((e, i) => `${i + 1}. **${e.title}**: ${e.answer || '—'}${e.accepted ? ' (recommended)' : ''}${e.note ? `\n   ${e.note}` : ''}`).join('\n') + '\n';
+  }
+  async function copyLog() {
+    const text = logMarkdown();
+    try { await navigator.clipboard.writeText(text); copyText = null; flash('Copied'); return; } catch { /* sandboxed: fall through */ }
+    const t = el('textarea', { style: 'position:fixed;opacity:0' }, text);
+    document.body.append(t); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch { ok = false; }
+    t.remove();
+    if (ok) { copyText = null; flash('Copied'); } else { copyText = text; render(); }
+  }
+  let flashTimer;
+  function flash(msg) {
+    const f = document.getElementById('flash'); if (!f) return;
+    f.textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(() => { f.textContent = ''; }, 1500);
+  }
+
+  let footerState = null;
+  function updateFooter() {
+    if (!footerState) return;
+    const qs = questions();
+    const done = qs.filter((q) => answered(q, draftFor(q))).length;
+    footerState.count.textContent = `${done} of ${qs.length} answered`;
+    footerState.send.disabled = done < qs.filter((q) => q.required !== false).length;
+  }
+
+  function renderAsking(locked) {
+    const qs = questions();
+    app.append(...qs.map((q, i) => questionCard(q, i + 1, locked)));
+    const log = decisionLog(); if (log) app.append(log);
+    const send_ = el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: submit }, 'Send answers');
+    const count = el('span', { class: 'hint' });
+    const recs = qs.some(hasRecommendation)
+      ? el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => { for (const q of qs) if (hasRecommendation(q)) useRecommendation(q, draftFor(q)); render(); } }, 'Accept all recommendations')
+      : null;
+    app.append(el('footer', {}, send_, recs, count, el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
+      el('span', { class: 'hint' }, 'Ctrl+Enter sends · 1–9 picks'),
+      el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => endInterview() }, 'End interview')));
+    footerState = { send: send_, count };
+    updateFooter();
+    if (locked) footerState.send.disabled = true;
+  }
+  function submit() {
+    if (sentRound === data.round || footerState?.send.disabled) return;
+    if (send('answer', { answers: collect() })) { sentRound = data.round; render(); }
+  }
+  function endInterview() {
+    // Whatever was typed so far goes too: ending is "enough questions", not "forget what I said".
+    if (send('end', { answers: collect() })) { sentRound = data.round; render(); }
+  }
+
+  function renderSummary(locked) {
+    const s = data.summary || {};
+    const r = summaryDrafts[data.round] ||= {};
+    if (s.markdown) app.append(el('div', { class: 'md', html: md(s.markdown) }));
+    const items = Array.isArray(s.items) ? s.items : [];
+    for (const it of items) {
+      const row = el('div', { class: 'item' + (r[it.id] !== undefined && r[it.id] !== it.text ? ' changed' : '') });
+      row.append(el('textarea', { rows: 1, disabled: locked, oninput: (e) => { r[it.id] = e.target.value; row.classList.toggle('changed', e.target.value !== it.text); } }, r[it.id] ?? it.text));
+      if (it.provenance) row.append(el('span', { class: 'pill', title: 'Where this came from' }, it.provenance));
+      app.append(row);
+    }
+    const note = el('textarea', { rows: 2, class: 'note', placeholder: 'Anything to add or change? (optional)', disabled: locked, oninput: (e) => { r.__note = e.target.value; } }, r.__note || '');
+    app.append(note);
+    const log = decisionLog(); if (log) app.append(log);
+    const edits = () => items.filter((it) => r[it.id] !== undefined && r[it.id].trim() !== it.text).map((it) => ({ id: it.id, from: it.text, to: r[it.id].trim() }));
+    const go = (kind) => { const values = { edits: edits() }; if ((r.__note || '').trim()) values.note = r.__note.trim(); if (send(kind, values)) { sentRound = data.round; render(); } };
+    app.append(el('footer', {},
+      el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: () => go('confirm') }, 'Looks right'),
+      el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => go('revise') }, 'Needs changes'),
+      el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
+      el('span', { class: 'hint' }, 'Edit any line: Looks right confirms with your edits')));
+    footerState = null;
+  }
+
+  function render() {
+    if (!data) return;
+    footerState = null;
+    app.replaceChildren();
+    app.append(el('header', {}, el('h1', {}, data.title || 'Questions'),
+      data.round ? el('span', { class: 'round' }, data.status === 'summary' ? 'Summary' : data.status === 'done' ? 'Finished' : `Round ${data.round}`) : null));
+    if (data.intro && data.status !== 'done') app.append(el('div', { class: 'intro md', html: md(data.intro) }));
+
+    const waiting = sentRound === data.round && (data.status === 'asking' || data.status === 'summary');
+    if (data.status === 'thinking' || waiting) {
+      app.append(el('div', { class: 'banner', role: 'status' },
+        el('span', { class: 'dots' }, waiting ? 'Sent. Waiting for the agent' : (data.statusText || 'The agent is working on your answers'))));
+    }
+    if (data.status === 'done') {
+      app.append(el('div', { class: 'banner', role: 'status' }, el('span', { class: 'md', html: md(data.doneText || 'Finished. Continuing in the terminal.') })));
+      const log = decisionLog(); if (log) app.append(log);
+      return;
+    }
+    if (data.status === 'summary') { renderSummary(waiting); return; }
+    if (data.status === 'asking') { renderAsking(waiting); return; }
+    const log = decisionLog(); if (log) app.append(log);
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && data?.status === 'asking') { e.preventDefault(); submit(); }
+  });
+
+  window.beagle.onData((next) => {
+    const roundChanged = !data || next.round !== data.round || next.status !== data.status;
+    data = next || {};
+    if (roundChanged && sentRound !== data.round) copyText = null;
+    // A new round or a status change redraws; the same round's data again keeps what is typed.
+    if (roundChanged) { render(); const first = app.querySelector('.q'); if (first && data.status === 'asking') first.focus(); }
+  });
+})();
+</script>

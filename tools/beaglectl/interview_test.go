@@ -1,0 +1,308 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mustJSON(t *testing.T, s string) []any {
+	t.Helper()
+	var x []any
+	if err := json.Unmarshal([]byte(s), &x); err != nil {
+		t.Fatal(err)
+	}
+	return x
+}
+
+const twoQuestions = `[
+  {"id":"store","title":"Keep the log in SQLite?","kind":"choice","confidence":"high",
+   "options":[{"id":"sqlite","label":"SQLite","recommended":true},{"id":"jsonl","label":"JSONL file"}]},
+  {"title":"Anything the log must never hold?"}
+]`
+
+func answerEvent(round int, answers string) string {
+	return `{"events":[{"type":"action","actionId":"answer","values":{"round":` + itoa(round) + `,"sid":"x","answers":` + answers + `}}]}`
+}
+
+func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestInterviewQuestions_DefaultsAreFilledAndMistakesAreErrorsNow(t *testing.T) {
+	qs, err := normalizeQuestions(mustJSON(t, `[
+	  {"title":"Free words"},
+	  {"title":"Pick","options":["A","B"]},
+	  {"title":"Ship it?","kind":"confirm","recommended":"yes"},
+	  {"title":"Both?","kind":"multi","options":[{"id":"x","label":"X","recommended":true},{"id":"y","label":"Y","recommended":true}]},
+	  {"title":"How sure?","kind":"scale","min":1,"max":5,"confidence":"med"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qs[0]["kind"] != "text" || qs[0]["id"] != "q1" || qs[1]["kind"] != "choice" {
+		t.Fatalf("defaults: %v / %v", qs[0], qs[1])
+	}
+	if o := qs[1]["options"].([]any)[1].(map[string]any); o["id"] != "o2" || o["label"] != "B" {
+		t.Fatalf("a bare label is an option with an id: %v", o)
+	}
+	if n := len(qs[2]["options"].([]any)); n != 2 {
+		t.Fatalf("confirm gets yes/no: %d", n)
+	}
+	if r := qs[3]["recommended"].([]any); len(r) != 2 {
+		t.Fatalf("options marked recommended are the recommendation: %v", r)
+	}
+	if qs[4]["confidence"] != "medium" {
+		t.Fatalf("med is medium: %v", qs[4]["confidence"])
+	}
+
+	for bad, want := range map[string]string{
+		`[]`: "at least one",
+		`[{"id":"a","title":"x"},{"id":"a","title":"y"}]`: "unique",
+		`[{"title":""}]`:                                                         "needs a title",
+		`[{"title":"x","kind":"slider"}]`:                                        "not one of",
+		`[{"title":"x","options":["only"]}]`:                                     "2 to 12",
+		`[{"title":"x","options":["a","b"],"recommended":"zz"}]`:                 "option ids",
+		`[{"title":"x","options":[{"id":"other","label":"o"},"b"]}]`:             "not \"other\"",
+		`[{"title":"x","kind":"rank","options":["a","b"],"recommended":["o1"]}]`: "every option once",
+		`[{"title":"x","kind":"scale","min":5,"max":1}]`:                         "below max",
+	} {
+		if _, err := normalizeQuestions(mustJSON(t, bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error about %q, got %v", bad, want, err)
+		}
+	}
+	many := make([]any, maxInterviewQuestions+1)
+	for i := range many {
+		many[i] = map[string]any{"title": "q"}
+	}
+	if _, err := normalizeQuestions(many); err == nil {
+		t.Error("more than a round's worth of questions must be refused")
+	}
+}
+
+func TestInterview_TheFirstRoundPostsThePage_AndTheAnswerComesBackResolved(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, answerEvent(1,
+			`{"store":{"choice":"sqlite","note":"WAL on"},"q2":{"text":"secrets"}}`)},
+	}}
+	res, err := runInterview(c, interviewRequest{Title: "Event log", Questions: mustJSON(t, twoQuestions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := c.last("surface.post")
+	if post == nil || post["kind"] != "frame" || post["id"] != defaultInterviewID {
+		t.Fatalf("the first round posts the page: %v", post)
+	}
+	data := post["data"].(map[string]any)
+	if data["app"] != interviewApp || data["html"] != interviewHTML || data["round"].(float64) != 1 || data["status"] != "asking" {
+		t.Fatalf("page data: round %v status %v app %v", data["round"], data["status"], data["app"])
+	}
+	// The queue is drained before the question goes up, so an old press cannot answer it.
+	if c.calls[1].method != "surface.waitEvent" || c.calls[1].params["waitMs"] != nil || c.calls[2].method != "surface.post" {
+		t.Fatalf("order: %s %v, %s", c.calls[1].method, c.calls[1].params, c.calls[2].method)
+	}
+
+	if res["status"] != "answered" {
+		t.Fatalf("status %v", res["status"])
+	}
+	answers := res["answers"].([]any)
+	first := answers[0].(map[string]any)
+	if first["label"] != "SQLite" || first["acceptedRecommendation"] != true || first["note"] != "WAL on" {
+		t.Fatalf("first answer: %v", first)
+	}
+	if second := answers[1].(map[string]any); second["text"] != "secrets" {
+		t.Fatalf("second answer: %v", second)
+	}
+	if text := res["text"].(string); !strings.Contains(text, "1. Keep the log in SQLite?: SQLite (recommended) — WAL on") {
+		t.Fatalf("decision lines: %q", text)
+	}
+
+	// The page is told the agent has the answers, and the decision log holds them.
+	upd := c.last("surface.update")
+	ud := upd["data"].(map[string]any)
+	if ud["status"] != "thinking" || len(ud["history"].([]any)) != 2 || ud["html"] != interviewHTML {
+		t.Fatalf("after the answer: status %v history %v", ud["status"], ud["history"])
+	}
+}
+
+func TestInterview_TheNextRoundUpdatesThePageInPlace_AndKeepsTheLog(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	existing := `{"surfaces":[
+	  {"id":"interview","ownerProcessId":"p2","kind":"frame","data":{"app":"` + interviewApp + `","round":7}},
+	  {"id":"interview","ownerProcessId":"p1","kind":"frame","state":"fresh","data":{"app":"` + interviewApp + `","round":1,
+	   "status":"thinking","title":"Event log","history":[{"round":1,"id":"store","title":"Keep the log in SQLite?","answer":"SQLite"}]}}]}`
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {existing},
+		"surface.waitEvent": {`{"events":[]}`,
+			// A late press from round 1 is not an answer to round 2.
+			answerEvent(1, `{"retention":{"choice":"o1"}}`),
+			answerEvent(2, `{"retention":{"choice":"o2"}}`)},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, `[{"id":"retention","title":"Keep how long?","options":["A day","A week"]}]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.last("surface.post") != nil {
+		t.Fatal("a later round must update the page, not post a new one (that would reload it)")
+	}
+	if res["round"] != 2 || res["answers"].([]any)[0].(map[string]any)["label"] != "A week" {
+		t.Fatalf("round 2's answer: %v", res)
+	}
+	h := c.last("surface.update")["data"].(map[string]any)["history"].([]any)
+	if len(h) != 2 || h[0].(map[string]any)["answer"] != "SQLite" {
+		t.Fatalf("the log carries over: %v", h)
+	}
+	if c.last("surface.update")["data"].(map[string]any)["title"] != "Event log" {
+		t.Fatal("the title carries over")
+	}
+}
+
+func TestInterview_DismissedTimeoutAndAWaitWithNothingUp(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list":      {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"dismissed"}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions)})
+	if err != nil || res["status"] != "dismissed" {
+		t.Fatalf("dismissed: %v %v", res, err)
+	}
+
+	now := time.Unix(0, 0)
+	clock := func() time.Time { now = now.Add(4 * time.Second); return now }
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}, "surface.waitEvent": {`{"events":[]}`}}}
+	res, err = runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions), Wait: 10, Now: clock})
+	if err != nil || res["status"] != "timeout" {
+		t.Fatalf("timeout: %v %v", res, err)
+	}
+
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}}}
+	if _, err := runInterview(c, interviewRequest{}); err == nil || !strings.Contains(err.Error(), "no question is waiting") {
+		t.Fatalf("a bare wait with nothing up: %v", err)
+	}
+}
+
+func TestInterview_SummaryEditsComeBack_AndDoneClosesWithoutWaiting(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	up := `{"surfaces":[{"id":"interview","ownerProcessId":"p1","kind":"frame","data":{"app":"` + interviewApp + `","round":2,"status":"thinking"}}]}`
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {up},
+		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"revise","values":{"round":3,
+		  "edits":[{"id":"s1","from":"SQLite","to":"SQLite, WAL"}],"note":"and vacuum weekly"}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Summary: map[string]any{"items": []any{"SQLite", map[string]any{"text": "a week", "provenance": "answer"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "revise" || res["note"] != "and vacuum weekly" || len(res["edits"].([]any)) != 1 {
+		t.Fatalf("revise: %v", res)
+	}
+	sum := c.calls[2].params["data"].(map[string]any)["summary"].(map[string]any)
+	if items := sum["items"].([]any); items[0].(map[string]any)["id"] != "s1" || items[1].(map[string]any)["provenance"] != "answer" {
+		t.Fatalf("summary items: %v", items)
+	}
+
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {up}}}
+	msg := "Writing the migration now."
+	res, err = runInterview(c, interviewRequest{Done: &msg})
+	if err != nil || res["status"] != "done" {
+		t.Fatalf("done: %v %v", res, err)
+	}
+	for _, call := range c.calls {
+		if call.method == "surface.waitEvent" {
+			t.Fatal("done must not wait for the user")
+		}
+	}
+	if d := c.last("surface.update")["data"].(map[string]any); d["status"] != "done" || d["doneText"] != msg {
+		t.Fatalf("done data: %v", d)
+	}
+}
+
+func TestInterview_EndAndRevisitSayWhatTheUserWants(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"end","values":{"round":1,
+		  "answers":{"store":{"delegated":true}}}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions)})
+	if err != nil || res["status"] != "ended" {
+		t.Fatalf("end: %v %v", res, err)
+	}
+	if a := res["answers"].([]any); a[0].(map[string]any)["delegated"] != true || a[1].(map[string]any)["unanswered"] != true {
+		t.Fatalf("what was said before ending: %v", a)
+	}
+
+	up := `{"surfaces":[{"id":"interview","ownerProcessId":"p1","kind":"frame","data":{"app":"` + interviewApp + `","round":1,"status":"thinking",
+	  "history":[{"round":1,"id":"store","title":"Store?","answer":"SQLite"}]}}]}`
+	c = &fakeCaller{answers: map[string][]string{
+		"surface.list":      {up},
+		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"revisit","values":{"round":2,"question":"store"}}]}`},
+	}}
+	res, err = runInterview(c, interviewRequest{Questions: mustJSON(t, `[{"title":"Next?"}]`)})
+	if err != nil || res["status"] != "revisit" || res["question"] != "store" || res["previous"].(map[string]any)["answer"] != "SQLite" {
+		t.Fatalf("revisit: %v %v", res, err)
+	}
+}
+
+func TestInterviewCLI_ReadsQuestionsFromStdin_AndExitsByOutcome(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list":      {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, answerEvent(1, `{"store":{"choice":"jsonl"}}`)},
+	}}
+	var out, errOut bytes.Buffer
+	code := runInterviewCLI(c, "ask", []string{"plan", "--questions", "-", "--title", "T"},
+		func() (string, error) { return `{"questions":` + twoQuestions + `}`, nil }, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), `"label": "JSONL file"`) {
+		t.Fatalf("exit %d: %s %s", code, out.String(), errOut.String())
+	}
+	if c.last("surface.post")["id"] != "plan" {
+		t.Fatal("the positional id names the interview")
+	}
+
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}, "surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"dismissed"}]}`}}}
+	if code := runInterviewCLI(c, "ask", []string{"--questions", twoQuestions}, nil, &out, &errOut); code != exitDismissed {
+		t.Fatalf("dismissed exits %d", code)
+	}
+	if code := runInterviewCLI(&fakeCaller{}, "ask", nil, nil, &out, &errOut); code != 1 {
+		t.Fatal("ask without questions is a usage error")
+	}
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}}}
+	if code := runInterviewCLI(c, "done", []string{"All", "set"}, nil, &out, &errOut); code != 0 ||
+		c.last("surface.post")["data"].(map[string]any)["doneText"] != "All set" {
+		t.Fatalf("done takes the rest as the message: %d", code)
+	}
+}
+
+// The page answers with exactly the actions the Go side handles, and reaches nothing outside itself.
+func TestInterviewPage_SpeaksTheActionsGoHandles_AndLoadsNothing(t *testing.T) {
+	sent := map[string]bool{}
+	for _, m := range regexp.MustCompile(`send\('([a-z]+)'`).FindAllStringSubmatch(interviewHTML, -1) {
+		sent[m[1]] = true
+	}
+	// go('confirm' | 'revise') sends through a variable.
+	for _, k := range []string{"confirm", "revise"} {
+		if strings.Contains(interviewHTML, "'"+k+"'") {
+			sent[k] = true
+		}
+	}
+	for _, want := range []string{"answer", "end", "revisit", "confirm", "revise"} {
+		if !sent[want] {
+			t.Errorf("the page never sends %q", want)
+		}
+	}
+	for _, banned := range []string{"fetch(", "XMLHttpRequest", "src=\"http", "@import", "WebSocket"} {
+		if strings.Contains(interviewHTML, banned) {
+			t.Errorf("the page must reach nothing outside itself: %s", banned)
+		}
+	}
+	if !strings.Contains(interviewHTML, "window.beagle.onData") || !strings.Contains(interviewHTML, "window.beagle.action") {
+		t.Error("the page talks through the frame bridge")
+	}
+	if len(interviewHTML) > 128*1024 {
+		t.Errorf("the page is %d bytes; it is resent with every round", len(interviewHTML))
+	}
+}

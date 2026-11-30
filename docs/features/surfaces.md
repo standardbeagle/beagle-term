@@ -137,7 +137,27 @@ frontend treats that host as having no surfaces.
   dismissed. `--once --json` is for agents. On a remote host it shows the daemon's view without
   resources.
 
-Both were run against a local daemon with the GUI's `surface.action` / `surface.close {by:"user"}`
+- `beaglectl interview` (MCP `interview_ask`, `interview_summary`, `interview_done`; skill
+  `beagleterm-interview`): a back-and-forth with the user. One frame surface (the page is embedded in
+  beaglectl, `interview.html`) holds the whole conversation. Each round is a `surface.update` of its
+  data (`round`, `status`, `questions` or `summary`, `history`) under the same `html`, so the page
+  re-renders without reloading and keeps what the user is typing. The conversation's state is that
+  data, read back with `surface.list` (owner = `BEAGLE_PROCESS_ID`), so a CLI call and an MCP server
+  continue the same interview and nothing is kept in beaglectl. Answers are frame actions (`answer`,
+  `end`, `revisit`, `confirm`, `revise`), each carrying the `round` it answers, so a late press from an
+  earlier round is skipped rather than taken as the answer to a new one, and the queue is drained
+  before a round goes up, as `surface ask` does. beaglectl resolves option labels, whether the
+  recommendation was taken, and one decision line per question. After an answer the page shows
+  "thinking" until the next round. The question formats are choice, multi, text, confirm, scale and
+  rank, with a recommendation and a confidence, a note box on every question, "something else" and
+  "you decide", and an option `preview` of static HTML put in a shadow root (a frame may not hold
+  frames) for comparing mockups side by side. The method comes from Matt Pocock's grilling (ask the
+  whole frontier of decisions, recommend each one, facts are the agent's) and mini-ide's summary-confirm.
+  What it adds over Theo's and Thariq's HTML pages, which export to the clipboard, is the way back:
+  the answers reach the waiting agent on whatever host it runs. The decision log has Copy as Markdown
+  for pasting elsewhere.
+
+Both `docs` and `top` were run against a local daemon with the GUI's `surface.action` / `surface.close {by:"user"}`
 simulated, not yet in the window.
 
 ## Not done yet

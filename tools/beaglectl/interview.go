@@ -1,0 +1,939 @@
+package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// beaglectl interview: a back-and-forth with the user in a page beside the agent's terminal.
+//
+// The agent asks a round of questions (every decision it can ask now, each with its recommendation);
+// the page shows them as cards, previews and sliders; the user's answers come straight back to the
+// waiting agent. No server, no file to watch, no "copy this into the chat": the page is a frame
+// surface, its answers are surface actions, and the daemon carries both, so an agent on a WSL or SSH
+// host asks in the window exactly as a local one does. The conversation (round, decision log) lives
+// in the surface's own data on the daemon, so each call picks up where the last one left off, from
+// a CLI process or an MCP server alike.
+
+//go:embed interview.html
+var interviewHTML string
+
+const (
+	interviewApp          = "beagle-interview/1"
+	defaultInterviewID    = "interview"
+	maxInterviewQuestions = 12
+	maxInterviewOptions   = 12
+	maxInterviewHistory   = 100
+	maxInterviewText      = 4000
+)
+
+var interviewKinds = map[string]bool{"choice": true, "multi": true, "text": true, "confirm": true, "scale": true, "rank": true}
+var interviewIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+var interviewConfidence = map[string]bool{"high": true, "medium": true, "low": true}
+
+// interviewRequest is one call: a round of questions, a summary to confirm, a closing note, or
+// (none of those) a further wait for the round already up.
+type interviewRequest struct {
+	Self      string
+	ID        string
+	Title     string
+	Intro     string
+	Questions []any
+	Summary   map[string]any
+	Done      *string
+	Placement string
+	Wait      float64
+	Now       func() time.Time
+}
+
+// ---- validation -----------------------------------------------------------------------------------
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// normalizeQuestions checks the agent's questions and fills in defaults, so a mistake is an error to
+// the agent now rather than a card the user cannot answer.
+func normalizeQuestions(raw []any) ([]map[string]any, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("questions must hold at least one question")
+	}
+	if len(raw) > maxInterviewQuestions {
+		return nil, fmt.Errorf("at most %d questions a round; ask the rest in the next one", maxInterviewQuestions)
+	}
+	seen := map[string]bool{}
+	out := make([]map[string]any, 0, len(raw))
+	for i, r := range raw {
+		q, ok := r.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("question %d is not an object", i+1)
+		}
+		q = cloneMap(q)
+		where := fmt.Sprintf("question %d", i+1)
+		id, _ := q["id"].(string)
+		if id == "" {
+			id = fmt.Sprintf("q%d", i+1)
+			q["id"] = id
+		}
+		if !interviewIDRe.MatchString(id) || seen[id] {
+			return nil, fmt.Errorf("%s: id %q must be unique, letters, digits and - _ . :", where, id)
+		}
+		seen[id] = true
+		where = fmt.Sprintf("question %q", id)
+		title, _ := q["title"].(string)
+		if strings.TrimSpace(title) == "" {
+			return nil, fmt.Errorf("%s needs a title (the question itself)", where)
+		}
+		for _, k := range []string{"title", "body", "why", "placeholder"} {
+			if s, ok := q[k].(string); ok {
+				q[k] = clip(s, maxInterviewText)
+			}
+		}
+		opts, _ := q["options"].([]any)
+		kind, _ := q["kind"].(string)
+		if kind == "" {
+			kind = "text"
+			if len(opts) > 0 {
+				kind = "choice"
+			}
+		}
+		if !interviewKinds[kind] {
+			return nil, fmt.Errorf("%s: kind %q is not one of choice, multi, text, confirm, scale, rank", where, kind)
+		}
+		q["kind"] = kind
+		if c, ok := q["confidence"].(string); ok && c != "" {
+			if c == "med" {
+				c = "medium"
+			}
+			if !interviewConfidence[c] {
+				return nil, fmt.Errorf("%s: confidence is high, medium or low", where)
+			}
+			q["confidence"] = c
+		}
+		if kind == "confirm" && len(opts) == 0 {
+			opts = []any{map[string]any{"id": "yes", "label": "Yes"}, map[string]any{"id": "no", "label": "No"}}
+		}
+		optIDs := map[string]bool{}
+		if kind == "choice" || kind == "multi" || kind == "confirm" || kind == "rank" {
+			if len(opts) < 2 || len(opts) > maxInterviewOptions {
+				return nil, fmt.Errorf("%s: a %s question needs 2 to %d options", where, kind, maxInterviewOptions)
+			}
+			norm := make([]any, 0, len(opts))
+			for j, o := range opts {
+				var om map[string]any
+				switch v := o.(type) {
+				case string:
+					om = map[string]any{"id": fmt.Sprintf("o%d", j+1), "label": v}
+				case map[string]any:
+					om = cloneMap(v)
+				default:
+					return nil, fmt.Errorf("%s: option %d must be a label or {id, label}", where, j+1)
+				}
+				oid, _ := om["id"].(string)
+				if oid == "" {
+					oid = fmt.Sprintf("o%d", j+1)
+					om["id"] = oid
+				}
+				if !interviewIDRe.MatchString(oid) || optIDs[oid] || oid == "other" {
+					return nil, fmt.Errorf("%s: option id %q must be unique (and not \"other\")", where, oid)
+				}
+				optIDs[oid] = true
+				if l, _ := om["label"].(string); strings.TrimSpace(l) == "" {
+					return nil, fmt.Errorf("%s: option %q needs a label", where, oid)
+				}
+				// An option marked recommended is the question's recommendation, said either way.
+				if rec, _ := om["recommended"].(bool); rec {
+					delete(om, "recommended")
+					if kind == "multi" || kind == "rank" {
+						l, _ := q["recommended"].([]any)
+						q["recommended"] = append(l, oid)
+					} else if q["recommended"] == nil {
+						q["recommended"] = oid
+					}
+				}
+				norm = append(norm, om)
+			}
+			q["options"] = norm
+		} else {
+			delete(q, "options")
+		}
+		if err := checkRecommendation(q, kind, optIDs); err != nil {
+			return nil, fmt.Errorf("%s: %v", where, err)
+		}
+		if kind == "scale" {
+			lo, hi := numOr(q["min"], 0), numOr(q["max"], 10)
+			if lo >= hi {
+				return nil, fmt.Errorf("%s: min must be below max", where)
+			}
+			q["min"], q["max"] = lo, hi
+		}
+		out = append(out, q)
+	}
+	return out, nil
+}
+
+func checkRecommendation(q map[string]any, kind string, optIDs map[string]bool) error {
+	r, has := q["recommended"]
+	if !has || r == nil {
+		return nil
+	}
+	switch kind {
+	case "choice", "confirm":
+		s, ok := r.(string)
+		if !ok || !optIDs[s] {
+			return fmt.Errorf("recommended must be one of the option ids")
+		}
+	case "multi", "rank":
+		l, ok := r.([]any)
+		if !ok {
+			return fmt.Errorf("recommended must be a list of option ids")
+		}
+		for _, x := range l {
+			if s, _ := x.(string); !optIDs[s] {
+				return fmt.Errorf("recommended names %v, which is not an option", x)
+			}
+		}
+		if kind == "rank" && len(l) != len(optIDs) {
+			return fmt.Errorf("a recommended ranking lists every option once")
+		}
+	case "text":
+		if _, ok := r.(string); !ok {
+			return fmt.Errorf("recommended is the suggested text")
+		}
+	case "scale":
+		if _, ok := r.(float64); !ok {
+			return fmt.Errorf("recommended is a number")
+		}
+	}
+	return nil
+}
+
+func numOr(v any, def float64) float64 {
+	if f, ok := v.(float64); ok {
+		return f
+	}
+	return def
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// ---- the surface's own state ------------------------------------------------------------------
+
+// selfProcessID is the terminal this beaglectl acts as: --as / "as", else the one it runs in.
+func selfProcessID(self string) string {
+	if self != "" && !strings.HasPrefix(self, "%") {
+		return self
+	}
+	return os.Getenv("BEAGLE_PROCESS_ID")
+}
+
+// currentInterview reads back the interview surface this terminal already has up, if any.
+func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
+	owner := selfProcessID(self)
+	if owner == "" {
+		return nil, false, nil
+	}
+	raw, err := c.Call("surface.list", map[string]any{})
+	if err != nil {
+		return nil, false, errors.New(msgRefusalText(err))
+	}
+	var reply struct {
+		Surfaces []struct {
+			ID      string         `json:"id"`
+			Owner   string         `json:"ownerProcessId"`
+			Kind    string         `json:"kind"`
+			State   string         `json:"state"`
+			Data    map[string]any `json:"data"`
+			Emitter struct {
+				ProcessID string `json:"processId"`
+			} `json:"emitter"`
+		} `json:"surfaces"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, false, err
+	}
+	for _, s := range reply.Surfaces {
+		if s.ID != id || (s.Owner != owner && s.Emitter.ProcessID != owner) || s.Kind != "frame" || s.State == "closed" {
+			continue
+		}
+		if app, _ := s.Data["app"].(string); app != interviewApp {
+			return nil, false, nil
+		}
+		return s.Data, true, nil
+	}
+	return nil, false, nil
+}
+
+// publish posts the page the first time and updates its data after; the same html never reloads it.
+func publish(c caller, req interviewRequest, data map[string]any, exists bool) error {
+	data["app"] = interviewApp
+	data["html"] = interviewHTML
+	params := map[string]any{"as": req.Self, "id": req.ID, "data": data}
+	if req.Title != "" {
+		params["title"] = req.Title
+	}
+	method := "surface.update"
+	if !exists {
+		method = "surface.post"
+		params["kind"], params["carrier"] = "frame", "rpc"
+		if params["title"] == nil {
+			params["title"] = "Questions"
+		}
+	}
+	if req.Placement != "" {
+		params["placement"] = req.Placement
+	}
+	_, err := c.Call(method, params)
+	if err != nil {
+		return errors.New(msgRefusalText(err))
+	}
+	return nil
+}
+
+// ---- one call ---------------------------------------------------------------------------------
+
+// runInterview asks (or summarises, or closes) and waits for the user. The result is what the agent
+// reads: status answered | confirmed | revise | revisit | ended | dismissed | timeout | done.
+func runInterview(c caller, req interviewRequest) (map[string]any, error) {
+	if req.ID == "" {
+		req.ID = defaultInterviewID
+	}
+	if !interviewIDRe.MatchString(req.ID) {
+		return nil, fmt.Errorf("id %q: letters, digits and - _ . :, up to 64", req.ID)
+	}
+	if req.Now == nil {
+		req.Now = time.Now
+	}
+	if req.Wait <= 0 || req.Wait > 600 {
+		req.Wait = 600
+	}
+	cur, exists, err := currentInterview(c, req.Self, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	data := map[string]any{}
+	if exists {
+		for k, v := range cur {
+			data[k] = v
+		}
+	}
+	round := int(numOr(data["round"], 0))
+	if req.Title != "" {
+		data["title"] = req.Title
+	}
+	if req.Intro != "" {
+		data["intro"] = clip(req.Intro, 4*maxInterviewText)
+	}
+
+	switch {
+	case req.Done != nil:
+		data["status"], data["doneText"] = "done", clip(*req.Done, maxInterviewText)
+		delete(data, "questions")
+		delete(data, "summary")
+		if err := publish(c, req, data, exists); err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "done", "round": round}, nil
+
+	case len(req.Questions) > 0:
+		qs, err := normalizeQuestions(req.Questions)
+		if err != nil {
+			return nil, err
+		}
+		round++
+		data["round"], data["status"], data["questions"] = round, "asking", qs
+		delete(data, "summary")
+		if req.Intro == "" && round > 1 {
+			delete(data, "intro")
+		}
+
+	case req.Summary != nil:
+		s, err := normalizeSummary(req.Summary)
+		if err != nil {
+			return nil, err
+		}
+		round++
+		data["round"], data["status"], data["summary"] = round, "summary", s
+		delete(data, "questions")
+
+	default:
+		// Nothing new: keep waiting for the round already up (after a timeout).
+		if st, _ := data["status"].(string); !exists || (st != "asking" && st != "summary") {
+			return nil, errors.New("no question is waiting for an answer: pass questions or a summary")
+		}
+		return waitForInterview(c, req, data, round)
+	}
+
+	// An old press must not answer a new question: drain what is queued for this surface first.
+	if _, err := c.Call("surface.waitEvent", map[string]any{"as": req.Self, "surfaceId": req.ID}); err != nil {
+		return nil, errors.New(msgRefusalText(err))
+	}
+	if err := publish(c, req, data, exists); err != nil {
+		return nil, err
+	}
+	return waitForInterview(c, req, data, round)
+}
+
+func normalizeSummary(s map[string]any) (map[string]any, error) {
+	out := map[string]any{}
+	if md, ok := s["markdown"].(string); ok {
+		out["markdown"] = clip(md, 4*maxInterviewText)
+	}
+	raw, _ := s["items"].([]any)
+	if len(raw) > 40 {
+		return nil, errors.New("a summary holds at most 40 items")
+	}
+	items := make([]any, 0, len(raw))
+	seen := map[string]bool{}
+	for i, r := range raw {
+		var it map[string]any
+		switch v := r.(type) {
+		case string:
+			it = map[string]any{"text": v}
+		case map[string]any:
+			it = cloneMap(v)
+		default:
+			return nil, fmt.Errorf("summary item %d must be text or {id, text, provenance?}", i+1)
+		}
+		id, _ := it["id"].(string)
+		if id == "" {
+			id = fmt.Sprintf("s%d", i+1)
+			it["id"] = id
+		}
+		if !interviewIDRe.MatchString(id) || seen[id] {
+			return nil, fmt.Errorf("summary item id %q must be unique", id)
+		}
+		seen[id] = true
+		text, _ := it["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			return nil, fmt.Errorf("summary item %q needs text", id)
+		}
+		it["text"] = clip(text, maxInterviewText)
+		items = append(items, it)
+	}
+	if len(items) == 0 && out["markdown"] == nil {
+		return nil, errors.New("a summary needs markdown or items")
+	}
+	out["items"] = items
+	return out, nil
+}
+
+type interviewEvent struct {
+	Type     string         `json:"type"`
+	ActionID *string        `json:"actionId"`
+	Values   map[string]any `json:"values"`
+}
+
+func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (map[string]any, error) {
+	deadline := req.Now().Add(time.Duration(req.Wait * float64(time.Second)))
+	for {
+		left := deadline.Sub(req.Now())
+		if left <= 0 {
+			return map[string]any{"status": "timeout", "round": round,
+				"hint": "The question is still up. Call again with no questions to keep waiting."}, nil
+		}
+		raw, err := c.Call("surface.waitEvent", map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
+		if err != nil {
+			return nil, errors.New(msgRefusalText(err))
+		}
+		var reply struct {
+			Events *[]interviewEvent `json:"events"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return nil, err
+		}
+		if reply.Events == nil {
+			return nil, errors.New("the daemon's surface.waitEvent reply has no events")
+		}
+		// An empty reply is the daemon's wait running out; the loop asks again until the deadline.
+		for _, e := range *reply.Events {
+			if e.Type == "dismissed" {
+				return map[string]any{"status": "dismissed", "round": round}, nil
+			}
+			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
+				continue // a press from an earlier round
+			}
+			return interviewOutcome(c, req, data, round, *e.ActionID, e.Values)
+		}
+	}
+}
+
+// interviewOutcome records an answer in the decision log, tells the page the agent has it, and
+// gives the agent the answers with their labels resolved.
+func interviewOutcome(c caller, req interviewRequest, data map[string]any, round int, action string, values map[string]any) (map[string]any, error) {
+	out := map[string]any{"round": round}
+	if note, _ := values["note"].(string); note != "" {
+		out["note"] = clip(note, maxInterviewText)
+	}
+	history, _ := data["history"].([]any)
+	switch action {
+	case "answer", "end":
+		answers, lines, entries := resolveAnswers(data, values, round)
+		out["answers"], out["text"] = answers, strings.Join(lines, "\n")
+		history = append(history, entries...)
+		out["status"] = "answered"
+		if action == "end" {
+			out["status"] = "ended"
+			out["hint"] = "The user has heard enough questions: decide the rest yourself, then call interview_done."
+		}
+	case "confirm", "revise":
+		out["status"] = map[string]string{"confirm": "confirmed", "revise": "revise"}[action]
+		if edits, ok := values["edits"].([]any); ok && len(edits) > 0 {
+			out["edits"] = edits
+		}
+	case "revisit":
+		qid, _ := values["question"].(string)
+		out["status"], out["question"] = "revisit", qid
+		for _, h := range history {
+			if m, _ := h.(map[string]any); m != nil && m["id"] == qid {
+				out["previous"] = m
+			}
+		}
+		out["hint"] = "Ask that question again (a new round), taking the earlier answer as the starting point."
+	default:
+		return nil, fmt.Errorf("the page sent %q, which this beaglectl does not know", action)
+	}
+	if len(history) > maxInterviewHistory {
+		history = history[len(history)-maxInterviewHistory:]
+	}
+	data["history"] = history
+	data["status"], data["statusText"] = "thinking", "Got it. The agent is working on your answers"
+	if action == "confirm" {
+		data["statusText"] = "Confirmed. The agent is carrying on"
+	}
+	// The answer is already the agent's; a failure to repaint the page must not lose it.
+	if err := publish(c, req, data, true); err != nil {
+		out["warning"] = "answer received, but the page could not be updated: " + err.Error()
+	}
+	return out, nil
+}
+
+// resolveAnswers turns the page's answers into the agent's: option labels, whether the
+// recommendation was taken, and one decision-log line each.
+func resolveAnswers(data map[string]any, values map[string]any, round int) ([]any, []string, []any) {
+	given, _ := values["answers"].(map[string]any)
+	qs, _ := data["questions"].([]any)
+	if qs == nil {
+		if typed, ok := data["questions"].([]map[string]any); ok {
+			for _, q := range typed {
+				qs = append(qs, q)
+			}
+		}
+	}
+	var answers, entries []any
+	var lines []string
+	for i, x := range qs {
+		q, _ := x.(map[string]any)
+		if q == nil {
+			continue
+		}
+		id, _ := q["id"].(string)
+		title, _ := q["title"].(string)
+		kind, _ := q["kind"].(string)
+		a, _ := given[id].(map[string]any)
+		if a == nil {
+			a = map[string]any{}
+		}
+		label := map[string]string{}
+		if opts, ok := q["options"].([]any); ok {
+			for _, o := range opts {
+				if om, _ := o.(map[string]any); om != nil {
+					oid, _ := om["id"].(string)
+					l, _ := om["label"].(string)
+					label[oid] = l
+				}
+			}
+		}
+		res := map[string]any{"id": id, "title": title, "kind": kind}
+		var said string
+		accepted := false
+		rec := q["recommended"]
+		switch {
+		case a["delegated"] == true:
+			res["delegated"] = true
+			said = "you decide"
+		case kind == "choice" || kind == "confirm":
+			ch, _ := a["choice"].(string)
+			if ch == "other" {
+				other, _ := a["other"].(string)
+				res["other"] = clip(other, maxInterviewText)
+				said = other
+			} else if ch != "" {
+				res["choice"], res["label"] = ch, label[ch]
+				said, accepted = label[ch], rec == ch
+			}
+		case kind == "multi":
+			var ids, labels []string
+			if l, ok := a["choices"].([]any); ok {
+				for _, c := range l {
+					if s, _ := c.(string); label[s] != "" {
+						ids, labels = append(ids, s), append(labels, label[s])
+					}
+				}
+			}
+			res["choices"], res["labels"] = ids, labels
+			said = strings.Join(labels, ", ")
+			if other, _ := a["other"].(string); other != "" {
+				res["other"] = clip(other, maxInterviewText)
+				said = strings.TrimPrefix(said+", "+other, ", ")
+			}
+			if rl, ok := rec.([]any); ok && len(rl) == len(ids) {
+				accepted = true
+				for _, r := range rl {
+					accepted = accepted && contains(ids, fmt.Sprint(r))
+				}
+			}
+		case kind == "text":
+			t, _ := a["text"].(string)
+			res["text"] = clip(t, maxInterviewText)
+			said, accepted = t, rec != nil && rec == t
+		case kind == "scale":
+			if v, ok := a["value"].(float64); ok {
+				res["value"] = v
+				said, accepted = strconv.FormatFloat(v, 'f', -1, 64), rec == v
+			}
+		case kind == "rank":
+			var ids, labels []string
+			if l, ok := a["order"].([]any); ok {
+				for _, c := range l {
+					if s, _ := c.(string); label[s] != "" {
+						ids, labels = append(ids, s), append(labels, label[s])
+					}
+				}
+			}
+			res["order"], res["labels"] = ids, labels
+			said = strings.Join(labels, " > ")
+			if rl, ok := rec.([]any); ok && len(rl) == len(ids) {
+				accepted = true
+				for k, r := range rl {
+					accepted = accepted && fmt.Sprint(r) == ids[k]
+				}
+			}
+		}
+		if said == "" && res["delegated"] == nil {
+			res["unanswered"] = true
+			said = "(no answer)"
+		}
+		if accepted {
+			res["acceptedRecommendation"] = true
+		}
+		note, _ := a["note"].(string)
+		if note != "" {
+			res["note"] = clip(note, maxInterviewText)
+		}
+		answers = append(answers, res)
+		line := fmt.Sprintf("%d. %s: %s", i+1, title, said)
+		if accepted {
+			line += " (recommended)"
+		}
+		if note != "" {
+			line += " — " + note
+		}
+		lines = append(lines, line)
+		entry := map[string]any{"round": round, "id": id, "title": title, "answer": said}
+		if accepted {
+			entry["accepted"] = true
+		}
+		if note != "" {
+			entry["note"] = clip(note, 400)
+		}
+		entries = append(entries, entry)
+	}
+	return answers, lines, entries
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- beaglectl interview … --------------------------------------------------------------------
+
+const interviewUsage = `beaglectl interview — ask the user questions in a page beside this terminal, round by round
+
+  beaglectl interview ask [<id>] --questions <json|-> [--title t] [--intro md] [--wait 600] [--placement p]
+        Show a round of questions and wait. Prints the answers as JSON (labels resolved, the decision
+        line for each in "text"). Exit 0 answered, 2 dismissed, 124 timed out (the round stays up).
+  beaglectl interview wait [<id>] [--wait 600]       Keep waiting for the round already up
+  beaglectl interview summary [<id>] --summary <json|-> [--wait 600]
+        Ask the user to confirm what you understood: {markdown?, items:[{id, text, provenance?}]}.
+        Prints status confirmed or revise, with the user's edits.
+  beaglectl interview done [--id <id>] [<message>|-]  Close the round: "Continuing in the terminal", the log stays
+  beaglectl interview close [<id>]                  Remove the page
+
+Questions: [{id, title, kind?, body?, why?, options?, recommended?, confidence?, allowOther?, ...}].
+kind: choice (default with options) | multi | text (default without) | confirm | scale {min,max,step,labels} | rank.
+An option is a label or {id, label, detail?, recommended?, preview? (HTML), previewMarkdown?}.
+The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
+
+func cmdInterview(args []string) {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		fmt.Fprintln(os.Stderr, interviewUsage)
+		if len(args) == 0 {
+			os.Exit(1)
+		}
+		return
+	}
+	host, rest := takeHostFlag(args[1:])
+	c, err := connectForOp(host)
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer c.Close()
+	os.Exit(runInterviewCLI(c, args[0], rest, readStdin, os.Stdout, os.Stderr))
+}
+
+func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, error), out, errOut io.Writer) int {
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(errOut, "beaglectl: "+format+"\n", a...)
+		return 1
+	}
+	self, args := takeStringFlag(args, "--as")
+	title, args := takeStringFlag(args, "--title")
+	intro, args := takeStringFlag(args, "--intro")
+	placement, args := takeStringFlag(args, "--placement")
+	waitS, args := takeStringFlag(args, "--wait")
+	questions, args := takeStringFlag(args, "--questions")
+	summary, args := takeStringFlag(args, "--summary")
+	wait := 600.0
+	if waitS != "" {
+		w, err := strconv.ParseFloat(waitS, 64)
+		if err != nil || w <= 0 || w > 600 {
+			return fail("--wait must be 1-600 seconds, not %q", waitS)
+		}
+		wait = w
+	}
+	readJSON := func(v string) (any, error) {
+		if v == "-" {
+			s, err := stdin()
+			if err != nil {
+				return nil, err
+			}
+			v = s
+		}
+		var x any
+		if err := json.Unmarshal([]byte(v), &x); err != nil {
+			return nil, fmt.Errorf("not JSON: %v", err)
+		}
+		return x, nil
+	}
+	id, args := takeStringFlag(args, "--id")
+	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Wait: wait}
+	if sub != "done" {
+		if len(args) > 0 && req.ID == "" && !strings.HasPrefix(args[0], "-") {
+			req.ID, args = args[0], args[1:]
+		}
+		if len(args) > 0 {
+			return fail("unexpected %q (beaglectl interview --help)", args[0])
+		}
+	}
+	switch sub {
+	case "ask":
+		if questions == "" {
+			return fail("ask needs --questions <json|->")
+		}
+		x, err := readJSON(questions)
+		if err != nil {
+			return fail("--questions: %v", err)
+		}
+		if m, ok := x.(map[string]any); ok {
+			x = m["questions"]
+		}
+		l, ok := x.([]any)
+		if !ok {
+			return fail("--questions must be a list of questions, or {questions: [...]}")
+		}
+		req.Questions = l
+	case "wait":
+	case "summary":
+		if summary == "" {
+			return fail("summary needs --summary <json|->")
+		}
+		x, err := readJSON(summary)
+		if err != nil {
+			return fail("--summary: %v", err)
+		}
+		m, ok := x.(map[string]any)
+		if !ok {
+			return fail("--summary must be {markdown?, items: [...]}")
+		}
+		req.Summary = m
+	case "done":
+		msg := strings.Join(args, " ")
+		if msg == "-" {
+			s, err := stdin()
+			if err != nil {
+				return fail("%v", err)
+			}
+			msg = s
+		}
+		if msg == "" {
+			msg = "Finished. Continuing in the terminal."
+		}
+		req.Done = &msg
+	case "close":
+		id := req.ID
+		if id == "" {
+			id = defaultInterviewID
+		}
+		if _, err := c.Call("surface.close", map[string]any{"as": self, "id": id}); err != nil {
+			return fail("%s", msgRefusalText(err))
+		}
+		return 0
+	default:
+		return fail("unknown interview command %q (beaglectl interview --help)", sub)
+	}
+	res, err := runInterview(c, req)
+	if err != nil {
+		return fail("%v", err)
+	}
+	b, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Fprintln(out, string(b))
+	switch res["status"] {
+	case "dismissed":
+		return exitDismissed
+	case "timeout":
+		return 124
+	}
+	return 0
+}
+
+// ---- MCP --------------------------------------------------------------------------------------
+
+func interviewMCPTools() []mcpTool {
+	asProp := str("Your own address (%N or processId). Only when not running inside a BeagleTerm terminal.")
+	idProp := str("The interview's id (default \"interview\"). Use one id per conversation.")
+	waitProp := num("How long to wait for the answer, up to 600 seconds (the default).")
+	question := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":    str("Stable id for this question (letters, digits, - _ . :)."),
+			"title": str("The question, phrased so that accepting the recommendation answers it."),
+			"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "text", "confirm", "scale", "rank"},
+				"description": "choice (one option; the default when options are given), multi (several), text (own words; the default without options), confirm (yes/no), scale (a slider: min, max, step, labels {min, max}), rank (order the options)."},
+			"body":        str("Context in markdown: what you found, what each choice costs."),
+			"why":         str("One line: why this decision matters."),
+			"options":     map[string]any{"type": "array", "description": "Labels, or {id, label, detail?, recommended?, preview? (static HTML: a mockup, a diagram), previewMarkdown? (code, a sample)}. 2-12.", "items": map[string]any{}},
+			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank), text (text), a number (scale)."},
+			"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "How sure you are of the recommendation."},
+			"allowOther":  flag("Offer a \"something else\" box (default true for choice and multi)."),
+			"required":    flag("False lets the user send the round without answering this one."),
+		},
+		"required": []string{"title"},
+	}
+	return []mcpTool{
+		{
+			Name: "interview_ask",
+			Description: "Ask the user a round of questions in a page beside your terminal and wait for the answers, which " +
+				"come straight back to you, from any host. Ask every decision you can ask now in one round (up to 12), each " +
+				"with your recommendation, and keep facts for yourself to look up. The user can pick, rank, slide, write " +
+				"their own answer, add a note, say \"you decide\", or end the interview. Returns {status: answered | ended | " +
+				"revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order, label(s), other?, note?, " +
+				"delegated?, acceptedRecommendation?}], text: one decision line per question}. Call again with new questions for " +
+				"the next round: the decision log carries over. With no questions it keeps waiting for the round already up. " +
+				"Finish with interview_summary (confirm what you understood) and interview_done.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":           idProp,
+				"title":        str("The interview's title (kept for later rounds)."),
+				"intro":        str("Markdown shown above this round's questions."),
+				"questions":    {"type": "array", "items": question, "description": "This round's questions."},
+				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"wait_seconds": waitProp,
+				"as":           asProp,
+			}),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				req := interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Title: strArg(a, "title"),
+					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"), Wait: numArg(a, "wait_seconds", 600)}
+				q, ok, err := objArg(a, "questions")
+				if err != nil {
+					return "", err
+				}
+				if ok {
+					l, isList := q.([]any)
+					if !isList {
+						return "", errors.New("questions must be a list")
+					}
+					req.Questions = l
+				}
+				return interviewCall(s, a, req)
+			},
+		},
+		{
+			Name: "interview_summary",
+			Description: "Show the user what you understood from the interview, line by line, and wait for them to confirm " +
+				"it or correct it: each line is editable, and a provenance tag says where it came from (file:, git:, " +
+				"answer, guess). Returns {status: confirmed | revise, edits: [{id, from, to}], note?}. Confirmed with edits means " +
+				"\"right, as corrected\": take the edits as given. Revise means ask again. Act only on a confirmed summary.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":       idProp,
+				"markdown": str("Optional text above the lines."),
+				"items": {"type": "array", "description": "The lines: text, or {id, text, provenance?}.",
+					"items": map[string]any{}},
+				"wait_seconds": waitProp,
+				"as":           asProp,
+			}, "items"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				sum := map[string]any{}
+				if md := strArg(a, "markdown"); md != "" {
+					sum["markdown"] = md
+				}
+				items, _, err := objArg(a, "items")
+				if err != nil {
+					return "", err
+				}
+				sum["items"] = items
+				req := interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Summary: sum, Wait: numArg(a, "wait_seconds", 600)}
+				return interviewCall(s, a, req)
+			},
+		},
+		{
+			Name: "interview_done",
+			Description: "End the interview page: it shows your closing line (\"Continuing in the terminal\" by default) and " +
+				"keeps the decision log visible. Call it when you stop asking, so no stale question is left up.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":      idProp,
+				"message": str("Markdown to show, e.g. what you are doing next."),
+				"as":      asProp,
+			}),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				msg := strArg(a, "message")
+				if msg == "" {
+					msg = "Finished. Continuing in the terminal."
+				}
+				return interviewCall(s, a, interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Done: &msg})
+			},
+		},
+	}
+}
+
+func interviewCall(s *mcpServer, a map[string]any, req interviewRequest) (string, error) {
+	return s.withClient(a, func(c *Client) (string, error) {
+		res, err := runInterview(c, req)
+		if err != nil {
+			return "", err
+		}
+		b, err := json.Marshal(res)
+		return string(b), err
+	})
+}
