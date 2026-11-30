@@ -118,6 +118,21 @@ function hostOf(p: { sessionId?: string; sessionManagerId?: string }): string | 
   return p.sessionManagerId ?? p.sessionId;
 }
 
+/**
+ * One surface once. A host's frames reach the page once for EACH of its session managers (the backend
+ * fans a host-wide notification out), so two tabs on a host hold two copies of every surface it posted.
+ * Owner ids are daemon-minted GUIDs, so the owner and id name the surface; the newest copy wins.
+ */
+function distinct(list: Surface[]): Surface[] {
+  const seen = new Map<string, Surface>();
+  for (const s of list) {
+    const k = `${s.ownerProcessId}\u001f${s.id}`;
+    const prior = seen.get(k);
+    if (!prior || s.seq > prior.seq) seen.set(k, s);
+  }
+  return [...seen.values()];
+}
+
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
   let unsubs: Array<() => void> = [];
@@ -191,12 +206,12 @@ function createSurfacesStore() {
       also?: string | null | readonly (string | null | undefined)[]): Surface[] {
       const owners = new Set([processId, ...(Array.isArray(also) ? also : [also])].filter((x): x is string => !!x));
       if (owners.size === 0) return [];
-      return Object.values(byKey)
-        .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement))
+      return distinct(Object.values(byKey)
+        .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement)))
         .sort((a, b) => a.seq - b.seq);
     },
     get all(): Surface[] {
-      return Object.values(byKey).sort((a, b) => a.seq - b.seq);
+      return distinct(Object.values(byKey)).sort((a, b) => a.seq - b.seq);
     },
     get(sessionManagerId: string, ownerProcessId: string, id: string): Surface | undefined {
       return byKey[surfaceKey(sessionManagerId, ownerProcessId, id)];
@@ -226,8 +241,7 @@ function createSurfacesStore() {
      * the terminal, so the rail lists them, newest first, to be dismissed.
      */
     get ended(): Surface[] {
-      return Object.values(byKey)
-        .filter((s) => s.state === 'closed')
+      return distinct(Object.values(byKey).filter((s) => s.state === 'closed'))
         .sort((a, b) => b.seq - a.seq);
     },
     /** Dismisses each of `list`. Resolves to the first refusal text, or null. */

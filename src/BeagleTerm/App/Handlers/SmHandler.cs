@@ -79,8 +79,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // instead of the loss passing in silence.
             ["server.busy"] = "sm:server-busy",
         },
-        // About the host, so every tab on it is told — not whichever connected first.
-        hostWideMethods: new HashSet<string> { "server.shuttingDown" },
+        // About the host, so every tab on it is told — not whichever connected first. A surface is
+        // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
+        // injected, and the page dropped every surface frame for naming no host — an interview asked
+        // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "surface.changed", "surface.removed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 

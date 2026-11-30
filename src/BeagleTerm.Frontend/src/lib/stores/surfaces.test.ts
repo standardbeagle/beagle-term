@@ -46,10 +46,15 @@ describe('surfaces', () => {
     expect(surfaces.get('sm1', 'p1', 'note')?.title).toBe('new');
   });
 
-  it('keeps two hosts apart even when their process ids match', () => {
-    surfaces.changed({ sessionId: 'sm1', surface: wire('note') });
-    surfaces.changed({ sessionId: 'sm2', surface: wire('note') });
-    expect(surfaces.forProcess('p1')).toHaveLength(2);
+  it("keeps each session manager's copy, and shows a surface once", () => {
+    // The backend fans a host's frame out to every manager on it: two tabs, two copies.
+    surfaces.changed({ sessionId: 'sm1', surface: wire('note', { seq: 1 }) });
+    surfaces.changed({ sessionId: 'sm2', surface: wire('note', { seq: 1 }) });
+    expect(surfaces.get('sm1', 'p1', 'note')).toBeDefined();
+    expect(surfaces.get('sm2', 'p1', 'note')).toBeDefined();
+    expect(surfaces.forProcess('p1')).toHaveLength(1);
+    expect(surfaces.all).toHaveLength(1);
+    // One tab going takes its copy only; the surface is still shown through the other.
     surfaces.removed({ sessionId: 'sm1', ownerProcessId: 'p1', id: 'note', reason: 'closed' });
     expect(surfaces.forProcess('p1').map((s) => s.sessionManagerId)).toEqual(['sm2']);
   });
