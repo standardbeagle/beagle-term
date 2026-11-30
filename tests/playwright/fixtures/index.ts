@@ -1034,10 +1034,16 @@ export async function resetAppState(page: Page): Promise<void> {
     await page.locator(".status-btn.plg-btn").click();
 
   // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). Docking
-  // something, or new background work, brings it back.
-  if (await page.locator("aside.dock-sidebar").isVisible().catch(() => false)) {
+  // something, or new background work, brings it back. With processes still docked a put-away
+  // rail never leaves the window: it becomes the collapsed strip of their rings (dockStore.isStrip),
+  // so "put away" is hidden OR that strip — a spec that left a card docked must not fail the next.
+  const dockRail = page.locator("aside.dock-sidebar");
+  if (await dockRail.isVisible().catch(() => false)
+      && !(await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false))) {
     await page.locator(".status-btn.dock-toggle").click();
-    await expect(page.locator("aside.dock-sidebar")).toBeHidden({ timeout: 3_000 });
+    await expect.poll(async () => !(await dockRail.isVisible().catch(() => false))
+      || await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false),
+      { timeout: 3_000 }).toBe(true);
   }
 
   // Dismiss any open completion dropdown

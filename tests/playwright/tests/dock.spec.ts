@@ -60,10 +60,14 @@ async function addSecondProcess(page: Page): Promise<number> {
  * backend-owned desktops. Left alone, the next test starts with a card already docked.
  */
 async function emptyDock(page: Page): Promise<void> {
-  // resetAppState puts the rail away; cards on a hidden rail are still docked, just not visible.
-  if ((await dockCards(page).count()) > 0 && !(await dockSidebar(page).isVisible())) {
+  // resetAppState puts the rail away; with cards docked that is the collapsed strip, whose cards
+  // have no Restore button. Bring the rail out, then expand it.
+  const isCollapsed = () => dockSidebar(page).evaluate((el) => el.classList.contains('collapsed')).catch(() => false);
+  if ((await dockCards(page).count()) > 0 && (!(await dockSidebar(page).isVisible()) || await isCollapsed())) {
     await page.locator('.status-btn.dock-toggle').click();
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
+    if (await isCollapsed()) await dockSidebar(page).locator('.dock-collapse').click();
+    await expect.poll(isCollapsed, { timeout: 5_000 }).toBe(false);
   }
   for (let i = 0; i < 10; i++) {
     const card = dockCards(page).first();
