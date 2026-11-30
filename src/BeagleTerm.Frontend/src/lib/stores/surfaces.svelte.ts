@@ -182,15 +182,17 @@ function createSurfacesStore() {
   return {
     /**
      * Every surface a process posted, oldest first. A surface's owner is the DAEMON's process id (what
-     * the program sees as BEAGLE_PROCESS_ID); a desktop tile has its own layout id and records the
-     * daemon's as `daemonProcessId`, so a caller holding a tile passes both — matching on the layout
-     * id alone drew nothing for every tile whose two ids differ.
+     * the program sees as BEAGLE_PROCESS_ID). A desktop process has its own layout id, so a caller
+     * holding one passes the daemon ids behind it too: a terminal tile's `daemonProcessId`, and each
+     * live terminal running inside a console (a `/tile pwsh`, claude run from a PowerShell prompt).
+     * Matching on the layout id alone drew nothing for any of those.
      */
-    forProcess(processId: string | null | undefined, placement?: SurfacePlacement, daemonProcessId?: string | null): Surface[] {
-      if (!processId && !daemonProcessId) return [];
+    forProcess(processId: string | null | undefined, placement?: SurfacePlacement,
+      also?: string | null | readonly (string | null | undefined)[]): Surface[] {
+      const owners = new Set([processId, ...(Array.isArray(also) ? also : [also])].filter((x): x is string => !!x));
+      if (owners.size === 0) return [];
       return Object.values(byKey)
-        .filter((s) => (s.ownerProcessId === processId || (!!daemonProcessId && s.ownerProcessId === daemonProcessId))
-          && (!placement || s.placement === placement))
+        .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement))
         .sort((a, b) => a.seq - b.seq);
     },
     get all(): Surface[] {

@@ -35,6 +35,9 @@ describe('surfaces', () => {
     expect(surfaces.forProcess('tile-1', 'panel', 'daemon-1').map((s) => s.id)).toEqual(['q']);
     expect(surfaces.forProcess(null, 'panel', 'daemon-1')).toHaveLength(1);
     expect(surfaces.forProcess('tile-1', 'panel', 'daemon-2')).toEqual([]);
+    // A console tile: its own id plus the live terminals running inside it.
+    expect(surfaces.forProcess('console-1', 'panel', [undefined, 'pty-9', 'daemon-1']).map((s) => s.id)).toEqual(['q']);
+    expect(surfaces.forProcess('console-1', 'panel', [])).toEqual([]);
   });
 
   it('never lets a late frame undo a newer one', () => {

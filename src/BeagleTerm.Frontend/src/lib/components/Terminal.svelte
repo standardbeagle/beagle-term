@@ -964,6 +964,20 @@ import type { Execution } from '$lib/types';
   const paneArea = $derived(panesWidth > 0 && panesHeight > 0 ? { w: panesWidth, h: panesHeight } : null);
 
   /** A pane's newest live terminal, if it has one. */
+  /**
+   * The daemon process ids whose surfaces a pane draws: the tile's own terminal, and every live
+   * terminal running inside it (a console's `/tile pwsh`, claude started from its prompt). Each is a
+   * program that may post (`surfaces.forProcess`); the layout id is none of them.
+   */
+  function surfaceOwnersOf(processId: string | null, pane: string): string[] {
+    if (!processId) return [];
+    const owners = [processById.get(processId)?.daemonProcessId];
+    for (const r of renderedExecutions) {
+      if (r.pane === pane && hasLivePty(r.execution)) owners.push(liveSessionOf(r.execution.id));
+    }
+    return owners.filter((x): x is string => !!x);
+  }
+
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
 
   /**
@@ -1773,7 +1787,7 @@ import type { Execution } from '$lib/types';
   ondrop={handleDrop}
 >
   {#if !splitActive}
-    <SurfaceStrip processId={foregroundId} daemonProcessId={foregroundId ? processById.get(foregroundId)?.daemonProcessId : null} />
+    <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -1842,7 +1856,7 @@ import type { Execution } from '$lib/types';
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
             <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
               title={processById.get(processId)?.name ?? ''}>{processById.get(processId)?.name ?? ''}</div>
-            {#if mode === 'live'}<SurfaceStrip {processId} daemonProcessId={processById.get(processId)?.daemonProcessId} />{/if}
+            {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
               active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />
