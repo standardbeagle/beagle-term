@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectFormat, buildTree, filterTree, countNodes, formatSize, buildJsonPath } from './tree-utils';
+import { detectFormat, buildTree, filterTree, countNodes, formatSize, buildJsonPath, initialExpandedPaths } from './tree-utils';
 
 
 /**
@@ -250,5 +250,24 @@ describe('TreeViewer formatSize', () => {
   it('formats gigabytes as GB, not thousands of MB', () => {
     expect(formatSize(1024 ** 3)).toBe('1.00 GB');
     expect(formatSize(1.5 * 1024 ** 3)).toBe('1.50 GB');
+  });
+});
+
+describe('TreeViewer initialExpandedPaths', () => {
+  it('opens every object and array, spelled as the tree spells their paths', () => {
+    const root = buildTree({ a: { b: [1, { c: 2 }] }, d: 3, e: [] }, 'file.json');
+    expect([...initialExpandedPaths(root)].sort()).toEqual(['a', 'a.b', 'a.b[1]', 'file.json'].sort());
+  });
+
+  it('a root array keeps its index paths', () => {
+    const root = buildTree([{ x: 1 }], 'list.json');
+    expect([...initialExpandedPaths(root)].sort()).toEqual(['[0]', 'list.json']);
+  });
+
+  it('past the row budget opens only the levels that fit, and always the root', () => {
+    const wide = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`k${i}`, Array.from({ length: 10 }, (_, j) => j)]));
+    const root = buildTree(wide, 'big.json');
+    expect([...initialExpandedPaths(root, 20)]).toEqual(['big.json']);
+    expect(initialExpandedPaths(root, 100).size).toBe(6);
   });
 });

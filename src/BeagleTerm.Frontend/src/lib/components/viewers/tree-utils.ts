@@ -162,3 +162,37 @@ export function countNodes(node: TreeNodeData): number {
 }
 
 export const formatSize = formatBytes;
+
+/** A tree opens fully expanded up to this many visible rows; past it, as many whole levels as fit. */
+export const OPEN_EXPANDED_ROW_BUDGET = 2000;
+
+/**
+ * The paths to expand when a tree is first opened: every object and array, so the data is all on
+ * screen — unless that would draw more than `budget` rows, in which case whole levels are opened
+ * from the top while they fit (the root always opens). Paths are spelled as TreeNode spells them:
+ * the root by its key, its children from an empty parent path, then `a.b` / `a[0]`.
+ */
+export function initialExpandedPaths(root: TreeNodeData, budget = OPEN_EXPANDED_ROW_BUDGET): Set<string> {
+  const out = new Set<string>();
+  const expandable = (n: TreeNodeData) => (n.type === 'object' || n.type === 'array') && !!n.children?.length;
+  if (!expandable(root)) return out;
+  out.add(root.key);
+  let rows = 1 + root.children!.length;
+  // The level being considered: each node with the path its own children are built from.
+  let level = root.children!.map((c) => ({ node: c, path: buildJsonPath('', c.key, root.type as 'object' | 'array') }));
+  while (level.length > 0) {
+    const opening = level.filter((x) => expandable(x.node));
+    const added = opening.reduce((sum, x) => sum + x.node.children!.length, 0);
+    if (opening.length === 0 || rows + added > budget) break;
+    rows += added;
+    const next: typeof level = [];
+    for (const x of opening) {
+      out.add(x.path);
+      for (const c of x.node.children!) {
+        next.push({ node: c, path: buildJsonPath(x.path, c.key, x.node.type as 'object' | 'array') });
+      }
+    }
+    level = next;
+  }
+  return out;
+}

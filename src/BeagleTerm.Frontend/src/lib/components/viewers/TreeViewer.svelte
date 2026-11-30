@@ -4,7 +4,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import TreeNode from './TreeNode.svelte';
-  import { detectFormat, parseContent, buildTree, countNodes, formatSize } from './tree-utils';
+  import { detectFormat, parseContent, buildTree, countNodes, formatSize, initialExpandedPaths } from './tree-utils';
   import type { TreeNodeData } from './tree-utils';
 
   interface Props {
@@ -38,6 +38,10 @@
     return cache?.expandedPaths ?? new Set<string>();
   }
 
+  function hasCachedExpansion() {
+    return !!cache?.expandedPaths;
+  }
+
   function cachedScrollTop() {
     return cache?.scrollTop ?? 0;
   }
@@ -56,6 +60,8 @@
   let treeContainer = $state<HTMLDivElement>(undefined!);
   let copyFeedback = $state('');
   let expandedPaths: Set<string> = cachedExpandedPaths();
+  /** Nothing folded or unfolded yet: the tree opens expanded (initialExpandedPaths), once. */
+  let openExpanded = !hasCachedExpansion();
   let pendingScrollTop = cachedScrollTop();
 
   const fileName = $derived(baseName(filePath));
@@ -72,7 +78,12 @@
     }
     try {
       const data = parseContent(raw, format);
-      treeRoot = buildTree(data, fileName);
+      const built = buildTree(data, fileName);
+      if (openExpanded) {
+        for (const p of initialExpandedPaths(built)) expandedPaths.add(p);
+        openExpanded = false;
+      }
+      treeRoot = built;
     } catch (e) {
       error = `Parse error: ${e instanceof Error ? e.message : String(e)}`;
     }
