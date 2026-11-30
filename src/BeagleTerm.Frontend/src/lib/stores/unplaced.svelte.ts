@@ -8,11 +8,13 @@
  * (`process.unplaced`); this window passes the one fact the daemon cannot see — the daemon process
  * ids it is showing, which may sit on a desktop another host owns — and draws the answer.
  *
- * Asked of this computer and of every connected host, on a poll while the window is visible and
- * on demand. A host that cannot answer keeps its last answer: "could not ask" is not "has none".
+ * Asked of this computer and of every connected host when a daemon says something that can change
+ * the list happened (`process:unplacedChanged`: a terminal started or ended, a desktop changed), on
+ * demand, and on a poll while the window is visible — the fallback for a daemon without events. A host that cannot answer keeps its last answer: "could not ask" is not "has none".
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { on } from './messages';
 import { connectedHosts, hostDesktopsStore } from './host-desktops.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
@@ -43,6 +45,8 @@ function createUnplacedStore() {
   let polling = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inFlight: Promise<void> | null = null;
+  let again = false;
+  let stopEvents: (() => void) | undefined;
 
   function hostsToAsk(): Array<{ key: string; uri: string | null; label: string | null }> {
     const remote = connectedHosts(
@@ -81,6 +85,18 @@ function createUnplacedStore() {
     return inFlight;
   }
 
+  /**
+   * A daemon said the list may have changed. Unlike {@link refresh} it never joins a refresh already
+   * running — that one asked before the change — but runs once more after it.
+   */
+  function onChanged() {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return; // asked on becoming visible
+    if (!inFlight) { void refresh(); return; }
+    if (again) return;
+    again = true;
+    void inFlight.then(() => { again = false; return refresh(); });
+  }
+
   /** Drops a row at once (it was shown or ended here); the next answer confirms it. */
   function forget(processId: string) {
     let changed = false;
@@ -102,6 +118,7 @@ function createUnplacedStore() {
     if (polling++ === 0) {
       void refresh();
       timer = setInterval(onVisible, UNPLACED_POLL_MS);
+      stopEvents = on('process:unplacedChanged', onChanged);
       if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     }
     let stopped = false;
@@ -111,6 +128,8 @@ function createUnplacedStore() {
       if (--polling === 0) {
         clearInterval(timer);
         timer = undefined;
+        stopEvents?.();
+        stopEvents = undefined;
         if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       }
     };

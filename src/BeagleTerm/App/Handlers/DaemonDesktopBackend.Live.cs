@@ -103,11 +103,50 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 rev = r.Result is { ValueKind: JsonValueKind.Object } o2 && o2.TryGetProperty("rev", out var v) && v.TryGetInt64(out var n) ? n : 0,
             });
             ScheduleDirectory();
+            await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe on {host ?? LocalKey} failed: {ex.GetType().Name}");
         }
+    }
+
+    // ---- the Unplaced list, on events rather than only its poll ----------------------------------
+
+    /// <summary>The subscription id this window uses on every daemon for what changes the Unplaced list.</summary>
+    internal const string UnplacedSubscriptionId = "window-unplaced";
+    private static readonly TimeSpan UnplacedDebounce = TimeSpan.FromMilliseconds(250);
+    private readonly ConcurrentDictionary<string, byte> _unplacedScheduled = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Asks the daemon to say when a terminal starts or ends, or a desktop changes: each can move a
+    /// terminal into or out of the dock's Unplaced list (<c>process.unplaced</c>, which stays the
+    /// daemon's decision). The frontend is told <c>process:unplacedChanged</c> and asks again, so a
+    /// headless <c>op start</c> shows within a moment instead of on the next 15 s poll — the poll stays
+    /// as the fallback. A daemon without <c>events.*</c> refuses, and only the poll remains.
+    /// </summary>
+    private async Task SubscribeUnplacedAsync(string? host, ISessionBridge bridge)
+    {
+        var r = await bridge.SendRequestAsync("events.subscribe", new
+        {
+            subscriptionId = UnplacedSubscriptionId,
+            types = new[] { "process.started", "process.exited", "desktop.changed" },
+        }).ConfigureAwait(false);
+        if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] events.subscribe refused by {host ?? LocalKey}: {r.Error?.Code}"); return; }
+        // What changed before this subscription existed (a reconnect, a restarted daemon) is asked for now.
+        OnUnplacedEvent(host);
+    }
+
+    /// <summary>One <c>process:unplacedChanged</c> per host per burst: a tmux layout spawns several at once.</summary>
+    internal void OnUnplacedEvent(string? host)
+    {
+        var key = host ?? LocalKey;
+        if (!_unplacedScheduled.TryAdd(key, 0)) return;
+        _ = Task.Delay(UnplacedDebounce).ContinueWith(_ =>
+        {
+            _unplacedScheduled.TryRemove(key, out byte _);
+            if (!_disposed) _notify?.Invoke("process:unplacedChanged", new { host });
+        }, TaskScheduler.Default);
     }
 
     private void OnNotification(string? host, ISessionBridge bridge, WorkspaceNotificationEventArgs e)
@@ -127,6 +166,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformForwardAsync(bridge, p.Clone());
+                    break;
+                case "events.event" or "events.gap" when e.Params is { ValueKind: JsonValueKind.Object } p
+                        && p.TryGetProperty("subscriptionId", out var sub) && sub.GetString() == UnplacedSubscriptionId:
+                    OnUnplacedEvent(host);
                     break;
                 case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformWindowCallAsync(host, bridge, p.Clone());

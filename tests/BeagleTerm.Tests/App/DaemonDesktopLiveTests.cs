@@ -123,6 +123,30 @@ public sealed class DaemonDesktopLiveTests
     }
 
     [Fact]
+    public async Task TheUnplacedList_IsToldOfStartsAndExits_OncePerBurst_PerHost()
+    {
+        var (backend, local, remote, sent) = Make();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        await Until(() => remote.Calls.Any(c => c.Method == "events.subscribe"));
+        var sub = Assert.Single(remote.Calls, c => c.Method == "events.subscribe").Args;
+        Assert.Equal(DaemonDesktopBackend.UnplacedSubscriptionId, sub.GetProperty("subscriptionId").GetString());
+        Assert.Contains("process.started", sub.GetProperty("types").EnumerateArray().Select(t => t.GetString()));
+        // Subscribing asks once, for whatever changed before it.
+        await Until(() => sent.Items.Count(s => s.Type == "process:unplacedChanged") == 1);
+
+        for (var i = 0; i < 5; i++)
+            remote.Raise("events.event", "{\"subscriptionId\":\"" + DaemonDesktopBackend.UnplacedSubscriptionId + "\",\"event\":{\"type\":\"process.started\"}}");
+        remote.Raise("events.event", """{"subscriptionId":"someone-else","event":{"type":"process.started"}}""");
+
+        await Until(() => sent.Items.Count(s => s.Type == "process:unplacedChanged") == 2);
+        await Task.Delay(400);
+        var told = sent.Items.Where(s => s.Type == "process:unplacedChanged").ToList();
+        Assert.Equal(2, told.Count);
+        Assert.Equal("workspace://me@buildhost2:22", told[1].Payload.GetProperty("host").GetString());
+        GC.KeepAlive(local);
+    }
+
+    [Fact]
     public async Task AnEchoOfThisBackendsOwnEdit_IsMarkedSelf()
     {
         var (backend, local, _, sent) = Make();

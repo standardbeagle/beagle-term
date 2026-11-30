@@ -159,6 +159,15 @@ Not yet: mirroring tags into the desktop row so that a restart keeps them (§4.2
 a state change or an exit. The poll (`ActivityWaitPoll`) stays as the fallback for a verdict that
 changes between activity ticks. The wait is still decided by the daemon and the CLI does not poll.
 
+## The window's Unplaced list on the bus
+
+The GUI backend subscribes every bridge it reaches (`DaemonDesktopBackend.SubscribeUnplacedAsync`,
+next to `desktop.subscribe`) to `process.started`, `process.exited` and `desktop.changed` under the id
+`window-unplaced`. An event or a gap becomes one `process:unplacedChanged {host}` per host per 250 ms
+burst. On it the dock's Unplaced store asks `process.unplaced` again, so the daemon still makes the
+decision. A change that lands during a refresh runs one more refresh, never a joined one. The 15 s poll
+stays as the fallback, and it is all an older daemon (which refuses `events.subscribe`) gets.
+
 ## CLI and MCP
 
 ```

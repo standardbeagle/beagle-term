@@ -100,10 +100,6 @@ public class SessionEnvironmentTests
     }
 
     [Fact]
-    public void PSModulePathIsReadFromTheProcess_BecauseModuleDiscoveryReadsItThere()
-        => Assert.Equal(Environment.GetEnvironmentVariable("PSModulePath"), new SessionEnvironment().Get("PSModulePath"));
-
-    [Fact]
     public void ABareNameResolvesAgainstTheSessionsPath()
     {
         var dir = Directory.CreateTempSubdirectory("beagle-b10-path-").FullName;
@@ -197,4 +193,16 @@ public class SessionEnvironmentTests
         Assert.False(SessionEnvironmentLauncher.IsGuiExecutable(Path.Combine(system, "cmd.exe")));
         Assert.False(SessionEnvironmentLauncher.IsGuiExecutable(Path.Combine(system, "does-not-exist.exe")));
     }
+}
+
+/// <summary>
+/// Compares two reads of the process's PSModulePath, which every PowerShell host a parallel test opens
+/// rewrites: run alone, or a host opening between the reads fails it (it did, once in a gate run).
+/// </summary>
+[Collection("ProcessEnvironment")]
+public class SessionEnvironmentProcessReadTests
+{
+    [Fact]
+    public void PSModulePathIsReadFromTheProcess_BecauseModuleDiscoveryReadsItThere()
+        => Assert.Equal(Environment.GetEnvironmentVariable("PSModulePath"), new SessionEnvironment().Get("PSModulePath"));
 }
