@@ -38,8 +38,10 @@
     return cache?.expandedPaths ?? new Set<string>();
   }
 
+  /** Something is unfolded already (a reopen, a desktop switch back). The overlay hands every new
+   *  viewer an EMPTY set, so empty means "never opened", not "the user folded it all". */
   function hasCachedExpansion() {
-    return !!cache?.expandedPaths;
+    return (cache?.expandedPaths?.size ?? 0) > 0;
   }
 
   function cachedScrollTop() {
@@ -60,7 +62,7 @@
   let treeContainer = $state<HTMLDivElement>(undefined!);
   let copyFeedback = $state('');
   let expandedPaths: Set<string> = cachedExpandedPaths();
-  /** Nothing folded or unfolded yet: the tree opens expanded (initialExpandedPaths), once. */
+  /** Nothing unfolded yet: the tree opens expanded (initialExpandedPaths), once. */
   let openExpanded = !hasCachedExpansion();
   let pendingScrollTop = cachedScrollTop();
 
