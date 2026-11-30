@@ -1,0 +1,146 @@
+/**
+ * `beaglectl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
+ * desktop tile asks a round of questions, the page is drawn above that tile's output, the user
+ * answers in it, and the answers come back to the waiting command.
+ *
+ * The Go tests pin the protocol against a fake daemon (tools/beaglectl/interview_test.go), and a
+ * headless harness drove the page alone. Only this proves the parts in between: that a surface owned
+ * by a tile's DAEMON process id is drawn on that tile (its layout id differs — the strip looked up
+ * the wrong one and drew nothing, c41d88db), that the frame's bridge delivers a press to the daemon,
+ * and that a later round re-renders the same page in place.
+ *
+ * beaglectl is built from source (as in events.spec.ts) and run INSIDE a `/tile pwsh`, so it has the
+ * tile's own BEAGLE_PROCESS_ID and token — the identity a real agent has. A second desktop exists
+ * throughout and must show nothing (`.claude/rules/test-multi-desktop.md`).
+ */
+
+import { test, expect, type Page, type Locator } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { closeAllSessions, textarea, tabs, addDesktop, isWindows } from '../fixtures';
+
+const active = '.desktop-content:not(.hidden)';
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
+const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
+const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+
+async function typeIn(page: Page, term: Locator, line: string): Promise<void> {
+  await term.click({ position: { x: 20, y: 6 } });
+  await term.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+}
+
+/** The active desktop's terminals as text (xterm draws to a canvas, so the DOM holds none). */
+const screens = (page: Page) => page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
+  const term = (el as HTMLElement & { __beagleXterm?: { buffer: { active: { length: number;
+    getLine(i: number): { translateToString(trim?: boolean): string } | undefined } } } }).__beagleXterm;
+  if (!term) return '';
+  const b = term.buffer.active;
+  return Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? '').join('\n');
+}).join('\n'), `${active} .inline-pty .xterm`);
+
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+function readJson(path: string): Record<string, unknown> | null {
+  if (!existsSync(path)) return null;
+  const text = readFileSync(path, 'utf8').replace(/^﻿/, '').trim();
+  try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+test.describe('interview', () => {
+  test.setTimeout(300_000);
+
+  test('a tile asks, the page above it is answered, and the answers reach the waiting command', async ({ browser }) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(tmpdir(), `beagle-interview-e2e-${token}-`));
+    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+
+    const questions = join(dir, 'round1.json');
+    writeFileSync(questions, JSON.stringify([
+      { id: 'store', title: `Keep the log in SQLite ${token}?`, confidence: 'high',
+        options: [{ id: 'sqlite', label: 'SQLite', recommended: true }, { id: 'jsonl', label: 'JSONL file' }] },
+      { id: 'never', title: 'Anything it must never hold?', kind: 'text' },
+    ]));
+    const out1 = join(dir, 'answers.json');
+    const out2 = join(dir, 'summary.json');
+    const summary = join(dir, 'summary-in.json');
+    writeFileSync(summary, JSON.stringify({ items: [{ text: 'Events go to SQLite', provenance: 'answer' }] }));
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+
+      const askTab = (await tabs(page).count()) - 1;
+      await addDesktop(page);
+      const otherTab = (await tabs(page).count()) - 1;
+      await tabs(page).nth(askTab).click();
+      await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+
+      // ---- the asking program: a pwsh tile, beaglectl run with the tile's own identity ----------
+      const initial = await processTabs(page).count();
+      const script = Buffer.from(`$bc = ${psQuote(bc)}; Write-Output 'asker-${token}'`, 'utf16le').toString('base64');
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+      await textarea(page).press('Enter');
+      await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the tile did not open' })
+        .toBeGreaterThan(Math.max(initial, 1));
+      const asker = terminals(page).last();
+      await expect(asker).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => screens(page), { timeout: 30_000, message: 'the tile never ran its script' })
+        .toContain(`asker-${token}`);
+
+      await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
+        + `--title 'E2E ${token}' --questions - --wait 120 | Set-Content ${psQuote(out1)}`);
+
+      // ---- the page, above THIS tile's output, and only on this desktop -----------------------
+      const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
+      await expect(card, 'the interview page was not drawn on the tile that asked').toBeVisible({ timeout: 45_000 });
+      const frame = card.frameLocator('iframe');
+      await expect(frame.getByText(`Keep the log in SQLite ${token}?`)).toBeVisible({ timeout: 15_000 });
+      await expect(frame.getByText('recommended').first()).toBeVisible();
+
+      // ---- answer: take the recommendation, write the text, send -----------------------------
+      await frame.getByText('Accept all recommendations').click();
+      await frame.locator('.q').nth(1).locator('textarea').first().fill(`never-${token}`);
+      await frame.getByText('Send answers').click();
+
+      await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
+        .toBe('answered');
+      const answered = readJson(out1)! as { answers: Record<string, unknown>[] };
+      expect(answered.answers[0]).toMatchObject({ id: 'store', choice: 'sqlite', label: 'SQLite', acceptedRecommendation: true });
+      expect(answered.answers[1]).toMatchObject({ id: 'never', text: `never-${token}` });
+      // The page is told the agent has them.
+      await expect(frame.getByText(/working on your answers/i)).toBeVisible({ timeout: 15_000 });
+
+      // ---- the next round re-renders the same page: the summary, confirmed -------------------
+      await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
+        + `--summary - --wait 120 | Set-Content ${psQuote(out2)}`);
+      await expect(frame.getByText('Looks right')).toBeVisible({ timeout: 30_000 });
+      await frame.getByText('Looks right').click();
+      await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
+        .toBe('confirmed');
+
+      await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
+      await expect(frame.getByText(`done-${token}`)).toBeVisible({ timeout: 30_000 });
+
+      // ---- the other desktop shows none of it -------------------------------------------------
+      await tabs(page).nth(otherTab).click();
+      await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
+      await tabs(page).nth(askTab).click();
+      await typeIn(page, terminals(page).last(), `& $bc interview close iv-${token}`);
+      await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0, { timeout: 30_000 });
+    } finally {
+      await context.close();
+      await closeAllSessions().catch(() => {});
+    }
+  });
+});
