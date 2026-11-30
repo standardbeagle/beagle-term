@@ -157,7 +157,23 @@ test.describe('interview', () => {
       const listed = spawnSync(bc, ['surface', 'list'], { encoding: 'utf8', timeout: 20_000,
         env: { ...env, BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e' } });
       console.log(`[interview] daemon surface list (exit ${listed.status}): ${(listed.stdout || listed.stderr || '').slice(0, 1500)}`);
-      console.log(`[interview] surface frames:\n${frames.join('\n')}`);
+      console.log(`[interview] surface frames:\n${frames.map((f) => f.slice(0, 300)).join('\n')}`);
+      const state = await page.evaluate(async () => {
+        const sf = (await import('/src/lib/stores/surfaces.svelte.ts' as string)) as {
+          surfaces: { all: { id: string; ownerProcessId: string; placement: string; sessionManagerId: string }[] } };
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+          activeDesktop?: { foregroundProcessId?: string; processes: { id: string; type: string; daemonProcessId?: string }[];
+            executions?: { id: string; processId?: string }[] };
+          getLiveInlinePtySession(id: string): string | null } };
+        const d = ds.desktopStore.activeDesktop;
+        return {
+          surfaces: sf.surfaces.all.map((x) => `${x.id} owner=${x.ownerProcessId} ${x.placement} sm=${x.sessionManagerId}`),
+          foreground: d?.foregroundProcessId,
+          processes: d?.processes.map((p) => `${p.id} ${p.type} daemon=${p.daemonProcessId ?? '-'}`),
+          live: (d?.executions ?? []).map((e) => `${e.id} proc=${e.processId ?? '-'} live=${ds.desktopStore.getLiveInlinePtySession(e.id) ?? '-'}`),
+        };
+      }).catch((e) => ({ error: String(e) }));
+      console.log(`[interview] page state: ${JSON.stringify(state, null, 1)}`);
       throw error;
     } finally {
       await context.close();
