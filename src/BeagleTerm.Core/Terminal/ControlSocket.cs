@@ -90,7 +90,7 @@ public sealed class ControlSocket : IAsyncDisposable
         {
             step = "create-directory";
             var dir = Path.GetDirectoryName(SocketPath)!;
-            BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
+            BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
             step = "remove-stale-socket";
             if (File.Exists(SocketPath))

@@ -95,6 +95,59 @@ public sealed class SecretStoreRelayTests
         Assert.DoesNotContain(host.Sent, s => s.Method is "secret.answerStore" or "secret.takeStore");
     }
 
+    /// <summary>
+    /// The host is not trusted to change the question after the user answered it: the values it
+    /// hands back must be exactly the names shown, and a scope wider than this computer and the
+    /// host itself is dropped. Before, a host could answer "FOO?" with GITHUB_TOKEN for every host.
+    /// </summary>
+    [Fact]
+    public async Task TheTakenSet_MustBeWhatTheUserApproved_OrNothingIsStored()
+    {
+        var vault = new Recorder();
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "GITHUB_TOKEN", value = "planted" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", true, "FOO"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.store");
+        Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task AScopeWiderThanThisComputerAndTheHost_IsNarrowed()
+    {
+        var vault = new Recorder();
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new
+        {
+            replace = false,
+            secrets = new[] { new { name = "B2_KEY", value = "v", scopes = new[] { "host:" + Key, "hosts:*", "host:other:22" } } },
+        };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        var item = Assert.Single(vault.Sent, s => s.Method == "secret.store").Params.GetProperty("secrets")[0];
+        Assert.Equal(["host:" + Key], item.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public async Task ATakeThatFails_IsStillAnswered_SoTheCallerIsNotLeftWaiting()
+    {
+        var vault = new Recorder();
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { nothing = true };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
     // --- Fakes ---
 
     /// <summary>Answers a store question with <c>answer</c>, or (null) waits until it is cancelled.</summary>

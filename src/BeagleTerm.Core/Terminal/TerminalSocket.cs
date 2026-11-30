@@ -50,7 +50,7 @@ public sealed class TerminalSocket : IAsyncDisposable
     {
         // Ensure socket directory exists with 0700 permissions
         var dir = Path.GetDirectoryName(SocketPath)!;
-        BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
+        BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
         // Remove stale socket file
         if (File.Exists(SocketPath))

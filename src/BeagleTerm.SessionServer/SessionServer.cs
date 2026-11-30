@@ -347,7 +347,7 @@ public sealed class SessionServer : IAsyncDisposable
         try
         {
             var dir = Path.GetDirectoryName(_socketPath)!;
-            BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
+            BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
             await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
@@ -392,7 +392,7 @@ public sealed class SessionServer : IAsyncDisposable
     public async Task StartLocalAsync(CancellationToken cancellationToken = default)
     {
         var dir = Path.GetDirectoryName(_socketPath)!;
-        BeagleTerm.Utilities.PrivateDirectory.Ensure(dir);
+        BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 

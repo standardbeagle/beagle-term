@@ -100,7 +100,10 @@ internal sealed partial class SecretRpcHandler
     private async Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
         bool replace, CancellationToken ct)
     {
-        var windows = _clients?.Values.Where(c => c.Id != client.Id).ToArray() ?? [];
+        // Only a window may be asked: it is where the user sees the question. Any other client of
+        // this daemon (an events watcher, another agent) would make "delivered" non-zero with nobody
+        // to answer, or could take the values itself.
+        var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsWindow).ToArray() ?? [];
         var id = "store-" + Guid.NewGuid().ToString("N");
         var pending = new PendingStore(items, replace, client.Id);
         _pendingStores[id] = pending;
@@ -194,7 +197,7 @@ internal sealed partial class SecretRpcHandler
     private async Task HandleTakeStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("storeId");
-        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !client.IsWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || Interlocked.CompareExchange(ref pending.TakenBy, client.Id, null) is not null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
@@ -216,7 +219,7 @@ internal sealed partial class SecretRpcHandler
     private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("storeId");
-        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !client.IsWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || (Volatile.Read(ref pending.TakenBy) is { } taker && taker != client.Id))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);

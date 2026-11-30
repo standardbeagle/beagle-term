@@ -161,7 +161,7 @@ func (r *tmuxRun) newWindow(o tmuxOpts, session bool) int {
 	if t := o.vals['t']; t != "" && !session {
 		// -t names where tmux would insert the window; any pane of that session will do as the source.
 		if s, terr := r.paneTarget(t); terr == nil {
-			source = s
+			source, err = s, nil // -t is enough: no current pane needed
 		}
 	}
 	if err != nil {

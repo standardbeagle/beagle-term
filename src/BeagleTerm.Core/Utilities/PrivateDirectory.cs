@@ -12,12 +12,6 @@ public static class PrivateDirectory
     public const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
     /// <summary>
-    /// Creates <paramref name="path"/> or adopts the one there, leaving it a real directory with
-    /// mode 0700 owned by this user. False — and nothing is changed — for a symbolic link, or for a
-    /// directory this user cannot narrow (<c>chmod</c> succeeds only for the owner, so that is the
-    /// ownership check). On Windows the directory is simply created: per-user temp is per user.
-    /// </summary>
-    /// <summary>
     /// <see cref="TryEnsure"/>, or an <see cref="UnauthorizedAccessException"/> that names the path
     /// and what is wrong with it. For a directory that holds a socket, a pid file or a key: an
     /// adopted directory another user owns lets that user swap the socket for their own and read
@@ -31,6 +25,69 @@ public static class PrivateDirectory
                 "not a symbolic link); it is not, and cannot be made one. Remove it, or set another runtime directory.");
     }
 
+    /// <summary>
+    /// The directory a socket binds in. Usually one BeagleTerm owns, and <see cref="Ensure"/> applies.
+    /// But the default instance binds directly IN a configured runtime root (<c>runtime=</c>,
+    /// <see cref="SocketPathBuilder"/>), and that directory is the user's, not ours: it may be a
+    /// symbolic link they made (to <c>/dev/shm/me</c>, say) or a 0755 directory other tools use.
+    /// Narrowing it to 0700 would break those tools and refusing the link would stop the daemon,
+    /// so a user-chosen root is CHECKED, never changed: created 0700 if missing, its link followed,
+    /// and refused only if this user does not own it or another user could write in it — the two
+    /// things that would let someone else replace the socket.
+    /// </summary>
+    public static void EnsureSocketDirectory(string path)
+    {
+        if (IsConfiguredRuntimeRoot(path)) EnsureUserChosen(path);
+        else Ensure(path);
+    }
+
+    internal static bool IsConfiguredRuntimeRoot(string path) =>
+        BeagleTermPaths.RuntimeRoot(PathSettings.Current) is { } root && SamePath(root, path);
+
+    private static bool SamePath(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>
+    /// A directory the user chose: created owner-only when absent, otherwise left exactly as it is
+    /// and refused (with the reason) only when it is not this user's or others may write in it.
+    /// </summary>
+    internal static void EnsureUserChosen(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        if (!Directory.Exists(path)) Directory.CreateDirectory(path, OwnerOnly);
+        var target = new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+        if (!Directory.Exists(target))
+            throw new UnauthorizedAccessException($"The runtime directory {path} points at {target}, which is not a directory.");
+
+        var mode = File.GetUnixFileMode(target);
+        try
+        {
+            // Setting the mode it already has changes nothing, and succeeds only for the owner.
+            File.SetUnixFileMode(target, mode);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new UnauthorizedAccessException(
+                $"The runtime directory {path} belongs to another user; a socket there could be replaced by them. Set a directory of your own.");
+        }
+        if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            throw new UnauthorizedAccessException(
+                $"Other users can write in the runtime directory {path} (mode {Convert.ToString((int)mode, 8)}), so they could replace " +
+                "the socket. Remove group/other write from it (chmod go-w), or set another runtime directory.");
+    }
+
+    /// <summary>
+    /// Creates <paramref name="path"/> or adopts the one there, leaving it a real directory with
+    /// mode 0700 owned by this user. False — and nothing is changed — for a symbolic link, or for a
+    /// directory this user cannot narrow (<c>chmod</c> succeeds only for the owner, so that is the
+    /// ownership check). On Windows the directory is simply created: per-user temp is per user.
+    /// </summary>
     public static bool TryEnsure(string path)
     {
         if (OperatingSystem.IsWindows())

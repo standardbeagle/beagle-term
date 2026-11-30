@@ -75,7 +75,14 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
 
     private static object Item(string name, string value) => new { name, value };
 
-    private ConcurrentDictionary<string, ServerClient> Clients() => new(new Dictionary<string, ServerClient>
+    private ConcurrentDictionary<string, ServerClient> Clients()
+    {
+        _window.Client.TryDeclareWindow();
+        _otherWindow.Client.TryDeclareWindow();
+        return ClientsAsIs();
+    }
+
+    private ConcurrentDictionary<string, ServerClient> ClientsAsIs() => new(new Dictionary<string, ServerClient>
     {
         [_caller.Client.Id] = _caller.Client,
         [_window.Client.Id] = _window.Client,
@@ -161,6 +168,40 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         await store.WaitAsync(Bound);
         Assert.Equal("declined", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         Assert.DoesNotContain(Canary, _window.Text() + _otherWindow.Text() + _caller.Text());
+    }
+
+    /// <summary>
+    /// Only a window is asked, and only a window may take or answer. Another client of the daemon
+    /// (an events watcher, another agent) made the request look delivered with nobody to answer it,
+    /// and could take the values itself.
+    /// </summary>
+    [Fact]
+    public async Task WithoutAVault_ANonWindowClient_IsNeverAsked_AndCannotTakeOrAnswer()
+    {
+        _window.Client.TryDeclareWindow();
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: ClientsAsIs());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+        Assert.DoesNotContain("secret.storeRequested", _otherWindow.Text());
+
+        await Send(handler, _otherWindow, "secret.takeStore", new { storeId = id });
+        Assert.Equal("not-found", Last(_otherWindow).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        await Send(handler, _otherWindow, "secret.answerStore", new { storeId = id, reason = "declined" });
+        Assert.Equal("not-found", Last(_otherWindow).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.DoesNotContain(Canary, _otherWindow.Text());
+
+        await Send(handler, _window, "secret.answerStore", new { storeId = id, reason = "declined" });
+        await store.WaitAsync(Bound);
+        Assert.Equal("declined", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task WithoutAVault_AndNoWindowAttached_FailsAtOnce_EvenWithOtherClientsConnected()
+    {
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: ClientsAsIs());
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } }).WaitAsync(Bound);
+        Assert.Equal("no-window", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.DoesNotContain(Canary, _window.Text() + _otherWindow.Text());
     }
 
     /// <summary>

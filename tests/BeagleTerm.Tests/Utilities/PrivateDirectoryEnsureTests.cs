@@ -75,4 +75,50 @@ public sealed class PrivateDirectoryEnsureTests : IDisposable
         Assert.False(socket.IsListening);
         Assert.Empty(Directory.GetFileSystemEntries(target));
     }
+
+    /// <summary>
+    /// A runtime root the user configured is theirs: the default instance binds directly in it, so
+    /// it is checked and never changed — a link they made is followed, a 0755 directory other tools
+    /// share keeps its mode. It used to be chmodded to 0700, and a symlinked one stopped the daemon.
+    /// </summary>
+    [SkippableFact]
+    public void AUserChosenDirectory_IsLeftAsItIs_AndItsLinkFollowed()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix modes");
+        var target = Path.Combine(_temp, "shm-me");
+        Directory.CreateDirectory(target);
+        File.SetUnixFileMode(target, (UnixFileMode)0b111_101_101);
+        var link = Path.Combine(_temp, "run");
+        File.CreateSymbolicLink(link, target);
+
+        PrivateDirectory.EnsureUserChosen(link);
+
+        Assert.Equal((UnixFileMode)0b111_101_101, File.GetUnixFileMode(target));
+        Assert.NotNull(new DirectoryInfo(link).LinkTarget);
+    }
+
+    [SkippableFact]
+    public void AUserChosenDirectory_OthersCanWriteIn_IsRefused_AndNotChanged()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix modes");
+        var dir = Path.Combine(_temp, "shared");
+        Directory.CreateDirectory(dir);
+        File.SetUnixFileMode(dir, (UnixFileMode)0b111_111_111);
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => PrivateDirectory.EnsureUserChosen(dir));
+
+        Assert.Contains("chmod go-w", ex.Message);
+        Assert.Equal((UnixFileMode)0b111_111_111, File.GetUnixFileMode(dir));
+    }
+
+    [SkippableFact]
+    public void AUserChosenDirectory_ThatIsMissing_IsCreatedOwnerOnly()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix modes");
+        var dir = Path.Combine(_temp, "fresh");
+
+        PrivateDirectory.EnsureUserChosen(dir);
+
+        Assert.Equal(PrivateDirectory.OwnerOnly, File.GetUnixFileMode(dir));
+    }
 }
