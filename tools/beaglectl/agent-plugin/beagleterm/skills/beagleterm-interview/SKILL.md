@@ -53,8 +53,13 @@ It waits up to 600 seconds and returns `status` with `answers` (each with its `l
 | `dismissed` | The user closed the page; carry on in the terminal |
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,
-`max`, `step`, `labels`), `rank` (order the options). An option is a label or `{id, label, detail?,
-recommended?, preview?, previewMarkdown?}`.
+`max`, `step`, `labels`), `rank` (order the options; the user drags them, and may add items you
+did not list: they come back as `added` labels and in `order` as `added-N`). An option is a label or
+`{id, label, detail?, recommended?, preview?, previewMarkdown?}`.
+
+While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
+desktop's tab lights and the user gets a notification if they are looking elsewhere. The page shows
+above your terminal, or above the transcript when you run in a /claude chat panel.
 
     interview_summary {items: [{text: "Events go to SQLite, kept 7 days", provenance: "answer"},
                                {text: "Secrets are never logged", provenance: "answer"},
