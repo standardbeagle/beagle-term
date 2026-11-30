@@ -65,10 +65,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <c>process.notify</c>, or forgets them when nobody owns it — a notification is news once.
     /// The one place they are sent: the activity tick and the exit path both call it.
     /// </summary>
-    internal static void DeliverNotifications(ManagedProcess process, ServerClient? owner)
+    internal static IReadOnlyList<(string Title, string Body)> DeliverNotifications(ManagedProcess process, ServerClient? owner)
     {
         var notes = process.TakeNotifications();
-        if (owner is null) return;
+        if (owner is null) return notes;
         foreach (var (title, body) in notes)
         {
             _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.notify", new
@@ -79,6 +79,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 body,
             }), CancellationToken.None);
         }
+        return notes;
     }
 
     internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
@@ -147,7 +148,23 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         managed.SuspensionChanged = PublishSuspension;
         managed.ActivityNudge = NudgeActivity;
+        // The program, never its arguments: a command line can carry a token, and events are logged.
+        Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
+        {
+            command = Events.EventTypes.Bound(managed.Model.Command, 256),
+            name = Events.EventTypes.Bound(managed.Model.Name, 128),
+            kind = managed.Model.Kind.ToString().ToLowerInvariant(),
+        });
     }
+
+    /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
+    internal Events.EventBus? Bus { get; set; }
+
+    /// <summary>What an event about <paramref name="managed"/> names: the process, its pane and session manager.</summary>
+    internal Events.EventSubject EventSubjectOf(ManagedProcess managed) => new(
+        ProcessId: managed.Id,
+        PaneId: _panes.TryGet(managed.Id, out var pane) ? PaneRegistry.PaneId(pane.Number) : null,
+        SessionManagerId: managed.Model.SessionManagerId);
 
     /// <summary>
     /// Publishes a command's terminal (<see cref="SessionHostTerminal"/>) as a process of <paramref name="sm"/>, owned by
@@ -247,6 +264,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterPaneMethods();
         RegisterUnplacedMethods();
         RegisterResolvePathMethods();
+        _panes.Changed = (processId, pane, opened) => Bus?.Emit(
+            opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
+            new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number)),
+            new { window = PaneRegistry.WindowId(pane.Window), title = Events.EventTypes.Bound(pane.Title, 128) });
     }
 
     /// <summary>The daemon's repository identities, as <see cref="SmRpcHandler.Repos"/>; shared when wired.</summary>
@@ -1499,8 +1520,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A program's last words: an OSC 9/777 "build finished" written just before it exits is
         // queued for the activity tick, which only visits live processes — after this it is never
         // visited again. Deliver what is pending now, ahead of process.exited.
-        if (exiting is not null && TryGetOwnerClient(processId, out var owner))
-            DeliverNotifications(exiting, owner);
+        if (exiting is not null)
+        {
+            var notes = DeliverNotifications(exiting, TryGetOwnerClient(processId, out var owner) ? owner : null);
+            if (Bus is { } bus)
+                foreach (var (title, body) in notes)
+                    bus.Emit(Events.EventTypes.ProcessNotify, EventSubjectOf(exiting),
+                        new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
+        }
 
         var linked = _reportTo.TryRemove(processId, out var link);
         if (_operations is not null || linked)
@@ -1538,7 +1565,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
         // screen, so its tail is null (its stream is the transcript, served by process.transcript).
         _processIndex.TryGetValue(processId, out var exiting);
+        // Named before RetireExited forgets its pane.
+        var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
         RetireExited(processId, exiting, exitCode, readTail: true);
+        Bus?.Emit(Events.EventTypes.ProcessExited, subject, new { exitCode });
         DeliverLastScreen(processId, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.

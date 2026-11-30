@@ -154,6 +154,9 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
 
     private void PushFinished(OperationStore.Operation op)
     {
+        Bus?.Emit(Events.EventTypes.OperationFinished,
+            new Events.EventSubject(ProcessId: op.ResourceId, SessionManagerId: op.SessionManagerId),
+            new { operationId = op.Id, state = op.State, exitCode = op.ExitCode });
         string? notification = null;
         foreach (var (clientId, wanted) in _subscriptions)
         {
@@ -166,6 +169,9 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
             _ = client.WriteLineAsync(notification, CancellationToken.None);
         }
     }
+
+    /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
+    internal Events.EventBus? Bus { get; set; }
 
     /// <summary>A disconnecting client's subscriptions end with it; the operations themselves do not.</summary>
     public void CleanupClient(string clientId) => _subscriptions.TryRemove(clientId, out _);

@@ -46,13 +46,21 @@ internal sealed class PaneRegistry
     public static string PaneId(int number) => "%" + number;
     public static string WindowId(int window) => "@" + window;
 
+    /// <summary>A pane appeared (<c>opened: true</c>) or went: (processId, pane, opened). Set by the process handler.</summary>
+    internal Action<string, Pane, bool>? Changed { get; set; }
+
     public void Bind(string processId, int number, int window, string? title = null, string? cwd = null)
     {
+        bool fresh;
+        Pane bound;
         lock (_windowLock)
         {
-            _byProcess[processId] = new Pane(number, window, title, cwd);
+            fresh = !_byNumber.ContainsKey(number);
+            bound = new Pane(number, window, title, cwd);
+            _byProcess[processId] = bound;
             _byNumber[number] = processId;
         }
+        if (fresh) Changed?.Invoke(processId, bound, true);
     }
 
     /// <summary>Points an existing pane at a new process (respawn-pane). The old process keeps no pane.</summary>
@@ -217,8 +225,9 @@ internal sealed class PaneRegistry
     public void Forget(string processId)
     {
         if (!_byProcess.TryRemove(processId, out var pane)) return;
-        _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
+        var closed = _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
         PruneIfEmpty(pane.Window);
+        if (closed) Changed?.Invoke(processId, pane, false);
     }
 
     /// <summary>Window metadata entries held (names, desktops, openers, active panes, currents). Test seam.</summary>

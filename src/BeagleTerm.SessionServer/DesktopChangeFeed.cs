@@ -49,6 +49,9 @@ internal sealed class DesktopChangeFeed
     private long _order;
 
     /// <summary>The last revision published (0 before the first write).</summary>
+    /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
+    internal Events.EventBus? Bus { get; set; }
+
     public long Rev => Interlocked.Read(ref _rev);
 
     /// <summary>Subscribers registered now (tests).</summary>
@@ -97,6 +100,9 @@ internal sealed class DesktopChangeFeed
         };
         foreach (var (k, v) in fields) payload[k] = v;
         var line = JsonRpcProtocol.SerializeNotification("desktop.changed", payload);
+        Bus?.Emit(Events.EventTypes.DesktopChanged,
+            new Events.EventSubject(DesktopId: fields.TryGetValue("desktopId", out var d) ? d as string : null),
+            new { op, rev });
         foreach (var sub in _subscribers.Values)
             sub.Queue.Writer.TryWrite(line); // full → dropped; the client sees the gap and re-lists
         return rev;

@@ -104,6 +104,10 @@ public static class JsonRpcProtocol
     /// (same options, same encoder and escaping). For handlers that must budget a reply by what
     /// actually goes on the wire rather than by raw payload size.
     /// </summary>
+    /// <summary>A value as it would appear inside a message on the wire (same options): for a record kept beside the wire, such as the event log.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Serializes the same contract types a notification does")]
+    public static string SerializeValue<T>(T value) => JsonSerializer.Serialize(value, JsonOptions);
+
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Budgeting serializes the same contract types the response does")]
     public static int SerializedUtf8Length<T>(T value) =>
         JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions).Length;

@@ -67,6 +67,13 @@ internal sealed class ActivityPublisher : IDisposable
         public TurnOutcome? Outcome;
     }
 
+    /// <summary>The daemon's event bus, once wired; null emits nothing.</summary>
+    internal Events.EventBus? Bus { get; set; }
+
+    // processId -> (state, outcome) last EMITTED as an event. Independent of owners: an event is about the
+    // process, and is raised once per change whether or not any window is attached.
+    private readonly Dictionary<string, (string State, TurnOutcome? Outcome)> _emitted = new();
+
     private readonly object _turnsLock = new();
     private readonly Dictionary<string, Turn> _turns = new();
     private Timer? _timer;
@@ -174,12 +181,17 @@ internal sealed class ActivityPublisher : IDisposable
                 // because replaying a stale "build finished" to a GUI that reconnects an hour later is noise.
                 // Before the verdict: a process that exited since the listing has no verdict, and
                 // skipping it here dropped the notification it raised on its way out.
-                ProcessRpcHandler.DeliverNotifications(process, owner);
+                var notes = ProcessRpcHandler.DeliverNotifications(process, owner);
+                if (Bus is { } bus)
+                    foreach (var (title, body) in notes)
+                        bus.Emit(Events.EventTypes.ProcessNotify, _processes.EventSubjectOf(process),
+                            new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
 
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 var surface = process.CurrentSurface();
                 var outcome = TrackTurn(id, verdict, now);
+                EmitChanges(process, verdict, outcome);
                 var had = _sent.TryGetValue(id, out var previous);
                 if (had ? previous.State == verdict.State && previous.Owner == ownerId && previous.Surface == surface
                           && previous.Background == verdict.Background && previous.Outcome == outcome
@@ -211,6 +223,7 @@ internal sealed class ActivityPublisher : IDisposable
 
             // A process that is gone must not keep an entry for the daemon's lifetime.
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList()) _sent.Remove(id);
+            foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
             lock (_turnsLock)
             {
                 foreach (var id in _turns.Keys.Where(k => !seen.Contains(k)).ToList()) _turns.Remove(id);
@@ -224,6 +237,30 @@ internal sealed class ActivityPublisher : IDisposable
         {
             Volatile.Write(ref _polling, 0);
         }
+    }
+
+    /// <summary>
+    /// <c>process.state</c> on every change of verdict, and <c>process.turnEnded</c> when a turn's outcome
+    /// appears. A process's first verdict is news only if it is not <c>unknown</c>, as for the push: a plain
+    /// shell raises nothing.
+    /// </summary>
+    private void EmitChanges(ManagedProcess process, ActivityClassifier.Verdict verdict, TurnOutcome? outcome)
+    {
+        if (Bus is not { } bus) return;
+        var id = process.Model.Id;
+        var had = _emitted.TryGetValue(id, out var last);
+        if (!had && verdict.State == ActivityClassifier.Unknown && outcome is null) return;
+        _emitted[id] = (verdict.State, outcome);
+        if (!had || last.State != verdict.State)
+            bus.Emit(Events.EventTypes.ProcessState, _processes.EventSubjectOf(process), new
+            {
+                from = had ? last.State : null,
+                to = verdict.State,
+                evidence = Events.EventTypes.Bound(verdict.Evidence),
+            });
+        if (outcome is not null && (!had || last.Outcome != outcome))
+            bus.Emit(Events.EventTypes.ProcessTurnEnded, _processes.EventSubjectOf(process),
+                new { said = Events.EventTypes.Bound(outcome.Said) });
     }
 
     /// <summary>What the agent still has running behind its turn, on the wire; null when nothing.</summary>

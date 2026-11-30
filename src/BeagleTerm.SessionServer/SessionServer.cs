@@ -92,7 +92,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _processHandler, _operationHandler, _eventHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel,
         ];
@@ -121,6 +121,10 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
     private readonly OperationRpcHandler _operationHandler;
+    // The event bus (docs/design/process-model §4): producers below emit into it; events.* serves it.
+    private readonly Events.EventBus _events = new();
+    private Events.EventLog? _eventLog;
+    private Events.EventRpcHandler _eventHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
@@ -245,6 +249,7 @@ public sealed class SessionServer : IAsyncDisposable
         _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        WireEvents();
     }
 
     /// <summary>
@@ -331,6 +336,7 @@ public sealed class SessionServer : IAsyncDisposable
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        WireEvents();
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -415,13 +421,34 @@ public sealed class SessionServer : IAsyncDisposable
 
 
     /// <summary>
+    /// Connects the event bus to its producers and its log. One place for both constructors: a producer
+    /// wired in one and missed in the other is an event a remote daemon (or a local one) never raises.
+    /// </summary>
+    private void WireEvents()
+    {
+        _eventLog = _isolatedStateRoot is null
+            ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
+            : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));
+        if (_eventLog is not null) _events.Sink = _eventLog.Append;
+        _events.DesktopOf = pid => _desktopHandler.DesktopsByDaemonProcess().TryGetValue(pid, out var d) ? d.Id : null;
+        _eventHandler = new Events.EventRpcHandler(_events, pid => _processHandler.TryGetLiveProcess(pid, out _))
+        {
+            Log = _eventLog,
+        };
+        _processHandler.Bus = _events;
+        _operationHandler.Bus = _events;
+        _messageHandler.Bus = _events;
+        _desktopHandler.Feed.Bus = _events;
+    }
+
+    /// <summary>
     /// Starts the once-a-second activity tick (activity states, notifications, job-control stops).
     /// Part of every listening start; internal so a test server driven over injected streams, which
     /// never listens, can run it too — a stop no keystroke started is only ever seen by this tick.
     /// </summary>
     internal void StartActivityPublisher()
     {
-        _activityPublisher ??= new ActivityPublisher(_processHandler);
+        _activityPublisher ??= new ActivityPublisher(_processHandler) { Bus = _events };
         _activityPublisher.Start();
     }
 
@@ -1164,6 +1191,7 @@ public sealed class SessionServer : IAsyncDisposable
         // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
+        RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
@@ -1374,6 +1402,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("events."):
+                    await _eventHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("ai."):
                     await _aiHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
@@ -1443,6 +1474,13 @@ public sealed class SessionServer : IAsyncDisposable
             enabled = _transcripts is not null,
             droppedWrites = _transcripts?.DroppedWrites ?? 0L
         };
+        var events = new
+        {
+            subscriptions = _events.SubscriptionCount,
+            droppedDeliveries = _events.Dropped,
+            log = _eventLog is not null,
+            droppedLogWrites = _eventLog?.Dropped ?? 0L,
+        };
 
         var resources = HealthResources.Snapshot(_sessionManagers.Values, _operations,
             _capabilities.FileTree.WatchCount, _capabilities.Db.ClientContainerCount,
@@ -1453,14 +1491,14 @@ public sealed class SessionServer : IAsyncDisposable
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers, persistence, resources, memory },
+                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
-                    sessionManagers, detachedSessionManagers, persistence, resources, memory },
+                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
     }
@@ -1595,6 +1633,10 @@ public sealed class SessionServer : IAsyncDisposable
             try { if (File.Exists(_authKeyPath)) File.Delete(_authKeyPath); } catch { }
         }
 
+        if (_eventLog is not null)
+        {
+            try { await _eventLog.DisposeAsync(); } catch { }
+        }
         // Last: every handler above may still have enqueued a final line while disposing.
         if (_transcripts is not null)
         {

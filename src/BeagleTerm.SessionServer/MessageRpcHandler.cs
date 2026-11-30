@@ -38,6 +38,9 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     private readonly ProcessRpcHandler _processes;
     private readonly Func<IReadOnlyDictionary<string, (string Id, string Name)>>? _desktops;
 
+    /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
+    internal Events.EventBus? Bus { get; set; }
+
     internal ProcessMailboxes Mailboxes { get; } = new();
     internal WaitChannels Channels { get; } = new();
 
@@ -348,7 +351,13 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 ? await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct)
                 : DeliverMailbox(peer, message);
             results.Add(delivery);
-            if (delivery.Delivered) Notify(peer, message, client);
+            if (delivery.Delivered)
+            {
+                Notify(peer, message, client);
+                // Who wrote to whom, never what: the text is the mailbox's, and events are logged.
+                Bus?.Emit(Events.EventTypes.MessageReceived, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
+                    new { messageId = id, thread, from = sender.Address, mode });
+            }
         }
         ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
                       $"delivered={results.Count(d => d.Delivered)}/{results.Count}");
