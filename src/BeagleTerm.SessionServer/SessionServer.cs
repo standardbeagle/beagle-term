@@ -439,6 +439,9 @@ public sealed class SessionServer : IAsyncDisposable
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
         _desktopHandler.Feed.Bus = _events;
+        // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
+        // onto the rows bound to the process, and a row bound to a new process gives its tags back.
+        _processHandler.MirrorTagsOnto(_desktopHandler.Layout);
     }
 
     /// <summary>

@@ -455,12 +455,12 @@ public sealed partial class SessionStore : IDisposable
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
-                 args_json, placement_json)
+                 args_json, placement_json, tags_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
-                 @argsJson, @placementJson)
+                 @argsJson, @placementJson, @tagsJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -478,7 +478,8 @@ public sealed partial class SessionStore : IDisposable
                 daemon_instance_id = excluded.daemon_instance_id,
                 session_key = excluded.session_key,
                 args_json = excluded.args_json,
-                placement_json = excluded.placement_json
+                placement_json = excluded.placement_json,
+                tags_json = excluded.tags_json
             """;
 
         lock (_connectionLock)
@@ -504,6 +505,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@sessionKey", (object?)process.SessionKey ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@argsJson", (object?)SerializeArgs(process.Args) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@placementJson", (object?)SerializePlacement(process.Placement) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@tagsJson", process.Tags is { Count: > 0 } tags ? SerializeArgs(tags)! : DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1144,6 +1146,8 @@ public sealed partial class SessionStore : IDisposable
             SessionKey = GetNullableString(reader, "session_key"),
             Args = DeserializeArgs(GetNullableString(reader, "args_json")),
             Placement = DeserializePlacement(GetNullableString(reader, "placement_json")),
+            // A string array like args_json; unreadable reads as none (the layout still loads).
+            Tags = DeserializeArgs(GetNullableString(reader, "tags_json")),
         };
     }
 
@@ -1480,6 +1484,13 @@ public sealed partial class SessionStore : IDisposable
         // older row reads as "never placed", which is a pane.
         (14, """
             ALTER TABLE desktop_processes ADD COLUMN placement_json TEXT;
+            """),
+
+        // A process's tags (docs/features/events.md), mirrored by the daemon so a restart keeps
+        // them. A JSON string array, opaque to SQL like args_json. Additive and nullable: an older
+        // row has no tags.
+        (15, """
+            ALTER TABLE desktop_processes ADD COLUMN tags_json TEXT;
             """),
     ];
 }

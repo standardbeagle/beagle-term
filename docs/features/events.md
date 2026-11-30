@@ -136,8 +136,9 @@ a transcript, the log is incidental: limits apply to it, and losing it loses no 
 
 ## Tags
 
-Tags are labels on a live process, such as `team:refactor` or `role:tester`. They are held by the
-daemon in memory and go when the process does.
+Tags are labels on a process, such as `team:refactor` or `role:tester`. The daemon holds the live set
+in memory and forgets it when the process exits. It also records the set on the desktop row the process
+is bound to (`desktop_processes.tags_json`, migration 15), so a restart keeps it.
 
 - **Set them** with `process.tag {processId | target: "%N", add?, remove?, clear?}`, which returns
   `{processId, tags}`. Removals and `clear` apply before additions, so `clear` + `add` replaces the
@@ -150,7 +151,18 @@ daemon in memory and go when the process does.
 - **A tag is a label, never an authorization.** Nothing reads one to decide who may do what, which is
   why any client may tag any live process.
 
-Not yet: mirroring tags into the desktop row so that a restart keeps them (§4.2).
+**Across a restart** (`ProcessRpcHandler.MirrorTagsOnto`, wired in `WireEvents`):
+
+- Every change is written to the rows bound to the process (`LayoutService.SetTagsForDaemonProcess`).
+- A row bound to a daemon process it was not bound to before raises `LayoutService.RowBound`. That
+  happens when a spawn is recorded, or when the Restart button relaunches the tile. The row's recorded
+  tags are then added to that process's live set, at most 16, and the union is written back. Tags given
+  at spawn reach the row by the same path.
+- Restored tags arrive after `process.started`, which carries only the spawn's own tags. Later events
+  carry all of them.
+- A re-add from the window (a rename, a move) carries no tags and keeps the row's. Only the daemon
+  writes them.
+- A cross-host move does not take tags along: they belong to the host's daemon.
 
 ## `term wait` on the bus
 

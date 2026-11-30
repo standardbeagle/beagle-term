@@ -97,4 +97,6 @@ public sealed record ProcessSnapshot(
     IReadOnlyList<string>? Args = null,
     // Pane or drawer, and a pinned size. Null = never placed = a pane. Lives here, on the desktop
     // that owns the process, so the CLI can dock from any host (it was a GUI preference).
-    ProcessPlacement? Placement = null);
+    ProcessPlacement? Placement = null,
+    // The tags the daemon mirrored onto the row (docs/features/events.md). Null = none.
+    IReadOnlyList<string>? Tags = null);

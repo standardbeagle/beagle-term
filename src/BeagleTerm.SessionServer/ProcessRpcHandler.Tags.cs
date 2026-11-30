@@ -33,6 +33,44 @@ internal sealed partial class ProcessRpcHandler
 
     private void ForgetTags(string processId) => _tags.TryRemove(processId, out _);
 
+    /// <summary>
+    /// Told a live process's tags after every change (<c>process.tag</c>, and an adoption below), so
+    /// the daemon can mirror them onto the desktop rows bound to it — what keeps them across a restart.
+    /// A process that exits keeps its row's tags: the row is the record, this map is the live set.
+    /// </summary>
+    internal Action<string, IReadOnlyList<string>>? TagsChanged { get; set; }
+
+    private void ReportTags(string processId, IReadOnlyList<string> tags)
+    {
+        try { TagsChanged?.Invoke(processId, tags); }
+        catch (Exception ex) { ServerLog.Log($"process.tag: mirroring {processId}'s tags failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// A desktop row was bound to <paramref name="processId"/> (its spawn recorded, or a restart's new
+    /// process): the row's recorded tags are added to the live set, at most <see cref="MaxTags"/>, and
+    /// the union is mirrored back, so tags given at spawn reach the row too. A process that is not live
+    /// is left alone. The tags arrive after <c>process.started</c>, which carried only the spawn's own.
+    /// </summary>
+    /// <summary>Both directions at once: changes go onto <paramref name="layout"/>'s rows, rows bound give theirs back.</summary>
+    internal void MirrorTagsOnto(BeagleTerm.Layout.LayoutService layout)
+    {
+        TagsChanged = (pid, tags) => layout.SetTagsForDaemonProcess(pid, tags);
+        layout.RowBound = AdoptRecordedTags;
+    }
+
+    internal void AdoptRecordedTags(string processId, IReadOnlyList<string>? recorded)
+    {
+        if (!TryGetLiveProcess(processId, out _)) return;
+        var valid = (recorded ?? []).Where(t => t is not null && TagPattern.IsMatch(t)).ToArray();
+        var result = _tags.AddOrUpdate(processId,
+            _ => valid.Distinct().Take(MaxTags).ToArray(),
+            (_, had) => had.Concat(valid).Distinct().Take(MaxTags).ToArray());
+        if (result.Length == 0) _tags.TryRemove(new KeyValuePair<string, string[]>(processId, result));
+        if (!TryGetLiveProcess(processId, out _)) { ForgetTags(processId); return; }
+        ReportTags(processId, result);
+    }
+
     /// <summary>Reads a tag list param, or says why it is not one.</summary>
     internal static (List<string>? Tags, string? Error) ReadTags(JsonRpcRequest request, string name)
     {
@@ -101,6 +139,7 @@ internal sealed partial class ProcessRpcHandler
         }
         // It may have exited while we wrote: an exited process keeps no tags.
         if (!TryGetLiveProcess(processId, out _)) ForgetTags(processId);
+        else ReportTags(processId, result);
         await client.WriteResponseAsync(request.Id, new { processId, tags = result }, ct);
     }
 

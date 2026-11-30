@@ -430,6 +430,13 @@ public sealed class LayoutService
     /// </summary>
     public void AddProcess(string desktopId, DesktopProcess process)
     {
+        (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
+        AddProcessLocked(desktopId, process, ref bound);
+        if (bound is { } b) RaiseRowBound(b.DaemonProcessId, b.Tags);
+    }
+
+    private void AddProcessLocked(string desktopId, DesktopProcess process, ref (string, IReadOnlyList<string>?)? bound)
+    {
         lock (_lock)
         {
             Load();
@@ -469,8 +476,12 @@ public sealed class LayoutService
                 // A re-add (rename, restore) never says where the process is shown; only
                 // SetPlacement does. Dropping it here would undock a process on every rename.
                 Placement = process.Placement ?? prior?.Placement,
+                // Only the daemon writes tags (SetTagsForDaemonProcess); a re-add keeps them.
+                Tags = process.Tags ?? prior?.Tags,
             };
             target.Processes.Add(stored);
+            if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
+                bound = (dpid, stored.Tags);
 
             if (stored.IsForeground || target.ForegroundProcessId is null)
                 target.ForegroundProcessId = stored.Id;
@@ -837,6 +848,7 @@ public sealed class LayoutService
         string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
         string? name = null)
     {
+        (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
         lock (_lock)
         {
             Load();
@@ -845,6 +857,8 @@ public sealed class LayoutService
                 var idx = d.Processes.FindIndex(p => p.Id == processId);
                 if (idx < 0) continue;
                 var p = d.Processes[idx];
+                if (daemonProcessId is { Length: > 0 } && daemonProcessId != p.DaemonProcessId)
+                    bound = (daemonProcessId, p.Tags);
                 d.Processes[idx] = p with
                 {
                     // A rename is the user's: it used to stay in the frontend alone, so the
@@ -864,8 +878,54 @@ public sealed class LayoutService
                     SessionKey = sessionKey ?? p.SessionKey,
                 };
                 PersistLocked(d.Id);
-                return;
+                break;
             }
+        }
+        if (bound is { } b) RaiseRowBound(b.DaemonProcessId, b.Tags);
+    }
+
+    // -- Tags (the daemon's: docs/features/events.md) --------------------------------------------
+
+    /// <summary>
+    /// Raised, outside the lock, when a row is bound to a daemon process it was not bound to before
+    /// (a spawn recorded, a restart's new process), with the tags the row holds (null for none). The
+    /// daemon gives them back to the process and mirrors the result here; a GUI's layout leaves it unset.
+    /// </summary>
+    public Action<string, IReadOnlyList<string>?>? RowBound { get; set; }
+
+    private void RaiseRowBound(string daemonProcessId, IReadOnlyList<string>? tags)
+    {
+        try { RowBound?.Invoke(daemonProcessId, tags); }
+        catch (Exception ex) { _log?.Invoke($"[LayoutService] RowBound failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// Records a live daemon process's tags on every row bound to it, so they outlast the process and
+    /// its daemon. Empty clears them. Returns whether any row changed.
+    /// </summary>
+    public bool SetTagsForDaemonProcess(string daemonProcessId, IReadOnlyList<string> tags)
+    {
+        IReadOnlyList<string>? next = tags.Count == 0 ? null : tags.ToArray();
+        lock (_lock)
+        {
+            Load();
+            var changed = false;
+            foreach (var d in _desktops)
+            {
+                var dirty = false;
+                for (var i = 0; i < d.Processes.Count; i++)
+                {
+                    var p = d.Processes[i];
+                    if (p.DaemonProcessId != daemonProcessId) continue;
+                    if ((p.Tags ?? []).SequenceEqual(next ?? [])) continue;
+                    d.Processes[i] = p with { Tags = next };
+                    dirty = true;
+                }
+                if (!dirty) continue;
+                PersistLocked(d.Id);
+                changed = true;
+            }
+            return changed;
         }
     }
 
@@ -1043,7 +1103,7 @@ public sealed class LayoutService
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
-                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement));
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

@@ -95,6 +95,13 @@ public sealed record DesktopProcess
     public string? DaemonProcessId { get; init; }
 
     /// <summary>
+    /// The tags (docs/features/events.md) of the daemon process this row was last bound to: the
+    /// daemon mirrors them here so a restart keeps them, and gives them back to the next process
+    /// bound to the row. Null = none recorded.
+    /// </summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>
     /// The daemon instance that owned <see cref="DaemonProcessId"/> when it was recorded. Same
     /// meaning and same use as <see cref="DesktopAttachment.DaemonInstanceId"/>: a recorded PTY
     /// missing from the live list exited if the daemon is the same one, and is a restart casualty
