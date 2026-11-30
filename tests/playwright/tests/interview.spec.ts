@@ -117,9 +117,9 @@ test.describe('interview', () => {
       await expect(frame.getByText('recommended').first()).toBeVisible();
 
       // ---- answer: take the recommendation, write the text, send -----------------------------
-      await frame.getByText('Accept all recommendations').click();
+      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
       await frame.locator('.q').nth(1).locator('textarea').first().fill(`never-${token}`);
-      await frame.getByText('Send answers').click();
+      await frame.getByRole('button', { name: 'Send answers' }).click();
 
       await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
         .toBe('answered');
@@ -132,8 +132,9 @@ test.describe('interview', () => {
       // ---- the next round re-renders the same page: the summary, confirmed -------------------
       await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
         + `--summary - --wait 120 | Set-Content ${psQuote(out2)}`);
-      await expect(frame.getByText('Looks right')).toBeVisible({ timeout: 30_000 });
-      await frame.getByText('Looks right').click();
+      const looksRight = frame.getByRole('button', { name: 'Looks right' });
+      await expect(looksRight).toBeVisible({ timeout: 30_000 });
+      await looksRight.click();
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
