@@ -7,7 +7,8 @@
  * headless harness drove the page alone. Only this proves the parts in between: that a surface owned
  * by a tile's DAEMON process id is drawn on that tile (its layout id differs — the strip looked up
  * the wrong one and drew nothing, c41d88db), that the frame's bridge delivers a press to the daemon,
- * and that a later round re-renders the same page in place.
+ * that a later round re-renders the same page in place, and that a waiting round lights the asking
+ * desktop's tab (the daemon reads a program waiting on its own surface as needs-input).
  *
  * beaglectl is built from source (as in events.spec.ts) and run INSIDE a `/tile pwsh`, so it has the
  * tile's own BEAGLE_PROCESS_ID and token — the identity a real agent has. A second desktop exists
@@ -106,8 +107,18 @@ test.describe('interview', () => {
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the tile never ran its script' })
         .toContain(`asker-${token}`);
 
-      await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
+      // Asked after a pause, so the round goes up while the user looks at the OTHER desktop: a desktop
+      // the user is looking at is never lit (attention.svelte.ts), so only a desktop left behind can ring.
+      await typeIn(page, asker, `Start-Sleep -Seconds 4; Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
         + `--title 'E2E ${token}' --questions - --wait 120 | Set-Content ${psQuote(out1)}`);
+      await tabs(page).nth(otherTab).click();
+      await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
+
+      // ---- a waiting round rings its desktop's tab: the daemon reads the wait as needs-input -----
+      await expect(tabs(page).nth(askTab), 'the asking desktop never asked for attention').toHaveClass(/needs-input/, { timeout: 30_000 });
+      await expect(tabs(page).nth(otherTab)).not.toHaveClass(/needs-input/);
+      await tabs(page).nth(askTab).click();
+      await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
 
       // ---- the page, above THIS tile's output, and only on this desktop -----------------------
       const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);

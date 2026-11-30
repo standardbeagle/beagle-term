@@ -526,7 +526,21 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
-        var events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
+        // Waiting on a surface it has up is waiting on the user: the terminal says so (needs-input), and
+        // the window rings its tab and notifies, as for any prompt (ManagedProcess.BeginUserWait).
+        var asks = wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
+            ? $"Waiting for your answer: {shown.Title ?? surfaceId}"
+            : null;
+        IReadOnlyList<SurfaceEvent> events = [];
+        if (asks is not null) owner.Process.BeginUserWait(asks);
+        try
+        {
+            events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
+        }
+        finally
+        {
+            if (asks is not null) owner.Process.EndUserWait(answered: events.Count > 0, DateTime.UtcNow);
+        }
         await client.WriteResponseAsync(request.Id, new { events = events.Select(EventWire).ToArray() }, ct);
     }
 }

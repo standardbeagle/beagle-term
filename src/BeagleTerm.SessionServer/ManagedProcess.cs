@@ -167,6 +167,35 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return found ?? Model.Command;
     }
 
+    // A program blocked on its own surface (an interview round, a plan to approve) is waiting for the
+    // user, whatever its screen draws: claude's spinner runs for the whole tool call, which ended a
+    // reported needs-input within a second. The daemon sees the wait itself (surface.waitEvent), so it
+    // states it. The grace covers the gap between a caller's long-poll chunks; an answer ends it at once.
+    internal static readonly TimeSpan UserWaitGrace = TimeSpan.FromSeconds(3);
+    private int _userWaits;
+    private string? _userWaitEvidence;
+    private DateTime _userWaitEndedAt = DateTime.MinValue;
+
+    /// <summary>This process began waiting for the user's answer on one of its surfaces.</summary>
+    internal void BeginUserWait(string evidence)
+    {
+        lock (_activityLock)
+        {
+            _userWaits++;
+            _userWaitEvidence = evidence;
+        }
+    }
+
+    /// <summary>The wait returned: with the answer (<paramref name="answered"/>), or empty to be asked again.</summary>
+    internal void EndUserWait(bool answered, DateTime now)
+    {
+        lock (_activityLock)
+        {
+            if (_userWaits > 0) _userWaits--;
+            _userWaitEndedAt = answered ? DateTime.MinValue : now;
+        }
+    }
+
     internal const int MaxReportedEvidenceChars = 200;
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
@@ -195,6 +224,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var last = _pump.LastOutputAt;
         lock (_activityLock)
         {
+            if (_userWaits > 0 || utcNow - _userWaitEndedAt < UserWaitGrace)
+                return Handed(new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, _userWaitEvidence));
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;

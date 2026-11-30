@@ -430,6 +430,50 @@ public class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task WaitEvent_OnAShownSurface_SaysTheTerminalNeedsInput_UntilTheUserAnswers()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Agent.CurrentActivity(DateTime.UtcNow)?.State);
+
+        var waiting = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 10_000 });
+        var deadline = DateTime.UtcNow + Bound;
+        while (rig.Agent.CurrentActivity(DateTime.UtcNow)?.State != ActivityClassifier.NeedsInput)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the wait never showed as needs-input");
+            await Task.Delay(10);
+        }
+        Assert.Equal("Waiting for your answer: Plan: ship surfaces", rig.Agent.CurrentActivity(DateTime.UtcNow)!.Evidence);
+
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        await waiting.WaitAsync(Bound);
+        // Answered: no grace, the program has what it waited for.
+        Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Agent.CurrentActivity(DateTime.UtcNow)?.State);
+    }
+
+    [Fact]
+    public async Task WaitEvent_ThatRunsOut_KeepsNeedsInputThroughTheNextPoll_ThenLetsGo()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
+        var ended = DateTime.UtcNow;
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Agent.CurrentActivity(ended)?.State);
+        Assert.NotEqual(ActivityClassifier.NeedsInput,
+            rig.Agent.CurrentActivity(ended + ManagedProcess.UserWaitGrace + TimeSpan.FromSeconds(1))?.State);
+    }
+
+    [Fact]
+    public async Task Draining_OrWaitingOnNoSurface_IsNotWaitingOnTheUser()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan" }));
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "nothing-up", waitMs = 20 }));
+        Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Agent.CurrentActivity(DateTime.UtcNow)?.State);
+    }
+
+    [Fact]
     public async Task Action_ThatIsNotAnEvent_NeverReachesTheEmitter()
     {
         var rig = NewRig();
