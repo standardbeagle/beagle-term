@@ -828,8 +828,11 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 	if err != nil {
 		return fail("%v", err)
 	}
-	b, _ := json.MarshalIndent(res, "", "  ")
-	fmt.Fprintln(out, string(b))
+	// Read by people and agents, not embedded in HTML: "Safety > Speed" stays readable, not \u003e.
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(res)
 	switch res["status"] {
 	case "dismissed":
 		return exitDismissed
