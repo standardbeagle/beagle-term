@@ -201,7 +201,8 @@ test.describe('interview', () => {
     const token = randomUUID().slice(0, 8);
     const { bc } = buildCli(token);
     const questions = JSON.stringify([{ id: 'pick', title: `Pick one ${token}`,
-      options: [{ id: 'a', label: 'Alpha', recommended: true }, { id: 'b', label: 'Beta' }] }]);
+      options: [{ id: 'a', label: 'Alpha', recommended: true }, { id: 'b', label: 'Beta' }] },
+      { id: 'order', title: 'Order these', kind: 'rank', options: ['Speed', 'Safety'] }]);
 
     await closeAllSessions();
     await page.goto('/?auto-session');
@@ -227,11 +228,27 @@ test.describe('interview', () => {
       const frame = card.frameLocator('iframe');
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
       await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
+
+      // A rank is reordered by dragging its grip (pointer events: a finger works too), and takes an
+      // item the agent did not list.
+      const rank = frame.locator('ol.rank');
+      const grip = async (n: number) => (await rank.locator('li').nth(n).locator('.grip').boundingBox())!;
+      const from = await grip(1);
+      const to = await grip(0);
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
+      await page.mouse.up();
+      await expect(rank.locator('li .grow')).toHaveText(['Safety', 'Speed']);
+      await frame.getByRole('textbox', { name: 'Add an item to rank' }).fill('Cost');
+      await frame.getByRole('textbox', { name: 'Add an item to rank' }).press('Enter');
+      await expect(rank.locator('li .grow')).toHaveText(['Safety', 'Speed', 'Cost (added)']);
       await frame.getByRole('button', { name: 'Send answers' }).click();
 
       // The answer reaches the agent: the program it ran printed it, and the chat shows that.
       await expect(chat.locator('.messages')).toContainText('"status": "answered"', { timeout: 60_000 });
       await expect(chat.locator('.messages')).toContainText('"choice": "a"');
+      await expect(chat.locator('.messages')).toContainText('Safety > Speed > Cost');
     } catch (error) {
       const msgs = await chat.locator('.messages').innerText().catch(() => '');
       console.log(`[interview chat] messages:\n${msgs.slice(-2000)}`);

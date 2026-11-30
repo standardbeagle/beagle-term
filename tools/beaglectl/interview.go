@@ -33,6 +33,8 @@ const (
 	maxInterviewOptions   = 12
 	maxInterviewHistory   = 100
 	maxInterviewText      = 4000
+	maxInterviewLabel     = 200
+	maxAddedRankItems     = 12
 )
 
 var interviewKinds = map[string]bool{"choice": true, "multi": true, "text": true, "confirm": true, "scale": true, "rank": true}
@@ -611,6 +613,24 @@ func resolveAnswers(data map[string]any, values map[string]any, round int) ([]an
 			}
 		case kind == "rank":
 			var ids, labels []string
+			// Items the user added to the list (the page's Add): only an "added-" id, labelled, bounded.
+			var added []string
+			if l, ok := a["added"].([]any); ok {
+				for _, x := range l {
+					m, _ := x.(map[string]any)
+					aid, _ := m["id"].(string)
+					al, _ := m["label"].(string)
+					al = strings.TrimSpace(clip(al, maxInterviewLabel))
+					if len(added) >= maxAddedRankItems || !strings.HasPrefix(aid, "added-") || len(aid) > 32 || al == "" || label[aid] != "" {
+						continue
+					}
+					label[aid] = al
+					added = append(added, al)
+				}
+			}
+			if len(added) > 0 {
+				res["added"] = added
+			}
 			if l, ok := a["order"].([]any); ok {
 				for _, c := range l {
 					if s, _ := c.(string); label[s] != "" {

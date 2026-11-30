@@ -66,6 +66,11 @@
   .rank li { display: flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; background: var(--card); }
   .rank li .pos { color: var(--muted); width: 1.5em; }
   .rank li .grow { flex: 1; }
+  .rank li .grip { cursor: grab; touch-action: none; user-select: none; color: var(--muted); padding: 0 4px; font-size: 1.1em; }
+  .rank li.dragging { opacity: .85; border-style: dashed; cursor: grabbing; }
+  .rank li .added { color: var(--muted); font-size: .85em; }
+  .rank-add { display: flex; gap: 6px; margin-top: 6px; }
+  .rank-add input { flex: 1; min-width: 0; }
   .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 5px; padding: 5px 11px; cursor: pointer; }
   .btn:hover { border-color: var(--accent); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -167,7 +172,7 @@
     if (!r[q.id]) {
       const d = {};
       if (q.kind === 'scale') d.value = q.value ?? q.recommended ?? q.min ?? 0;
-      if (q.kind === 'rank') d.order = Array.isArray(q.recommended) ? q.recommended.slice() : (q.options || []).map((o) => o.id);
+      if (q.kind === 'rank') { d.order = Array.isArray(q.recommended) ? q.recommended.slice() : (q.options || []).map((o) => o.id); d.added = []; }
       if (q.kind === 'multi') d.choices = [];
       r[q.id] = d;
     }
@@ -190,7 +195,7 @@
     else if (q.kind === 'multi') { if (Array.isArray(r)) d.choices = r.slice(); }
     else if (q.kind === 'text') { if (typeof r === 'string') d.text = r; }
     else if (q.kind === 'scale') { if (typeof r === 'number') d.value = r; }
-    else if (q.kind === 'rank') { if (Array.isArray(r)) d.order = r.slice(); }
+    else if (q.kind === 'rank') { if (Array.isArray(r)) { d.order = r.slice(); d.added = []; } }
   }
   function hasRecommendation(q) { return q.recommended !== undefined && q.recommended !== null && !(Array.isArray(q.recommended) && !q.recommended.length); }
 
@@ -203,7 +208,7 @@
       else if (q.kind === 'multi') { a.choices = d.choices.slice(); if ((d.other || '').trim()) a.other = d.other.trim(); }
       else if (q.kind === 'text') a.text = (d.text || '').trim();
       else if (q.kind === 'scale') a.value = Number(d.value);
-      else if (q.kind === 'rank') a.order = d.order.slice();
+      else if (q.kind === 'rank') { a.order = d.order.slice(); if (d.added.length) a.added = d.added.map((x) => ({ ...x })); }
       if ((d.note || '').trim()) a.note = d.note.trim();
       out[q.id] = a;
     }
@@ -267,12 +272,59 @@
       if (q.labels && (q.labels.min || q.labels.max))
         card.append(el('div', { class: 'scale-labels' }, el('span', {}, q.labels.min || ''), el('span', {}, q.labels.max || '')));
     } else if (q.kind === 'rank') {
-      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? id;
-      const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; delete d.delegated; rerender(); };
-      card.append(el('ol', { class: 'rank' }, d.order.map((id, i) => el('li', {},
-        el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id)),
-        el('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
-        el('button', { class: 'btn small', type: 'button', disabled: i === d.order.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓')))));
+      const addedLabel = (id) => d.added.find((x) => x.id === id)?.label;
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? addedLabel(id) ?? id;
+      const changed = () => { delete d.delegated; rerender(); };
+      const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; changed(); };
+      const remove = (id) => { d.order = d.order.filter((x) => x !== id); d.added = d.added.filter((x) => x.id !== id); changed(); };
+      const list = el('ol', { class: 'rank' });
+      // Drag by the grip, with pointer events so a finger works as well as a mouse; the arrows stay
+      // for the keyboard. The row moves in place while dragged, and the order is read off the list.
+      const drag = (e, li, grip) => {
+        if (locked || e.button > 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        li.classList.add('dragging');
+        const onMove = (ev) => {
+          const before = [...list.children].find((x) => x !== li && ev.clientY < x.getBoundingClientRect().top + x.offsetHeight / 2);
+          if (before) { if (before !== li.nextSibling) list.insertBefore(li, before); }
+          else if (list.lastChild !== li) list.append(li);
+        };
+        const onUp = () => {
+          grip.removeEventListener('pointermove', onMove); grip.removeEventListener('pointerup', onUp); grip.removeEventListener('pointercancel', onUp);
+          const order = [...list.children].map((x) => x.dataset.id);
+          if (order.join('\u001f') !== d.order.join('\u001f')) { d.order = order; changed(); } else li.classList.remove('dragging');
+        };
+        grip.addEventListener('pointermove', onMove); grip.addEventListener('pointerup', onUp); grip.addEventListener('pointercancel', onUp);
+      };
+      d.order.forEach((id, i) => {
+        const grip = el('span', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, '⠿');
+        const isAdded = addedLabel(id) !== undefined;
+        const li = el('li', { 'data-id': id },
+          grip, el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id), isAdded ? el('span', { class: 'added' }, ' (added)') : null),
+          el('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
+          el('button', { class: 'btn small', type: 'button', disabled: i === d.order.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓'),
+          isAdded ? el('button', { class: 'btn small', type: 'button', onclick: () => remove(id), 'aria-label': 'Remove ' + label(id) }, '×') : null);
+        grip.addEventListener('pointerdown', (e) => drag(e, li, grip));
+        list.append(li);
+      });
+      card.append(list);
+      // Something the agent did not list: added at the bottom, ranked like the rest.
+      const box = el('input', { type: 'text', placeholder: 'Add an item', maxlength: 200, 'aria-label': 'Add an item to rank' });
+      const add = () => {
+        const text = box.value.trim();
+        if (!text || d.added.length >= 12) return;
+        let n = d.added.length + 1;
+        while (d.added.some((x) => x.id === 'added-' + n)) n++;
+        d.added.push({ id: 'added-' + n, label: text });
+        d.order.push('added-' + n);
+        d.refocusAdd = true; // the card is redrawn: the next item goes in without reaching for the box
+        changed();
+      };
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+      card.append(el('div', { class: 'rank-add' }, box,
+        el('button', { class: 'btn small', type: 'button', disabled: d.added.length >= 12, onclick: add }, 'Add')));
+      if (d.refocusAdd) { delete d.refocusAdd; queueMicrotask(() => box.focus()); }
     }
 
     if (q.kind !== 'text')

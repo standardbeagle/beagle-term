@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -304,5 +305,27 @@ func TestInterviewPage_SpeaksTheActionsGoHandles_AndLoadsNothing(t *testing.T) {
 	}
 	if len(interviewHTML) > 128*1024 {
 		t.Errorf("the page is %d bytes; it is resent with every round", len(interviewHTML))
+	}
+}
+
+func TestInterview_ARankTheUserAddedTo_ComesBackLabelled_AndJunkIsDropped(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	qs := `[{"id":"order","title":"Order these","kind":"rank","options":["Speed","Safety"],"recommended":["o1","o2"]}]`
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, answerEvent(1, `{"order":{"order":["o2","added-1","o1","added-2","bogus"],`+
+			`"added":[{"id":"added-1","label":"  Cost  "},{"id":"added-2","label":""},{"id":"o1","label":"hijack"},{"id":"evil","label":"x"}]}}`)},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, qs)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := res["answers"].([]any)[0].(map[string]any)
+	labels := fmt.Sprint(a["labels"])
+	if labels != "[Safety Cost Speed]" || fmt.Sprint(a["order"]) != "[o2 added-1 o1]" {
+		t.Fatalf("order %v labels %v", a["order"], labels)
+	}
+	if fmt.Sprint(a["added"]) != "[Cost]" || a["acceptedRecommendation"] == true {
+		t.Fatalf("added %v accepted %v", a["added"], a["acceptedRecommendation"])
 	}
 }
