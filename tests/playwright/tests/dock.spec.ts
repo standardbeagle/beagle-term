@@ -161,6 +161,41 @@ test.describe('Process docking', () => {
     await expect(dockCards(page)).toHaveCount(1);
   });
 
+  test('docked cards sort by their drag handle, and the order survives a reload', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+
+    await addSecondProcess(page);
+    await contextMenuAction(page, 0, /Dock to right rail/);
+    await contextMenuAction(page, 1, /Dock to right rail/);
+    await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
+    const ids = () => dockCards(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+    const [first, second] = await ids();
+
+    // Drag the second card's handle (the strip on its left) above the first.
+    const handles = dockSidebar(page).getByTestId('dock-drag-handle');
+    await expect(handles).toHaveCount(2);
+    const from = (await handles.nth(1).boundingBox())!;
+    const to = (await handles.nth(0).boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(ids).toEqual([second, first]);
+
+    // Alt+Down on the focused card moves it back down: the keyboard reaches the same order.
+    await dockCards(page).first().focus();
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect.poll(ids).toEqual([first, second]);
+    await dockCards(page).last().focus();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect.poll(ids).toEqual([second, first]);
+
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+    await expect(dockCards(page)).toHaveCount(2, { timeout: 15_000 });
+    await expect.poll(ids).toEqual([second, first]);
+  });
+
   test('the rail collapses and expands', async ({ localPage: page }) => {
     test.setTimeout(90_000);
 

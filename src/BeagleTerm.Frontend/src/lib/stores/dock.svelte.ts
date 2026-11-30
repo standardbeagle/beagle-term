@@ -251,6 +251,20 @@ function createDockStore() {
     notifyPlacement(desktopId, processId, 'pane', 'local');
   }
 
+  /**
+   * The user's own order for a desktop's docked processes (drag-to-sort, Alt+arrows). Only ids
+   * already docked there are taken, in the order given; any docked id the caller left out keeps
+   * its place after them, so a reorder racing a dock never drops a card. Placement (drawer/pane) is
+   * the daemon's and is unchanged; the order is this window's preference, kept with the dock record.
+   */
+  function reorder(desktopId: string, order: readonly string[]): void {
+    const current = dockedFor(desktopId);
+    const named = order.filter((id, i) => current.includes(id) && order.indexOf(id) === i);
+    const next = [...named, ...current.filter((id) => !named.includes(id))];
+    if (next.join('\u001f') === current.join('\u001f')) return;
+    setDocked(new Map(byDesktop).set(desktopId, next));
+  }
+
   function toggle(desktopId: string, processId: string): void {
     if (isDocked(desktopId, processId)) undock(desktopId, processId);
     else dock(desktopId, processId);
@@ -415,6 +429,7 @@ function createDockStore() {
     isDocked,
     dock,
     undock,
+    reorder,
     toggle,
     applyPlacement,
     reconcile,

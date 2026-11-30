@@ -30,6 +30,7 @@
     DOCK_MIN_WIDTH
   } from '$lib/stores/dock.svelte';
   import DockCard from './DockCard.svelte';
+  import { dropIndex, moveBy, moveTo } from '$lib/utils/drag-sort';
   import TaskPanel from './TaskPanel.svelte';
   import BackgroundNotifications from './BackgroundNotifications.svelte';
   import BackgroundProcessList from './BackgroundProcessList.svelte';
@@ -145,8 +146,52 @@
    * render an empty card — the store is reconciled separately, and this stays correct even
    * before that runs.
    */
+  /*
+   * Drag-to-sort. While a card is dragged by its handle the list draws from `dragOrder` (moved on
+   * every pointer move), and the store takes the order once, on release — a drag is one reorder,
+   * not one per row it passes. Alt+Up/Down does the same from the keyboard.
+   */
+  let dragId = $state<string | null>(null);
+  let dragOrder = $state<string[] | null>(null);
+  let cardsEl = $state<HTMLElement | null>(null);
+
+  function startDrag(e: PointerEvent, id: string): void {
+    if (e.button > 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    dragId = id;
+    dragOrder = dockedIds.slice();
+    const onMove = (ev: PointerEvent) => {
+      if (!cardsEl || !dragOrder) return;
+      const mids = [...cardsEl.querySelectorAll<HTMLElement>('.dock-slot')]
+        .filter((el) => el.dataset.dockId !== id)
+        .map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+      const next = moveTo(dragOrder, id, dropIndex(mids, ev.clientY));
+      if (next.join('\u001f') !== dragOrder.join('\u001f')) dragOrder = next;
+    };
+    const onEnd = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onEnd);
+      handle.removeEventListener('pointercancel', onEnd);
+      if (dragOrder) dockStore.reorder(desktop.id, dragOrder);
+      dragId = null;
+      dragOrder = null;
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onEnd);
+    handle.addEventListener('pointercancel', onEnd);
+  }
+
+  function keyReorder(e: KeyboardEvent, id: string): void {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    dockStore.reorder(desktop.id, moveBy(dockedIds, id, e.key === 'ArrowUp' ? -1 : 1));
+  }
+
   const dockedProcesses = $derived(
-    dockedIds
+    (dragOrder ?? dockedIds)
       .map((id) => desktop.processes.find((p) => p.id === id))
       .filter((p): p is NonNullable<typeof p> => p !== undefined)
   );
@@ -259,12 +304,19 @@
       >{dockStore.collapsed ? '«' : '»'}</button>
     </div>
 
-    <div class="dock-cards">
+    <div class="dock-cards" bind:this={cardsEl}>
       <div class="dock-section" class:folded={dockStore.collapsed}>
         <BackgroundNotifications />
       </div>
       {#if !dockStore.collapsed}<TaskPanel desktopId={desktop.id} />{/if}
       {#each dockedProcesses as proc (proc.id)}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="dock-slot" class:dragging={dragId === proc.id} data-dock-id={proc.id}
+          onkeydown={(e) => keyReorder(e, proc.id)}>
+        {#if !dockStore.collapsed && dockedProcesses.length > 1}
+          <span class="dock-drag-handle" data-testid="dock-drag-handle" aria-hidden="true"
+            title="Drag to reorder (or Alt+↑/↓)" onpointerdown={(e) => startDrag(e, proc.id)}>⋮⋮</span>
+        {/if}
         <DockCard
           process={proc}
           isForeground={desktop.foregroundProcessId === proc.id}
@@ -282,6 +334,7 @@
           onShutdown={() => shutDown(proc)}
           chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
         />
+        </div>
       {/each}
 
       {#if unplacedCount > 0}
@@ -351,6 +404,50 @@
   /* Suppress the width transition while dragging, or the rail lags the cursor. */
   .dock-sidebar.resizing {
     transition: none;
+  }
+
+  /* A docked card with its drag handle on the left: the handle is the full-height strip. */
+  .dock-slot {
+    display: flex;
+    align-items: stretch;
+    min-width: 0;
+  }
+
+  .dock-slot > :global(.dock-card) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dock-slot.dragging {
+    opacity: 0.85;
+  }
+
+  .dock-slot.dragging > :global(.dock-card) {
+    border-style: dashed;
+  }
+
+  .dock-drag-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    flex-shrink: 0;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    color: var(--text-muted, #888);
+    font-size: 11px;
+    line-height: 1;
+    border-radius: 4px 0 0 4px;
+  }
+
+  .dock-drag-handle:hover {
+    background-color: var(--bg-hover, rgba(127, 127, 127, 0.15));
+    color: var(--text-primary);
+  }
+
+  .dock-slot.dragging .dock-drag-handle {
+    cursor: grabbing;
   }
 
   .dock-resize-handle {

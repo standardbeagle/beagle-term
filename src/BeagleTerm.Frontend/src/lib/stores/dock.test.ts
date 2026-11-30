@@ -129,6 +129,17 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d1')).toEqual([]);
   });
 
+  it('reorder takes the user\'s order, keeps what it left out, and saves it', async () => {
+    dockStore.initialize();
+    await completeLoad({ d1: ['a', 'b', 'c'] });
+
+    dockStore.reorder('d1', ['c', 'stranger', 'a', 'c']);
+
+    expect(dockStore.dockedFor('d1')).toEqual(['c', 'a', 'b']);
+    const saved = setCalls('dock.docked').at(-1)?.[1] as { value: string } | undefined;
+    expect(JSON.parse(saved!.value)).toEqual({ d1: ['c', 'a', 'b'] });
+  });
+
   it('reconcile drops ids whose process is gone but keeps the rest', async () => {
     dockStore.initialize();
     await completeLoad({ d1: ['gone', 'alive'] });
