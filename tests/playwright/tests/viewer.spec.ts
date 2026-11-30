@@ -74,13 +74,14 @@ async function openViewer(page: Page, path: string): Promise<void> {
 }
 
 /**
- * Expand the tree's root node. TreeViewer renders the root collapsed — it shows only the file path
- * and a `{n keys}` summary — so leaf values are not in the DOM until the toggle is clicked.
+ * The tree opens expanded: every object and array is unfolded on first open (initialExpandedPaths),
+ * so leaf values are in the DOM without a click. It used to open with the root folded.
  */
-async function expandRoot(page: Page): Promise<void> {
-  const toggle = treeContainer(page).locator('.tree-node .node-row .toggle').first();
-  await expect(toggle).toBeVisible({ timeout: 10_000 });
-  await toggle.click();
+async function expectOpenExpanded(page: Page): Promise<void> {
+  const toggles = treeContainer(page).locator('.tree-node .node-row .toggle');
+  await expect(toggles.first()).toBeVisible({ timeout: 10_000 });
+  await expect(toggles.first()).toHaveAttribute('aria-expanded', 'true');
+  await expect(treeContainer(page).locator('.tree-node .node-row .toggle[aria-expanded="false"]')).toHaveCount(0);
 }
 
 /** Close the viewer overlay so the terminal input is reachable again. */
@@ -112,9 +113,9 @@ test('an existing JSON file renders in the tree viewer', async ({ page }) => {
   await expect(viewerError(page)).toHaveCount(0);
   await expect(treeNodes(page).first()).toBeVisible({ timeout: 10_000 });
 
-  // The collapsed root already proves the content parsed; expanding proves the values arrived.
+  // The summary proves the content parsed; the values on screen without a click prove it opened expanded.
   await expect(treeContainer(page)).toContainText('{2 keys}');
-  await expandRoot(page);
+  await expectOpenExpanded(page);
   await expect(treeContainer(page)).toContainText('e2e-viewer-marker');
 });
 
@@ -128,7 +129,7 @@ test('multi-byte content survives the bounded host-side read', async ({ page }) 
   await openViewer(page, path);
 
   await expect(treeViewer(page)).toBeVisible({ timeout: 15_000 });
-  await expandRoot(page);
+  await expectOpenExpanded(page);
 
   await expect(treeContainer(page)).toContainText('héllo → 世界');
   // The last value proves nothing was lost off the end of the buffer.
@@ -142,7 +143,7 @@ test('the viewer is scoped to its own desktop', async ({ page }) => {
 
   await openViewer(page, path);
   await expect(treeViewer(page)).toBeVisible({ timeout: 15_000 });
-  await expandRoot(page);
+  await expectOpenExpanded(page);
   await expect(treeContainer(page)).toContainText('e2e-desktop-one-marker', { timeout: 15_000 });
 
   // Second local desktop.
