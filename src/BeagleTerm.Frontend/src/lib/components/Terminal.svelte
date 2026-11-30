@@ -1773,7 +1773,7 @@ import type { Execution } from '$lib/types';
   ondrop={handleDrop}
 >
   {#if !splitActive}
-    <SurfaceStrip processId={foregroundId} />
+    <SurfaceStrip processId={foregroundId} daemonProcessId={foregroundId ? processById.get(foregroundId)?.daemonProcessId : null} />
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -1842,7 +1842,7 @@ import type { Execution } from '$lib/types';
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
             <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
               title={processById.get(processId)?.name ?? ''}>{processById.get(processId)?.name ?? ''}</div>
-            {#if mode === 'live'}<SurfaceStrip {processId} />{/if}
+            {#if mode === 'live'}<SurfaceStrip {processId} daemonProcessId={processById.get(processId)?.daemonProcessId} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
               active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />

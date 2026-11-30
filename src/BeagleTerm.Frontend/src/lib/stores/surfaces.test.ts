@@ -28,6 +28,15 @@ describe('surfaces', () => {
     expect(surfaces.forProcess('p1', 'panel')).toEqual([]);
   });
 
+  it("finds a tile's surfaces by the daemon's id when the tile's own id differs", () => {
+    // The owner is BEAGLE_PROCESS_ID (the daemon's id); a desktop tile is keyed by its layout id.
+    surfaces.changed({ sessionId: 'sm1', surface: wire('q', { ownerProcessId: 'daemon-1', placement: 'panel' }) });
+    expect(surfaces.forProcess('tile-1', 'panel')).toEqual([]);
+    expect(surfaces.forProcess('tile-1', 'panel', 'daemon-1').map((s) => s.id)).toEqual(['q']);
+    expect(surfaces.forProcess(null, 'panel', 'daemon-1')).toHaveLength(1);
+    expect(surfaces.forProcess('tile-1', 'panel', 'daemon-2')).toEqual([]);
+  });
+
   it('never lets a late frame undo a newer one', () => {
     surfaces.changed({ sessionId: 'sm1', surface: wire('note', { seq: 5, title: 'new' }) });
     surfaces.changed({ sessionId: 'sm1', surface: wire('note', { seq: 3, title: 'old' }) });

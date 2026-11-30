@@ -180,11 +180,17 @@ function createSurfacesStore() {
   }
 
   return {
-    /** Every surface a process posted, oldest first. */
-    forProcess(processId: string | null | undefined, placement?: SurfacePlacement): Surface[] {
-      if (!processId) return [];
+    /**
+     * Every surface a process posted, oldest first. A surface's owner is the DAEMON's process id (what
+     * the program sees as BEAGLE_PROCESS_ID); a desktop tile has its own layout id and records the
+     * daemon's as `daemonProcessId`, so a caller holding a tile passes both — matching on the layout
+     * id alone drew nothing for every tile whose two ids differ.
+     */
+    forProcess(processId: string | null | undefined, placement?: SurfacePlacement, daemonProcessId?: string | null): Surface[] {
+      if (!processId && !daemonProcessId) return [];
       return Object.values(byKey)
-        .filter((s) => s.ownerProcessId === processId && (!placement || s.placement === placement))
+        .filter((s) => (s.ownerProcessId === processId || (!!daemonProcessId && s.ownerProcessId === daemonProcessId))
+          && (!placement || s.placement === placement))
         .sort((a, b) => a.seq - b.seq);
     },
     get all(): Surface[] {

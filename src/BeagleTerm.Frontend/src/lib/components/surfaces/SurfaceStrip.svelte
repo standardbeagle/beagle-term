@@ -9,12 +9,14 @@
 
   interface Props {
     processId: string | null | undefined;
+    /** The daemon's id for this process, which is what surfaces are owned by when it differs. */
+    daemonProcessId?: string | null;
   }
 
-  let { processId }: Props = $props();
+  let { processId, daemonProcessId = null }: Props = $props();
 
-  const pinned = $derived(surfaces.forProcess(processId, 'pinned'));
-  const panels = $derived(surfaces.forProcess(processId, 'panel'));
+  const pinned = $derived(surfaces.forProcess(processId, 'pinned', daemonProcessId));
+  const panels = $derived(surfaces.forProcess(processId, 'panel', daemonProcessId));
 </script>
 
 {#if pinned.length || panels.length}
